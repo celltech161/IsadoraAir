@@ -232,6 +232,8 @@ class Pump:
         plan = self.plan
         exe = plan.executable
         exe.check(exe.path)
+        if self.session.aborted:
+            raise EncoderError(self.session.aborted)
         child = subprocess.Popen([exe.path, *plan.args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, bufsize=0, start_new_session=True)
         self.session.process = child

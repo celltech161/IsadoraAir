@@ -98,7 +98,7 @@ class Session:
         self.state = "draining"
 
     def fail_input(self, reason, *, eligible=False):
-        self.aborted = reason
+        self.aborted = self.aborted or reason
         if not self.eof:
             self.end(reason, unexpected=eligible)
 
@@ -117,6 +117,13 @@ class Session:
             self.first_output_ns = time.monotonic_ns()
             if self.state == "starting":
                 self.state = "recording"
+
+    def kill_child(self):
+        with self.lock:
+            self.fail_input("encoder_shutdown")
+            child = self.process
+        if child is not None and child.poll() is None:
+            child.kill()
 
     def manifest(self):
         return {"schema": 1, "namespace": "manual-aircheck", "recording_id": self.recording_id,
@@ -405,6 +412,6 @@ class Recorder:
         report = {"fault": problem, "fault_detected_mono_ns": detected, "capture_stop_requested_mono_ns": requested,
                   "capture_thread_alive": self.capture.is_alive(), "pcm_close_result": code,
                   "pcm_close_completed_mono_ns": closed_ns, "pcm_close_detail": detail}
-        if problem and session and session.process and session.process.poll() is None:
-            session.process.kill()
+        if session and (problem or report["capture_thread_alive"] or code == "failed"):
+            session.kill_child()
         return report

@@ -123,12 +123,13 @@ def run(recorder, station_source, runtime_dir):
                     stopped.set()
                     report = recorder.shutdown(problem)
                     print(json.dumps(report, sort_keys=True), file=sys.stderr, flush=True)
-                if problem or report["capture_thread_alive"]:
-                    raise ManualServiceError(problem or "manual capture did not close in time")
                 active = recorder.active
+                if problem or report["capture_thread_alive"] or report["pcm_close_result"] == "failed":
+                    raise ManualServiceError(problem or "manual capture closure was not verified")
                 if active:
                     active.thread.join(encoder_shutdown_limit())
                     if active.thread.is_alive():
+                        active.kill_child()
                         raise ManualServiceError("manual encoder did not stop in time")
                 worker.join(0.8)
                 if worker.is_alive():
