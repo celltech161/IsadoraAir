@@ -56,6 +56,7 @@ class SettingsTests(TestCase):
     def test_admin_preset_options_defaults_and_legacy_independence(self):
         page = self.client.get(reverse("admin:aircheck_manualaircheckconfig_add"))
         self.assertEqual(page.status_code, 200)
+        self.assertEqual(page.context["title"], "Add Aircheck configuration")
         selector = re.search(r'<select name="preset"[^>]*>(.*?)</select>', page.content.decode(), re.S).group(1)
         self.assertEqual(re.findall(r'<option value="([^"]+)"[^>]*>([^<]+)', selector), list(ManualAircheckConfig.PRESETS))
         self.assertIn('value="he-aacv2-64" selected', selector)
@@ -73,6 +74,18 @@ class SettingsTests(TestCase):
         self.assertEqual((config.enabled, config.register_library, config.preset, config.pre_roll, config.post_roll),
                          (False, False, "flac", 0, 15))
         self.assertEqual(AircheckConfig.load().effective_bitrate(), legacy.effective_bitrate())
+
+    def test_admin_labels_distinguish_aircheck_and_legacy(self):
+        index = self.client.get(reverse("admin:app_list", args=["aircheck"]))
+        labels = {model["object_name"]: model["name"] for model in index.context["app_list"][0]["models"]}
+        self.assertEqual(labels, {"AircheckConfig": "Legacy Aircheck configuration",
+                                  "AircheckSession": "Legacy Aircheck sessions",
+                                  "ManualAircheckConfig": "Aircheck configuration",
+                                  "ManualRecordingLeg": "Aircheck recordings"})
+        legacy = self.client.get(reverse("admin:aircheck_aircheckconfig_changelist"), follow=True)
+        self.assertEqual(legacy.context["title"], "Change Legacy Aircheck configuration")
+        inventory = self.client.get(reverse("admin:aircheck_manualrecordingleg_changelist"))
+        self.assertEqual(inventory.context["title"], "Select Aircheck recording to change")
 
     def test_path_handle_category_and_mount_validation(self):
         invalid = ManualAircheckConfig(enabled=True, preset="wav", pre_roll=16, post_roll=-1,

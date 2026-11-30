@@ -60,7 +60,8 @@ class DashboardDensityTemplateTests(TestCase):
                          '{ label: "Transmitter", kinds: ["transmitter_param", "transmitter_indicator"] }',
                          ".filter(c => c.show_as_card !== false)",
                          ".sort((a, b) => a.sort_order - b.sort_order)",
-                         "airHost.appendChild(airCardEl);",
+                         'id="monAudioChecks"',
+                         "audioChecks.replaceChildren();",
                          "expandedCoreCards.has(check.id)",
                          "setInterval(pollStatus, 5000);"):
             with self.subTest(fragment):
