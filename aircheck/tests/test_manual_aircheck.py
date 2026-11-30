@@ -19,7 +19,7 @@ from uuid import uuid4
 
 from django.test import SimpleTestCase
 
-from aircheck.manual import capture, encoder, restart, runtime, source, storage
+from aircheck.manual import capture, encoder, protocol, restart, runtime, source, storage
 from aircheck.manual.config import Config, FRAME_BYTES, Preset
 from aircheck.manual.pcm import Ring
 from aircheck.manual.recorder import CAPTURE_CLOSE_WAIT, Recorder, boot_identity
@@ -120,7 +120,7 @@ class FixtureAuthority:
     def cancel(self, reason):
         self.active = None
 
-    def status(self):
+    def status(self, focus_root=None):
         return {"intent": None}
 
 
@@ -313,13 +313,13 @@ class LifecycleTests(RecorderFixture):
             with self.assertRaises(BlockingIOError):
                 with runtime.lease(path):
                     self.fail("a duplicate service obtained the same lease")
-            for obj in ({"action": "status"}, {"action": "start", "command_id": str(uuid4())}):
+            for obj in ({"action": "status"}, protocol.signed_command("start", uuid4(), None, "user:1")):
                 with socket.socket(socket.AF_UNIX) as client:
                     client.connect(str(pathname))
                     client.sendall(json.dumps(obj).encode() + b"\n")
                     control.handle_request()
                     answer = json.loads(client.recv(65536))
-                if obj["action"] == "status":
+                if obj.get("action") == "status":
                     self.assertEqual(answer["namespace"], "manual-aircheck")
                 else:
                     self.assertTrue(answer["accepted"])
