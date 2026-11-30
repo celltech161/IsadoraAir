@@ -1,3 +1,4 @@
+from copy import copy
 from uuid import UUID
 
 from django.contrib import admin
@@ -5,21 +6,44 @@ from django.db.models import Q
 from django.http import HttpResponseRedirect
 from django.urls import reverse
 from django.utils.html import format_html
+from django.utils.translation import gettext as _
 
 from .manual.configuration import apply_admin_action
 from .manual.protocol import actor_for
 from .models import AircheckConfig, AircheckSession, ManualAircheckConfig, ManualRecordingLeg
 
 
+class AircheckLabels(admin.ModelAdmin):
+    def __init__(self, model, admin_site):
+        super().__init__(model, admin_site)
+        # Django uses these names for admin titles and breadcrumbs. Keep the
+        # model's own options intact so this display change needs no migration.
+        self.opts = copy(self.opts)
+        self.opts.verbose_name, self.opts.verbose_name_plural = self.labels
+
+    def get_changelist_instance(self, request):
+        changelist = super().get_changelist_instance(request)
+        changelist.opts = self.opts
+        if changelist.is_popup:
+            title = _("Select %s")
+        elif self.has_change_permission(request):
+            title = _("Select %s to change")
+        else:
+            title = _("Select %s to view")
+        changelist.title = title % self.opts.verbose_name
+        return changelist
+
+
 @admin.register(AircheckConfig)
-class AircheckConfigAdmin(admin.ModelAdmin):
+class AircheckConfigAdmin(AircheckLabels):
+    labels = ("Legacy Aircheck configuration", "Legacy Aircheck configuration")
     fieldsets = [
         ("Format", {"fields": ["audio_format", "bitrate"]}),
         ("Storage", {"fields": ["output_directory", "filename_template"]}),
         ("Source", {
             "fields": ["effective_source"],
             "description": (
-                "Aircheck records the same program feed used by the default "
+                "Legacy Aircheck records the same program feed used by the default "
                 "Liquidsoap encoder group. There is no independent capture "
                 "device selection."
             ),
@@ -58,7 +82,8 @@ class AircheckConfigAdmin(admin.ModelAdmin):
 
 
 @admin.register(AircheckSession)
-class AircheckSessionAdmin(admin.ModelAdmin):
+class AircheckSessionAdmin(AircheckLabels):
+    labels = ("Legacy Aircheck session", "Legacy Aircheck sessions")
     list_display = ["started_at", "ended_at", "audio_format", "bitrate",
                      "still_running", "size_bytes", "filename"]
     list_filter = ["audio_format", "still_running"]
@@ -74,7 +99,8 @@ class AircheckSessionAdmin(admin.ModelAdmin):
 
 
 @admin.register(ManualAircheckConfig)
-class ManualAircheckConfigAdmin(admin.ModelAdmin):
+class ManualAircheckConfigAdmin(AircheckLabels):
+    labels = ("Aircheck configuration", "Aircheck configuration")
     fieldsets = [
         ("Enablement", {"fields": ("enabled",),
                         "description": "Disabling ends active or waiting intent and preserves its recorded source."}),
@@ -97,7 +123,8 @@ class ManualAircheckConfigAdmin(admin.ModelAdmin):
 
 
 @admin.register(ManualRecordingLeg)
-class ManualRecordingLegAdmin(admin.ModelAdmin):
+class ManualRecordingLegAdmin(AircheckLabels):
+    labels = ("Aircheck recording", "Aircheck recordings")
     list_display = ("recording", "ordinal", "started_at", "stop_time", "preset", "publication_file", "media_duration",
                     "disposition", "state", "library_state", "problem")
     list_filter = ("state", "recovered", "library_state")
@@ -160,7 +187,7 @@ class ManualRecordingLegAdmin(admin.ModelAdmin):
     def queue_action(self, request, queryset, action):
         ids = list(queryset.order_by("pk").values_list("pk", flat=True)[:100])
         queued = apply_admin_action(ids, action)
-        self.message_user(request, f"Queued {queued} eligible recording(s) for the Manual Aircheck worker.")
+        self.message_user(request, f"Queued {queued} eligible recording(s) for the Aircheck worker.")
 
     @admin.action(description="Retry finalization of failed or missing recordings", permissions=["change"])
     def retry_finalization(self, request, queryset):

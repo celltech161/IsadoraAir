@@ -205,6 +205,9 @@ def _audit_library_singleton_config_change(
 class SectionedAdminSite(admin.AdminSite):
     def get_app_list(self, request, app_label=None):
         app_dict = self._build_app_dict(request, app_label)
+        if aircheck_app := app_dict.get("aircheck"):
+            for entry in aircheck_app["models"]:
+                entry["name"] = str(self._registry[entry["model"]].opts.verbose_name_plural)
         library_app = app_dict.pop("library", None)
         if library_app:
             traffic_app = {**library_app, "name": "Traffic", "models": []}

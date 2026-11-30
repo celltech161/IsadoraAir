@@ -18,13 +18,13 @@ CAPABILITY = "aircheck.control"
 
 def operator_denial(request, *, fresh=False):
     if not request.user.is_authenticated:
-        return JsonResponse({"reason": "Sign in to use Manual Aircheck."}, status=401)
+        return JsonResponse({"reason": "Sign in to use Aircheck."}, status=401)
     try:
         result = authorize(request.user, CAPABILITY, bypass_cache=fresh)
     except ValueError:
-        return JsonResponse({"reason": "Manual Aircheck capability is unavailable."}, status=403)
+        return JsonResponse({"reason": "Aircheck capability is unavailable."}, status=403)
     except DatabaseError:
-        return JsonResponse({"reason": "Manual Aircheck authority is unavailable.", "uncertain": True}, status=503)
+        return JsonResponse({"reason": "Aircheck authority is unavailable.", "uncertain": True}, status=503)
     if not result:
         return forbidden_response(result, user=request.user, capability_slug=CAPABILITY)
 

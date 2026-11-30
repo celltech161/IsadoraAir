@@ -58,31 +58,31 @@
       const operation = pending.action === 'stop' ? 'Stop' : 'Start';
       return sending
         ? ['pending', `${operation} requested`, `${operation} request pending`, '…', true]
-        : ['uncertain', `${operation} unconfirmed · Select to retry`, `Retry Manual Aircheck ${operation}`, '?', false];
+        : ['uncertain', `${operation} unconfirmed · Select to retry`, `Retry Aircheck ${operation}`, '?', false];
     }
-    if (snapshot?.enabled === false) return ['disabled', 'Disabled', 'Manual Aircheck disabled', 'OFF', true];
+    if (snapshot?.enabled === false) return ['disabled', 'Disabled', 'Aircheck disabled', 'OFF', true];
     if (!snapshot?.available || snapshot.authority_uncertain || now - snapshotAt > STALE_MS) {
       const message = expected?.action === 'stop' ? 'Stop confirmed · Recorder status unavailable' :
         expected?.action === 'start' ? 'Start accepted · Encoder status unavailable' : 'Status unavailable';
-      return ['unavailable', message, 'Manual Aircheck status unavailable', 'OFF', true];
+      return ['unavailable', message, 'Aircheck status unavailable', 'OFF', true];
     }
-    if (expected?.action === 'start') return ['starting', 'Starting', 'Stop Manual Aircheck', '…', false];
-    if (expected?.action === 'stop') return ['draining', 'Stop confirmed · Checking recorder', 'Manual Aircheck stopping', '…', true];
+    if (expected?.action === 'start') return ['starting', 'Starting', 'Stop Aircheck', '…', false];
+    if (expected?.action === 'stop') return ['draining', 'Stop confirmed · Checking recorder', 'Aircheck stopping', '…', true];
     switch (snapshot.state) {
       case 'recording':
         return ['recording', snapshot.timeline?.has_gap ? 'Recording continuation · Elapsed includes gap' : 'Recording',
-                'Stop Manual Aircheck recording', 'REC', false];
+                'Stop Aircheck recording', 'REC', false];
       case 'starting':
-        return ['starting', 'Starting', 'Stop Manual Aircheck', '…', !snapshot.intent];
+        return ['starting', 'Starting', 'Stop Aircheck', '…', !snapshot.intent];
       case 'awaiting_continuation':
-        return ['waiting', 'Waiting to continue · Audio interrupted', 'Stop Manual Aircheck continuation', 'II', false];
+        return ['waiting', 'Waiting to continue · Audio interrupted', 'Stop Aircheck continuation', 'II', false];
       case 'post_roll':
-        return ['post_roll', 'Post-roll · Retaining additional audio', 'Manual Aircheck retaining post-roll', '…', true];
+        return ['post_roll', 'Post-roll · Retaining additional audio', 'Aircheck retaining post-roll', '…', true];
       case 'draining':
-        return ['draining', 'Draining encoder', 'Manual Aircheck encoder finishing', '…', true];
+        return ['draining', 'Draining encoder', 'Aircheck encoder finishing', '…', true];
     }
-    if (snapshot.ready) return ['ready', 'Ready', 'Start Manual Aircheck recording', 'ON', false];
-    return ['unavailable', 'Recorder unavailable', 'Manual Aircheck unavailable', 'OFF', true];
+    if (snapshot.ready) return ['ready', 'Ready', 'Start Aircheck recording', 'ON', false];
+    return ['unavailable', 'Recorder unavailable', 'Aircheck unavailable', 'OFF', true];
   }
 
   function render() {
@@ -102,7 +102,7 @@
     const live = timeline?.running && expected?.action !== 'stop' && snapshot?.available &&
                  !snapshot.authority_uncertain && now - snapshotAt <= STALE_MS;
     setText(time, clock(timeline ? timeline.elapsed_seconds + (live ? (now - snapshotAt) / 1000 : 0) : NaN));
-    setText(caption, `Manual Aircheck · ${message}`);
+    setText(caption, `Aircheck · ${message}`);
     caption.dataset.warning = String(['uncertain', 'unavailable', 'waiting'].includes(phase));
     const newest = snapshot?.latest;
     const latest = snapshot?.available && !snapshot.authority_uncertain

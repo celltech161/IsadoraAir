@@ -145,7 +145,7 @@ class AircheckSession(models.Model):
         verbose_name_plural = "Aircheck Sessions"
 
     def __str__(self):
-        return f"Aircheck {self.started_at.isoformat()}"
+        return f"Legacy Aircheck {self.started_at.isoformat()}"
 
 
 class ManualRecording(models.Model):
@@ -242,7 +242,7 @@ class ManualAircheckConfig(models.Model):
         constraints = [models.CheckConstraint(condition=models.Q(id=1), name="aircheck_manual_configuration_singleton")]
 
     def __str__(self):
-        return "Manual Aircheck configuration"
+        return "Aircheck configuration"
 
     def clean(self):
         from aircheck.manual.configuration import validate_configuration

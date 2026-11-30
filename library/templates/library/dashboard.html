@@ -1731,7 +1731,7 @@
   <button type="button" class="playnow-btn ops-btn" id="manualAircheckBtn" disabled
           data-status-url="{% url 'aircheck:manual-status' %}" data-command-url="{% url 'aircheck:manual-command' %}"
           data-operator="{{ request.user.pk }}" aria-describedby="manualAircheckState manualAircheckTime"
-          aria-label="Manual Aircheck unavailable" title="Manual Aircheck unavailable">
+          aria-label="Aircheck unavailable" title="Aircheck unavailable">
     <span class="ops-icon-chip"><svg aria-hidden="true" focusable="false"><use href="#icon-audio-cassette"></use></svg></span>
     <span id="manualAircheckLabel" aria-hidden="true">OFF</span>
     <span class="manual-aircheck-time" id="manualAircheckTime" role="timer" aria-label="Elapsed recording intent">--:--:--</span>
@@ -1770,7 +1770,7 @@
 </div>
 {% if show_manual_aircheck %}
 <div class="manual-aircheck-caption">
-  <span id="manualAircheckState" role="status">Manual Aircheck unavailable</span>
+  <span id="manualAircheckState" role="status">Aircheck unavailable</span>
   <span id="manualAircheckBackground" role="status"></span>
 </div>
 {% endif %}
