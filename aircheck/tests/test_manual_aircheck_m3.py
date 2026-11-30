@@ -162,6 +162,15 @@ class SettingsTests(TestCase):
         self.assertEqual(library.state, "published")
         self.assertEqual(library.library_state, "pending")
 
+    def test_newer_intent_and_previous_publication_use_separate_identities(self):
+        old, _ = root_with_leg(open=False, state="published", publication={"name": "earlier.flac"})
+        new, _ = root_with_leg()
+        authority = Authority("fixture", staging=None, station_zone="America/Chicago", destination={})
+        result = authority.status()
+        self.assertEqual(result["intent"]["id"], str(new.pk))
+        self.assertEqual(result["recent_legs"][0]["state"], "writing")
+        self.assertEqual(result["last_published"]["recording_id"], str(old.pk))
+
     def test_elapsed_timeline_includes_gap_and_freezes_at_durable_stop(self):
         root, _ = root_with_leg(root_state="waiting")
         root.requested_at -= timedelta(seconds=45)
