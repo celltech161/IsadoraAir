@@ -187,12 +187,12 @@ class ConsoleRenderedMarkupTests(TestCase):
     def _ops_row(content):
         # The ops bar ends at its status line (opsMsg); the 2.17A administrator
         # row that follows is a separate control group.
-        return content[content.index('<div class="playnow-bar">'):content.index('<div class="ops-msg"')]
+        return content[content.index('<div class="playnow-bar'):content.index('<div class="ops-msg"')]
 
     def test_r0119_emergency_controls_live_in_the_existing_remote_buttons(self):
         # r0119: no dedicated Emergency Mute / Release / Kick buttons or row;
-        # the Remote PTT and Connect buttons carry them. The ops row keeps
-        # exactly its five buttons and only a compact status line follows.
+        # the Remote PTT and Connect buttons carry them. Only status lines
+        # follow the shared operations row.
         self.client.force_login(self.superuser)
         page = self.client.get("/").content.decode("utf-8")
         for gone in ('id="rdjAdminBar"', 'id="rdjEmergencyMuteBtn"', 'id="rdjReleaseMuteBtn"',
@@ -213,7 +213,7 @@ class ConsoleRenderedMarkupTests(TestCase):
         row = self._ops_row(self.client.get("/").content.decode("utf-8"))
         ids = re.findall(r'<button[^>]*\bid="([A-Za-z]+Btn)"', row)
         self.assertEqual(
-            ids, ["lineInBtn", "micPttBtn", "manualModeBtn", "remoteDjGateBtn", "remoteDjConnectBtn"]
+            ids, ["manualAircheckBtn", "lineInBtn", "micPttBtn", "manualModeBtn", "remoteDjGateBtn", "remoteDjConnectBtn"]
         )
 
     def test_remote_dj_ops_row_omits_studio_only_controls(self):
@@ -261,7 +261,7 @@ class ConsoleTemplateContractTests(SimpleTestCase):
 
     def test_line_in_is_studio_only(self):
         block = self.template[
-            self.template.index('<div class="playnow-bar">'):self.template.index('id="manualModeBtn"')
+            self.template.index('<div class="playnow-bar'):self.template.index('id="manualModeBtn"')
         ]
         self.assertIn("{% if mode != 'remote_dj' %}", block)
         self.assertLess(block.index("{% if mode != 'remote_dj' %}"), block.index('id="lineInBtn"'))
@@ -278,7 +278,7 @@ class ConsoleTemplateContractTests(SimpleTestCase):
 
     def test_mic_buttons_no_longer_use_a_text_prefix(self):
         row = self.template[
-            self.template.index('<div class="playnow-bar">'):self.template.index('<audio id="remoteMonitorAudio"')
+            self.template.index('<div class="playnow-bar'):self.template.index('<audio id="remoteMonitorAudio"')
         ]
         self.assertNotIn(">Studio Mic:", row)
         self.assertNotIn(">Remote Mic:", row)
