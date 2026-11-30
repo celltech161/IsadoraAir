@@ -1,6 +1,8 @@
 """Conservative restart age from the last witnessed activity of the exact leg."""
 
+from functools import lru_cache
 import os
+import pwd
 import re
 import stat
 import time
@@ -8,6 +10,14 @@ import time
 CONTINUATION_NS = 30 * 60 * 10**9
 CLOCK_TOLERANCE_NS = 5 * 10**9
 UTC_SYNC_MARKER = "/run/systemd/timesync/synchronized"
+
+
+@lru_cache(maxsize=1)
+def trusted_sync_uids():
+    try:
+        return frozenset({0, pwd.getpwnam("systemd-timesync").pw_uid})
+    except KeyError:
+        return frozenset({0})
 
 
 def sample_clock(boot_id):
@@ -18,7 +28,8 @@ def sample_clock(boot_id):
     try:
         marker = os.stat(UTC_SYNC_MARKER, follow_symlinks=False)
         synchronized = marker.st_mtime_ns
-        verified = stat.S_ISREG(marker.st_mode) and marker.st_uid == 0 and boot_utc <= synchronized <= utc
+        verified = (stat.S_ISREG(marker.st_mode) and not marker.st_mode & 0o022
+                    and marker.st_uid in trusted_sync_uids() and boot_utc <= synchronized <= utc)
     except OSError:
         verified = False
     return {"boot_id": boot_id, "mono_ns": mono, "utc_ns": utc,
