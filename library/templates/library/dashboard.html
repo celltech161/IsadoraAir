@@ -1725,9 +1725,9 @@
   </div>
 </div>
 </div><!-- /.top-status-row -->
-<div class="playnow-bar{% if mode != 'remote_dj' and console_caps.manual_aircheck %} with-manual-aircheck{% endif %}">
+<div class="playnow-bar{% if show_manual_aircheck %} with-manual-aircheck{% endif %}">
   {% if mode != 'remote_dj' %}
-  {% if console_caps.manual_aircheck %}
+  {% if show_manual_aircheck %}
   <button type="button" class="playnow-btn ops-btn" id="manualAircheckBtn" disabled
           data-status-url="{% url 'aircheck:manual-status' %}" data-command-url="{% url 'aircheck:manual-command' %}"
           data-operator="{{ request.user.pk }}" aria-describedby="manualAircheckState manualAircheckTime"
@@ -1768,7 +1768,7 @@
     <span id="remoteDjConnectStatus" class="rdj-connect-status rdj-status-offline" aria-live="polite">Offline</span>
   </button>
 </div>
-{% if mode != 'remote_dj' and console_caps.manual_aircheck %}
+{% if show_manual_aircheck %}
 <div class="manual-aircheck-caption">
   <span id="manualAircheckState" role="status">Manual Aircheck unavailable</span>
   <span id="manualAircheckBackground" role="status"></span>
@@ -1929,7 +1929,7 @@
 {% endblock %}
 
 {% block extra_js %}
-{% if mode != 'remote_dj' and console_caps.manual_aircheck %}
+{% if show_manual_aircheck %}
 <script src="{% static 'aircheck/manual_console.js' %}"></script>
 {% endif %}
 <script>

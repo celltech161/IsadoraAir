@@ -90,7 +90,6 @@ def _enqueue_engine_command_response(payload):
 CONSOLE_CAPABILITY_FLAGS = {
     "playout_control": "playout.control",
     "start_next": "playout.start_next",
-    "manual_aircheck": "aircheck.control",
     # Roadmap 2.17A: Station Administrator emergency controls (full Console only).
     "rdj_emergency_mute": "remote_dj.emergency_mute",
     "rdj_force_disconnect": "remote_dj.force_disconnect",
@@ -125,8 +124,6 @@ def _console_capabilities(user):
     except ValueError:
         holds = False
     caps["queue_swap"] = holds and _path_reachable_for(user, QUEUE_REPLACE_PATH)
-    caps["manual_aircheck"] = caps["manual_aircheck"] and all(_path_reachable_for(user, reverse(name)) for name in (
-        "aircheck:manual-command", "aircheck:manual-status"))
     return caps
 
 
@@ -151,6 +148,19 @@ def _path_reachable_for(user, path):
     return False
 
 
+def _show_manual_aircheck(user):
+    from authz.evaluator import SCHEDULE_POLICY_IGNORE
+
+    try:
+        holds = bool(authorize(user, "aircheck.control", schedule_policy=SCHEDULE_POLICY_IGNORE))
+    except ValueError:
+        return False
+    return holds and all(
+        _path_reachable_for(user, reverse(name))
+        for name in ("aircheck:manual-command", "aircheck:manual-status")
+    )
+
+
 @ensure_csrf_cookie
 def dashboard_page(request):
     from library.models import AnalysisConfig, FXCart
@@ -165,6 +175,7 @@ def dashboard_page(request):
         "mode": "full",
         "fx_carts": fx_carts,
         "console_caps": _console_capabilities(request.user),
+        "show_manual_aircheck": _show_manual_aircheck(request.user),
     })
 
 
