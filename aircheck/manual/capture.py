@@ -273,6 +273,18 @@ class CaptureThread(threading.Thread):
                 anchor = {"sample": frames_total + n + st["avail"], "htstamp_ns": htstamp,
                           "read_return_ns": now, "realtime_ns": read_realtime, "avail": st["avail"],
                           "delay": st["delay"]}
+            # Verify the producer before offering a read to the recorder. A Stop
+            # can close the encoder input as soon as its final chunk is offered.
+            snap = self.observe(self.source)
+            v = src.ongoing_verdict(self.source, snap["producer"], producer_before)
+            if v != src.READY:
+                reason = SOURCE_LOST if v in (src.SOURCE_NOT_READY, src.SOURCE_UNREADABLE) else SOURCE_INCOMPATIBLE
+                detail = {"verdict": v, "producer": src.producer_params(snap["producer"]),
+                          "previous_producer": src.producer_params(producer_before),
+                          "detected_mono_ns": self.mono(), "withheld_unverified_frames": n,
+                          "tail_exactness": "uncertain" if n else "exact"}
+                break
+            if n:
                 chunk = Chunk(gen, frames_total, n, data, anchor)
                 try:
                     self.q.put_nowait(chunk)
@@ -284,19 +296,6 @@ class CaptureThread(threading.Thread):
                 frames_total += n
                 last_frames_ns = now
                 last_anchor = (st["htstamp_ns"] or now, anchor["sample"])
-            # producer check after every read AND on every wait slice
-            snap = self.observe(self.source)
-            v = src.ongoing_verdict(self.source, snap["producer"], producer_before)
-            if v != src.READY:
-                reason = SOURCE_LOST if v in (src.SOURCE_NOT_READY, src.SOURCE_UNREADABLE) else SOURCE_INCOMPATIBLE
-                # The read just before this observation may include frames delivered
-                # after the producer stopped: they are kept (they may be valid audio)
-                # but labelled, never counted as confirmed program audio.
-                detail = {"verdict": v, "producer": src.producer_params(snap["producer"]),
-                          "previous_producer": src.producer_params(producer_before),
-                          "detected_mono_ns": self.mono(),
-                          "tail_uncertain_frames": n, "tail_exactness": "uncertain" if n else "exact"}
-                break
             if not n and now - last_frames_ns > stall_ns:
                 reason, detail = CAPTURE_STALLED, {"no_frames_ms": round((now - last_frames_ns) / 1e6, 1),
                                                    "detected_mono_ns": self.mono(),
