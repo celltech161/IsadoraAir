@@ -237,6 +237,52 @@ class Staging:
         finally:
             os.close(directory)
 
+    def cancellation(self, root_id, *, synchronize=False):
+        """Read a root's negative-only witness. A torn file is uncertainty."""
+        self.binding.verify()
+        root_id = str(UUID(str(root_id)))
+        name = f".cancel-{root_id}.json"
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.binding.root_fd)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(fd, "rb") as file:
+            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                raise StorageIdentityError("invalid cancellation witness type")
+            try:
+                witness = json.loads(file.read(4097))
+            except (ValueError, UnicodeError) as exc:
+                raise StorageIdentityError("torn cancellation witness") from exc
+            if synchronize:
+                os.fsync(file.fileno())
+        if (not isinstance(witness, dict) or witness.get("schema") != 1 or witness.get("root_id") != root_id
+                or not isinstance(witness.get("reason"), str)):
+            raise StorageIdentityError("invalid cancellation witness identity")
+        return witness
+
+    def record_cancellation(self, root_id, reason, evidence):
+        self.binding.verify()
+        root_id = str(UUID(str(root_id)))
+        directory = self.binding.root_fd
+        name = f".cancel-{root_id}.json"
+        try:
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+        except FileExistsError:
+            # A prior writer may have died without syncing the name. An
+            # existing witness still prohibits automatic continuation.
+            if not self.cancellation(root_id, synchronize=True):
+                raise StorageIdentityError("cancellation witness disappeared")
+            os.fsync(directory)
+            return True
+        try:
+            note = {"schema": 1, "root_id": root_id, "reason": reason, "evidence": evidence}
+            write_all(fd, (json.dumps(note, sort_keys=True) + "\n").encode())
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.fsync(directory)
+        return True
+
     def close(self):
         self.binding.close()
 
@@ -279,8 +325,9 @@ class Stage:
     def checkpoint(self, evidence):
         now = time.monotonic()
         if now >= self.next_sync:
+            witness = evidence()
             os.fsync(self.fd)
-            self.note("checkpoint.json", dict(evidence, synchronized_utc_ns=time.time_ns()), replace=True)
+            self.note("checkpoint.json", dict(witness, synchronized_utc_ns=time.time_ns()), replace=True)
             self.check()
             self.next_sync = now + CHECKPOINT_PERIOD
 

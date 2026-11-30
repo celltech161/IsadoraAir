@@ -47,7 +47,7 @@ class Command(BaseCommand):
                 destination = storage.PublicationStore(opts["destination"], opts["destination_mount"])
                 stack.callback(destination.close)
                 stage.destination = destination
-                authority = Authority(boot_identity(), station_zone=opts["station_time_zone"],
+                authority = Authority(boot_identity(), staging=stage, station_zone=opts["station_time_zone"],
                                       destination=destination.binding.scope(), register_library=opts["register_library"])
                 stack.enter_context(stage.lease())
                 stack.enter_context(authority.lease())

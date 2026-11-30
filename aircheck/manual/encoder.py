@@ -233,13 +233,16 @@ class Pump:
         self.exit_code = None
 
     def checkpoint(self, evidence):
-        with self.session.lock:
-            accepted = self.session.next_sample
-        self.stage.checkpoint(dict(evidence, recording_id=self.session.recording_id,
-                                   root_id=self.session.root_id, capture_generation=self.session.generation,
-                                   input_bytes=self.input_bytes, input_pcm_sha256=self.input_sha.hexdigest(),
-                                   accepted_end_sample=accepted, boot_id=self.session.boot_id,
-                                   observation_mono_ns=time.monotonic_ns()))
+        def witness():
+            with self.session.lock:
+                accepted = self.session.next_sample
+            clock = self.session.clock()
+            return dict(evidence, recording_id=self.session.recording_id, root_id=self.session.root_id,
+                        capture_generation=self.session.generation, input_bytes=self.input_bytes,
+                        input_pcm_sha256=self.input_sha.hexdigest(), accepted_end_sample=accepted,
+                        boot_id=self.session.boot_id, observation_mono_ns=clock["mono_ns"], restart_clock=clock)
+
+        self.stage.checkpoint(witness)
 
     def run(self):
         plan = self.plan

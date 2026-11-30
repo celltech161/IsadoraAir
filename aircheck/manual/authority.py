@@ -9,14 +9,15 @@ from zoneinfo import ZoneInfo
 from django.db import connection, transaction
 from django.utils import timezone
 
+from aircheck.manual import restart
 from aircheck.models import (ManualCommandReceipt as Receipt, ManualOrphanStage, ManualRecording as Recording,
                             ManualRecordingLeg as Leg)
 
 LOCK = 0x49534D4149524D32
 RUNTIME_LEASE = LOCK + 1
 RELEASED_OWNER = UUID(int=0)
-CONTINUATION_NS = 30 * 60 * 10**9
-CLOCK_TOLERANCE_NS = 5 * 10**9
+TERMINAL_STAGE_REASONS = frozenset({"operator_stop", "operator_cancel", "disabled", "storage_unavailable",
+                                    "authority_uncertain", "shutdown"})
 
 
 class CommandConflict(ValueError):
@@ -42,9 +43,12 @@ def same_command(row, action, target, actor):
 
 
 class Authority:
-    def __init__(self, boot_id, *, station_zone, destination, register_library=False):
+    def __init__(self, boot_id, *, staging, station_zone, destination, register_library=False, clock=None):
         self.owner = uuid4()
         self.boot_id = boot_id
+        self.staging = staging
+        self.incumbent = None
+        self.clock = clock or (lambda: restart.sample_clock(boot_id))
         self.zone = ZoneInfo(station_zone)
         self.destination = destination
         self.register_library = register_library
@@ -61,20 +65,76 @@ class Authority:
                 cursor.execute("SELECT pg_advisory_unlock(%s)", [RUNTIME_LEASE])
 
     def initialize(self):
-        # A hard exit cannot prove there was no Stop during a persistence outage.
-        # Quarantine that entitlement, independently of salvage of its source.
+        """Reclaim under the service leases, with filesystem reads outside PostgreSQL locks."""
+        old = Recording.objects.filter(open=True).exclude(owner=self.owner).first()
+        if old is None:
+            return
+        reason, evidence = self.restart_disposition(old)
         with write_authority():
-            old = Recording.objects.filter(open=True).exclude(owner=self.owner).first()
-            if old:
-                if old.owner == RELEASED_OWNER and old.state == "waiting" and old.interruption.get("clean_release"):
-                    reason = self.continuation_refusal(old)
-                    if reason:
-                        self._cancel(old, reason, {})
-                    else:
-                        old.owner = self.owner
-                        old.save(update_fields=["owner"])
+            root = Recording.objects.filter(pk=old.pk, open=True, owner=old.owner,
+                                           current_leg_id=old.current_leg_id, state=old.state).first()
+            if root is None:
+                return
+            if reason:
+                self._cancel(root, reason, evidence)
+            else:
+                reason = self.continuation_refusal(root, evidence)
+                if reason:
+                    self._cancel(root, reason, {"interruption": evidence})
                 else:
-                    self._cancel(old, "restart_authority_uncertain", {})
+                    root.owner, root.state, root.interruption = self.owner, "waiting", evidence
+                    root.save(update_fields=["owner", "state", "interruption"])
+        if not reason:
+            self.incumbent = str(root.pk), str(root.current_leg_id)
+
+    def restart_disposition(self, root):
+        leg = Leg.objects.filter(pk=root.current_leg_id, recording=root).first()
+        if not leg or root.cancelled:
+            return "continuation_cancellation_uncertain", {}
+        manifest = leg.manifest
+        try:
+            if (manifest["stage"]["scope"] != self.staging.binding.scope()
+                    or root.applied.get("destination") != self.destination):
+                return "continuation_storage_unverified", {}
+            marker = self.staging.cancellation(root.pk)
+        except (OSError, KeyError) as exc:
+            return "continuation_cancellation_uncertain", {"problem": str(exc)}
+        if marker:
+            reason = ("continuation_cancellation_uncertain" if marker["reason"] == "authority_uncertain"
+                      else "continuation_cancelled_by_witness")
+            return reason, {"witness": marker}
+        if manifest.get("restart_contract") != 1:
+            # Older accepted sessions had no restart/cancellation witness protocol.
+            if root.state == "waiting" and root.owner == RELEASED_OWNER and root.interruption.get("clean_release"):
+                return None, root.interruption
+            return "continuation_unwitnessed_authority", {}
+        if root.state == "waiting":
+            if (root.interruption.get("ordinal") != leg.ordinal
+                    or root.interruption.get("capture_generation") != manifest.get("capture_generation")):
+                return "continuation_progress_unavailable", {}
+            return None, root.interruption
+        if root.state != "active" or leg.owner != root.owner or leg.state != "writing":
+            return "continuation_progress_unavailable", {}
+        try:
+            with self.staging.existing(manifest) as stage:
+                result = stage.read("result.json")
+                if (result and result.get("recording_id") == str(leg.pk)
+                        and (result.get("reason") in TERMINAL_STAGE_REASONS or result.get("stop_request"))):
+                    return "continuation_cancelled_by_witness", {"terminal_reason": result.get("reason")}
+                progress = restart.progress_witness(leg, root, stage)
+        except (OSError, KeyError) as exc:
+            return "continuation_progress_unavailable", {"problem": str(exc)}
+        if not progress:
+            return "continuation_progress_unavailable", {}
+        return None, dict(progress, capture_generation=manifest["capture_generation"], ordinal=leg.ordinal,
+                          reason="unexpected_restart", interruption_exact=False)
+
+    def witness_cancellation(self, reason, *, target=None, evidence=None, fallback=None):
+        # This cache only scopes negative evidence. It can never admit work.
+        incumbent = self.incumbent or fallback
+        if incumbent and (target is None or target in incumbent):
+            return self.staging.record_cancellation(incumbent[0], reason, dict(evidence or {}, leg_id=incumbent[1]))
+        return False
 
     def release_waiting(self):
         # Called only after command admission has been fenced and its thread
@@ -125,9 +185,11 @@ class Authority:
             root = Recording.objects.create(id=recording_id, requested_at=when, current_leg_id=recording_id,
                                             owner=self.owner, name=name, authority=actor, applied=applied)
             self._leg(root, manifest, when)
-            return self._respond(command, "start", None, actor, arrival,
-                                 {"accepted": True, "recording_id": str(root.pk), "leg_id": str(root.pk),
-                                  "acceptance_ns": time.monotonic_ns() - arrival["mono_ns"]})
+            response = self._respond(command, "start", None, actor, arrival,
+                                     {"accepted": True, "recording_id": str(root.pk), "leg_id": str(root.pk),
+                                      "acceptance_ns": time.monotonic_ns() - arrival["mono_ns"]})
+        self.incumbent = str(root.pk), str(root.pk)
+        return response
 
     def _leg(self, root, manifest, when):
         Leg.objects.create(id=manifest["recording_id"], recording=root, ordinal=manifest["continuation_index"],
@@ -147,6 +209,7 @@ class Authority:
             row = Recording.objects.filter(open=True, owner=self.owner).first()
             if row:
                 self._cancel(row, reason, {})
+        self.incumbent = None
 
     def stop(self, command, target, actor, arrival, evidence, *, action="stop"):
         with write_authority():
@@ -160,9 +223,11 @@ class Authority:
             self._cancel(root, "operator_stop" if action == "stop" else "operator_cancel",
                          dict(evidence, requested=arrival, authority=actor,
                                                      command_id=command, leg_id=str(root.current_leg_id)))
-            return self._respond(command, action, target, actor, arrival,
-                                 {"accepted": True, "recording_id": str(root.pk), "leg_id": str(root.current_leg_id),
-                                  "acceptance_ns": time.monotonic_ns() - arrival["mono_ns"]})
+            response = self._respond(command, action, target, actor, arrival,
+                                     {"accepted": True, "recording_id": str(root.pk), "leg_id": str(root.current_leg_id),
+                                      "acceptance_ns": time.monotonic_ns() - arrival["mono_ns"]})
+        self.incumbent = None
+        return response
 
     def source_closed(self, leg_id, result, interruption):
         with write_authority():
@@ -185,19 +250,16 @@ class Authority:
             leg.recovered = not normal
             leg.due = timezone.now()
             leg.save(update_fields=["result", "state", "recovered", "due"])
+        if not root.open and self.incumbent == (str(root.pk), str(leg.pk)):
+            self.incumbent = None
 
     def waiting(self):
         return Recording.objects.filter(open=True, owner=self.owner, state="waiting").first()
 
-    def continuation_refusal(self, root):
-        evidence = root.interruption
-        mono_age = time.monotonic_ns() - evidence.get("mono_ns", 0)
-        utc_age = time.time_ns() - evidence.get("utc_ns", 0)
-        if (evidence.get("boot_id") != self.boot_id or min(utc_age, mono_age) < 0
-                or abs(utc_age - mono_age) > CLOCK_TOLERANCE_NS):
-            return "continuation_clock_uncertain"
-        if mono_age >= CONTINUATION_NS:
-            return "continuation_expired"
+    def continuation_refusal(self, root, evidence=None):
+        reason = restart.timing_refusal(root.interruption if evidence is None else evidence, self.clock())
+        if reason:
+            return reason
         window = timezone.now() - timedelta(hours=24)
         if Leg.objects.filter(ordinal__gt=0, started_at__gte=window).count() >= 10:
             return "continuation_limit"
@@ -209,9 +271,14 @@ class Authority:
                 reason = self.continuation_refusal(root)
                 if reason:
                     self._cancel(root, reason, {})
-                return reason
+            else:
+                return None
+        if reason:
+            self.incumbent = None
+        return reason
 
     def continue_recording(self, manifest):
+        marker = self.staging.cancellation(manifest["root_id"])
         with write_authority():
             root = self.waiting()
             if (not root or str(root.pk) != manifest["root_id"]
@@ -220,14 +287,15 @@ class Authority:
                     or manifest["capture_generation"] == root.interruption["capture_generation"]):
                 return False
             reason = self.continuation_refusal(root)
-            if reason:
-                self._cancel(root, reason, {})
+            if marker or reason:
+                self._cancel(root, "continuation_cancelled_by_witness" if marker else reason, {"witness": marker})
                 return False
             self._leg(root, manifest, timezone.now())
             root.current_leg_id = manifest["recording_id"]
             root.state = "active"
             root.save(update_fields=["current_leg_id", "state"])
-            return True
+        self.incumbent = str(root.pk), str(root.current_leg_id)
+        return True
 
     def status(self):
         root = Recording.objects.filter(open=True).values("id", "state", "requested_at", "current_leg_id").first()

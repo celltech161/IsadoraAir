@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 from django.db import DatabaseError, close_old_connections
 
-from aircheck.manual import capture, encoder, storage
+from aircheck.manual import capture, encoder, restart, storage
 from aircheck.manual.authority import CommandConflict
 from aircheck.manual.config import Config, ContinuationPolicy, FRAME_BYTES, Preset, STARTUP_BUFFER_SECONDS
 from aircheck.manual.pcm import Ring
@@ -40,6 +40,8 @@ class Session:
         self.generation = recorder.ring.generation
         self.source = recorder.generation
         self.boot_id = recorder.boot_id
+        self.clock = recorder.authority.clock
+        self.restart_admission_clock = None
         self.start_command = cmd
         self.stop_command = None
         self.start_request = arrival
@@ -135,7 +137,8 @@ class Session:
 
     def manifest(self):
         stage_stat = self.stage.identity()
-        return {"schema": 2, "namespace": "manual-aircheck", "recording_id": self.recording_id,
+        self.restart_admission_clock = self.clock()
+        return {"restart_contract": 1, "restart_admission_clock": self.restart_admission_clock,"schema": 2, "namespace": "manual-aircheck", "recording_id": self.recording_id,
                 "root_id": self.root_id, "predecessor_id": self.predecessor_id, "continuation_index": self.ordinal,
                 "interruption_before": self.gap, "stage": stage_stat,
                 "start_command_id": self.start_command, "start_request": self.start_request,
@@ -153,7 +156,7 @@ class Recorder:
     def __init__(self, config, source_identity, stage, authority, *, prepare=encoder.prepare, pump=encoder.Pump):
         self.lock = threading.Lock()
         self.commands = threading.Lock()
-        self.boot_id = boot_identity()
+        self.boot_id = authority.boot_id
         self.rate = config.rate
         self.source_identity = source_identity
         self.stage = stage
@@ -163,6 +166,7 @@ class Recorder:
         self.generation_id = None
         self.authority = authority
         self.authority_issue = None
+        self.witness_issue = None
         self.receipts = OrderedDict()
         self.ring = Ring(config.rate * config.pre_roll)
         self.admission_fenced = False
@@ -180,14 +184,14 @@ class Recorder:
                 plan, unavailable = (self.prepare(config), None) if config.enabled else (None, "disabled")
             except encoder.EncoderError as exc:
                 plan, unavailable = None, str(exc)
+            if not config.enabled:
+                self.persist_cancellation("disabled")
             with self.lock:
                 self.config, self.plan, self.unavailable = config, plan, unavailable
                 self.ring.resize(self.rate * config.pre_roll)
                 if not config.enabled:
                     self.ring.reset()
                     self.cancel_locked("disabled")
-            if not config.enabled:
-                self.persist_cancellation("disabled")
             if not config.enabled and self.capture:
                 self.capture.request_end("disabled", generation=self.capture.generation)
 
@@ -246,13 +250,27 @@ class Recorder:
     def ready_locked(self):
         return self.plan is not None and self.capture_ready_locked()
 
+    def protect_cancellation(self, reason, *, target=None, evidence=None):
+        with self.lock:
+            session = self.active
+            fallback = (session.root_id, session.recording_id) if session else None
+        try:
+            return self.authority.witness_cancellation(reason, target=target, evidence=evidence, fallback=fallback)
+        except OSError as exc:
+            with self.lock:
+                self.witness_issue = str(exc)
+            return False
+
     def authority_fault(self, exc):
         with self.lock:
             self.authority_issue = str(exc)
             self.admission_fenced = True
+        self.protect_cancellation("authority_uncertain")
+        with self.lock:
             self.cancel_locked("authority_uncertain")
 
     def persist_cancellation(self, reason):
+        self.protect_cancellation(reason)
         try:
             self.authority.cancel(reason)
         except DatabaseError as exc:
@@ -282,6 +300,9 @@ class Recorder:
                     else:
                         response = self.stop(command_id, target, arrival, actor, kind)
             except DatabaseError as exc:
+                if target:
+                    self.protect_cancellation("operator_stop" if kind == "stop" else "operator_cancel", target=target,
+                                              evidence={"command_id": command_id, "actor": actor, "requested": arrival})
                 self.authority_fault(exc)
                 return {"accepted": False, "uncertain": True, "command_id": command_id,
                         "reason": "manual_recording_authority_unavailable"}
@@ -357,7 +378,23 @@ class Recorder:
         return response
 
     def stop(self, cmd, target, arrival, actor, action):
-        evidence = {}
+        witnessed = self.protect_cancellation("operator_stop" if action == "stop" else "operator_cancel",
+                                               target=target,
+                                               evidence={"command_id": cmd, "actor": actor, "requested": arrival})
+        # Cut at the local boundary only if recovery can already see negative
+        # evidence. When that disk write fails, cut after the database commit.
+        evidence = (self.cut_stop(cmd, target, arrival, action) if witnessed
+                    else {"placement": "after_authority_commit"})
+        response = self.authority.stop(cmd, target, actor, arrival, evidence, action=action)
+        if response["accepted"]:
+            if not witnessed:
+                self.cut_stop(cmd, target, arrival, action)
+            with self.lock:
+                if self.last and target in (self.last["recording_id"], self.last.get("root_id")):
+                    self.last = dict(self.last, continuation_eligible=False, stop_command_id=cmd, stop_request=arrival)
+        return response
+
+    def cut_stop(self, cmd, target, arrival, action):
         with self.lock:
             session = self.active
             if session and target in (session.recording_id, session.root_id):
@@ -368,16 +405,10 @@ class Recorder:
                         session.stop_command, session.stop_request = cmd, arrival
                         session.stop_sample, session.stop_anchor = session.next_sample, self.anchor
                         session.end("operator_cancel")
-                    evidence = {"sample": session.stop_sample, "anchor": session.stop_anchor}
-                else:
-                    session.continuation_eligible = False
-                    session.stop_command, session.stop_request = cmd, arrival
-        response = self.authority.stop(cmd, target, actor, arrival, evidence, action=action)
-        if response["accepted"]:
-            with self.lock:
-                if self.last and target in (self.last["recording_id"], self.last.get("root_id")):
-                    self.last = dict(self.last, continuation_eligible=False, stop_command_id=cmd, stop_request=arrival)
-        return response
+                    return {"sample": session.stop_sample, "anchor": session.stop_anchor}
+                session.continuation_eligible = False
+                session.stop_command, session.stop_request = cmd, arrival
+        return {}
 
     def try_continuation(self):
         with self.commands:
@@ -439,8 +470,9 @@ class Recorder:
             with self.commands:
                 with self.lock:
                     self.storage_issue = str(exc)
-                    self.cancel_locked("storage_unavailable")
                 self.persist_cancellation("storage_unavailable")
+                with self.lock:
+                    self.cancel_locked("storage_unavailable")
         else:
             with self.lock:
                 self.storage_issue = None
@@ -484,6 +516,9 @@ class Recorder:
                           validated_mono_ns=time.monotonic_ns(), encoder_exit=pump.exit_code,
                           stderr=pump.stderr.decode(errors="replace"), source_loss=session.end_detail,
                           continuation_eligible=session.continuation_eligible)
+        if failure_reason == "storage_unavailable":
+            with self.commands:
+                self.persist_cancellation(failure_reason)
         try:
             stage.finish(result)
         except OSError as exc:
@@ -493,13 +528,25 @@ class Recorder:
         result["completed_mono_ns"] = time.monotonic_ns()
         with self.commands:
             with self.lock:
-                eligible = session.continuation_eligible and not self.admission_fenced and result["state"] != "failed"
+                supervisor_interruption = end_reason == capture.WORKER_UNHEALTHY
+                eligible = session.continuation_eligible and not (self.authority_issue or self.storage_issue) and (
+                    supervisor_interruption or not self.admission_fenced and result["state"] != "failed")
                 if self.authority_issue:
                     result.update(state="interrupted", authority_uncertain=True)
                 result.update(continuation_eligible=eligible, stop_command_id=session.stop_command,
                               stop_request=session.stop_request)
-            interruption = (dict(session.ended_clock, boot_id=self.boot_id, capture_generation=session.generation,
-                                 ordinal=session.ordinal, detail=session.end_detail, reason=end_reason) if eligible else None)
+            interruption = None
+            if eligible:
+                now = self.authority.clock()
+                ended = dict(session.ended_clock, boot_id=self.boot_id)
+                synchronized = now.get("sync_utc_ns")
+                interruption = dict(ended, boot_utc_ns=now.get("boot_utc_ns"),
+                                    utc_verified=(now.get("utc_verified") is True and type(synchronized) is int
+                                                  and synchronized <= ended["utc_ns"]
+                                                  and restart.consistent_clock_pair(session.restart_admission_clock, ended)
+                                                  and restart.consistent_clock_pair(ended, now)),
+                                    capture_generation=session.generation, ordinal=session.ordinal,
+                                    detail=session.end_detail, reason=end_reason, age_basis="source_interruption")
             try:
                 self.authority.source_closed(session.recording_id, result, interruption)
             except DatabaseError as exc:
@@ -535,7 +582,8 @@ class Recorder:
                     "first_output_mono_ns": session.first_output_ns if session else None,
                     "preset": (session.config if session else self.config).preset.value,
                     "continuation_policy": asdict(self.continuation_policy), "last": self.last,
-                    "unavailable": self.authority_issue or self.fault or self.storage_issue or self.unavailable}
+                    "unavailable": self.authority_issue or self.fault or self.storage_issue or self.unavailable,
+                    "cancellation_witness_issue": self.witness_issue}
 
     def durable_status(self):
         runtime = self.status()
@@ -565,7 +613,7 @@ class Recorder:
             self.admission_fenced, self.fault = True, problem
             session = self.active
             if session and problem:
-                session.fail_input("worker_unhealthy")
+                session.fail_input(capture.WORKER_UNHEALTHY, eligible=True)
             else:
                 self.cancel_locked(capture.SHUTDOWN)
         requested = time.monotonic_ns()
@@ -579,8 +627,8 @@ class Recorder:
                   "pcm_close_completed_mono_ns": closed_ns, "pcm_close_detail": detail}
         if session and (problem or report["capture_thread_alive"] or code == "failed"):
             session.kill_child()
-        if session or problem or report["capture_thread_alive"] or code == "failed":
-            self.persist_cancellation("worker_unhealthy" if problem else capture.SHUTDOWN)
+        if problem is None and (session or report["capture_thread_alive"] or code == "failed"):
+            self.persist_cancellation(capture.SHUTDOWN)
         return report
 
     def finish_orderly_shutdown(self):
