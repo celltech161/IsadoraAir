@@ -173,10 +173,12 @@ class Recorder:
         self.fault = None
         self.capture_status = "source_not_ready"
         self.storage_issue = None
+        self.reserve_ok = None
+        self.configuration_issue = None
         self.continuation_policy = ContinuationPolicy()
         self.configure(config)
 
-    def configure(self, config):
+    def configure(self, config, *, durable_disable=True):
         if config.rate != self.rate:
             raise ValueError("station rate changes require capture reinitialization")
         with self.commands:
@@ -184,7 +186,7 @@ class Recorder:
                 plan, unavailable = (self.prepare(config), None) if config.enabled else (None, "disabled")
             except encoder.EncoderError as exc:
                 plan, unavailable = None, str(exc)
-            if not config.enabled:
+            if not config.enabled and durable_disable:
                 self.persist_cancellation("disabled")
             with self.lock:
                 self.config, self.plan, self.unavailable = config, plan, unavailable
@@ -194,6 +196,19 @@ class Recorder:
                     self.cancel_locked("disabled")
             if not config.enabled and self.capture:
                 self.capture.request_end("disabled", generation=self.capture.generation)
+
+    def set_configuration_issue(self, issue):
+        with self.lock:
+            self.configuration_issue = issue
+
+    def apply_durable_disable(self, root_id):
+        with self.commands, self.lock:
+            session = self.active
+            if session and session.root_id == root_id:
+                session.continuation_eligible = False
+                session.end("disabled")
+            if self.authority.incumbent and self.authority.incumbent[0] == root_id:
+                self.authority.incumbent = None
 
     def admit_capture(self):
         with self.lock:
@@ -248,7 +263,7 @@ class Recorder:
                 and (self.capture is None or self.capture.capture_ready and self.capture.generation == self.ring.generation))
 
     def ready_locked(self):
-        return self.plan is not None and self.capture_ready_locked()
+        return self.plan is not None and self.configuration_issue is None and self.capture_ready_locked()
 
     def protect_cancellation(self, reason, *, target=None, evidence=None):
         with self.lock:
@@ -315,8 +330,9 @@ class Recorder:
         with self.lock:
             if self.active:
                 return None, "manual_recording_busy"
-            if not self.config.enabled or plan is None or self.admission_fenced or self.ring.generation is None:
-                return None, self.authority_issue or self.unavailable or self.fault or self.capture_status
+            if (not self.config.enabled or plan is None or self.admission_fenced
+                    or self.configuration_issue or self.ring.generation is None):
+                return None, self.authority_issue or self.configuration_issue or self.unavailable or self.fault or self.capture_status
             generation = self.ring.generation
         recording_id = str(uuid4())
         growth = config.rate * FRAME_BYTES * (config.pre_roll + config.post_roll + STARTUP_BUFFER_SECONDS + 1)
@@ -413,7 +429,7 @@ class Recorder:
     def try_continuation(self):
         with self.commands:
             with self.lock:
-                if self.active or self.admission_fenced or not self.config.enabled:
+                if self.active or self.admission_fenced or self.configuration_issue or not self.config.enabled:
                     return
             try:
                 root = self.authority.waiting()
@@ -470,12 +486,14 @@ class Recorder:
             with self.commands:
                 with self.lock:
                     self.storage_issue = str(exc)
+                    self.reserve_ok = False
                 self.persist_cancellation("storage_unavailable")
                 with self.lock:
                     self.cancel_locked("storage_unavailable")
         else:
             with self.lock:
                 self.storage_issue = None
+                self.reserve_ok = True
 
     def record(self, session):
         error, verified, failure_reason = None, {}, "encoder_failed"
@@ -582,18 +600,24 @@ class Recorder:
                     "first_output_mono_ns": session.first_output_ns if session else None,
                     "preset": (session.config if session else self.config).preset.value,
                     "continuation_policy": asdict(self.continuation_policy), "last": self.last,
-                    "unavailable": self.authority_issue or self.fault or self.storage_issue or self.unavailable,
+                    "geometry": self.generation.get("granted") if self.generation else None,
+                    "storage_issue": self.storage_issue, "reserve_ok": self.reserve_ok,
+                    "encoder_issue": self.unavailable if self.config.enabled and not self.plan else None,
+                    "configuration_issue": self.configuration_issue,
+                    "unavailable": (self.authority_issue or self.fault or self.configuration_issue
+                                    or self.storage_issue or self.unavailable),
                     "cancellation_witness_issue": self.witness_issue}
 
     def durable_status(self):
         runtime = self.status()
         try:
-            durable = self.authority.status()
+            durable = self.authority.status(runtime.get("recording_id"))
         except DatabaseError as exc:
             self.authority_fault(exc)
             return dict(runtime, ready=False, authority_uncertain=True)
         if durable["intent"] and durable["intent"]["state"] == "waiting":
-            runtime.update(state="awaiting_continuation", ready=False)
+            runtime.update(state="awaiting_continuation", ready=False,
+                           preset=durable["intent"].get("preset") or runtime["preset"])
         return dict(runtime, durable=durable)
 
     def worker_fault(self):

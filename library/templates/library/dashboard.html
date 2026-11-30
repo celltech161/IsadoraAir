@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load static %}
 
 {% block title %}{% if mode == 'remote_dj' %}Remote DJ{% else %}Dashboard{% endif %} — IsadoraAir{% endblock %}
 
@@ -1605,7 +1606,7 @@
      mutation (starting a new session) and must read as unavailable
      like every other gated control, or the operator clicks it and it
      silently does nothing. */
-  #consoleRoot.connection-stale .ops-btn:not(#remoteDjConnectBtn),
+  #consoleRoot.connection-stale .ops-btn:not(#remoteDjConnectBtn):not(#manualAircheckBtn),
   #consoleRoot.connection-stale #remoteDjConnectBtn:not(.active),
   #consoleRoot.connection-stale .playnow-btn:not(.ops-btn),
   #consoleRoot.connection-stale .deck-transport-btn,
@@ -1624,13 +1625,49 @@
   /* Roadmap 2.23: the mic/Line In chips show LAST-KNOWN state while the
      status poll is stale -- a dashed ring marks it as unconfirmed, in
      addition to the dimming above and the CONNECTION LOST banner. */
-  #consoleRoot.connection-stale .ops-icon-chip {
+  #consoleRoot.connection-stale .ops-btn:not(#manualAircheckBtn) .ops-icon-chip {
     outline: 1px dashed var(--text-muted);
     outline-offset: 2px;
   }
   /* #remoteDjConnectBtn.active (an existing, still-disconnectable
      session) is deliberately NOT matched by any rule above -- stays
      fully visible/usable through a stale period. */
+  #manualAircheckBtn {
+    flex: 0 0 9.25rem;
+    display: inline-grid;
+    grid-template-columns: 1.45em 3ch 1fr;
+    align-content: center;
+    justify-items: center;
+    gap: 0.36em;
+    padding: 0 0.45rem;
+  }
+  #manualAircheckBtn .ops-icon-chip svg { width: 1.13em; height: 1.13em; }
+  #manualAircheckBtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #manualAircheckBtn[data-recording="true"] { background: #a51d31; border-color: #fb7185; color: #fff; }
+  #manualAircheckBtn[data-recording="true"] .ops-icon-chip { background: #7f1523; }
+  #manualAircheckBtn[data-recording="true"]:hover { background: #8f1728; color: #fff; border-color: #fda4af; }
+  #manualAircheckBtn[data-state="uncertain"] { border-style: dashed; }
+  #manualAircheckBtn:disabled { opacity: 0.65; }
+  #manualAircheckLabel { font-size: 0.87em; }
+  .manual-aircheck-time { font: 600 0.83em ui-monospace, monospace; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .manual-aircheck-caption {
+    display: flex;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 0.15rem 0.75rem;
+    min-height: 1.2rem;
+    margin: -0.55rem 0 0.65rem;
+    font-size: 0.76rem;
+    color: var(--text-muted);
+  }
+  .manual-aircheck-caption [data-warning="true"] { color: var(--warning, #f59e0b); }
+  @media (max-width: 640px) {
+    .playnow-bar.with-manual-aircheck { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .playnow-bar.with-manual-aircheck > .ops-btn { width: 100%; }
+    #manualAircheckBtn { gap: 0.18em; padding: 0 0.21rem; grid-template-columns: 1.33em 3ch 1fr; }
+    #manualAircheckBtn .ops-icon-chip { width: 1.33em; height: 1.33em; }
+    .manual-aircheck-caption { justify-content: flex-start; }
+  }
 </style>
 {% endblock %}
 
@@ -1688,8 +1725,18 @@
   </div>
 </div>
 </div><!-- /.top-status-row -->
-<div class="playnow-bar">
+<div class="playnow-bar{% if mode != 'remote_dj' and console_caps.manual_aircheck %} with-manual-aircheck{% endif %}">
   {% if mode != 'remote_dj' %}
+  {% if console_caps.manual_aircheck %}
+  <button type="button" class="playnow-btn ops-btn" id="manualAircheckBtn" disabled
+          data-status-url="{% url 'aircheck:manual-status' %}" data-command-url="{% url 'aircheck:manual-command' %}"
+          data-operator="{{ request.user.pk }}" aria-describedby="manualAircheckState manualAircheckTime"
+          aria-label="Manual Aircheck unavailable" title="Manual Aircheck unavailable">
+    <span class="ops-icon-chip"><svg aria-hidden="true" focusable="false"><use href="#icon-audio-cassette"></use></svg></span>
+    <span id="manualAircheckLabel" aria-hidden="true">OFF</span>
+    <span class="manual-aircheck-time" id="manualAircheckTime" role="timer" aria-label="Elapsed recording intent">--:--:--</span>
+  </button>
+  {% endif %}
   {# Roadmap 2.23 D5: reserved for roadmap 3.6 (LiveSource / Line Input). #}
   {# Deliberately disabled, no handler, no engine command, no routing.    #}
   <button type="button" class="playnow-btn ops-btn ops-icon-btn" id="lineInBtn" disabled aria-disabled="true"
@@ -1721,6 +1768,12 @@
     <span id="remoteDjConnectStatus" class="rdj-connect-status rdj-status-offline" aria-live="polite">Offline</span>
   </button>
 </div>
+{% if mode != 'remote_dj' and console_caps.manual_aircheck %}
+<div class="manual-aircheck-caption">
+  <span id="manualAircheckState" role="status">Manual Aircheck unavailable</span>
+  <span id="manualAircheckBackground" role="status"></span>
+</div>
+{% endif %}
 <div class="ops-msg" id="opsMsg" role="status" aria-live="polite"></div>
 {% if mode != 'remote_dj' %}{% if console_caps.rdj_emergency_mute or console_caps.rdj_force_disconnect %}
 {# r0119: the emergency controls are the Remote PTT and Connect buttons; this #}
@@ -1876,6 +1929,9 @@
 {% endblock %}
 
 {% block extra_js %}
+{% if mode != 'remote_dj' and console_caps.manual_aircheck %}
+<script src="{% static 'aircheck/manual_console.js' %}"></script>
+{% endif %}
 <script>
 // Console mode: 'full' for the studio console at /, 'remote_dj' for the
 // stripped-down /remote-dj/ variant. Behaviors that are operator-only
@@ -5970,6 +6026,7 @@ function rdjRenderUnconfirmed() {
 }
 
 async function poll() {
+  window.manualAircheckTick?.();
   // Evaluated BEFORE the fetch, from elapsed wall-clock time, so a
   // hung/blackholed request (which never resolves and so never lets
   // this tick reach any code after the await) still gets checked --

@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from django.db import connection, transaction
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 from aircheck.manual import restart
 from aircheck.models import (ManualCommandReceipt as Receipt, ManualOrphanStage, ManualRecording as Recording,
@@ -29,8 +30,8 @@ def instant(ns):
 
 
 @contextmanager
-def write_authority():
-    with transaction.atomic(durable=True), connection.cursor() as cursor:
+def write_authority(*, durable=True):
+    with transaction.atomic(durable=durable), connection.cursor() as cursor:
         cursor.execute("SET LOCAL synchronous_commit = on")
         cursor.execute("SET LOCAL statement_timeout = '1500ms'")
         cursor.execute("SET LOCAL lock_timeout = '750ms'")
@@ -43,7 +44,8 @@ def same_command(row, action, target, actor):
 
 
 class Authority:
-    def __init__(self, boot_id, *, staging, station_zone, destination, register_library=False, clock=None):
+    def __init__(self, boot_id, *, staging, station_zone, destination, register_library=False, library_category_id=None,
+                 clock=None, configuration_guard=None):
         self.owner = uuid4()
         self.boot_id = boot_id
         self.staging = staging
@@ -52,6 +54,8 @@ class Authority:
         self.zone = ZoneInfo(station_zone)
         self.destination = destination
         self.register_library = register_library
+        self.library_category_id = library_category_id
+        self.configuration_guard = configuration_guard or (lambda *, continuing: None)
 
     @contextmanager
     def lease(self):
@@ -75,6 +79,9 @@ class Authority:
                                            current_leg_id=old.current_leg_id, state=old.state).first()
             if root is None:
                 return
+            guard = self.configuration_guard(continuing=True)
+            if guard:
+                reason, evidence = guard, {}
             if reason:
                 self._cancel(root, reason, evidence)
             else:
@@ -173,6 +180,9 @@ class Authority:
             response = self.lookup(command, "start", None, actor)
             if response is not None:
                 return response
+            problem = self.configuration_guard(continuing=False)
+            if problem:
+                return self._respond(command, "start", None, actor, arrival, {"accepted": False, "reason": problem})
             if Recording.objects.filter(open=True).exists():
                 return self._respond(command, "start", None, actor, arrival,
                                      {"accepted": False, "reason": "manual_recording_busy"})
@@ -181,7 +191,7 @@ class Authority:
             name = when.astimezone(self.zone).strftime("manual-aircheck-%Y%m%d-%H%M%S") + f"-{recording_id.hex}"
             applied = {"configuration": manifest["configuration"], "station": manifest["source"]["station"],
                        "destination": self.destination, "register_library": self.register_library,
-                       "station_zone": self.zone.key}
+                       "library_category_id": self.library_category_id, "station_zone": self.zone.key}
             root = Recording.objects.create(id=recording_id, requested_at=when, current_leg_id=recording_id,
                                             owner=self.owner, name=name, authority=actor, applied=applied)
             self._leg(root, manifest, when)
@@ -286,6 +296,8 @@ class Authority:
                     or manifest["continuation_index"] != root.interruption["ordinal"] + 1
                     or manifest["capture_generation"] == root.interruption["capture_generation"]):
                 return False
+            if self.configuration_guard(continuing=True):
+                return False
             reason = self.continuation_refusal(root)
             if marker or reason:
                 self._cancel(root, "continuation_cancelled_by_witness" if marker else reason, {"witness": marker})
@@ -297,18 +309,26 @@ class Authority:
         self.incumbent = str(root.pk), str(root.current_leg_id)
         return True
 
-    def status(self):
-        root = Recording.objects.filter(open=True).values("id", "state", "requested_at", "current_leg_id").first()
-        if root:
-            root = dict(root, id=str(root["id"]), current_leg_id=str(root["current_leg_id"]),
-                        requested_at=root["requested_at"].isoformat())
-        jobs = Leg.objects.select_related("recording").order_by("-started_at")[:8]
+    def status(self, focus_root=None):
+        root = Recording.objects.filter(open=True).first()
+        intent = ({"id": str(root.pk), "state": root.state, "requested_at": root.requested_at.isoformat(),
+                   "current_leg_id": str(root.current_leg_id),
+                   "preset": root.applied.get("configuration", {}).get("preset")} if root else None)
+        jobs = list(Leg.objects.select_related("recording").order_by("-started_at")[:8])
+        # A post-roll/draining leg remains the focused timeline after durable
+        # Stop. A newer open root always takes precedence over background work.
+        timeline_root = root
+        if timeline_root is None and focus_root:
+            timeline_root = Recording.objects.filter(pk=focus_root).first()
+        if timeline_root is None and jobs:
+            timeline_root = jobs[0].recording
+        timeline = logical_timeline(timeline_root)
         recent = []
         for job in jobs:
             result = job.result
             recent.append({"id": str(job.pk), "recording_id": str(job.recording_id), "ordinal": job.ordinal,
                            "state": job.state, "claimed": job.claim is not None, "recovered": job.recovered,
-                           "problem": job.problem, "library_state": job.library_state, "publication": job.publication,
+                           "problem": job.problem or result.get("error"), "library_state": job.library_state, "publication": job.publication,
                            "configuration": job.manifest.get("configuration"),
                            "requested_start_at": job.recording.requested_at.isoformat(),
                            "requested_stop": job.recording.cancelled.get("requested"),
@@ -316,4 +336,26 @@ class Authority:
                            "recording_bounds": {k: result.get(k) for k in (
                                "accepted_first_sample", "accepted_end_sample", "pre_roll_frames", "post_roll_frames")}})
         orphan_ids = list(ManualOrphanStage.objects.order_by("-discovered_at").values_list("id", flat=True)[:8])
-        return {"intent": root, "recent_legs": recent, "recent_orphan_ids": orphan_ids}
+        pending = Leg.objects.filter(state__in=("pending", "recovery", "publishing")).exists()
+        published = (Leg.objects.filter(state="published").order_by("-started_at")
+                     .values("id", "publication", "recovered", "library_state").first())
+        if published:
+            published["id"] = str(published["id"])
+        return {"intent": intent, "timeline": timeline, "recent_legs": recent,
+                "recent_orphan_ids": orphan_ids, "pending_finalization": pending, "last_published": published}
+
+
+def logical_timeline(root):
+    if root is None:
+        return None
+    end = timezone.now()
+    if not root.open:
+        requested = (root.cancelled.get("requested") or {}).get("utc_ns")
+        if isinstance(requested, int):
+            end = instant(requested)
+        elif root.cancelled.get("committed_utc"):
+            end = parse_datetime(root.cancelled["committed_utc"]) or end
+        else:
+            return None
+    return {"root_id": str(root.pk), "elapsed_seconds": max(0, (end - root.requested_at).total_seconds()),
+            "running": root.open, "has_gap": bool(root.interruption)}

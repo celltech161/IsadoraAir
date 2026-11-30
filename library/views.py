@@ -90,6 +90,7 @@ def _enqueue_engine_command_response(payload):
 CONSOLE_CAPABILITY_FLAGS = {
     "playout_control": "playout.control",
     "start_next": "playout.start_next",
+    "manual_aircheck": "aircheck.control",
     # Roadmap 2.17A: Station Administrator emergency controls (full Console only).
     "rdj_emergency_mute": "remote_dj.emergency_mute",
     "rdj_force_disconnect": "remote_dj.force_disconnect",
@@ -124,6 +125,8 @@ def _console_capabilities(user):
     except ValueError:
         holds = False
     caps["queue_swap"] = holds and _path_reachable_for(user, QUEUE_REPLACE_PATH)
+    caps["manual_aircheck"] = caps["manual_aircheck"] and all(_path_reachable_for(user, reverse(name)) for name in (
+        "aircheck:manual-command", "aircheck:manual-status"))
     return caps
 
 

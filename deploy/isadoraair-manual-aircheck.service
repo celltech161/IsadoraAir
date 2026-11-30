@@ -1,0 +1,23 @@
+[Unit]
+Description=IsadoraAir Manual Aircheck (independent recorder)
+After=postgresql.service
+StartLimitIntervalSec=10min
+StartLimitBurst=3
+
+[Service]
+User=@@ISA_USER@@
+Group=@@ISA_USER@@
+WorkingDirectory=@@ISA_ROOT@@
+EnvironmentFile=@@ISA_ROOT@@/.env
+Environment=PYTHONUNBUFFERED=1
+RuntimeDirectory=isadoraair-manual
+RuntimeDirectoryMode=0700
+UMask=0077
+PrivateIPC=no
+ExecStart=@@ISA_ROOT@@/venv/bin/python @@ISA_ROOT@@/manage.py run_manual_aircheck
+KillMode=mixed
+TimeoutStopSec=15s
+Restart=on-failure
+RestartSec=5s
+
+# Review template. M4 owns installation and explicit station activation.

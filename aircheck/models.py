@@ -1,4 +1,5 @@
 from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator
 from django.db import models
 
 
@@ -211,3 +212,54 @@ class ManualOrphanStage(models.Model):
     id = models.CharField(primary_key=True, max_length=64)
     path = models.TextField()
     discovered_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+
+class ManualAircheckConfig(models.Model):
+    """Station configuration for the dedicated recorder only."""
+
+    PRESETS = (
+        ("he-aacv2-64", "HE-AACv2 64 kbps"),
+        ("aac-lc-256", "AAC-LC 256 kbps"),
+        ("mp3-320", "LAME MP3 320 kbps"),
+        ("flac", "FLAC"),
+    )
+    enabled = models.BooleanField(default=False)
+    preset = models.CharField(max_length=16, choices=PRESETS, default="he-aacv2-64")
+    pre_roll = models.PositiveSmallIntegerField(default=5, validators=[MaxValueValidator(15)],
+                                                help_text="Seconds retained immediately before Start. Zero disables pre-roll.")
+    post_roll = models.PositiveSmallIntegerField(default=5, validators=[MaxValueValidator(15)],
+                                                 help_text="Seconds retained after Stop. Zero disables post-roll.")
+    staging_directory = models.CharField(max_length=512, default="/srv/isadoraair/aircheck")
+    staging_mount = models.CharField(max_length=255, blank=True, help_text="Persistent mount identity. Use UUID= or PARTUUID= when available.")
+    destination = models.CharField(max_length=512, default="/srv/isadoraair/aircheck")
+    destination_mount = models.CharField(max_length=255, blank=True, help_text="Leave blank if this is the staging mount.")
+    register_library = models.BooleanField(default=False)
+    library_category = models.ForeignKey("library.Category", null=True, blank=True, on_delete=models.PROTECT)
+
+    class Meta:
+        verbose_name = "Manual Aircheck configuration"
+        verbose_name_plural = "Manual Aircheck configuration"
+        constraints = [models.CheckConstraint(condition=models.Q(id=1), name="aircheck_manual_configuration_singleton")]
+
+    def __str__(self):
+        return "Manual Aircheck configuration"
+
+    def clean(self):
+        from aircheck.manual.configuration import validate_configuration
+
+        validate_configuration(self)
+
+    def save(self, *args, actor=None, **kwargs):
+        from django.utils import timezone
+        from aircheck.manual.authority import write_authority
+
+        self.pk = 1
+        self.full_clean()
+        # Django Admin already wraps the form save in a transaction. The station
+        # fence and the configuration update must share its outer commit.
+        with write_authority(durable=False):
+            super().save(*args, **kwargs)
+            if ManualAircheckConfig.objects.filter(pk=1, enabled=False).exists():
+                ManualRecording.objects.filter(open=True).update(
+                    open=False, state="ended", cancelled={"reason": "disabled", "authority": actor,
+                                                           "committed_utc": timezone.now().isoformat()})

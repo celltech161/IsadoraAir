@@ -1,10 +1,12 @@
 from django.urls import path
 
 from . import views
+from aircheck.manual.views import monitoring_status as manual_aircheck_status
 
 app_name = "monitoring"
 
 urlpatterns = [
+    path("api/manual-aircheck/", manual_aircheck_status, name="manual-aircheck-status"),
     path("", views.monitoring_dashboard, name="dashboard"),
     path("api/status/", views.api_monitoring_status, name="api-status"),
     path("api/restart/<int:check_id>/", views.api_restart_check, name="api-restart-check"),

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load static %}
 
 {% block title %}Monitoring — IsadoraAir{% endblock %}
 
@@ -405,6 +406,17 @@
   .mon-events-row.expandable { cursor: pointer; }
   .mon-events-row.expandable:hover td { background: rgba(148, 163, 184, 0.05); }
   .mon-events-row.expanded + .mon-events-detail-row td { padding-top: 0; }
+  .manual-monitor-card { margin-bottom: 1rem; }
+  .manual-monitor-card dl {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 0.25rem 0.8rem;
+    margin: 0.6rem 0 0;
+    font-size: 0.82rem;
+  }
+  .manual-monitor-card dt { color: var(--text-muted); }
+  .manual-monitor-card dd { margin: 0; overflow-wrap: anywhere; }
+  .manual-monitor-card dl[hidden] { display: none; }
 </style>
 {% endblock %}
 
@@ -423,7 +435,7 @@
 <div id="aircheckCardHost" style="display:none;">
   <div class="mon-card" id="aircheckCard">
     <div class="mon-card-top">
-      <span class="mon-card-name">Aircheck</span>
+      <span class="mon-card-name">Legacy Aircheck</span>
       <span class="mon-pill ok" id="aircheckPill">READY</span>
     </div>
     <div class="mon-card-detail" id="aircheckDetail" style="min-height:1.2rem;"></div>
@@ -434,6 +446,25 @@
     </div>
   </div>
 </div>
+
+<section class="mon-card manual-monitor-card" id="manualAircheckMonitor"
+         data-status-url="{% url 'monitoring:manual-aircheck-status' %}" aria-labelledby="manualMonitorTitle">
+  <div class="mon-card-top">
+    <span class="mon-card-name" id="manualMonitorTitle">Manual Aircheck</span>
+    <span class="mon-pill unknown" id="manualMonitorState" role="status">Checking</span>
+  </div>
+  <dl id="manualMonitorDetails" hidden>
+    <dt>Capture</dt><dd id="manualMonitorCapture"></dd>
+    <dt>Preset</dt><dd id="manualMonitorPreset"></dd>
+    <dt>Encoder</dt><dd id="manualMonitorEncoder"></dd>
+    <dt>Storage</dt><dd id="manualMonitorStorage"></dd>
+    <dt>Active intent</dt><dd id="manualMonitorIntent"></dd>
+    <dt>Finalization</dt><dd id="manualMonitorFinalize"></dd>
+    <dt>Last publication</dt><dd id="manualMonitorPublished"></dd>
+    <dt>Library</dt><dd id="manualMonitorLibrary"></dd>
+    <dt>Latest issue</dt><dd id="manualMonitorIssue"></dd>
+  </dl>
+</section>
 
 <div class="mon-group">
   <h2>RBDS</h2>
@@ -522,6 +553,7 @@
 {% endblock %}
 
 {% block extra_js %}
+<script src="{% static 'aircheck/manual_monitor.js' %}"></script>
 <script>
 const KIND_GROUPS = [
   { label: "Services", kinds: ["systemd"] },
@@ -1434,6 +1466,7 @@ function recoveryPressureLine(recovery) {
   return `<div style="font-size:0.7rem;color:#f59e0b;margin-top:0.15rem;">${parts.join(' • ')}</div>`;
 }
 async function pollAircheck() {
+  window.pollManualAircheckMonitor?.();
   try {
     const r = await fetch("{% url 'aircheck:api-status' %}");
     const data = await r.json();

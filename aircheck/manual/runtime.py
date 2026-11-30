@@ -13,11 +13,12 @@ import sys
 import threading
 import time
 
-from aircheck.manual import capture
+from django.core.signing import BadSignature
+
+from aircheck.manual import capture, protocol
 from aircheck.manual.recorder import WORKER_STALL
 
-MAX_REQUEST = 1024
-SOCKET_NAME = "manual-aircheck.sock"
+SOCKET_NAME = protocol.SOCKET_NAME
 
 
 class ManualServiceError(RuntimeError):
@@ -56,20 +57,19 @@ class Handler(socketserver.StreamRequestHandler):
                                                                       struct.calcsize("3i")))
             if uid != os.geteuid():
                 raise ValueError("manual recorder requires the station account")
-            line = self.rfile.readline(MAX_REQUEST + 1)
-            if len(line) > MAX_REQUEST or not line.endswith(b"\n"):
+            line = self.rfile.readline(protocol.MAX_REQUEST + 1)
+            if len(line) > protocol.MAX_REQUEST or not line.endswith(b"\n"):
                 raise ValueError("manual request must be one bounded JSON line")
             request = json.loads(line)
             if request == {"action": "status"}:
                 answer = self.server.recorder.durable_status()
-            elif (isinstance(request, dict) and set(request) <= {"action", "command_id", "recording_id"}
-                  and isinstance(request.get("command_id"), str)
-                  and (request.get("recording_id") is None or isinstance(request["recording_id"], str))):
-                answer = self.server.recorder.command(request["command_id"], request.get("action"),
-                                                       request.get("recording_id"), actor=f"uid:{uid}")
             else:
-                raise ValueError("invalid manual recording request")
-        except ValueError as exc:
+                command = protocol.authenticate(request)
+                if command["action"] == "start" and self.server.reconcile:
+                    self.server.reconcile(self.server.recorder)
+                answer = self.server.recorder.command(command["command_id"], command["action"],
+                                                       command["recording_id"], actor=command["actor"])
+        except (ValueError, BadSignature) as exc:
             answer = {"accepted": False, "reason": str(exc)}
         except OSError:
             return
@@ -82,8 +82,9 @@ class Handler(socketserver.StreamRequestHandler):
 class Control(socketserver.UnixStreamServer):
     timeout = 0.2
 
-    def __init__(self, path, recorder):
+    def __init__(self, path, recorder, reconcile=None):
         self.recorder = recorder
+        self.reconcile = reconcile
         super().__init__(str(path), Handler, bind_and_activate=False)
         try:
             self.server_bind()
@@ -98,13 +99,15 @@ class Control(socketserver.UnixStreamServer):
         while not stop.is_set():
             self.progress = time.monotonic()
             if self.progress >= next_check:
+                if self.reconcile:
+                    self.reconcile(self.recorder)
                 self.recorder.check_storage()
                 self.recorder.try_continuation()
                 next_check = self.progress + 1
             self.handle_request()
 
 
-def run(recorder, station_source, runtime_dir, maintenance=None):
+def run(recorder, station_source, runtime_dir, maintenance=None, reconcile=None):
     stopped = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stopped.set())
     signal.signal(signal.SIGINT, lambda *_: stopped.set())
@@ -113,7 +116,7 @@ def run(recorder, station_source, runtime_dir, maintenance=None):
                                              name="manual-capture")
     with lease(runtime_dir) as path:
         try:
-            with Control(path, recorder) as control:
+            with Control(path, recorder, reconcile) as control:
                 recorder.capture.start()
                 control.progress = time.monotonic()
                 worker = threading.Thread(target=control.loop, args=(stopped,), daemon=True, name="manual-control")

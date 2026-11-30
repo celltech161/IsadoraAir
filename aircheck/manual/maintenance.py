@@ -184,7 +184,15 @@ class Worker:
 
                 try:
                     self.require_claim(job)
-                    track, _ = sync_track_file(str(Path(binding.output) / plan["name"]), ready2air=False,
+                    path = Path(binding.output) / plan["name"]
+                    if category_id := job.recording.applied.get("library_category_id"):
+                        from django.conf import settings
+                        from library.models import Category
+
+                        relative = path.resolve().relative_to(Path(settings.LIBRARY_ROOT).resolve())
+                        if len(relative.parts) < 2 or not Category.objects.filter(pk=category_id, code=relative.parts[0]).exists():
+                            raise ValueError("The publication path no longer matches the accepted Library category.")
+                    track, _ = sync_track_file(str(path), ready2air=False,
                                                immutable_path=True)
                 except DatabaseError:
                     raise
