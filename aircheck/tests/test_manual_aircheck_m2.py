@@ -8,14 +8,14 @@ import os
 import tempfile
 import threading
 import time
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from django.db import DatabaseError, connections
+from django.db import DatabaseError, connection, connections
 from django.test import TransactionTestCase, override_settings, tag
 from django.utils import timezone
 
-from aircheck.manual import capture, maintenance, storage
+from aircheck.manual import capture, maintenance, restart, storage
 from aircheck.manual.authority import Authority, CommandConflict
 from aircheck.manual.config import Config, FRAME_BYTES, Preset
 from aircheck.manual.recorder import RECEIPTS, Recorder, boot_identity
@@ -80,9 +80,9 @@ class M2Tests(TransactionTestCase):
         self.authority = self.new_authority()
         self.worker = maintenance.Worker(self.authority, self.staging, self.destination)
 
-    def new_authority(self, register=False):
-        return Authority(boot_identity(), station_zone="America/Chicago", destination=self.destination.binding.scope(),
-                         register_library=register)
+    def new_authority(self, register=False, *, boot=None, clock=None):
+        return Authority(boot or boot_identity(), staging=self.staging, station_zone="America/Chicago",
+                         destination=self.destination.binding.scope(), register_library=register, clock=clock)
 
     def recorder(self, rate=44100, preset=Preset.FLAC, *, pre=1, post=0):
         self.r = Recorder(Config(rate, preset, pre, post), {"pcm": "isolated"}, self.staging, self.authority)
@@ -236,8 +236,8 @@ class M2Tests(TransactionTestCase):
         self.assertTrue(source.exists(), "recovered original must be retained")
         self.assertIsNone(self.authority.waiting())
 
-    def recover(self):
-        self.authority = self.new_authority()
+    def recover(self, **clock_options):
+        self.authority = self.new_authority(**clock_options)
         self.authority.initialize()
         self.worker = maintenance.Worker(self.authority, self.staging, self.destination)
         self.worker.initialize()
@@ -308,7 +308,10 @@ class M2Tests(TransactionTestCase):
                         self.worker.tick()
                         self.worker.tick()
                         self.assertEqual(Leg.objects.get(pk=leg_id).state, "quarantined")
-                        self.assertFalse(Recording.objects.get(pk=leg_id).open)
+                        root = Recording.objects.get(pk=leg_id)
+                        self.assertTrue(root.open)
+                        self.assertEqual(root.interruption["age_basis"], "accepted_empty_leg")
+                        self.resume_and_stop(leg_id, leg_id)
                     else:
                         self.assertTrue(ManualOrphanStage.objects.filter(pk=leg_id).exists())
                     self.assertTrue(stage.is_dir())
@@ -336,16 +339,7 @@ class M2Tests(TransactionTestCase):
                         time.sleep(6)
                     else:
                         self.feed(tone(self.rate, self.rate, 730))
-                        if phase == "stop_committed":
-                            stop = self.authority.stop
-
-                            def stop_and_pause(*args, **kwargs):
-                                response = stop(*args, **kwargs)
-                                pause(leg_id)
-                                return response
-
-                            self.authority.stop = stop_and_pause
-                        else:
+                        if phase == "result_manifest":
                             stage = r.active.stage
                             finish = stage.finish
 
@@ -354,7 +348,11 @@ class M2Tests(TransactionTestCase):
                                 pause(leg_id)
 
                             stage.finish = finish_and_pause
-                        r.command(str(uuid4()), "stop", start["recording_id"])
+                        command = str(uuid4())
+                        response = r.command(command, "stop", start["recording_id"])
+                        if phase == "stop_committed":
+                            assert response["accepted"], response
+                            pause(leg_id)
                         time.sleep(6)
 
                 with self.killed_at(child) as leg_id:
@@ -362,7 +360,7 @@ class M2Tests(TransactionTestCase):
                     # The post-commit fault may precede any usable encoder output;
                     # it must still leave a disposed root and retained evidence.
                     leg = Leg.objects.get(pk=leg_id)
-                    self.assertEqual(leg.recording.open, False)
+                    self.assertEqual(leg.recording.open, phase == "checkpoint")
                     if phase != "checkpoint":
                         self.assertEqual(leg.recording.cancelled["reason"], "operator_stop")
                     self.worker.tick()
@@ -374,13 +372,22 @@ class M2Tests(TransactionTestCase):
                         self.assertGreater(leg.publication["checkpoint_bytes"], 0)
                         self.assertLess(leg.publication["duration_seconds"], 1.5)
                         print("M2_KILL_CHECKPOINT", leg.publication, flush=True)
+                        root = Recording.objects.get(pk=leg_id)
+                        self.assertEqual(root.interruption["age_basis"], "last_synchronized_audio")
+                        self.resume_and_stop(leg_id, leg_id, requested_preset=Preset.MP3_320)
+                        self.assertTrue((Path(self.staging.binding.root) / leg_id / "source.flac").exists())
                     elif phase == "result_manifest":
                         self.assertEqual(leg.state, "published", leg.problem)
                         self.assertFalse(leg.recovered)
                     else:
                         self.assertIn(leg.state, ("published", "quarantined", "recovery"), leg.problem)
+                    if phase != "checkpoint":
+                        r = self.recorder()
+                        r.try_continuation()
+                        self.assertIsNone(r.active)
                     # Complete any publication cleanup before the next scenario.
-                    self.worker.tick()
+                    for _ in range(3):
+                        self.worker.tick()
 
     def test_real_proc_death_at_candidate_promotion_database_and_cleanup(self):
         for phase in ("candidate", "promoted", "committed", "cleaned"):
@@ -669,13 +676,14 @@ class M2Tests(TransactionTestCase):
         with self.killed_at(child) as (root_id, leg_id):
             self.recover()
             root = Recording.objects.get(pk=root_id)
-            self.assertEqual(root.cancelled["reason"], "restart_authority_uncertain")
+            self.assertTrue(root.open)
+            original = Leg.objects.get(pk=leg_id).manifest["interruption_before"]
+            self.assertEqual(root.interruption["mono_ns"], original["mono_ns"])
             leg = Leg.objects.get(pk=leg_id)
             self.assertEqual((leg.ordinal, str(leg.predecessor_id)), (1, root_id))
             self.assertTrue((Path(self.staging.binding.root) / leg_id / "start.json").exists())
-            r = self.recorder()
-            r.try_continuation()
-            self.assertEqual(list(root.legs.order_by("ordinal").values_list("ordinal", flat=True)), [0, 1])
+            self.resume_and_stop(root_id, leg_id, ordinal=2)
+            self.assertEqual(list(root.legs.order_by("ordinal").values_list("ordinal", flat=True)), [0, 1, 2])
 
     def test_sync_failure_and_missing_source_keep_truthful_disposition(self):
         leg, _ = self.complete_recording()
@@ -781,3 +789,195 @@ class M2Tests(TransactionTestCase):
         self.assertIn("source differs", leg.problem)
         self.assertTrue(stage.is_file())
         self.assertFalse(leg.publication.get("cleanup_complete", False))
+
+    def resume_and_stop(self, root_id, predecessor, *, ordinal=1, requested_preset=Preset.FLAC):
+        r = self.recorder(preset=requested_preset)
+        r.try_continuation()
+        self.assertIsNotNone(r.active, r.durable_status())
+        successor = r.active.recording_id
+        r.try_continuation()
+        self.assertEqual(r.active.recording_id, successor)
+        self.assertEqual(r.active.start_sample, r.active.first_sample)
+        self.assertEqual(r.active.config.preset, Preset.FLAC)
+        leg = Leg.objects.get(pk=successor)
+        self.assertEqual((str(leg.recording_id), str(leg.predecessor_id), leg.ordinal), (root_id, predecessor, ordinal))
+        self.assertEqual(leg.manifest["boot_id"], self.authority.boot_id)
+        self.feed(tone(self.rate, self.rate, 880))
+        self.assertTrue(r.command(str(uuid4()), "stop", root_id)["accepted"])
+        result = wait_for(lambda: r.last if r.active is None else None)
+        self.assertEqual(result["state"], "staged", result)
+        print("M2_R1_CONTINUATION", ordinal, leg.manifest["interruption_before"]["age_basis"],
+              result["encoded_frames"], flush=True)
+
+    def test_real_database_unavailability_during_stop_leaves_negative_witness(self):
+        command = str(uuid4())
+
+        def child(pause):
+            r = self.recorder()
+            start = r.command(str(uuid4()), "start")
+            self.feed(tone(self.rate, self.rate, 730))
+            wait_for(lambda: r.active and r.active.first_output_ns)
+            connections.close_all()
+            connection.settings_dict["HOST"] = str(self.destination_path / "absent-pg-socket")
+            result = r.command(command, "stop", start["recording_id"])
+            assert not result["accepted"] and result["uncertain"], result
+            pause(start["recording_id"])
+
+        with self.killed_at(child) as root_id:
+            self.assertTrue(Recording.objects.get(pk=root_id).open)
+            self.assertFalse(Receipt.objects.filter(pk=command).exists())
+            marker = self.staging.cancellation(root_id)
+            self.assertEqual((marker["root_id"], marker["reason"], marker["evidence"]["command_id"]),
+                             (root_id, "operator_stop", command))
+            self.recover()
+            root = Recording.objects.get(pk=root_id)
+            self.assertFalse(root.open)
+            self.assertEqual(root.cancelled["reason"], "continuation_cancelled_by_witness")
+            self.assertFalse(Receipt.objects.filter(pk=command).exists())
+            self.assertEqual(root.legs.count(), 1)
+            print("M2_R1_CANCELLATION", marker["reason"], root.cancelled["reason"], flush=True)
+
+    def test_torn_negative_witness_withholds_an_otherwise_recent_restart(self):
+        def child(pause):
+            r = self.recorder()
+            start = r.command(str(uuid4()), "start")
+            self.feed(tone(self.rate, self.rate, 730))
+            root_id = start["recording_id"]
+            staged = Path(self.staging.binding.root) / root_id / "checkpoint.json"
+            wait_for(staged.is_file)
+            marker = staged.parent.parent / f".cancel-{root_id}.json"
+            with marker.open("wb") as file:
+                file.write(b'{"schema":1,')
+                file.flush()
+                os.fsync(file.fileno())
+            pause(root_id)
+
+        with self.killed_at(child) as root_id:
+            self.recover()
+            root = Recording.objects.get(pk=root_id)
+            self.assertFalse(root.open)
+            self.assertEqual(root.cancelled["reason"], "continuation_cancellation_uncertain")
+            self.assertIn("torn", root.cancelled["problem"])
+            self.assertEqual(root.legs.count(), 1)
+
+    def test_database_stop_remains_authoritative_if_storage_witness_cannot_write(self):
+        r = self.recorder()
+        start = r.command(str(uuid4()), "start")
+        self.feed(tone(self.rate, self.rate, 880))
+        command = str(uuid4())
+        with patch.object(self.staging, "record_cancellation", side_effect=OSError("witness offline")):
+            self.assertTrue(r.command(command, "stop", start["recording_id"])["accepted"])
+        wait_for(lambda: r.last if r.active is None else None)
+        root = Recording.objects.get(pk=start["recording_id"])
+        self.assertEqual(root.cancelled["command_id"], command)
+        self.assertTrue(Receipt.objects.get(pk=command).response["accepted"])
+        self.assertIsNone(self.staging.cancellation(root.pk))
+        self.recover()
+        self.assertFalse(Recording.objects.get(pk=root.pk).open)
+
+    def test_cross_boot_continuation_requires_recent_synchronized_utc(self):
+        for case, reason in (("recent", None), ("expired", "continuation_expired"),
+                             ("unsynchronized", "continuation_clock_uncertain"),
+                             ("inconsistent_boot", "continuation_clock_uncertain")):
+            with self.subTest(case=case):
+                def child(pause):
+                    old_boot = self.authority.boot_id
+
+                    def trusted_clock():
+                        witness = restart.sample_clock(old_boot)
+                        return dict(witness, utc_verified=True, sync_utc_ns=witness["boot_utc_ns"] + 1)
+
+                    self.authority.clock = trusted_clock
+                    r = self.recorder()
+                    start = r.command(str(uuid4()), "start")
+                    self.feed(tone(self.rate, self.rate, 730))
+                    stage = Path(self.staging.binding.root) / start["recording_id"] / "checkpoint.json"
+                    wait_for(stage.is_file)
+                    pause(start["recording_id"])
+
+                with self.killed_at(child) as root_id:
+                    leg = Leg.objects.get(pk=root_id)
+                    with self.staging.existing(leg.manifest) as stage:
+                        old_clock = stage.read("checkpoint.json")["restart_clock"]
+                    new_boot = str(uuid4())
+                    timestamp = old_clock["utc_ns"] + (1810 if case == "expired" else 75) * 10**9
+                    reboot_time = (old_clock["utc_ns"] - 1 if case == "inconsistent_boot" else timestamp - 30 * 10**9)
+                    now = {"boot_id": new_boot, "utc_ns": timestamp, "mono_ns": 30 * 10**9,
+                           "boot_utc_ns": reboot_time, "utc_verified": case != "unsynchronized"}
+                    self.recover(boot=new_boot, clock=lambda: now)
+                    root = Recording.objects.get(pk=root_id)
+                    print("M2_R1_BOOT", case, root.state, root.cancelled.get("reason"), flush=True)
+                    if reason:
+                        self.assertFalse(root.open)
+                        self.assertEqual(root.cancelled["reason"], reason)
+                        self.assertEqual(root.legs.count(), 1)
+                    else:
+                        self.assertTrue(root.open)
+                        self.assertEqual(root.interruption["boot_id"], old_clock["boot_id"])
+                        self.resume_and_stop(root_id, root_id)
+
+    def test_repeated_restart_does_not_extend_the_admission_deadline(self):
+        def child(pause):
+            r = self.recorder()
+            start = self.authority.start
+
+            def stop_before_launch(*args):
+                reply = start(*args)
+                pause(reply["recording_id"])
+
+            self.authority.start = stop_before_launch
+            r.command(str(uuid4()), "start")
+
+        with self.killed_at(child) as root_id:
+            leg = Leg.objects.get(pk=root_id)
+            anchor = leg.manifest["restart_admission_clock"]
+            for minutes in (1, 13, 31):
+                now = dict(anchor, mono_ns=anchor["mono_ns"] + minutes * 60 * 10**9,
+                           utc_ns=anchor["utc_ns"] + minutes * 60 * 10**9)
+                self.recover(boot=anchor["boot_id"], clock=lambda: now)
+                root = Recording.objects.get(pk=root_id)
+                self.assertEqual(root.open, minutes < 30)
+                self.assertEqual(root.interruption["mono_ns"], anchor["mono_ns"])
+                self.assertEqual(root.legs.count(), 1)
+            self.assertEqual(root.cancelled["reason"], "continuation_expired")
+
+    def test_same_boot_clock_step_prevents_continuation(self):
+        stamp = restart.sample_clock(self.authority.boot_id)
+        later = dict(stamp, utc_ns=stamp["utc_ns"] + 70 * 10**9, mono_ns=stamp["mono_ns"] + 30 * 10**9)
+        self.assertEqual(restart.timing_refusal(stamp, later), "continuation_clock_uncertain")
+
+    def test_supervisor_failure_does_not_cancel_a_healthy_durable_root(self):
+        r = self.recorder()
+        start = r.command(str(uuid4()), "start")
+        self.feed(tone(self.rate, self.rate, 730))
+        wait_for(lambda: r.active and r.active.first_output_ns)
+        worker = Mock(pcm_release=("closed", time.monotonic_ns(), None))
+        worker.is_alive.return_value = False
+        r.capture = worker
+        report = r.shutdown("isolated essential worker failure")
+        worker.stop.assert_called_once_with(capture.WORKER_UNHEALTHY)
+        self.assertEqual(report["pcm_close_result"], "closed")
+        wait_for(lambda: r.last if r.active is None else None)
+        root = Recording.objects.get(pk=start["recording_id"])
+        self.assertTrue(root.open)
+        self.assertEqual(root.interruption["reason"], capture.WORKER_UNHEALTHY)
+        self.assertIsNone(self.staging.cancellation(root.pk))
+        self.recover()
+        self.resume_and_stop(start["recording_id"], start["leg_id"])
+
+    def test_no_acknowledgement_when_postgres_and_negative_witness_both_fail(self):
+        r = self.recorder()
+        root_id = r.command(str(uuid4()), "start")["recording_id"]
+        self.feed(tone(self.rate, self.rate, 730))
+        command = str(uuid4())
+        with (patch.object(self.authority, "lookup", side_effect=DatabaseError("postgres unreachable")),
+              patch.object(self.authority, "source_closed", side_effect=DatabaseError("postgres unreachable")),
+              patch.object(self.staging, "record_cancellation", side_effect=OSError("witness inaccessible"))):
+            reply = r.command(command, "stop", root_id)
+            self.assertTrue(reply["uncertain"])
+            self.assertFalse(reply["accepted"])
+            wait_for(lambda: r.last if r.active is None else None)
+        self.assertIn("witness inaccessible", r.status()["cancellation_witness_issue"])
+        self.assertFalse(Receipt.objects.filter(pk=command).exists())
+        self.assertIsNone(self.staging.cancellation(root_id))
+        self.assertTrue(Recording.objects.get(pk=root_id).open)

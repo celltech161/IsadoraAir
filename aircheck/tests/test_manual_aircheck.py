@@ -19,10 +19,10 @@ from uuid import uuid4
 
 from django.test import SimpleTestCase
 
-from aircheck.manual import capture, encoder, runtime, source, storage
+from aircheck.manual import capture, encoder, restart, runtime, source, storage
 from aircheck.manual.config import Config, FRAME_BYTES, Preset
 from aircheck.manual.pcm import Ring
-from aircheck.manual.recorder import CAPTURE_CLOSE_WAIT, Recorder
+from aircheck.manual.recorder import CAPTURE_CLOSE_WAIT, Recorder, boot_identity
 
 
 def wait_for(predicate, timeout=5):
@@ -81,6 +81,13 @@ class FixtureAuthority:
     def __init__(self):
         self.receipts = {}
         self.active = None
+        self.boot_id = boot_identity()
+
+    def clock(self):
+        return restart.sample_clock(self.boot_id)
+
+    def witness_cancellation(self, reason, *, target=None, evidence=None, fallback=None):
+        return self.active is not None and target in (None, self.active)
 
     def lookup(self, command, action, target, actor):
         return self.receipts.get(command)
