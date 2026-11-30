@@ -406,17 +406,19 @@
   .mon-events-row.expandable { cursor: pointer; }
   .mon-events-row.expandable:hover td { background: rgba(148, 163, 184, 0.05); }
   .mon-events-row.expanded + .mon-events-detail-row td { padding-top: 0; }
-  .manual-monitor-card { margin-bottom: 1rem; }
-  .manual-monitor-card dl {
+  .mon-audio-checks { display: contents; }
+  #manualAircheckMonitor { align-self: start; }
+  #manualMonitorNotice { color: var(--text-main); font-weight: 600; }
+  #manualMonitorDetails { margin-top: 0.45rem; }
+  #manualMonitorDetails dl {
     display: grid;
     grid-template-columns: max-content minmax(0, 1fr);
     gap: 0.25rem 0.8rem;
     margin: 0.6rem 0 0;
     font-size: 0.82rem;
   }
-  .manual-monitor-card dt { color: var(--text-muted); }
-  .manual-monitor-card dd { margin: 0; overflow-wrap: anywhere; }
-  .manual-monitor-card dl[hidden] { display: none; }
+  #manualMonitorDetails dt { color: var(--text-muted); }
+  #manualMonitorDetails dd { margin: 0; overflow-wrap: anywhere; }
 </style>
 {% endblock %}
 
@@ -426,45 +428,51 @@
 
 <div id="monGroups"></div>
 
-<!-- Aircheck lives in a hidden host and gets spliced into the AUDIO
-     group's .mon-cards container by renderGroups(). Keeping the element
-     in the DOM (not string-serialized in JS) preserves its event
-     bindings and lets the aircheck poller update it in place regardless
-     of whether the audio_silence check has flipped the AUDIO group
-     into existence yet. -->
-<div id="aircheckCardHost" style="display:none;">
-  <div class="mon-card" id="aircheckCard">
-    <div class="mon-card-top">
-      <span class="mon-card-name">Legacy Aircheck</span>
-      <span class="mon-pill ok" id="aircheckPill">READY</span>
-    </div>
-    <div class="mon-card-detail" id="aircheckDetail" style="min-height:1.2rem;"></div>
-    <div id="aircheckBufferBar"></div>
-    <div class="mon-uptime-row" style="margin-top:0.4rem;">
-      <span class="mon-uptime" id="aircheckSize"></span>
-      <button class="mon-restart-btn" id="aircheckBtn" onclick="toggleAircheck()">Start</button>
+<div class="mon-group mon-group-audio">
+  <h2>Audio</h2>
+  <div class="mon-cards">
+    <div id="monAudioChecks" class="mon-audio-checks"></div>
+    <section class="mon-card" id="manualAircheckMonitor"
+             data-status-url="{% url 'monitoring:manual-aircheck-status' %}" aria-labelledby="manualMonitorTitle">
+      <div class="mon-card-top">
+        <span class="mon-card-name" id="manualMonitorTitle">Aircheck</span>
+        <span class="mon-pill unknown" id="manualMonitorState" role="status">Checking</span>
+      </div>
+      <div class="mon-card-detail" id="manualMonitorSummary"></div>
+      <div class="mon-card-detail" id="manualMonitorHealth"></div>
+      <div class="mon-card-detail" id="manualMonitorNotice" role="status"></div>
+      <button type="button" class="mon-expand-btn" id="manualMonitorToggle" aria-expanded="false"
+              aria-controls="manualMonitorDetails" aria-label="Aircheck details">Details</button>
+    </section>
+    <div class="mon-card" id="aircheckCard">
+      <div class="mon-card-top">
+        <span class="mon-card-name">Legacy Aircheck</span>
+        <span class="mon-pill ok" id="aircheckPill">READY</span>
+      </div>
+      <div class="mon-card-detail" id="aircheckDetail" style="min-height:1.2rem;"></div>
+      <div id="aircheckBufferBar"></div>
+      <div class="mon-uptime-row" style="margin-top:0.4rem;">
+        <span class="mon-uptime" id="aircheckSize"></span>
+        <button class="mon-restart-btn" id="aircheckBtn" onclick="toggleAircheck()">Start</button>
+      </div>
     </div>
   </div>
+  <section class="mon-card" id="manualMonitorDetails" aria-labelledby="manualMonitorDetailsTitle" hidden>
+    <div class="mon-card-name" id="manualMonitorDetailsTitle">Aircheck diagnostics</div>
+    <dl>
+      <dt>Capture</dt><dd id="manualMonitorCapture">—</dd>
+      <dt>Preset</dt><dd id="manualMonitorPreset">—</dd>
+      <dt>Encoder</dt><dd id="manualMonitorEncoder">—</dd>
+      <dt>Storage</dt><dd id="manualMonitorStorage">—</dd>
+      <dt>Active intent</dt><dd id="manualMonitorIntent">—</dd>
+      <dt>Continuation</dt><dd id="manualMonitorContinuation">—</dd>
+      <dt>Finalization</dt><dd id="manualMonitorFinalize">—</dd>
+      <dt>Last publication</dt><dd id="manualMonitorPublished">—</dd>
+      <dt>Library</dt><dd id="manualMonitorLibrary">—</dd>
+      <dt>Latest issue</dt><dd id="manualMonitorIssue">—</dd>
+    </dl>
+  </section>
 </div>
-
-<section class="mon-card manual-monitor-card" id="manualAircheckMonitor"
-         data-status-url="{% url 'monitoring:manual-aircheck-status' %}" aria-labelledby="manualMonitorTitle">
-  <div class="mon-card-top">
-    <span class="mon-card-name" id="manualMonitorTitle">Manual Aircheck</span>
-    <span class="mon-pill unknown" id="manualMonitorState" role="status">Checking</span>
-  </div>
-  <dl id="manualMonitorDetails" hidden>
-    <dt>Capture</dt><dd id="manualMonitorCapture"></dd>
-    <dt>Preset</dt><dd id="manualMonitorPreset"></dd>
-    <dt>Encoder</dt><dd id="manualMonitorEncoder"></dd>
-    <dt>Storage</dt><dd id="manualMonitorStorage"></dd>
-    <dt>Active intent</dt><dd id="manualMonitorIntent"></dd>
-    <dt>Finalization</dt><dd id="manualMonitorFinalize"></dd>
-    <dt>Last publication</dt><dd id="manualMonitorPublished"></dd>
-    <dt>Library</dt><dd id="manualMonitorLibrary"></dd>
-    <dt>Latest issue</dt><dd id="manualMonitorIssue"></dd>
-  </dl>
-</section>
 
 <div class="mon-group">
   <h2>RBDS</h2>
@@ -562,7 +570,7 @@ const KIND_GROUPS = [
   { label: "Audio", kinds: ["audio_silence", "encoder_group"] },
 ];
 
-// renderGroups() wipes and rebuilds #monGroups from scratch every poll
+// renderGroups() rebuilds the check cards every poll
 // (every 5s) -- a plain DOM class toggle for "cores expanded" would get
 // reset on the very next poll. Persisting expanded check ids here, and
 // consulting the set when re-rendering, is what makes the toggle
@@ -1082,20 +1090,9 @@ function renderCardBody(check, byTxRef) {
 
 function renderGroups(checks) {
   const container = document.getElementById("monGroups");
-  // BEFORE wiping the container, rescue the aircheck card back into
-  // its hidden host. On previous polls the splice step below moved
-  // the card INTO the AUDIO group (which lives inside #monGroups),
-  // so a naive innerHTML wipe destroys the card too -- and since the
-  // template's static host only holds the initial copy at page load,
-  // the card wouldn't reappear until a full page reload. Moving it
-  // back to the host first lets appendChild survive the wipe.
-  // No-op on the very first poll (card is already in the host).
-  const airCardEl = document.getElementById("aircheckCard");
-  const airHost = document.getElementById("aircheckCardHost");
-  if (airCardEl && airHost && airCardEl.parentElement !== airHost) {
-    airHost.appendChild(airCardEl);
-  }
+  const audioChecks = document.getElementById("monAudioChecks");
   container.innerHTML = "";
+  audioChecks.replaceChildren();
   const byKind = {};
   const byTxRef = {};
   checks.forEach(c => {
@@ -1115,10 +1112,7 @@ function renderGroups(checks) {
       .filter(c => c.show_as_card !== false)
       .sort((a, b) => a.sort_order - b.sort_order);
     if (!items.length) return;
-    const section = document.createElement("div");
-    section.className = `mon-group mon-group-${group.label.toLowerCase()}`;
-    section.innerHTML = `<h2>${group.label}</h2><div class="mon-cards"></div>`;
-    const cardsEl = section.querySelector(".mon-cards");
+    const cards = document.createDocumentFragment();
     items.forEach(check => {
       const card = document.createElement("div");
       card.className = "mon-card";
@@ -1134,31 +1128,18 @@ function renderGroups(checks) {
         </div>
         ${renderCardBody(check, byTxRef)}
       `;
-      cardsEl.appendChild(card);
+      cards.appendChild(card);
     });
+    if (group.label === "Audio") {
+      audioChecks.appendChild(cards);
+      return;
+    }
+    const section = document.createElement("div");
+    section.className = `mon-group mon-group-${group.label.toLowerCase()}`;
+    section.innerHTML = `<h2>${group.label}</h2><div class="mon-cards"></div>`;
+    section.querySelector(".mon-cards").appendChild(cards);
     container.appendChild(section);
   });
-
-  // Splice the static Aircheck card into the AUDIO group's .mon-cards
-  // container so the operator sees the on-air monitor and the recorder
-  // side-by-side rather than in two stacked sections. If no AUDIO
-  // group rendered (no enabled audio_silence check), promote it into
-  // its own Audio section rather than leaving it orphaned in the
-  // hidden host.
-  const airCard = document.getElementById("aircheckCard");
-  if (airCard) {
-    const audioSection = [...container.querySelectorAll(".mon-group")]
-      .find(el => el.querySelector("h2")?.textContent === "Audio");
-    if (audioSection) {
-      audioSection.querySelector(".mon-cards").appendChild(airCard);
-    } else {
-      const section = document.createElement("div");
-      section.className = "mon-group";
-      section.innerHTML = `<h2>Audio</h2><div class="mon-cards"></div>`;
-      section.querySelector(".mon-cards").appendChild(airCard);
-      container.appendChild(section);
-    }
-  }
 }
 
 async function pollStatus() {
@@ -1391,7 +1372,7 @@ async function loadRecentEvents() {
   document.getElementById(id).addEventListener("change", loadRecentEvents);
 });
 
-// Aircheck card: poll status every 3s while UI is open. Not driven
+// Recorder cards: poll status every 3s while UI is open. Not driven
 // by monitoring_state.json -- aircheck has its own live status API,
 // same pattern as RBDS above.
 function fmtSize(bytes) {
@@ -1540,7 +1521,7 @@ async function pollAircheck() {
         if (recent.finalization === 'error') {
           const reason = truncateNote(recent.exit_note, 80);
           detailHtml += `<div style="font-size:0.7rem;color:var(--danger);margin-top:0.15rem;">` +
-            `Last Aircheck: finalization failed${reason ? ' — ' + reason : ''}</div>`;
+            `Last Legacy Aircheck: finalization failed${reason ? ' — ' + reason : ''}</div>`;
         } else {
           const dur = recent.duration_seconds != null ? Math.round(recent.duration_seconds) + 's' : '';
           const sz = recent.size_bytes != null ? fmtSize(recent.size_bytes) : '';
