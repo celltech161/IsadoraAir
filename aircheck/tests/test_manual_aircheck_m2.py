@@ -1,0 +1,783 @@
+"""M2 qualification on disposable PostgreSQL and a private filesystem."""
+
+from contextlib import contextmanager
+from pathlib import Path
+import hashlib
+import multiprocessing
+import os
+import tempfile
+import threading
+import time
+from unittest.mock import patch
+from uuid import uuid4
+
+from django.db import DatabaseError, connections
+from django.test import TransactionTestCase, override_settings, tag
+from django.utils import timezone
+
+from aircheck.manual import capture, maintenance, storage
+from aircheck.manual.authority import Authority, CommandConflict
+from aircheck.manual.config import Config, FRAME_BYTES, Preset
+from aircheck.manual.recorder import RECEIPTS, Recorder, boot_identity
+from aircheck.models import (AircheckSession, ManualCommandReceipt as Receipt, ManualOrphanStage,
+                            ManualRecording as Recording, ManualRecordingLeg as Leg)
+from aircheck.tests.test_manual_aircheck import tone, wait_for
+
+
+class ScratchBinding:
+    """Only storage identity/reserve admission is substituted in this private filesystem."""
+
+    def __init__(self, path, name):
+        self.output = str(path)
+        self.root = str(path / name)
+        os.mkdir(self.root, mode=0o700)
+        self.output_fd = storage._directory_fd(self.output)
+        self.root_fd = storage._directory_fd(self.root)
+        self.root_identity = storage._identity(self.root_fd)
+        self.output_identity = storage._identity(self.output_fd)
+        self.available = 20 * storage.GiB
+
+    def scope(self):
+        return {"path": self.output, "mount": "private-fixture", "root_inode": self.root_identity[2]}
+
+    def verify(self):
+        for pathname, identity in ((self.output, self.output_identity), (self.root, self.root_identity)):
+            fd = storage._directory_fd(pathname)
+            try:
+                if storage._identity(fd) != identity:
+                    raise storage.StorageIdentityError("fixture mount replaced")
+            finally:
+                os.close(fd)
+
+    def free(self):
+        self.verify()
+        return self.available
+
+    def close(self):
+        os.close(self.root_fd)
+        os.close(self.output_fd)
+
+
+class M2Tests(TransactionTestCase):
+    def setUp(self):
+        super().setUp()
+        path = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="m2-private-")))
+        self.destination_path = path / "airchecks"
+        self.destination_path.mkdir()
+        scratch = path / "capture"
+        scratch.mkdir()
+        self.staging = object.__new__(storage.Staging)
+        self.staging.binding = ScratchBinding(scratch, ".manual-aircheck-v1")
+        self.staging.latched = False
+        self.destination = object.__new__(storage.PublicationStore)
+        self.destination.binding = ScratchBinding(self.destination_path, ".manual-aircheck-publish-v1")
+        self.destination.lock = threading.Lock()
+        self.destination.job = None
+        self.destination.low = False
+        self.staging.destination = self.destination
+        self.addCleanup(self.destination.close)
+        self.addCleanup(self.staging.close)
+        self.authority = self.new_authority()
+        self.worker = maintenance.Worker(self.authority, self.staging, self.destination)
+
+    def new_authority(self, register=False):
+        return Authority(boot_identity(), station_zone="America/Chicago", destination=self.destination.binding.scope(),
+                         register_library=register)
+
+    def recorder(self, rate=44100, preset=Preset.FLAC, *, pre=1, post=0):
+        self.r = Recorder(Config(rate, preset, pre, post), {"pcm": "isolated"}, self.staging, self.authority)
+        self.rate = rate
+        self.generation = str(uuid4())
+        self.position = 0
+        self.r.capture_event("generation_start", generation=self.generation, granted={"rate": rate})
+        self.feed(tone(rate, rate // 2, 440))
+        return self.r
+
+    def feed(self, data):
+        while self.r.active and self.r.active.queued_frames > self.rate:
+            time.sleep(.002)
+        frames = len(data) // FRAME_BYTES
+        self.r.put_nowait(capture.Chunk(self.generation, self.position, frames, data,
+                                       {"sample": self.position + frames, "htstamp_ns": time.monotonic_ns()}))
+        self.position += frames
+
+    def complete_recording(self, rate=44100, preset=Preset.FLAC, *, seconds=1):
+        r = self.recorder(rate, preset)
+        start = r.command(str(uuid4()), "start")
+        self.assertTrue(start["accepted"], start)
+        self.feed(tone(rate, rate // 2, 730))
+        for _ in range(seconds - 1):
+            self.feed(tone(rate, rate, 1150))
+        self.assertTrue(r.command(str(uuid4()), "stop", start["recording_id"])["accepted"])
+        result = wait_for(lambda: r.last if r.active is None else None)
+        self.assertEqual(result["state"], "staged", result)
+        return Leg.objects.get(pk=start["leg_id"]), result
+
+    def test_eight_presets_and_rates_publish_only_validated_sources(self):
+        for rate in (44100, 48000):
+            for preset in Preset:
+                with self.subTest(rate=rate, preset=preset):
+                    leg, result = self.complete_recording(rate, preset, seconds=12 if rate == 48000 else 1)
+                    source = Path(self.staging.binding.root) / str(leg.pk) / leg.manifest["source_file"]
+                    self.assertTrue(source.exists())
+                    self.worker.tick()
+                    leg.refresh_from_db()
+                    self.assertEqual(leg.state, "published", leg.problem)
+                    plan = leg.publication
+                    filename = Path(self.destination.binding.output) / plan["name"]
+                    self.assertTrue(filename.is_file())
+                    self.assertEqual(hashlib.sha256(filename.read_bytes()).hexdigest(), plan["sha256"])
+                    self.assertEqual((plan["frames"], plan["excluded_tail_bytes"]), (result["encoded_frames"], 0))
+                    self.assertTrue(source.exists(), "cleanup preceded the durable publish transaction")
+                    self.worker.tick()
+                    leg.refresh_from_db()
+                    self.assertFalse(source.exists())
+                    self.assertTrue(leg.publication["cleanup_complete"])
+                    print("M2_FINAL", preset.value, rate, plan["source_bytes"], plan["bytes"], plan["frames"],
+                          plan["duration_seconds"], plan["sha256"], flush=True)
+
+    def test_acknowledgement_replay_and_cache_eviction(self):
+        r = self.recorder(post=1)
+        start_id = str(uuid4())
+        first = r.command(start_id, "start", actor="operator:17")
+        self.assertTrue(first["accepted"])
+        root = Recording.objects.get(pk=first["recording_id"])
+        self.assertTrue(root.open)
+        leg = Leg.objects.get(pk=first["leg_id"])
+        self.assertTrue((Path(self.staging.binding.root) / str(leg.pk) / "start.json").is_file())
+        self.assertEqual(root.authority, "operator:17")
+        for _ in range(RECEIPTS + 3):
+            self.assertFalse(r.command(str(uuid4()), "start")["accepted"])
+        self.assertEqual(len(r.receipts), RECEIPTS)
+        self.assertNotIn(start_id, r.receipts)
+        self.assertEqual(r.command(start_id, "start", actor="operator:17"), first)
+        with self.assertRaises(CommandConflict):
+            r.command(start_id, "start", actor="operator:18")
+        stop_id = str(uuid4())
+        stop = r.command(stop_id, "stop", first["recording_id"], actor="operator:17")
+        self.assertTrue(stop["accepted"])
+        root.refresh_from_db()
+        self.assertFalse(root.open)
+        self.assertEqual(root.cancelled["command_id"], stop_id)
+        self.assertEqual(r.active.state, "post_roll")
+        self.feed(tone(self.rate, self.rate, 730))
+        wait_for(lambda: r.last if r.active is None else None)
+        later = self.new_authority()
+        later.initialize()
+        self.assertEqual(later.lookup(start_id, "start", None, "operator:17"), first)
+        self.assertEqual(later.lookup(stop_id, "stop", first["recording_id"], "operator:17"), stop)
+        self.assertEqual(Leg.objects.filter(recording=root).count(), 1)
+
+    def test_commit_uncertainty_and_stale_stop_remain_fail_closed(self):
+        r = self.recorder()
+        with patch.object(self.authority, "start", side_effect=DatabaseError("disconnected")):
+            reply = r.command(str(uuid4()), "start")
+        self.assertTrue(reply["uncertain"])
+        self.assertFalse(reply["accepted"])
+        self.assertEqual(Recording.objects.count(), 0)
+        self.worker.inventory()
+        self.assertEqual(ManualOrphanStage.objects.count(), 1)
+        r = self.recorder()
+        start = r.command(str(uuid4()), "start")
+        with patch.object(self.authority, "stop", side_effect=DatabaseError("commit uncertain")):
+            stop = r.command(str(uuid4()), "stop", start["recording_id"])
+        self.assertTrue(stop["uncertain"])
+        self.assertFalse(stop["accepted"])
+        wait_for(lambda: r.last if r.active is None else None)
+        root = Recording.objects.get(pk=start["recording_id"])
+        self.assertFalse(r.status()["ready"])
+        self.assertFalse(root.open)
+        self.assertEqual(root.cancelled["reason"], "operator_stop")
+        self.assertNotIn("command_id", root.cancelled)
+        late = self.new_authority()
+        late.initialize()
+        root.refresh_from_db()
+        self.assertFalse(root.open)
+        self.assertIsNone(late.waiting())
+
+    def test_recovered_tail_and_parked_link_preserve_cancellation(self):
+        r = self.recorder(preset=Preset.AAC_LC_256, post=1)
+        start = r.command(str(uuid4()), "start")
+        self.feed(tone(self.rate, self.rate, 730))
+        wait_for(lambda: r.active.first_output_ns)
+        r.end_capture(capture.GenerationEnd(self.generation, self.position, capture.SOURCE_LOST, {}))
+        wait_for(lambda: r.last if r.active is None else None)
+        old = Leg.objects.get(pk=start["leg_id"])
+        root = Recording.objects.get(pk=start["recording_id"])
+        self.assertEqual(root.state, "waiting")
+        source = Path(self.staging.binding.root) / str(old.pk) / old.manifest["source_file"]
+        with source.open("ab") as file:
+            file.write(b"\xff\xf1\x50")
+        self.worker.tick()
+        old.refresh_from_db()
+        self.assertEqual(old.state, "published", old.problem)
+        self.assertTrue(old.recovered)
+        self.assertEqual(old.publication["excluded_tail_bytes"], 3)
+        self.assertIn("-recovered.m4a", old.publication["name"])
+        self.generation = str(uuid4())
+        self.position = 0
+        r.capture_event("generation_start", generation=self.generation, granted={"rate": self.rate})
+        self.feed(tone(self.rate, self.rate // 2, 1150))
+        r.try_continuation()
+        self.assertEqual(r.active.root_id, start["recording_id"])
+        self.assertEqual(r.active.first_sample, r.active.start_sample)
+        continuation = Leg.objects.get(pk=r.active.recording_id)
+        self.assertEqual(continuation.ordinal, 1)
+        self.assertEqual(continuation.predecessor_id, old.pk)
+        self.assertEqual(continuation.manifest["configuration"]["preset"], "aac-lc-256")
+        self.assertTrue(r.command(str(uuid4()), "stop", start["recording_id"])["accepted"])
+        self.feed(tone(self.rate, self.rate, 880))
+        wait_for(lambda: r.last if r.active is None else None)
+        for _ in range(4):
+            self.worker.tick()
+        continuation.refresh_from_db()
+        self.assertEqual(continuation.state, "published", continuation.problem)
+        self.assertIn("-cont1.m4a", continuation.publication["name"])
+        self.assertTrue(source.exists(), "recovered original must be retained")
+        self.assertIsNone(self.authority.waiting())
+
+    def recover(self):
+        self.authority = self.new_authority()
+        self.authority.initialize()
+        self.worker = maintenance.Worker(self.authority, self.staging, self.destination)
+        self.worker.initialize()
+
+    @contextmanager
+    def killed_at(self, job):
+        # The child owns the callbacks, descriptors and transaction; only this
+        # disposable child PID is killed after it reports the actual boundary.
+        ctx = multiprocessing.get_context("fork")
+        recv, send = ctx.Pipe(duplex=False)
+        connections.close_all()
+
+        def child():
+            recv.close()
+
+            def pause(payload):
+                send.send(payload)
+                time.sleep(12)
+                raise AssertionError("parent did not terminate controlled child")
+
+            job(pause)
+
+        process = ctx.Process(target=child)
+        process.start()
+        send.close()
+        try:
+            self.assertTrue(recv.poll(8), "child did not reach crash boundary")
+            payload = recv.recv()
+            process.kill()
+            process.join(3)
+            self.assertEqual(process.exitcode, -9)
+            yield payload
+        finally:
+            recv.close()
+            if process.is_alive():
+                process.kill()
+                process.join(3)
+            process.close()
+
+    def test_real_proc_death_before_and_after_start_acknowledgement(self):
+        for accepted in (False, True):
+            with self.subTest(accepted=accepted):
+                command = str(uuid4())
+
+                def child(pause):
+                    r = self.recorder()
+                    start = self.authority.start
+
+                    def stop_here(*args):
+                        manifest = args[-1]
+                        if accepted:
+                            result = start(*args)
+                            pause(result["leg_id"])
+                        else:
+                            pause(manifest["recording_id"])
+
+                    self.authority.start = stop_here
+                    r.command(command, "start")
+
+                with self.killed_at(child) as leg_id:
+                    self.recover()
+                    self.worker.inventory()
+                    stage = Path(self.staging.binding.root) / leg_id
+                    self.assertTrue((stage / "start.json").is_file())
+                    self.assertEqual(Receipt.objects.filter(pk=command).exists(), accepted)
+                    if accepted:
+                        self.assertEqual(Leg.objects.get(pk=leg_id).state, "writing")
+                        self.worker.tick()
+                        self.worker.tick()
+                        self.assertEqual(Leg.objects.get(pk=leg_id).state, "quarantined")
+                        self.assertFalse(Recording.objects.get(pk=leg_id).open)
+                    else:
+                        self.assertTrue(ManualOrphanStage.objects.filter(pk=leg_id).exists())
+                    self.assertTrue(stage.is_dir())
+
+    def test_real_proc_death_after_checkpoint_and_stop_transaction(self):
+        for phase in ("checkpoint", "stop_committed", "result_manifest"):
+            with self.subTest(phase=phase):
+                def child(pause):
+                    r = self.recorder()
+                    start = r.command(str(uuid4()), "start")
+                    leg_id = start["leg_id"]
+                    if phase == "checkpoint":
+                        # Change the active source's method before offering the
+                        # 1.5 s live burst. Its next checkpoint sync is real.
+                        stage = r.active.stage
+                        checkpoint = stage.checkpoint
+                        stage.next_sync = 0
+
+                        def checkpoint_and_pause(witness):
+                            checkpoint(witness)
+                            pause(leg_id)
+
+                        stage.checkpoint = checkpoint_and_pause
+                        self.feed(tone(self.rate, self.rate, 730))
+                        time.sleep(6)
+                    else:
+                        self.feed(tone(self.rate, self.rate, 730))
+                        if phase == "stop_committed":
+                            stop = self.authority.stop
+
+                            def stop_and_pause(*args, **kwargs):
+                                response = stop(*args, **kwargs)
+                                pause(leg_id)
+                                return response
+
+                            self.authority.stop = stop_and_pause
+                        else:
+                            stage = r.active.stage
+                            finish = stage.finish
+
+                            def finish_and_pause(witness):
+                                finish(witness)
+                                pause(leg_id)
+
+                            stage.finish = finish_and_pause
+                        r.command(str(uuid4()), "stop", start["recording_id"])
+                        time.sleep(6)
+
+                with self.killed_at(child) as leg_id:
+                    self.recover()
+                    # The post-commit fault may precede any usable encoder output;
+                    # it must still leave a disposed root and retained evidence.
+                    leg = Leg.objects.get(pk=leg_id)
+                    self.assertEqual(leg.recording.open, False)
+                    if phase != "checkpoint":
+                        self.assertEqual(leg.recording.cancelled["reason"], "operator_stop")
+                    self.worker.tick()
+                    self.worker.tick()
+                    leg.refresh_from_db()
+                    if phase == "checkpoint":
+                        self.assertEqual(leg.state, "published", leg.problem)
+                        self.assertTrue(leg.recovered)
+                        self.assertGreater(leg.publication["checkpoint_bytes"], 0)
+                        self.assertLess(leg.publication["duration_seconds"], 1.5)
+                        print("M2_KILL_CHECKPOINT", leg.publication, flush=True)
+                    elif phase == "result_manifest":
+                        self.assertEqual(leg.state, "published", leg.problem)
+                        self.assertFalse(leg.recovered)
+                    else:
+                        self.assertIn(leg.state, ("published", "quarantined", "recovery"), leg.problem)
+                    # Complete any publication cleanup before the next scenario.
+                    self.worker.tick()
+
+    def test_real_proc_death_at_candidate_promotion_database_and_cleanup(self):
+        for phase in ("candidate", "promoted", "committed", "cleaned"):
+            with self.subTest(phase=phase):
+                leg, _ = self.complete_recording()
+                path = Path(self.staging.binding.root) / str(leg.pk) / "source.flac"
+                if phase == "cleaned":
+                    self.worker.tick()
+                    leg.refresh_from_db()
+                    self.assertEqual(leg.state, "published", leg.problem)
+
+                def child(pause):
+                    if phase == "cleaned":
+                        cleanup = storage.ExistingStage.cleanup
+
+                        def cleanup_and_pause(stage):
+                            cleanup(stage)
+                            pause(True)
+
+                        storage.ExistingStage.cleanup = cleanup_and_pause
+                    else:
+                        update = self.worker.update
+
+                        def update_and_pause(job, **values):
+                            state = values.get("state")
+                            if phase == "candidate" and state == "publishing" or phase == "promoted" and state == "published":
+                                pause(True)
+                            update(job, **values)
+                            if phase == "committed" and state == "published":
+                                pause(True)
+
+                        self.worker.update = update_and_pause
+                    self.worker.tick()
+
+                with self.killed_at(child):
+                    self.recover()
+                    self.assertEqual(path.exists(), phase != "cleaned")
+                    before = list(self.destination_path.glob(f"*{leg.pk.hex}*"))
+                    self.assertEqual(len(before), int(phase != "candidate"))
+                    self.worker.tick()
+                    self.worker.tick()
+                    leg.refresh_from_db()
+                    self.assertEqual(leg.state, "published", leg.problem)
+                    self.assertTrue(leg.publication["cleanup_complete"])
+                    files = list(self.destination_path.glob(f"*{leg.pk.hex}*"))
+                    self.assertEqual(len(files), 1)
+                    if before:
+                        self.assertEqual(before, files)
+                    self.assertFalse(path.exists())
+                    print("M2_KILL_PUBLISH", phase, leg.publication["bytes"], leg.publication["sha256"], flush=True)
+
+    def test_recording_slot_is_independent_of_claimed_candidate_work(self):
+        first, _ = self.complete_recording()
+        hold, waiting = threading.Event(), threading.Event()
+        failures = []
+        prepare = self.worker.finalizer.prepare
+
+        def delayed(job):
+            waiting.set()
+            if not hold.wait(4):
+                raise RuntimeError("finalization test barrier expired")
+            return prepare(job)
+
+        def run():
+            try:
+                self.worker.tick()
+            except Exception as exc:
+                failures.append(exc)
+            finally:
+                connections.close_all()
+
+        with patch.object(self.worker.finalizer, "prepare", side_effect=delayed):
+            thread = threading.Thread(target=run)
+            thread.start()
+            try:
+                self.assertTrue(waiting.wait(3))
+                self.assertTrue(Leg.objects.filter(pk=first.pk, claim__isnull=False).exists())
+                second, _ = self.complete_recording()
+                self.assertNotEqual(first.pk, second.pk)
+                challenger = maintenance.Worker(self.authority, self.staging, self.destination)
+                claim = challenger.claim()
+                self.assertEqual(claim.pk, second.pk)
+                challenger.update(claim)
+            finally:
+                hold.set()
+                thread.join(5)
+        self.assertFalse(failures)
+        first.refresh_from_db()
+        self.assertEqual(first.state, "published", first.problem)
+        for _ in range(4):
+            self.worker.tick()
+        second.refresh_from_db()
+        self.assertEqual(second.state, "published", second.problem)
+
+    def test_collision_local_damage_and_scratch_deferral(self):
+        damaged, _ = self.complete_recording()
+        target = Path(self.staging.binding.root) / str(damaged.pk) / "source.flac"
+        os.truncate(target, 50)
+        healthy, _ = self.complete_recording()
+        name = self.worker.finalizer.name(healthy)
+        colliding = self.destination_path / name
+        colliding.write_bytes(b"unrelated")
+        self.worker.tick()
+        damaged.refresh_from_db()
+        self.assertEqual(damaged.state, "quarantined")
+        self.assertTrue(target.exists())
+        self.destination.binding.available = storage.RESERVE_BYTES + storage.GROWTH_ALLOWANCE
+        self.worker.tick()
+        healthy.refresh_from_db()
+        self.assertEqual(healthy.state, "pending")
+        self.assertIn("reserve low", healthy.problem)
+        self.destination.binding.available = 20 * storage.GiB
+        Leg.objects.filter(pk=healthy.pk).update(due=timezone.now())
+        self.worker.tick()
+        healthy.refresh_from_db()
+        self.assertEqual(healthy.state, "quarantined")
+        self.assertEqual(colliding.read_bytes(), b"unrelated")
+        self.assertTrue((Path(self.staging.binding.root) / str(healthy.pk) / "source.flac").is_file())
+
+    def test_retains_low_storage_leg_and_cancels_future_continuation(self):
+        r = self.recorder()
+        start = r.command(str(uuid4()), "start")
+        self.feed(tone(self.rate, self.rate, 730))
+        wait_for(lambda: r.active.first_output_ns)
+        self.staging.binding.available = storage.RESERVE_BYTES - 1
+        r.check_storage()
+        root = Recording.objects.get(pk=start["recording_id"])
+        self.assertFalse(root.open)
+        self.assertEqual(root.cancelled["reason"], "storage_unavailable")
+        wait_for(lambda: r.last if r.active is None else None)
+        self.assertTrue((Path(self.staging.binding.root) / str(root.pk) / "source.flac").is_file())
+        self.assertIsNone(self.authority.waiting())
+
+    def test_continuation_fences_pending_stop_clock_and_quota(self):
+        for cause in ("stop", "clock", "expired", "quota"):
+            with self.subTest(cause=cause):
+                r = self.recorder()
+                start = r.command(str(uuid4()), "start")
+                self.feed(tone(self.rate, self.rate, 730))
+                r.end_capture(capture.GenerationEnd(self.generation, self.position, capture.SOURCE_LOST, {}))
+                wait_for(lambda: r.last if r.active is None else None)
+                root = self.authority.waiting()
+                self.assertIsNotNone(root)
+                if cause == "stop":
+                    self.assertTrue(r.command(str(uuid4()), "stop", start["recording_id"])["accepted"])
+                    expected = "operator_stop"
+                elif cause in ("clock", "expired"):
+                    if cause == "clock":
+                        root.interruption["boot_id"] = "untrusted"
+                    else:
+                        root.interruption["mono_ns"] -= 31 * 60 * 10**9
+                        root.interruption["utc_ns"] -= 31 * 60 * 10**9
+                    root.save(update_fields=["interruption"])
+                    expected = "continuation_clock_uncertain" if cause == "clock" else "continuation_expired"
+                    self.authority.expire(root.pk)
+                else:
+                    for ordinal in range(1, 11):
+                        Leg.objects.create(id=uuid4(), recording=root, ordinal=ordinal, manifest={}, owner=self.authority.owner,
+                                           started_at=timezone.now())
+                    self.authority.expire(root.pk)
+                    expected = "continuation_limit"
+                root.refresh_from_db()
+                self.assertFalse(root.open)
+                self.assertEqual(root.cancelled["reason"], expected)
+
+    def test_library_failure_retry_and_process_death_after_track_registration(self):
+        from library.models import Category, CategoryKind, PlayEvent, Track
+
+        kind = CategoryKind.objects.create(code="ARCHIVE", name="Archive")
+        Category.objects.create(code=self.destination_path.name, name="Aircheck", kind=kind)
+        self.authority = self.new_authority(register=True)
+        self.worker = maintenance.Worker(self.authority, self.staging, self.destination)
+        initial_plays = PlayEvent.objects.count()
+        leg, _ = self.complete_recording(seconds=3)
+        with override_settings(LIBRARY_ROOT=self.destination_path.parent):
+            self.worker.tick()
+            leg.refresh_from_db()
+            self.assertEqual(leg.state, "published", leg.problem)
+            self.assertEqual(leg.library_state, "pending")
+            with patch("library.management.commands.sync_track_file.sync_track_file", side_effect=OSError("analysis fault")):
+                self.worker.tick()
+            leg.refresh_from_db()
+            self.assertEqual(leg.state, "published")
+            self.assertIn("analysis fault", leg.problem)
+            self.assertEqual(Track.objects.count(), 0)
+            Leg.objects.filter(pk=leg.pk).update(due=timezone.now())
+
+            def child(pause):
+                update = self.worker.update
+
+                def library_update(job, **values):
+                    if values.get("library_state") == "registered":
+                        pause(values["library_track_id"])
+                    update(job, **values)
+
+                self.worker.update = library_update
+                self.worker.tick()
+
+            with self.killed_at(child) as track_id:
+                self.recover()
+                track = Track.objects.get(pk=track_id)
+                self.assertFalse(track.ready2air)
+                # Explicit human approval after the Track became available
+                # must not be reset by retry of the same immutable file.
+                Track.objects.filter(pk=track.pk).update(ready2air=True)
+                self.worker.tick()
+                leg.refresh_from_db()
+                track.refresh_from_db()
+                self.assertEqual(leg.library_state, "registered", leg.problem)
+                self.assertEqual(leg.library_track_id, track.pk)
+                self.assertEqual(Track.objects.filter(filepath=track.filepath).count(), 1)
+                self.assertTrue(track.ready2air)
+        self.assertEqual(PlayEvent.objects.count(), initial_plays)
+        self.assertFalse(AircheckSession.objects.exists())
+
+    def test_filesystem_crossing_is_confined_to_the_hidden_candidate(self):
+        # Inside the sandbox /tmp is a private tmpfs, and TMPDIR is a
+        # separately mounted per-run directory. Neither exposes station files.
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="m2-cross-device-", dir="/tmp")))
+        self.assertNotEqual(os.stat(tmp).st_dev, self.staging.binding.root_identity[1])
+        destination = object.__new__(storage.PublicationStore)
+        destination.binding = ScratchBinding(tmp, ".manual-aircheck-publish-v1")
+        destination.lock, destination.job, destination.low = threading.Lock(), None, False
+        self.addCleanup(destination.close)
+        self.destination = self.staging.destination = destination
+        self.authority = self.new_authority()
+        self.worker = maintenance.Worker(self.authority, self.staging, self.destination)
+        leg, _ = self.complete_recording()
+        self.worker.tick()
+        leg.refresh_from_db()
+        self.assertEqual(leg.state, "published", leg.problem)
+        final = tmp / leg.publication["name"]
+        prepared = Path(self.destination.binding.root) / leg.publication["candidate"]
+        self.assertEqual(os.stat(final).st_ino, os.stat(prepared).st_ino)
+        self.assertEqual(os.stat(final).st_dev, self.destination.binding.root_identity[1])
+        self.worker.tick()
+        self.assertFalse(prepared.exists())
+        self.assertTrue(final.exists())
+
+    def test_only_one_durable_start_wins_concurrent_admission(self):
+        r = self.recorder()
+        begin = threading.Barrier(3)
+        results = []
+
+        def command():
+            begin.wait(3)
+            try:
+                results.append(r.command(str(uuid4()), "start"))
+            finally:
+                connections.close_all()
+
+        threads = [threading.Thread(target=command) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        begin.wait(3)
+        for thread in threads:
+            thread.join(4)
+        self.assertEqual(len(results), 2)
+        self.assertEqual(sum(reply["accepted"] for reply in results), 1)
+        self.assertEqual(Recording.objects.filter(open=True).count(), 1)
+        self.assertEqual(Receipt.objects.count(), 2)
+        accepted = next(result for result in results if result["accepted"])
+        self.assertTrue(r.command(str(uuid4()), "stop", accepted["recording_id"])["accepted"])
+        wait_for(lambda: r.last if r.active is None else None)
+
+    def test_real_process_death_after_continuation_transaction_cannot_duplicate_leg(self):
+        def child(pause):
+            r = self.recorder()
+            first = r.command(str(uuid4()), "start")
+            self.feed(tone(self.rate, self.rate, 730))
+            r.end_capture(capture.GenerationEnd(self.generation, self.position, capture.SOURCE_LOST, {}))
+            wait_for(lambda: r.last if r.active is None else None)
+            self.generation = str(uuid4())
+            self.position = 0
+            r.capture_event("generation_start", generation=self.generation, granted={"rate": self.rate})
+            self.feed(tone(self.rate, self.rate // 2, 1100))
+            resume = self.authority.continue_recording
+
+            def resume_and_pause(manifest):
+                assert resume(manifest)
+                pause((first["recording_id"], manifest["recording_id"]))
+
+            self.authority.continue_recording = resume_and_pause
+            r.try_continuation()
+
+        with self.killed_at(child) as (root_id, leg_id):
+            self.recover()
+            root = Recording.objects.get(pk=root_id)
+            self.assertEqual(root.cancelled["reason"], "restart_authority_uncertain")
+            leg = Leg.objects.get(pk=leg_id)
+            self.assertEqual((leg.ordinal, str(leg.predecessor_id)), (1, root_id))
+            self.assertTrue((Path(self.staging.binding.root) / leg_id / "start.json").exists())
+            r = self.recorder()
+            r.try_continuation()
+            self.assertEqual(list(root.legs.order_by("ordinal").values_list("ordinal", flat=True)), [0, 1])
+
+    def test_sync_failure_and_missing_source_keep_truthful_disposition(self):
+        leg, _ = self.complete_recording()
+        with patch.object(os, "fsync", side_effect=OSError("synchronization fault")):
+            self.worker.tick()
+        leg.refresh_from_db()
+        self.assertEqual(leg.state, "pending")
+        self.assertIn("synchronization fault", leg.problem)
+        self.assertFalse(list(self.destination_path.glob("*.flac")))
+        source = Path(self.staging.binding.root) / str(leg.pk) / "source.flac"
+        self.assertTrue(source.exists())
+        source.unlink()
+        Leg.objects.filter(pk=leg.pk).update(due=timezone.now())
+        self.worker.tick()
+        leg.refresh_from_db()
+        self.assertEqual(leg.state, "missing")
+
+    def test_clean_parked_handoff_keeps_original_continuation_deadline(self):
+        r = self.recorder()
+        start = r.command(str(uuid4()), "start")
+        self.feed(tone(self.rate, self.rate, 730))
+        r.end_capture(capture.GenerationEnd(self.generation, self.position, capture.SOURCE_LOST, {}))
+        wait_for(lambda: r.last if r.active is None else None)
+        old = self.authority.waiting().interruption["mono_ns"]
+        r.admission_fenced = True
+        r.finish_orderly_shutdown()
+        self.recover()
+        self.assertEqual(self.authority.waiting().interruption["mono_ns"], old)
+        r = self.recorder()
+        r.try_continuation()
+        leg = Leg.objects.get(pk=r.active.recording_id)
+        self.assertEqual((leg.ordinal, str(leg.recording_id)), (1, start["recording_id"]))
+        self.feed(tone(self.rate, self.rate // 2, 990))
+        self.assertTrue(r.command(str(uuid4()), "stop", start["recording_id"])["accepted"])
+        wait_for(lambda: r.last if r.active is None else None)
+
+    def test_explicit_cancel_is_durable_without_finishing_a_normal_handle(self):
+        r = self.recorder(post=15)
+        start = r.command(str(uuid4()), "start")
+        self.feed(tone(self.rate, self.rate // 2, 730))
+        command = str(uuid4())
+        response = r.command(command, "cancel", start["recording_id"])
+        self.assertTrue(response["accepted"])
+        root = Recording.objects.get(pk=start["recording_id"])
+        self.assertFalse(root.open)
+        self.assertEqual((root.cancelled["reason"], root.cancelled["command_id"]), ("operator_cancel", command))
+        result = wait_for(lambda: r.last if r.active is None else None)
+        self.assertEqual(result["post_roll_frames"], 0)
+        self.assertEqual(Leg.objects.get(pk=start["leg_id"]).state, "recovery")
+
+    @tag("private_manual_reference")
+    def test_private_reference_permanent_remux_and_lossless_publication(self):
+        from io import BytesIO
+        import sys
+        import wave
+
+        from aircheck.manual import finalize
+
+        fixture = sys.stdin.buffer.read(8_000_000)
+        self.assertEqual(hashlib.sha256(fixture).hexdigest(),
+                         "991a04240c7e8bb1a7c0be5353fc053506116357ecd4fd4e7e319ae61d1099be")
+        expected_frames = 1984500
+        with wave.open(BytesIO(fixture), "rb") as audio:
+            self.assertEqual((audio.getframerate(), audio.getnchannels(), audio.getsampwidth(), audio.getnframes()),
+                             (44100, 2, 2, expected_frames))
+            data = audio.readframes(expected_frames)
+        for preset in (Preset.HE_AAC_V2_64, Preset.FLAC):
+            r = self.recorder(preset=preset)
+            self.generation = str(uuid4())
+            self.position = 0
+            r.capture_event("generation_start", generation=self.generation, granted={"rate": self.rate})
+            self.feed(data[:44100 * FRAME_BYTES])
+            reply = r.command(str(uuid4()), "start")
+            self.assertTrue(reply["accepted"], reply)
+            for offset in range(44100 * FRAME_BYTES, len(data), 16384 * FRAME_BYTES):
+                self.feed(data[offset:offset + 16384 * FRAME_BYTES])
+            self.assertTrue(r.command(str(uuid4()), "stop", reply["recording_id"])["accepted"])
+            terminal = wait_for(lambda: r.last if r.active is None else None)
+            self.assertEqual(terminal["pcm_sha256"], hashlib.sha256(data).hexdigest())
+            self.worker.tick()
+            leg = Leg.objects.get(pk=reply["leg_id"])
+            self.assertEqual(leg.state, "published", leg.problem)
+            out = self.destination_path / leg.publication["name"]
+            with out.open("rb") as file:
+                frames, sha = finalize.decoded(file.fileno(), "mov" if preset is Preset.HE_AAC_V2_64 else "flac")
+            self.assertEqual(frames, terminal["encoded_frames"])
+            if preset is Preset.FLAC:
+                self.assertEqual((frames, sha), (expected_frames, terminal["pcm_sha256"]))
+            print("M2_REFERENCE", preset.value, frames, leg.publication["bytes"], leg.publication["sha256"], flush=True)
+            self.worker.tick()
+
+    def test_cleanup_retains_changed_stage_after_verified_publication(self):
+        leg, _ = self.complete_recording()
+        self.worker.tick()
+        leg.refresh_from_db()
+        self.assertEqual(leg.state, "published", leg.problem)
+        stage = Path(self.staging.binding.root) / str(leg.pk) / leg.manifest["source_file"]
+        with stage.open("ab") as file:
+            file.write(b"disputed-after-publication")
+        self.worker.tick()
+        leg.refresh_from_db()
+        self.assertEqual(leg.state, "published")
+        self.assertIn("source differs", leg.problem)
+        self.assertTrue(stage.is_file())
+        self.assertFalse(leg.publication.get("cleanup_complete", False))

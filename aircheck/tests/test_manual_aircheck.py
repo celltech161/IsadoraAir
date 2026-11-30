@@ -75,6 +75,48 @@ class CollectPCM:
                 time.sleep(0.005)
 
 
+class FixtureAuthority:
+    """Lightweight stand-in for M1 PCM and worker tests without PostgreSQL."""
+
+    def __init__(self):
+        self.receipts = {}
+        self.active = None
+
+    def lookup(self, command, action, target, actor):
+        return self.receipts.get(command)
+
+    def refuse(self, command, action, target, actor, arrival, reason):
+        reply = {"accepted": False, "reason": reason, "command_id": command}
+        self.receipts[command] = reply
+        return reply
+
+    def start(self, command, actor, arrival, manifest):
+        self.active = manifest["recording_id"]
+        reply = {"accepted": True, "recording_id": self.active, "leg_id": self.active, "command_id": command,
+                 "acceptance_ns": time.monotonic_ns() - arrival["mono_ns"]}
+        self.receipts[command] = reply
+        return reply
+
+    def stop(self, command, target, actor, arrival, evidence, *, action="stop"):
+        if target != self.active:
+            return self.refuse(command, action, target, actor, arrival, "manual_recording_is_not_active")
+        self.active = None
+        reply = {"accepted": True, "recording_id": target, "command_id": command,
+                 "acceptance_ns": time.monotonic_ns() - arrival["mono_ns"]}
+        self.receipts[command] = reply
+        return reply
+
+    def source_closed(self, leg, result, interruption):
+        if not interruption and self.active == leg:
+            self.active = None
+
+    def cancel(self, reason):
+        self.active = None
+
+    def status(self):
+        return {"intent": None}
+
+
 class RecorderFixture(SimpleTestCase):
     def setUp(self):
         self.tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="m1-manual-"))
@@ -84,7 +126,7 @@ class RecorderFixture(SimpleTestCase):
 
     def setup_recorder(self, config, *, real=False, prepare=None, pump=None):
         self.rate = config.rate
-        self.recorder = Recorder(config, {"pcm": "fixture"}, self.stages,
+        self.recorder = Recorder(config, {"pcm": "fixture"}, self.stages, FixtureAuthority(),
                                  prepare=prepare or (encoder.prepare if real else lambda c: self.plan),
                                  pump=pump or (encoder.Pump if real else CollectPCM))
         self.generation = str(uuid4())
