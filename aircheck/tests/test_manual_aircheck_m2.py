@@ -5,6 +5,7 @@ from pathlib import Path
 import hashlib
 import multiprocessing
 import os
+import stat
 import tempfile
 import threading
 import time
@@ -981,3 +982,14 @@ class M2Tests(TransactionTestCase):
         self.assertFalse(Receipt.objects.filter(pk=command).exists())
         self.assertIsNone(self.staging.cancellation(root_id))
         self.assertTrue(Recording.objects.get(pk=root_id).open)
+
+    def test_systemd_time_service_can_own_the_clock_marker(self):
+        marker = Mock(st_mode=stat.S_IFREG | 0o644, st_uid=997, st_mtime_ns=time.time_ns() - 10**9)
+        with (patch.object(restart, "os", wraps=os) as clock_os,
+              patch.object(restart, "trusted_sync_uids", return_value=frozenset({0, 997}))):
+            clock_os.stat.return_value = marker
+            self.assertTrue(restart.sample_clock(self.authority.boot_id)["utc_verified"])
+            marker.st_uid = 1000
+            self.assertFalse(restart.sample_clock(self.authority.boot_id)["utc_verified"])
+            marker.st_uid, marker.st_mode = 997, stat.S_IFREG | 0o664
+            self.assertFalse(restart.sample_clock(self.authority.boot_id)["utc_verified"])
