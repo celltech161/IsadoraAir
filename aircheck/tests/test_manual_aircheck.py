@@ -454,6 +454,20 @@ class FailureTests(RecorderFixture):
                 worker.stop.assert_called_once_with(capture.WORKER_UNHEALTHY)
                 self.assertEqual(report["pcm_close_result"], "close_unverified_at_deadline" if blocked else "closed")
 
+    def test_service_terminates_owned_encoder_when_orderly_shutdown_times_out(self):
+        recorder = Mock()
+        recorder.shutdown.return_value = {"capture_thread_alive": False, "pcm_close_result": "closed"}
+        recorder.active.thread.is_alive.return_value = True
+        stopped = Mock()
+        stopped.wait.return_value = True
+        with (patch.object(runtime.threading, "Event", return_value=stopped),
+              patch.object(runtime.threading, "Thread"), patch.object(runtime.capture, "CaptureThread"),
+              patch.object(runtime.signal, "signal"), patch.object(runtime, "Control"),
+              self.assertRaisesRegex(runtime.ManualServiceError, "encoder did not stop in time")):
+            runtime.run(recorder, Mock(), self.tmp)
+        recorder.active.thread.join.assert_called_once_with(runtime.encoder_shutdown_limit())
+        recorder.active.kill_child.assert_called_once_with()
+
 
 def tone(rate, frames, frequency):
     pcm = array("h")
