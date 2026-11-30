@@ -104,7 +104,9 @@
     setText(time, clock(timeline ? timeline.elapsed_seconds + (live ? (now - snapshotAt) / 1000 : 0) : NaN));
     setText(caption, `Manual Aircheck · ${message}`);
     caption.dataset.warning = String(['uncertain', 'unavailable', 'waiting'].includes(phase));
-    const latest = snapshot?.available && !snapshot.authority_uncertain ? snapshot.latest : null;
+    const newest = snapshot?.latest;
+    const latest = snapshot?.available && !snapshot.authority_uncertain
+      ? (newest && newest.state !== 'writing' ? newest : snapshot.last_published) : null;
     background.dataset.recordingId = latest?.recording_id || '';
     const older = snapshot?.intent && latest?.recording_id !== snapshot.intent.id;
     const localFailure = !['recording', 'starting', 'waiting'].includes(phase) &&

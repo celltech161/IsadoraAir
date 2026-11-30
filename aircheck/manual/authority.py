@@ -340,7 +340,7 @@ class Authority:
         published = (Leg.objects.filter(state="published").order_by("-started_at")
                      .values("id", "publication", "recovered", "library_state").first())
         if published:
-            published["id"] = str(published["id"])
+            published.update(id=str(published["id"]), recording_id=str(published["recording_id"]))
         return {"intent": intent, "timeline": timeline, "recent_legs": recent,
                 "recent_orphan_ids": orphan_ids, "pending_finalization": pending, "last_published": published}
 
