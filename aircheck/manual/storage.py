@@ -2,10 +2,18 @@
 import os
 import json
 import time
+import stat
+import threading
+import fcntl
+from contextlib import contextmanager
+from uuid import UUID
 
 GiB = 1024 ** 3
 RESERVE_BYTES = 5 * GiB
 HYSTERESIS_BYTES = 2 * GiB
+CHECKPOINT_PERIOD = 1
+GROWTH_ALLOWANCE = 4 * 1024**2
+METADATA_LIMIT = 256 * 1024
 
 class StorageIdentityError(OSError):
     pass
@@ -34,19 +42,32 @@ def _mount_source(mount_id):
     raise StorageIdentityError(f"mount {mount_id} is unavailable")
 
 
+def mount_agrees(configured, observed, device):
+    for prefix, directory in (("UUID=", "by-uuid"), ("PARTUUID=", "by-partuuid")):
+        if configured.startswith(prefix):
+            label = configured[len(prefix):]
+            if not label or label != os.path.basename(label) or label in (".", ".."):
+                return False
+            info = os.stat(os.path.join("/dev/disk", directory, label))
+            return stat.S_ISBLK(info.st_mode) and info.st_rdev == device
+    return configured == observed
+
+
 class StorageBinding:
     """Pin both directories so a detached mount cannot redirect writes."""
 
     def __init__(self, output, root, *, expected_source):
         self.output = os.path.realpath(output)
         self.root = os.path.abspath(root)
+        self.expected_source = expected_source
         if os.path.dirname(os.path.realpath(self.root)) != self.output:
             raise StorageIdentityError("recorder storage must be a direct child of the validated output directory")
         self.output_fd = _directory_fd(self.output)
         self.root_fd = None
         try:
             self.output_identity = _identity(self.output_fd)
-            if expected_source and _mount_source(self.output_identity[0]) != expected_source:
+            if not expected_source or not mount_agrees(expected_source, _mount_source(self.output_identity[0]),
+                                                       self.output_identity[1]):
                 raise StorageIdentityError("output is not on the configured mount source")
             # Relative to the checked directory, including if the named mount is detached now.
             name = os.path.basename(self.root)
@@ -58,14 +79,20 @@ class StorageBinding:
             self.root_identity = _identity(self.root_fd)
             if self.output_identity[:2] != self.root_identity[:2]:
                 raise StorageIdentityError("recorder directory is on a different mount")
+            if os.fstat(self.root_fd).st_uid != os.geteuid() or os.fstat(self.root_fd).st_mode & 0o077:
+                raise StorageIdentityError("manual recorder staging must be private to the service account")
             self.verify()
+            os.fsync(self.output_fd)
         except BaseException:
             self.close()
             raise
 
     def verify(self):
         for path, expected in ((self.output, self.output_identity), (self.root, self.root_identity)):
-            fd = _directory_fd(path)
+            try:
+                fd = _directory_fd(path)
+            except OSError as exc:
+                raise StorageIdentityError(f"bound storage is not accessible at {path}: {exc}") from exc
             try:
                 if _identity(fd) != expected:
                     raise StorageIdentityError(f"storage identity changed at {path}")
@@ -76,6 +103,9 @@ class StorageBinding:
         reason = volatile_reason(self.output)
         if reason:
             raise StorageIdentityError(reason)
+
+    def scope(self):
+        return {"path": self.output, "mount": self.expected_source, "root_inode": self.root_identity[2]}
 
     def free(self):
         self.verify()
@@ -142,9 +172,15 @@ class Staging:
         self.binding = StorageBinding(parent, os.path.join(parent, ".manual-aircheck-v1"),
                                       expected_source=expected_mount)
         self.latched = False
+        self.destination = None
 
     def check(self, growth=0, *, starting=False):
+        destination = getattr(self, "destination", None)
         available = self.binding.free()
+        if destination:
+            required_growth = growth if starting else max(GROWTH_ALLOWANCE, growth)
+            destination.check(self.binding, required_growth)
+            growth = required_growth
         required = RESERVE_BYTES + growth
         if starting and self.latched:
             required += HYSTERESIS_BYTES
@@ -163,10 +199,43 @@ class Staging:
         try:
             if _identity(directory)[:2] != self.binding.root_identity[:2]:
                 raise StorageIdentityError("recording directory is on a different mount")
-            return Stage(directory, extension, self.check)
+            return Stage(directory, extension, self.check, self.binding.scope())
         except BaseException:
             os.close(directory)
             raise
+
+    @contextmanager
+    def lease(self):
+        fd = os.open("recorder.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=self.binding.root_fd)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise StorageIdentityError("staging lease is not a regular file")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+        finally:
+            os.close(fd)
+
+    def directories(self):
+        self.binding.verify()
+        with os.scandir(self.binding.root_fd) as entries:
+            for entry in entries:
+                yield entry.name
+
+    @contextmanager
+    def existing(self, manifest):
+        self.binding.verify()
+        stage = manifest["stage"]
+        if stage["scope"] != self.binding.scope():
+            raise StorageIdentityError("staging binding differs from the accepted recording")
+        name = str(UUID(manifest["recording_id"]))
+        directory = _directory_fd(name, parent=self.binding.root_fd)
+        try:
+            identity = _identity(directory)
+            if identity[:2] != self.binding.root_identity[:2] or identity[2] != stage["directory_inode"]:
+                raise StorageIdentityError("recording directory identity was replaced")
+            yield ExistingStage(directory, manifest["source_file"], stage["source_inode"])
+        finally:
+            os.close(directory)
 
     def close(self):
         self.binding.close()
@@ -175,15 +244,20 @@ class Staging:
 class Stage:
     """Single-writer source. Partial bytes remain available on every failure."""
 
-    def __init__(self, directory, extension, check):
+    def __init__(self, directory, extension, check, scope=None):
         self.directory = directory
         self.name = "source." + extension
         self.check = check
         self.fd = os.open(self.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                           0o600, dir_fd=directory)
         self.next_sync = 0
+        self.scope = scope
 
-    def note(self, name, data):
+    def identity(self):
+        return {"scope": self.scope, "directory_inode": os.fstat(self.directory).st_ino,
+                "source_inode": os.fstat(self.fd).st_ino}
+
+    def note(self, name, data, *, replace=False):
         pending = name + ".pending"
         fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                      0o600, dir_fd=self.directory)
@@ -192,17 +266,23 @@ class Stage:
             os.fsync(fd)
         finally:
             os.close(fd)
-        os.link(pending, name, src_dir_fd=self.directory, dst_dir_fd=self.directory, follow_symlinks=False)
-        os.unlink(pending, dir_fd=self.directory)
+        if replace:
+            os.replace(pending, name, src_dir_fd=self.directory, dst_dir_fd=self.directory)
+        else:
+            os.link(pending, name, src_dir_fd=self.directory, dst_dir_fd=self.directory, follow_symlinks=False)
+            os.unlink(pending, dir_fd=self.directory)
         os.fsync(self.directory)
 
     def append(self, data):
+        write_all(self.fd, data)
+
+    def checkpoint(self, evidence):
         now = time.monotonic()
         if now >= self.next_sync:
-            self.check()
             os.fsync(self.fd)
-            self.next_sync = now + 1
-        write_all(self.fd, data)
+            self.note("checkpoint.json", dict(evidence, synchronized_utc_ns=time.time_ns()), replace=True)
+            self.check()
+            self.next_sync = now + CHECKPOINT_PERIOD
 
     def finish(self, result):
         os.fsync(self.fd)
@@ -212,3 +292,103 @@ class Stage:
     def close(self):
         os.close(self.fd)
         os.close(self.directory)
+
+
+class ExistingStage:
+    def __init__(self, directory, name, inode):
+        if name not in ("source.adts", "source.mp3", "source.flac"):
+            raise StorageIdentityError("unrecognized staged codec path")
+        self.directory, self.name, self.inode = directory, name, inode
+
+    @contextmanager
+    def open_source(self):
+        fd = os.open(self.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.directory)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_ino != self.inode:
+                raise StorageIdentityError("staged source identity was replaced")
+            yield fd
+        finally:
+            os.close(fd)
+
+    def read(self, name):
+        if name not in ("start.json", "result.json", "checkpoint.json"):
+            raise ValueError("unknown stage metadata name")
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.directory)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(fd, "rb") as file:
+            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                raise StorageIdentityError("stage metadata is not a regular file")
+            data = file.read(METADATA_LIMIT + 1)
+        if len(data) > METADATA_LIMIT:
+            raise StorageIdentityError("stage metadata is oversized")
+        try:
+            payload = json.loads(data)
+        except (ValueError, UnicodeError):
+            return None
+        return payload if isinstance(payload, dict) else None
+
+    def cleanup(self):
+        with self.open_source():
+            os.unlink(self.name, dir_fd=self.directory)
+        os.fsync(self.directory)
+
+
+class PublicationStore:
+    """One destination-filesystem scratch reservation shared with capture admission."""
+
+    def __init__(self, parent, expected_source):
+        self.binding = StorageBinding(parent, os.path.join(parent, ".manual-aircheck-publish-v1"),
+                                      expected_source=expected_source)
+        self.lock = threading.Lock()
+        self.job = None
+        self.low = False
+
+    def _remaining(self):
+        if self.job:
+            total, fds = self.job
+            return max(0, total - sum(os.fstat(fd).st_blocks * 512 for fd in fds))
+        return 0
+
+    def _check(self, staging, growth, scratch, *, latch):
+        free = self.binding.free()
+        same = staging.root_identity[1] == self.binding.root_identity[1]
+        required = RESERVE_BYTES + scratch + (growth if same else 0)
+        if self.low:
+            required += HYSTERESIS_BYTES
+        if free < required:
+            self.low = self.low or latch
+            raise StorageIdentityError(f"publication reserve low: {free} bytes free, {required} required")
+        self.low = False
+
+    def check(self, staging, growth):
+        with self.lock:
+            self._check(staging, growth, self._remaining(), latch=True)
+
+    @contextmanager
+    def reserve(self, staging, total):
+        fds = []
+        with self.lock:
+            if self.job:
+                raise StorageIdentityError("finalization scratch is already reserved")
+            self._check(staging, GROWTH_ALLOWANCE, total, latch=False)
+            self.job = total, fds
+        try:
+            yield fds
+        finally:
+            with self.lock:
+                self.job = None
+
+    def track(self, fds, fd):
+        with self.lock:
+            fds.append(fd)
+
+    def release(self, fds, fd):
+        with self.lock:
+            fds.remove(fd)
+            os.close(fd)
+
+    def close(self):
+        self.binding.close()

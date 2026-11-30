@@ -119,10 +119,11 @@ def prepare(config):
 
 
 class Output:
-    def __init__(self, plan, stage, first_packet):
+    def __init__(self, plan, stage, first_packet, checkpoint):
         self.plan = plan
         self.stage = stage
         self.first_packet = first_packet
+        self.checkpoint = checkpoint
         self.delimiter = plan.delimiter()
         self.preview = bytearray()
         self.sha = hashlib.sha256()
@@ -161,6 +162,8 @@ class Output:
                     self.first_packet()
             if self.plan.profile and self.packets <= 4 and len(self.preview) + len(packet.data) <= PREVIEW_LIMIT:
                 self.preview.extend(packet.data)
+        if packets and self.packets:
+            self.checkpoint(self.evidence())
 
     def finish(self):
         packets, trailing = self.delimiter.finish()
@@ -222,11 +225,21 @@ class Pump:
     def __init__(self, plan, stage, session):
         self.plan = plan
         self.session = session
-        self.output = Output(plan, stage, session.first_packet)
+        self.output = Output(plan, stage, session.first_packet, self.checkpoint)
+        self.stage = stage
         self.input_sha = hashlib.sha256()
         self.input_bytes = 0
         self.stderr = bytearray()
         self.exit_code = None
+
+    def checkpoint(self, evidence):
+        with self.session.lock:
+            accepted = self.session.next_sample
+        self.stage.checkpoint(dict(evidence, recording_id=self.session.recording_id,
+                                   root_id=self.session.root_id, capture_generation=self.session.generation,
+                                   input_bytes=self.input_bytes, input_pcm_sha256=self.input_sha.hexdigest(),
+                                   accepted_end_sample=accepted, boot_id=self.session.boot_id,
+                                   observation_mono_ns=time.monotonic_ns()))
 
     def run(self):
         plan = self.plan

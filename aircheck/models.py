@@ -145,3 +145,69 @@ class AircheckSession(models.Model):
 
     def __str__(self):
         return f"Aircheck {self.started_at.isoformat()}"
+
+
+class ManualRecording(models.Model):
+    """Logical intent shared by every physical leg of one manual recording."""
+
+    id = models.UUIDField(primary_key=True, editable=False)
+    open = models.BooleanField(default=True)
+    state = models.CharField(max_length=24, default="active")
+    requested_at = models.DateTimeField()
+    applied = models.JSONField()
+    authority = models.CharField(max_length=128)
+    name = models.CharField(max_length=160)
+    current_leg_id = models.UUIDField()
+    owner = models.UUIDField()
+    cancelled = models.JSONField(default=dict)
+    interruption = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["open"], condition=models.Q(open=True),
+                                               name="aircheck_manual_one_open_intent")]
+
+
+class ManualRecordingLeg(models.Model):
+    """Append-only source identity and mutable disposition of one encoder session."""
+
+    id = models.UUIDField(primary_key=True, editable=False)
+    recording = models.ForeignKey(ManualRecording, on_delete=models.PROTECT, related_name="legs")
+    predecessor = models.ForeignKey("self", null=True, on_delete=models.PROTECT)
+    ordinal = models.PositiveIntegerField()
+    started_at = models.DateTimeField(db_index=True)
+    owner = models.UUIDField()
+    manifest = models.JSONField()
+    result = models.JSONField(default=dict)
+    state = models.CharField(max_length=24, default="writing")
+    recovered = models.BooleanField(default=False)
+    problem = models.TextField(blank=True)
+    due = models.DateTimeField(null=True)
+    attempts = models.PositiveIntegerField(default=0)
+    claim = models.UUIDField(null=True)
+    publication = models.JSONField(default=dict)
+    library_state = models.CharField(max_length=16, default="disabled")
+    library_track = models.ForeignKey("library.Track", null=True, on_delete=models.SET_NULL)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["recording", "ordinal"], name="aircheck_manual_unique_leg")]
+        indexes = [models.Index(fields=["state", "due"], name="aircheck_manual_work_idx"),
+                   models.Index(fields=["ordinal", "started_at"], name="aircheck_manual_resume_idx")]
+
+
+class ManualCommandReceipt(models.Model):
+    """A permanent command UUID tombstone with the original durable response."""
+
+    id = models.UUIDField(primary_key=True, editable=False)
+    authority = models.CharField(max_length=128)
+    action = models.CharField(max_length=8)
+    target = models.UUIDField(null=True)
+    requested = models.JSONField()
+    response = models.JSONField()
+
+
+class ManualOrphanStage(models.Model):
+    """Inventory of unowned stages, which the worker must never remove."""
+
+    id = models.CharField(primary_key=True, max_length=64)
+    path = models.TextField()
+    discovered_at = models.DateTimeField(auto_now_add=True, db_index=True)

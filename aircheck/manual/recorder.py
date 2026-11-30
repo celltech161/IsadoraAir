@@ -1,21 +1,24 @@
 """Manual command authority and frame handoff, independent of legacy Aircheck."""
 
-from collections import deque
-from dataclasses import asdict
+from collections import OrderedDict, deque
+from dataclasses import asdict, replace
+import errno
 import threading
 import time
 from uuid import UUID, uuid4
 
-from aircheck.manual import capture, encoder
-from aircheck.manual.config import ContinuationPolicy, FRAME_BYTES, STARTUP_BUFFER_SECONDS
+from django.db import DatabaseError, close_old_connections
+
+from aircheck.manual import capture, encoder, storage
+from aircheck.manual.authority import CommandConflict
+from aircheck.manual.config import Config, ContinuationPolicy, FRAME_BYTES, Preset, STARTUP_BUFFER_SECONDS
 from aircheck.manual.pcm import Ring
 
 CAPTURE_CLOSE_WAIT = 0.750
 WORKER_STALL = 7
 
 
-class CommandConflict(ValueError):
-    pass
+RECEIPTS = 128
 
 
 def boot_identity():
@@ -24,9 +27,13 @@ def boot_identity():
 
 
 class Session:
-    def __init__(self, recorder, cmd, recording_id, stage, arrival, config, plan):
+    def __init__(self, recorder, cmd, recording_id, stage, arrival, config, plan, *, continuation=None):
         self.lock = recorder.lock
         self.recording_id = recording_id
+        self.root_id = str(continuation.pk) if continuation else recording_id
+        self.predecessor_id = str(continuation.current_leg_id) if continuation else None
+        self.ordinal = continuation.interruption["ordinal"] + 1 if continuation else 0
+        self.gap = continuation.interruption if continuation else None
         self.stage = stage
         self.plan = plan
         self.config = config
@@ -95,6 +102,7 @@ class Session:
         self.eof = True
         self.end_reason = reason
         self.end_detail = detail or {}
+        self.ended_clock = {"mono_ns": time.monotonic_ns(), "utc_ns": time.time_ns()}
         self.state = "draining"
 
     def fail_input(self, reason, *, eligible=False):
@@ -126,8 +134,10 @@ class Session:
             child.kill()
 
     def manifest(self):
-        return {"schema": 1, "namespace": "manual-aircheck", "recording_id": self.recording_id,
-                "root_id": self.recording_id, "predecessor_id": None, "continuation_index": 0,
+        stage_stat = self.stage.identity()
+        return {"schema": 2, "namespace": "manual-aircheck", "recording_id": self.recording_id,
+                "root_id": self.root_id, "predecessor_id": self.predecessor_id, "continuation_index": self.ordinal,
+                "interruption_before": self.gap, "stage": stage_stat,
                 "start_command_id": self.start_command, "start_request": self.start_request,
                 "start_accepted_mono_ns": self.accepted_ns, "boot_id": self.boot_id,
                 "capture_generation": self.generation, "source": self.source,
@@ -140,7 +150,7 @@ class Session:
 class Recorder:
     """State lock protects only bounded in-memory work. Disk never holds it."""
 
-    def __init__(self, config, source_identity, stage, *, prepare=encoder.prepare, pump=encoder.Pump):
+    def __init__(self, config, source_identity, stage, authority, *, prepare=encoder.prepare, pump=encoder.Pump):
         self.lock = threading.Lock()
         self.commands = threading.Lock()
         self.boot_id = boot_identity()
@@ -151,7 +161,9 @@ class Recorder:
         self.capture = None
         self.active = self.last = self.generation = self.anchor = None
         self.generation_id = None
-        self.receipts = {}
+        self.authority = authority
+        self.authority_issue = None
+        self.receipts = OrderedDict()
         self.ring = Ring(config.rate * config.pre_roll)
         self.admission_fenced = False
         self.fault = None
@@ -174,6 +186,8 @@ class Recorder:
                 if not config.enabled:
                     self.ring.reset()
                     self.cancel_locked("disabled")
+            if not config.enabled:
+                self.persist_cancellation("disabled")
             if not config.enabled and self.capture:
                 self.capture.request_end("disabled", generation=self.capture.generation)
 
@@ -220,39 +234,69 @@ class Recorder:
                 self.generation = self.generation_id = self.anchor = None
                 self.capture_status = end.reason
             if self.active and self.active.generation == end.generation:
-                self.active.end(end.reason, unexpected=end.reason not in (
-                    "disabled", capture.SHUTDOWN, capture.WORKER_UNHEALTHY), detail=end.detail)
+                self.active.end(end.reason, unexpected=end.reason in (
+                    capture.SOURCE_LOST, capture.SOURCE_INCOMPATIBLE, capture.CAPTURE_STALLED,
+                    capture.CAPTURE_OVERRUN, capture.CAPTURE_DEVICE_LOST), detail=end.detail)
 
-    def ready_locked(self):
-        return (self.config.enabled and self.plan is not None and self.ring.generation is not None
+    def capture_ready_locked(self):
+        return (self.config.enabled and self.ring.generation is not None
                 and not self.admission_fenced and self.storage_issue is None
                 and (self.capture is None or self.capture.capture_ready and self.capture.generation == self.ring.generation))
 
-    def command(self, command_id, kind, target=None):
+    def ready_locked(self):
+        return self.plan is not None and self.capture_ready_locked()
+
+    def authority_fault(self, exc):
+        with self.lock:
+            self.authority_issue = str(exc)
+            self.admission_fenced = True
+            self.cancel_locked("authority_uncertain")
+
+    def persist_cancellation(self, reason):
+        try:
+            self.authority.cancel(reason)
+        except DatabaseError as exc:
+            self.authority_fault(exc)
+
+    def command(self, command_id, kind, target=None, *, actor="local-service-account"):
         arrival = {"mono_ns": time.monotonic_ns(), "utc_ns": time.time_ns()}
         command_id = str(UUID(command_id))
-        if kind not in ("start", "stop") or (kind == "stop") != (target is not None):
-            raise ValueError("manual command must be Start or Stop with a recording ID")
+        if kind not in ("start", "stop", "cancel") or (kind != "start") != (target is not None):
+            raise ValueError("manual command must be Start or a targeted Stop/Cancel")
+        if not actor or len(actor) > 128:
+            raise ValueError("invalid manual recording authority")
         if target is not None:
             target = str(UUID(target))
         with self.commands:
             existing = self.receipts.get(command_id)
             if existing is not None:
-                if (kind, target) != existing[:2]:
-                    raise CommandConflict("command ID already carries a different manual command")
-                return existing[2].copy()
-            outcome = self.start(command_id, arrival) if kind == "start" else self.stop(command_id, target, arrival)
-            response = dict(outcome, command_id=command_id)
-            self.receipts[command_id] = (kind, target, response)
+                if (kind, target, actor) != existing[:3]:
+                    raise CommandConflict("command ID already carries a different manual command or authority")
+                self.receipts.move_to_end(command_id)
+                return existing[3].copy()
+            try:
+                response = self.authority.lookup(command_id, kind, target, actor)
+                if response is None:
+                    if kind == "start":
+                        response = self.start(command_id, arrival, actor)
+                    else:
+                        response = self.stop(command_id, target, arrival, actor, kind)
+            except DatabaseError as exc:
+                self.authority_fault(exc)
+                return {"accepted": False, "uncertain": True, "command_id": command_id,
+                        "reason": "manual_recording_authority_unavailable"}
+            self.receipts[command_id] = (kind, target, actor, response.copy())
+            if len(self.receipts) > RECEIPTS:
+                self.receipts.popitem(last=False)
             return response.copy()
 
-    def start(self, cmd, arrival):
+    def reserve_session(self, cmd, arrival, config, plan, continuation=None):
         with self.lock:
             if self.active:
-                return {"accepted": False, "reason": "manual_recording_busy"}
-            if not self.config.enabled or self.plan is None or self.admission_fenced or self.ring.generation is None:
-                return {"accepted": False, "reason": self.unavailable or self.fault or self.capture_status}
-            config, plan, generation = self.config, self.plan, self.ring.generation
+                return None, "manual_recording_busy"
+            if not self.config.enabled or plan is None or self.admission_fenced or self.ring.generation is None:
+                return None, self.authority_issue or self.unavailable or self.fault or self.capture_status
+            generation = self.ring.generation
         recording_id = str(uuid4())
         growth = config.rate * FRAME_BYTES * (config.pre_roll + config.post_roll + STARTUP_BUFFER_SECONDS + 1)
         try:
@@ -260,44 +304,126 @@ class Recorder:
         except OSError as exc:
             with self.lock:
                 self.storage_issue = str(exc)
-            return {"accepted": False, "reason": str(exc)}
+            return None, str(exc)
         with self.lock:
             self.storage_issue = None
-            session = None
-            if self.ready_locked() and self.ring.generation == generation:
-                session = Session(self, cmd, recording_id, stage, arrival, config, plan)
-            if session:
-                self.active = session
+            if self.capture_ready_locked() and self.ring.generation == generation:
+                session = Session(self, cmd, recording_id, stage, arrival, config, plan, continuation=continuation)
                 session.thread = threading.Thread(target=self.record, args=(session,), name="manual-encoder", daemon=True)
-        if session is None:
-            stage.close()
-            return {"accepted": False, "reason": "source_changed_before_start"}
+                self.active = session
+                return session, None
+        stage.close()
+        return None, "source_changed_before_start"
+
+    def release_unstarted(self, session):
+        session.stage.close()
+        with self.lock:
+            self.active = None
+
+    def launch(self, session):
         try:
             session.thread.start()
         except RuntimeError as exc:
-            with self.lock:
-                self.active = None
-            stage.close()
-            return {"accepted": False, "reason": f"manual encoder worker did not start: {exc}"}
-        return {"accepted": True, "recording_id": recording_id,
-                "acceptance_ns": session.accepted_ns - arrival["mono_ns"]}
+            self.release_unstarted(session)
+            self.authority.source_closed(session.recording_id,
+                                         {"state": "failed", "reason": "encoder_worker_unavailable", "error": str(exc)},
+                                         None)
 
-    def stop(self, cmd, target, arrival):
+    def start(self, cmd, arrival, actor):
+        session, failure = self.reserve_session(cmd, arrival, self.config, self.plan)
+        if not session:
+            return self.authority.refuse(cmd, "start", None, actor, arrival, failure)
+        try:
+            manifest = session.manifest()
+            session.stage.note("start.json", manifest)
+            response = self.authority.start(cmd, actor, arrival, manifest)
+        except OSError as exc:
+            self.release_unstarted(session)
+            return self.authority.refuse(cmd, "start", None, actor, arrival, str(exc))
+        except Exception:
+            self.release_unstarted(session)
+            raise
+        if response.get("leg_id") == session.recording_id:
+            with self.lock:
+                fenced = self.admission_fenced
+            if fenced:
+                self.release_unstarted(session)
+                self.authority.source_closed(session.recording_id, {"state": "failed", "reason": "admission_fenced"},
+                                             None)
+            else:
+                self.launch(session)
+        else:
+            self.release_unstarted(session)
+        return response
+
+    def stop(self, cmd, target, arrival, actor, action):
+        evidence = {}
         with self.lock:
             session = self.active
-            if session and target == session.recording_id:
+            if session and target in (session.recording_id, session.root_id):
                 if session.intent_active:
-                    session.stop(cmd, arrival, self.anchor)
-                    return {"accepted": True, "recording_id": target,
-                            "acceptance_ns": time.monotonic_ns() - arrival["mono_ns"]}
-                if session.continuation_eligible:
+                    if action == "stop":
+                        session.stop(cmd, arrival, self.anchor)
+                    else:
+                        session.stop_command, session.stop_request = cmd, arrival
+                        session.stop_sample, session.stop_anchor = session.next_sample, self.anchor
+                        session.end("operator_cancel")
+                    evidence = {"sample": session.stop_sample, "anchor": session.stop_anchor}
+                else:
                     session.continuation_eligible = False
                     session.stop_command, session.stop_request = cmd, arrival
-                    return {"accepted": True, "recording_id": target}
-            elif not session and self.last and self.last["recording_id"] == target and self.last["continuation_eligible"]:
-                self.last = dict(self.last, continuation_eligible=False, stop_command_id=cmd, stop_request=arrival)
-                return {"accepted": True, "recording_id": target}
-            return {"accepted": False, "reason": "manual_recording_is_not_active"}
+        response = self.authority.stop(cmd, target, actor, arrival, evidence, action=action)
+        if response["accepted"]:
+            with self.lock:
+                if self.last and target in (self.last["recording_id"], self.last.get("root_id")):
+                    self.last = dict(self.last, continuation_eligible=False, stop_command_id=cmd, stop_request=arrival)
+        return response
+
+    def try_continuation(self):
+        with self.commands:
+            with self.lock:
+                if self.active or self.admission_fenced or not self.config.enabled:
+                    return
+            try:
+                root = self.authority.waiting()
+                if root is None or self.authority.expire(root.pk):
+                    return
+                with self.lock:
+                    if not self.capture_ready_locked() or self.ring.generation == root.interruption.get("capture_generation"):
+                        return
+                previous = root.applied["configuration"]
+                if previous["rate"] != self.rate or root.applied["station"] != self.source_identity:
+                    self.persist_cancellation("continuation_incompatible_source")
+                    return
+                config = Config(self.rate, Preset(previous["preset"]), pre_roll=0, post_roll=previous["post_roll"])
+                try:
+                    plan = self.plan if self.config.preset == config.preset and self.plan else self.prepare(config)
+                except encoder.EncoderError:
+                    self.persist_cancellation("continuation_encoder_unavailable")
+                    return
+                arrival = {"mono_ns": time.monotonic_ns(), "utc_ns": time.time_ns()}
+                session, _ = self.reserve_session(None, arrival, config, plan, continuation=root)
+                if not session:
+                    if self.storage_issue:
+                        self.persist_cancellation("storage_unavailable")
+                    return
+                try:
+                    manifest = session.manifest()
+                    session.stage.note("start.json", manifest)
+                    accepted = self.authority.continue_recording(manifest)
+                except OSError:
+                    self.release_unstarted(session)
+                    self.persist_cancellation("storage_unavailable")
+                    return
+                except Exception:
+                    self.release_unstarted(session)
+                    raise
+                if accepted:
+                    self.launch(session)
+                else:
+                    self.release_unstarted(session)
+            except DatabaseError as exc:
+                self.authority_fault(exc)
 
     def cancel_locked(self, reason):
         if self.active:
@@ -310,24 +436,28 @@ class Recorder:
         try:
             self.stage.check()
         except OSError as exc:
-            with self.lock:
-                self.storage_issue = str(exc)
-                self.cancel_locked("storage_unavailable")
+            with self.commands:
+                with self.lock:
+                    self.storage_issue = str(exc)
+                    self.cancel_locked("storage_unavailable")
+                self.persist_cancellation("storage_unavailable")
         else:
             with self.lock:
                 self.storage_issue = None
 
     def record(self, session):
-        error, verified = None, {}
+        error, verified, failure_reason = None, {}, "encoder_failed"
         stage = session.stage
         pump = self.pump(session.plan, stage, session)
         try:
-            stage.note("start.json", session.manifest())
+            close_old_connections()
             verified = pump.run()
             if pump.input_bytes != (session.next_sample - session.first_sample) * FRAME_BYTES:
                 raise encoder.EncoderError("accepted PCM and actual encoder input disagree")
         except (OSError, encoder.EncoderError) as exc:
             error = str(exc)
+            if isinstance(exc, storage.StorageIdentityError) or getattr(exc, "errno", None) == errno.ENOSPC:
+                failure_reason = "storage_unavailable"
         except Exception as exc:
             # Preserve an actionable worker failure even for an unexpected runtime exception.
             error = f"{type(exc).__name__}: {exc}"
@@ -337,11 +467,12 @@ class Recorder:
             session.progress = time.monotonic()
             error = error or session.aborted
             if error and not session.eof:
-                session.fail_input("encoder_failed")
-            end_reason = session.end_reason or "encoder_failed"
+                session.fail_input(failure_reason)
+            end_reason = session.end_reason or failure_reason
             status = "failed" if error or end_reason == "storage_unavailable" else (
                 "staged" if end_reason == "operator_stop" else "interrupted")
-            result = dict(verified, recording_id=session.recording_id, state=status, reason=end_reason,
+            result = dict(verified, recording_id=session.recording_id, root_id=session.root_id,
+                          state=status, reason=end_reason,
                           error=error, stop_command_id=session.stop_command, stop_request=session.stop_request,
                           stop_sample=session.stop_sample, stop_anchor=session.stop_anchor,
                           input_bytes=pump.input_bytes, pcm_sha256=pump.input_sha.hexdigest(),
@@ -360,28 +491,62 @@ class Recorder:
         finally:
             stage.close()
         result["completed_mono_ns"] = time.monotonic_ns()
-        with self.lock:
-            # A Stop may cancel a parked intent while the worker syncs its result.
-            if not session.continuation_eligible:
-                result.update(continuation_eligible=False, stop_command_id=session.stop_command,
+        with self.commands:
+            with self.lock:
+                eligible = session.continuation_eligible and not self.admission_fenced and result["state"] != "failed"
+                if self.authority_issue:
+                    result.update(state="interrupted", authority_uncertain=True)
+                result.update(continuation_eligible=eligible, stop_command_id=session.stop_command,
                               stop_request=session.stop_request)
-            self.last, self.active = result, None
+            interruption = (dict(session.ended_clock, boot_id=self.boot_id, capture_generation=session.generation,
+                                 ordinal=session.ordinal, detail=session.end_detail, reason=end_reason) if eligible else None)
+            try:
+                self.authority.source_closed(session.recording_id, result, interruption)
+            except DatabaseError as exc:
+                self.authority_fault(exc)
+                result.update(continuation_eligible=False, authority_uncertain=True)
+            finally:
+                close_old_connections()
+                with self.lock:
+                    self.last, self.active = result, None
 
     def status(self):
         with self.lock:
             ready = self.ready_locked()
             session = self.active
+            elapsed = None
+            if session:
+                stop = session.stop_request or getattr(session, "ended_clock", None)
+                elapsed = max(0, (stop["mono_ns"] if stop else time.monotonic_ns()) - session.accepted_ns)
             state = (session.state if session else (self.last["state"] if ready and self.last
                      else "ready" if ready else "disabled" if not self.config.enabled else "unavailable"))
             return {"namespace": "manual-aircheck", "state": state, "ready": ready and session is None,
-                    "capture_state": self.capture_status, "source_generation": self.generation_id,
+                    "capture_state": self.capture_status, "capture_ready": self.capture_ready_locked(),
+                    "source_generation": self.generation_id,
                     "ring_frames": self.ring.frames, "ring_capacity_frames": self.ring.capacity,
-                    "recording_id": session.recording_id if session else None,
+                    "recording_id": session.root_id if session else None,
+                    "leg_id": session.recording_id if session else None,
+                    "accepted_elapsed_ns": elapsed,
+                    "start_sample": session.start_sample if session else None,
+                    "stop_sample": session.stop_sample if session else None,
+                    "pre_roll_seconds": (session.config if session else self.config).pre_roll,
+                    "post_roll_seconds": (session.config if session else self.config).post_roll,
                     "intent_active": bool(session and session.intent_active),
                     "first_output_mono_ns": session.first_output_ns if session else None,
                     "preset": (session.config if session else self.config).preset.value,
                     "continuation_policy": asdict(self.continuation_policy), "last": self.last,
-                    "unavailable": self.fault or self.storage_issue or self.unavailable}
+                    "unavailable": self.authority_issue or self.fault or self.storage_issue or self.unavailable}
+
+    def durable_status(self):
+        runtime = self.status()
+        try:
+            durable = self.authority.status()
+        except DatabaseError as exc:
+            self.authority_fault(exc)
+            return dict(runtime, ready=False, authority_uncertain=True)
+        if durable["intent"] and durable["intent"]["state"] == "waiting":
+            runtime.update(state="awaiting_continuation", ready=False)
+        return dict(runtime, durable=durable)
 
     def worker_fault(self):
         now = time.monotonic()
@@ -414,4 +579,10 @@ class Recorder:
                   "pcm_close_completed_mono_ns": closed_ns, "pcm_close_detail": detail}
         if session and (problem or report["capture_thread_alive"] or code == "failed"):
             session.kill_child()
+        if session or problem or report["capture_thread_alive"] or code == "failed":
+            self.persist_cancellation("worker_unhealthy" if problem else capture.SHUTDOWN)
         return report
+
+    def finish_orderly_shutdown(self):
+        if not self.authority_issue:
+            self.authority.release_waiting()

@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
+import struct
 import socketserver
 import stat
 import sys
@@ -50,17 +52,21 @@ class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         self.connection.settimeout(0.5)
         try:
+            _, uid, _ = struct.unpack("3i", self.connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                                                      struct.calcsize("3i")))
+            if uid != os.geteuid():
+                raise ValueError("manual recorder requires the station account")
             line = self.rfile.readline(MAX_REQUEST + 1)
             if len(line) > MAX_REQUEST or not line.endswith(b"\n"):
                 raise ValueError("manual request must be one bounded JSON line")
             request = json.loads(line)
             if request == {"action": "status"}:
-                answer = self.server.recorder.status()
+                answer = self.server.recorder.durable_status()
             elif (isinstance(request, dict) and set(request) <= {"action", "command_id", "recording_id"}
                   and isinstance(request.get("command_id"), str)
                   and (request.get("recording_id") is None or isinstance(request["recording_id"], str))):
                 answer = self.server.recorder.command(request["command_id"], request.get("action"),
-                                                       request.get("recording_id"))
+                                                       request.get("recording_id"), actor=f"uid:{uid}")
             else:
                 raise ValueError("invalid manual recording request")
         except ValueError as exc:
@@ -93,11 +99,12 @@ class Control(socketserver.UnixStreamServer):
             self.progress = time.monotonic()
             if self.progress >= next_check:
                 self.recorder.check_storage()
+                self.recorder.try_continuation()
                 next_check = self.progress + 1
             self.handle_request()
 
 
-def run(recorder, station_source, runtime_dir):
+def run(recorder, station_source, runtime_dir, maintenance=None):
     stopped = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stopped.set())
     signal.signal(signal.SIGINT, lambda *_: stopped.set())
@@ -111,6 +118,11 @@ def run(recorder, station_source, runtime_dir):
                 control.progress = time.monotonic()
                 worker = threading.Thread(target=control.loop, args=(stopped,), daemon=True, name="manual-control")
                 worker.start()
+                background = None
+                if maintenance is not None:
+                    background = threading.Thread(target=maintenance.loop, args=(stopped,), daemon=True,
+                                                  name="manual-finalizer")
+                    background.start()
                 problem = None
                 try:
                     while not stopped.wait(0.1):
@@ -134,6 +146,11 @@ def run(recorder, station_source, runtime_dir):
                 worker.join(0.8)
                 if worker.is_alive():
                     raise ManualServiceError("manual command worker did not stop in time")
+                if background:
+                    recorder.finish_orderly_shutdown()
+                    background.join(0.8)
+                    if background.is_alive():
+                        raise ManualServiceError("manual finalization will resume from its durable disposition")
         finally:
             path.unlink(missing_ok=True)
 

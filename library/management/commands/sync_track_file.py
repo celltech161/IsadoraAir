@@ -13,7 +13,7 @@ from library.services import audio_identity, source_paths
 from library.services.related_artists import resolve_fallback_metadata
 
 
-def sync_track_file(filepath, ready2air=True, wave_dir=None):
+def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=False):
     """Sync exactly one file into the library and force fresh analysis.
     Built for ingestion pipelines (e.g. syndicated show fetchers, and
     aircheck.services.recorder's Stop path) that write or replace a file
@@ -46,6 +46,9 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None):
     has genuinely succeeded, so a failed first-generation analysis
     never touches the real waveform directory AT ALL (nothing to scan
     for or clean up afterward).
+
+    immutable_path: use the existing Track without replacing its metadata on
+    retry. The caller must own a verified, no-overwrite publication identity.
 
     Raises CommandError (a plain exception outside management-command
     context -- callers that aren't a Command themselves should just
@@ -142,7 +145,10 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None):
         "ready2air": ready2air,
     }
 
-    track, created = _register(filepath, witness, defaults)
+    if immutable_path:
+        track, created = _register(filepath, witness, defaults, immutable_path=True)
+    else:
+        track, created = _register(filepath, witness, defaults)
 
     cfg = AnalysisConfig.load()
     cfg_values = (
@@ -175,7 +181,7 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None):
     )
     # New content at this path: the calculated markers rebind to it (protection that applied to
     # the replaced audio is superseded and audited by the cue-marker authority).
-    analyzed = analyze_one_track(row, cfg_values, wave_dir, force=True, media_replaced=True)
+    analyzed = analyze_one_track(row, cfg_values, wave_dir, force=True, media_replaced=not immutable_path)
 
     if not analyzed:
         raise CommandError(
@@ -190,7 +196,7 @@ class _PathBusy(Exception):
     """The path's registration lock was not obtained within the bounded wait."""
 
 
-def _register(filepath, witness, defaults):
+def _register(filepath, witness, defaults, *, immutable_path=False):
     """update_or_create the path's Track holding its registration lock, if the file is still the one read."""
     using = router.db_for_write(Track)
     try:
@@ -210,6 +216,8 @@ def _register(filepath, witness, defaults):
                     f"{filepath} changed while its metadata was being read; no Track was registered or "
                     f"updated -- sync it again"
                 )
+            if immutable_path:
+                return Track.objects.get_or_create(filepath=str(filepath), defaults=defaults)
             return Track.objects.update_or_create(filepath=str(filepath), defaults=defaults)
     except _PathBusy as exc:
         raise CommandError(
