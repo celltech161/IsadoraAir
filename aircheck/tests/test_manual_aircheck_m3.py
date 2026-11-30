@@ -170,6 +170,7 @@ class SettingsTests(TestCase):
         self.assertEqual(result["intent"]["id"], str(new.pk))
         self.assertEqual(result["recent_legs"][0]["state"], "writing")
         self.assertEqual(result["last_published"]["recording_id"], str(old.pk))
+        self.assertEqual(result["last_published"]["state"], "published")
 
     def test_elapsed_timeline_includes_gap_and_freezes_at_durable_stop(self):
         root, _ = root_with_leg(root_state="waiting")

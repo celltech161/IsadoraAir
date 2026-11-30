@@ -338,7 +338,8 @@ class Authority:
         orphan_ids = list(ManualOrphanStage.objects.order_by("-discovered_at").values_list("id", flat=True)[:8])
         pending = Leg.objects.filter(state__in=("pending", "recovery", "publishing")).exists()
         published = (Leg.objects.filter(state="published").order_by("-started_at")
-                     .values("id", "publication", "recovered", "library_state").first())
+                     .values("id", "recording_id", "ordinal", "state", "publication", "recovered", "library_state")
+                     .first())
         if published:
             published.update(id=str(published["id"]), recording_id=str(published["recording_id"]))
         return {"intent": intent, "timeline": timeline, "recent_legs": recent,
