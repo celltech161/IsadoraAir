@@ -95,6 +95,9 @@ require its engine.
 - An `AircheckConfig` using HE-AAC requires fdkaac only when an enabled encoder
   group actually hosts the always-on aircheck output on the canonical input
   device.
+- An enabled Manual Aircheck configuration requires fdkaac for HE-AACv2 or
+  AAC-LC. This selection is independent of the encoder groups and Legacy
+  Aircheck. The disabled default, MP3 and FLAC add no fdkaac requirement.
 
 Selected disabled voices, malformed selected voice/model records, malformed
 weather schedules, unsupported engines, and an enabled road schedule with no

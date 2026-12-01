@@ -137,7 +137,8 @@ def _weather_voice_references(
 def inspect_station_selection() -> StationSelection:
     """Read authoritative Django configuration without creating any rows."""
 
-    from aircheck.models import AircheckConfig
+    from aircheck.manual.config import Preset
+    from aircheck.models import AircheckConfig, ManualAircheckConfig
     from encoders.models import Encoder
     from encoders.services.encoder_manager import DEFAULT_INPUT_DEVICE
     from isadoraair.tts.models import StationTTSVoice
@@ -230,6 +231,11 @@ def inspect_station_selection() -> StationSelection:
         aircheck = AircheckConfig.objects.filter(pk=1).only("audio_format", "bitrate").first()
         if aircheck is not None and aircheck.audio_format == "he_aac":
             fdkaac_reasons.add("active aircheck output selects he_aac")
+
+    manual_preset = (ManualAircheckConfig.objects.filter(pk=1, enabled=True)
+                     .values_list("preset", flat=True).first())
+    if manual_preset in (Preset.HE_AAC_V2_64.value, Preset.AAC_LC_256.value):
+        fdkaac_reasons.add(f"enabled Manual Aircheck selects {manual_preset}")
 
     return StationSelection(
         voices=tuple(sorted(selected_voices, key=lambda item: item.logical_name)),

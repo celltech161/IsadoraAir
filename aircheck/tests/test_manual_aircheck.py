@@ -673,3 +673,36 @@ class RealEncoderTests(RecorderFixture):
         print("M1_IDLE", json.dumps({"wall_s": time.monotonic() - wall, "cpu_s": time.process_time() - cpu,
                                      "rss_kib_before": before, "rss_kib_after": after,
                                      "ring_bytes": self.recorder.ring.frames * FRAME_BYTES}), flush=True)
+
+
+class EncoderStartupTests(SimpleTestCase):
+    def test_valid_slow_ffmpeg_prepares_the_requested_preset(self):
+        def run(argv, *, timeout, **kwargs):
+            observed_seconds = 9.522 if argv[-1] == "-version" else 4
+            if observed_seconds > timeout:
+                raise subprocess.TimeoutExpired(argv, timeout)
+            answer = b"ffmpeg version fixture" if argv[-1] == "-version" else b"Encoder flac fixture"
+            return subprocess.CompletedProcess(argv, 0, stdout=answer, stderr=b"")
+
+        with tempfile.TemporaryDirectory() as scratch:
+            binary = Path(scratch) / "ffmpeg"
+            binary.write_bytes(b"fixture")
+            with patch.object(encoder, "FFMPEG", str(binary)), patch.object(encoder.subprocess, "run", side_effect=run):
+                plan = encoder.prepare(Config(48000, Preset.FLAC))
+        self.assertEqual((plan.codec, plan.rate, plan.executable.path), ("flac", 48000, str(binary)))
+
+    def test_missing_bad_or_hung_dependency_is_reported(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            binary = Path(scratch) / "ffmpeg"
+            with patch.object(encoder, "FFMPEG", str(binary)):
+                with self.assertRaisesRegex(encoder.EncoderError, "unavailable executable"):
+                    encoder.prepare(Config(44100, Preset.FLAC))
+                binary.write_bytes(b"fixture")
+                bad_version = subprocess.CompletedProcess([], 0, stdout=b"unrecognized executable", stderr=b"")
+                with patch.object(encoder.subprocess, "run", return_value=bad_version):
+                    with self.assertRaisesRegex(encoder.EncoderError, "did not identify as ffmpeg version"):
+                        encoder.prepare(Config(44100, Preset.FLAC))
+                with patch.object(encoder.subprocess, "run", side_effect=subprocess.TimeoutExpired([], 15)) as run:
+                    with self.assertRaisesRegex(encoder.EncoderError, "timed out after 15"):
+                        encoder.prepare(Config(44100, Preset.FLAC))
+                    self.assertEqual(run.call_args.kwargs["timeout"], 15)

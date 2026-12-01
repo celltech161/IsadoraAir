@@ -2,7 +2,7 @@
 
 from django.test import TestCase
 
-from aircheck.models import AircheckConfig
+from aircheck.models import AircheckConfig, ManualAircheckConfig
 from encoders.models import Encoder
 from isadoraair.runtime_requirements import (
     PiperModelRequirement,
@@ -149,6 +149,7 @@ class StationInspectionTests(TestCase):
         self.assertFalse(WebRequestConfig.objects.exists())
         self.assertFalse(RoadConditionsConfiguration.objects.exists())
         self.assertFalse(AircheckConfig.objects.exists())
+        self.assertFalse(ManualAircheckConfig.objects.exists())
 
     def test_inspection_does_not_add_update_or_delete_existing_rows(self):
         voice = self._voice()
@@ -277,3 +278,16 @@ class StationInspectionTests(TestCase):
         selection = inspect_station_selection()
         self.assertEqual(selection.fdkaac_reasons, ("active aircheck output selects he_aac",))
         self.assertTrue(resolve_runtime_requirements(selection).components["fdkaac"].required)
+
+    def test_enabled_manual_aircheck_aac_requires_fdkaac_without_a_streaming_encoder(self):
+        config = ManualAircheckConfig.objects.create()
+        for enabled, preset, required in (
+            (False, "he-aacv2-64", False), (True, "he-aacv2-64", True),
+            (True, "aac-lc-256", True), (True, "mp3-320", False), (True, "flac", False),
+        ):
+            with self.subTest(enabled=enabled, preset=preset):
+                ManualAircheckConfig.objects.filter(pk=config.pk).update(enabled=enabled, preset=preset)
+                selection = inspect_station_selection()
+                expected = (f"enabled Manual Aircheck selects {preset}",) if required else ()
+                self.assertEqual(selection.fdkaac_reasons, expected)
+                self.assertEqual(resolve_runtime_requirements(selection).components["fdkaac"].required, required)

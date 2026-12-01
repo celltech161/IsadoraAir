@@ -1,0 +1,122 @@
+# Manual Aircheck station runbook
+
+Aircheck in the Studio Console controls the dedicated recorder. Legacy Aircheck
+uses the existing Liquidsoap output and its own controls. Fresh install and
+disaster-recovery stage 90 render and install the new unit through their
+existing unit-file loop. The default startup lists leave it disabled. A fresh
+database or an upgraded database without a Manual Aircheck configuration
+leaves the recorder disabled. Legacy configuration and recording authority
+remain in their existing tables.
+
+## Existing station delivery
+
+The protected Update Center applies the two additive Aircheck migrations,
+collects the assets and restarts Gunicorn. The new service is a report-only
+optional unit in the release manifest. After the protected job succeeds and
+you verify its exact target, render it from a separate verified release
+checkout using the same station account and application root as Gunicorn.
+The service file uses the application's existing `.env` and venv.
+
+```bash
+: "${release_checkout:?set the verified approved release checkout}"
+: "${station_user:?set the existing application service account}"
+: "${station_root:?set the existing application root}"
+stage=$(mktemp -d)
+unit=isadoraair-manual-aircheck.service
+sed -e "s|@@ISA_USER@@|$station_user|g" -e "s|@@ISA_ROOT@@|$station_root|g" \
+  "$release_checkout/deploy/$unit" > "$stage/$unit"
+systemd-analyze verify "$stage/$unit"
+sudo install -o root -g root -m 0644 "$stage/$unit" "/etc/systemd/system/$unit"
+sudo systemctl daemon-reload
+systemctl show "$unit" -p ActiveState -p UnitFileState -p User -p Group -p PrivateIPC
+```
+
+On first delivery expect an inactive, disabled unit. Its runtime directory is
+created by systemd as the service UID with mode 0700, and the recorder creates
+its Unix socket in that directory with mode 0600. Gunicorn runs as the same UID.
+The service joins the station's existing ALSA IPC namespace. Keep the
+existing audio-group access and verify the active producer and recorder use
+the expected UID and dsnoop IPC key and permissions. Verify the station's
+existing linger, or its approved `RemoveIPC=no` setting.
+
+## Configure before activation
+
+- Verify the station's actual producer, native stereo rate, intended source
+  routing, PostgreSQL and service identity. The intended KOGR source is
+  post-StereoTool at 44.1 kHz. The intended WRJE source is Studio Monitor
+  before StereoTool at 48 kHz. Read the live producer parameters at each
+  station. Keep its existing physical routing and Legacy Aircheck.
+- Verify FFmpeg with FFprobe and the selected FLAC or libmp3lame encoder when
+  applicable. For either AAC preset, use the trusted fdkaac/libfdk-aac
+  component and its real HE-AAC/AAC-LC validation. Use the established E4
+  provisioning procedure for a missing or unverified dependency.
+  `python manage.py validate_runtime_components` reports selected native
+  component requirements after the configuration has been applied. The
+  enabled AAC presets select that requirement even without a streaming
+  encoder. [Native provisioning](RUNTIME_PROVISIONING.md#e4-native-fdkaac-adapter)
+- In Django Admin, open **Manual Aircheck configuration**. Set persistent
+  staging and destination directories writable by the station account. Use
+  normalized absolute paths and verified mount IDs such as `UUID=…`.
+  An empty destination mount field means the same mount as staging. Use
+  private station-owned directories. The recorder creates separate private
+  working directories and checks both mount identities and available space.
+  Allow at least its 5 GiB reserve plus scratch and expected growth. The
+  resume hysteresis adds 2 GiB after low space. Supply a Library category
+  only if Library registration is needed. Any registered output begins
+  without Ready-to-Air approval. Protect recordings and their recovery
+  staging in the station's retention and backup plan.
+- Choose the preset and handles. HE-AACv2 64 kbps is the default at a
+  validated native 44.1 or 48 kHz. Preset and handle changes apply to
+  future sessions. Changes to native rate or either storage binding
+  require a controlled service stop and restart with the new verified values.
+- Studio commands use the existing `aircheck.control` capability with
+  authenticated requests and CSRF protection. Admin configuration still
+  requires the existing station administration permission. No web role
+  is granted OS service authority.
+
+## Enable or disable
+
+Production activation requires the separately accepted 1.26-A source-lifecycle
+hardening, station-specific readiness and operator approval. After those
+gates, save **Enabled** in Admin. Start the unit as an OS operator with
+`sudo systemctl start isadoraair-manual-aircheck.service`. In Monitoring,
+verify the selected preset, verified producer, native stereo capture, storage
+readiness, and idle status before approving an operator recording. Once the
+station has completed its authorized acceptance, use
+`sudo systemctl enable isadoraair-manual-aircheck.service` if it should run at
+boot. The Admin setting alone does not start a stopped OS unit.
+
+For routine disablement, clear **Enabled** in Admin under the normal station
+workflow. That cancellation fences new admissions and prevents automatic
+continuation where the cancellation is durable. Observe terminal state and
+preserve any pending source. Then run
+`sudo systemctl disable --now isadoraair-manual-aircheck.service` if stopping
+the service or removing boot startup is required. Disabling an active intent
+can leave recoverable incomplete audio. For a planned maintenance stop with
+a complete output, use the Studio Stop and allow publication to settle first.
+
+## Failure and recovery
+
+Check the unit journal and Monitoring's expanded Aircheck detail when
+readiness fails. A valid cold FFmpeg executable has up to 15 seconds per
+startup check. An unavailable, invalid or timed-out dependency is reported
+and fences new Start. Correct the dependency and restart the isolated
+recorder through the OS workflow. Preserve its bound staging, durable
+PostgreSQL intent and permanent recordings for reconciliation.
+
+Recovery from an unexpected interruption can produce a separate linked
+`-contN` file, with a recorded gap. A committed Stop ends the intent even
+when source finalization is still pending. The qualified limits are 30 minutes
+and ten continuations per rolling 24 hours. Source completeness can remain
+uncertain after a failure. Preserve the stage and evidence in that case.
+
+Before application source advance, keep Manual Aircheck inactive and use
+the protected job's plan, durable milestones and checkpoint rules. After
+source advance, prefer an ordinary protected fix-forward release. As an
+operator rollback of **activation**, disable the new recorder and use the
+existing Legacy Aircheck path. Preserve the database schema and all stages,
+recordings, rendered units and local configuration. A release rollback
+requires separately authorized whole-station disaster recovery from a
+compatible backup and payload. The protected updater is forward-only.
+[Update Center recovery rules](UPDATE_CENTER.md#failure-retry-and-rollback) ·
+[Disaster-recovery runbook](DISASTER_RECOVERY_RESTORE.md)

@@ -109,6 +109,11 @@ sudo systemctl enable --now isadoraair-web-requests-ingest.timer \
 sudo systemctl reload nginx
 ```
 
+The install loop delivers `isadoraair-manual-aircheck.service` as an inactive
+unit file. The normal bring-up list leaves it disabled. For both fresh installs
+and upgrades, follow the [Manual Aircheck station runbook](../docs/MANUAL_AIRCHECK.md)
+for storage, dependencies and separately authorized activation.
+
 ## What each unit does
 
 Long-running services (one process each, restarted by systemd):
@@ -119,6 +124,7 @@ Long-running services (one process each, restarted by systemd):
 | `isadoraair-validation.service` | iPortal media validation — sole owner of every ffprobe/ffmpeg/GStreamer validator run (delegated cgroup subtree; see docs/IPORTAL.md). Without it, uploads stay unvalidated and retryable. Admission limits (admin: Production media → Validation limits; 1–4 running, 0–8 waiting) are read only at its start — restart it to apply a change; an out-of-range value keeps it from starting. |
 | `isadoraair-engine.service` | Playback engine (GStreamer) + Remote-DJ WebRTC signaling |
 | `isadoraair-encoders.service` | Streaming encoders (Liquidsoap → Icecast/Shoutcast) |
+| `isadoraair-manual-aircheck.service` | On-demand recorder. Station administrator configuration and an explicit OS service start are required. |
 | `isadoraair-rbds.service` | RBDS/RDS client to StereoTool |
 | `isadoraair-monitoring.service` | System / transmitter / audio health checks + alerting |
 
