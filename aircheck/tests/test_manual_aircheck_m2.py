@@ -9,6 +9,7 @@ import stat
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
@@ -466,7 +467,49 @@ class M2Tests(TransactionTestCase):
             try:
                 self.assertTrue(waiting.wait(3))
                 self.assertTrue(Leg.objects.filter(pk=first.pk, claim__isnull=False).exists())
-                second, _ = self.complete_recording()
+                recorder = self.r
+                t0 = time.monotonic_ns()
+                base = self.position
+                with recorder.lock:
+                    recorder.generation["granted"]["period"] = 16384
+                    recorder.anchor = {"sample": base, "htstamp_ns": t0, "read_return_ns": t0}
+                    _, prefix = recorder.ring.snapshot(self.rate)
+
+                def command_at(offset, command, action, target=None):
+                    clock = SimpleNamespace(monotonic=time.monotonic, monotonic_ns=lambda: t0 + offset,
+                                            time_ns=time.time_ns)
+                    with patch("aircheck.manual.recorder.time", clock):
+                        return recorder.command(command, action, target)
+
+                start = command_at(120_000_000, str(uuid4()), "start")
+                self.assertTrue(start["accepted"], start)
+                target = start["recording_id"]
+                stop_id = str(uuid4())
+                stop = command_at(620_000_000, stop_id, "stop", target)
+                self.assertTrue(stop["accepted"], stop)
+                root = Recording.objects.get(pk=target)
+                self.assertFalse(root.open)
+                self.assertEqual(root.cancelled["command_id"], stop_id)
+                self.assertEqual(root.cancelled["placement"]["method"], "projected_pcm_boundary")
+                self.assertEqual(self.new_authority().lookup(stop_id, "stop", target, "local-service-account"), stop)
+                self.assertEqual(Leg.objects.get(pk=target).state, "writing")
+                self.assertFalse(recorder.status()["intent_active"])
+                self.assertTrue(Leg.objects.filter(pk=first.pk, claim__isnull=False).exists())
+
+                live = tone(self.rate, 32768, 730)
+                for index, heard in enumerate((self.rate * 66 // 100, 32768)):
+                    part = live[index * 65536:(index + 1) * 65536]
+                    when = t0 + heard * 10**9 // self.rate
+                    recorder.put_nowait(capture.Chunk(self.generation, base + index * 16384, 16384, part,
+                                                      {"sample": base + heard, "htstamp_ns": when,
+                                                       "read_return_ns": when}))
+                result = wait_for(lambda: recorder.last if recorder.active is None else None)
+                included = self.rate * 62 // 100
+                self.assertEqual(result["state"], "staged", result)
+                self.assertEqual(result["accepted_end_sample"], base + included)
+                self.assertEqual(result["pcm_sha256"], hashlib.sha256(b"".join(prefix) + live[:included * 4]).hexdigest())
+                self.assertFalse(result["continuation_eligible"])
+                second = Leg.objects.get(pk=target)
                 self.assertNotEqual(first.pk, second.pk)
                 challenger = maintenance.Worker(self.authority, self.staging, self.destination)
                 claim = challenger.claim()
