@@ -55,10 +55,17 @@ existing linger, or its approved `RemoveIPC=no` setting.
   enabled AAC presets select that requirement even without a streaming
   encoder. [Native provisioning](RUNTIME_PROVISIONING.md#e4-native-fdkaac-adapter)
 - In Django Admin, open **Manual Aircheck configuration**. Set persistent
-  staging and destination directories writable by the station account. Use
-  normalized absolute paths and verified mount IDs such as `UUID=…`.
-  An empty destination mount field means the same mount as staging. Use
-  private station-owned directories. The recorder creates separate private
+  staging and destination directories writable by the station account, using
+  normalized absolute paths. Then choose **Staging mount** from the list of
+  mounted persistent filesystems. The list shows each mount point, type and
+  free space and marks the one that holds the entered directory. A new
+  configuration preselects that one; check it before saving. The stored value
+  is the filesystem's `UUID=`, otherwise its `PARTUUID=`, otherwise its mount
+  source. After changing a directory, save and reopen the form to refresh the
+  marks. **Destination mount** defaults to **Same filesystem as staging**. A
+  previously saved mount stays selected exactly as written, including while
+  it is not mounted. Memory, kernel, boot and read-only filesystems are not
+  listed. Use private station-owned directories. The recorder creates separate private
   working directories and checks both mount identities and available space.
   Allow at least its 5 GiB reserve plus scratch and expected growth. The
   resume hysteresis adds 2 GiB after low space. Supply a Library category

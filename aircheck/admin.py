@@ -8,6 +8,7 @@ from django.urls import reverse
 from django.utils.html import format_html
 from django.utils.translation import gettext as _
 
+from .admin_forms import ManualAircheckConfigForm
 from .manual.configuration import apply_admin_action
 from .manual.protocol import actor_for
 from .models import AircheckConfig, AircheckSession, ManualAircheckConfig, ManualRecordingLeg
@@ -101,6 +102,7 @@ class AircheckSessionAdmin(AircheckLabels):
 @admin.register(ManualAircheckConfig)
 class ManualAircheckConfigAdmin(AircheckLabels):
     labels = ("Aircheck configuration", "Aircheck configuration")
+    form = ManualAircheckConfigForm
     fieldsets = [
         ("Enablement", {"fields": ("enabled",),
                         "description": "Disabling ends active or waiting intent and preserves its recorded source."}),

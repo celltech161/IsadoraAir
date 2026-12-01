@@ -19,7 +19,7 @@ from django.test import Client, TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from aircheck.manual import capture, protocol, runtime, storage
+from aircheck.manual import capture, mounts, protocol, runtime, storage
 from aircheck.manual.authority import Authority, logical_timeline
 from aircheck.manual.config import Config, Preset
 from aircheck.manual.configuration import LiveConfiguration, apply_admin_action, requested_configuration
@@ -64,6 +64,10 @@ class SettingsTests(TestCase):
         self.assertContains(page, 'name="post_roll" value="5"')
         self.assertNotContains(page, 'name="bitrate"')
         legacy = AircheckConfig.load()
+        offered = mounts.Table((mounts.Filesystem("UUID=material-fixture", frozenset({"UUID=material-fixture"}),
+                                                  "/srv/isadoraair", "ext4", 20 * storage.GiB),),
+                               ("/", "/srv/isadoraair"))
+        self.enterContext(patch.object(mounts, "discover", return_value=offered))
         response = self.client.post(reverse("admin:aircheck_manualaircheckconfig_add"), {
             "preset": "flac", "pre_roll": 0, "post_roll": 15,
             "staging_directory": "/srv/isadoraair/manual-stage", "destination": "/srv/isadoraair/manual",
