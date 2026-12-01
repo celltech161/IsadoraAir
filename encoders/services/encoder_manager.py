@@ -1219,6 +1219,13 @@ def build_liquidsoap_script(
     return "\n".join(lines) + "\n"
 
 
+def _launch_order(groups):
+    """The shared capture's group last: its new child is watched from the
+    moment the manager's loop starts, with no other group's launch or
+    preflight in between."""
+    return sorted(groups.items(), key=lambda item: item[0] == DEFAULT_INPUT_DEVICE)
+
+
 class EncoderManager:
     def __init__(self):
         # Release/version-skew visibility (1.7 roadmap item): captured
@@ -1430,7 +1437,7 @@ class EncoderManager:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
 
         groups = _group_by_input_device(Encoder.objects.filter(enabled=True))
-        for input_device, encoders in groups.items():
+        for input_device, encoders in _launch_order(groups):
             if not self._launch_group(input_device, encoders):
                 self._schedule_retry(input_device)
 
@@ -3581,6 +3588,9 @@ class EncoderManager:
         # below in the same tick. Has its own internal exception
         # containment (see _reconcile's own docstring).
         self._reconcile()
+        # 1.26-A: a tick can spend seconds in another group's preflight; look
+        # at any unverified child between steps as well as between ticks.
+        self._check_source_attachments()
 
         # Dead processes -- handle each independently; with multiple
         # device groups, blocking here on one would delay noticing the
@@ -3597,6 +3607,7 @@ class EncoderManager:
                 continue
             del self._retry_at[input_device]
             self._guarded(input_device, "retry", lambda d=input_device: self._retry_group(d))
+            self._check_source_attachments()
 
         # Stabilization check for every currently-running child (Phase 1
         # backoff-reset -- unchanged, audio-only, applies regardless of

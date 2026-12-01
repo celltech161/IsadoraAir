@@ -224,3 +224,26 @@ class AttachmentWatch:
 
     def expired(self):
         return self.clock() - self.started >= ATTACH_DEADLINE_SECONDS
+
+
+def main(argv=None, guard_class=AirtapAdmission):
+    """Station pre-check that needs neither Django nor the application's
+    environment file, so it can run from a release checkout before the release
+    is installed: ``python3 -m encoders.services.source_admission --rate 44100``."""
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Read-only shared airtap capture check.")
+    parser.add_argument("--rate", type=int, required=True, help="the station's Audio Pipeline sample rate")
+    parser.add_argument("--pcm", default="airtap")
+    options = parser.parse_args(argv)
+    admission = guard_class(options.pcm, lambda: options.rate).check()
+    print(f"input: {options.pcm}\nstation rate: {options.rate}\nverdict: {admission.state}")
+    if admission.reason:
+        print(f"reason: {admission.reason}")
+    if admission.state == READY:
+        print(f"capture device: {admission.node}")
+    return 1 if admission.state == DEFER else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

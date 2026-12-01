@@ -27,7 +27,10 @@ manager logs that once and launches as before.
 
 ## After a launch
 
-Until it is verified, the new Liquidsoap child is checked every 0.1 seconds. It
+Until it is verified, the new Liquidsoap child is checked every 0.1 seconds.
+The manager does one thing at a time, so another group's launch or preflight
+can delay a check by its own duration. At start-up the `airtap` group is
+launched last. The child
 is verified when that exact process holds and maps the capture device for at
 least one second, while the capture carries the producer's geometry. Candidate
 and rollback probation, including their deadlines, start only then.
@@ -59,18 +62,27 @@ after that. The Encoder admin page and the group state file give the reason.
 
 ## Station check
 
-Run this on the station before installing a release that restarts the encoder
-manager with this gate, and whenever a source wait persists. It changes nothing.
+Run this on the station **before** installing a release that restarts the
+encoder manager with this gate. The installed release may not have the command
+yet, so run it as the station account from a separately verified checkout of the
+target release. It needs no `.env` or database. Give it the station's Audio
+Pipeline sample rate:
+
+```bash
+cd "$release_checkout" && python3 -m encoders.services.source_admission --rate "$station_rate"
+```
+
+After installation the same check, with the rate read from the database, is:
 
 ```bash
 cd /opt/isadoraair && venv/bin/python manage.py check_airtap_admission
 ```
 
-`ready` or `not_applicable` means the manager would launch now. `defer` exits
-with an error and states what does not match. Resolve it first: after a restart
-with that verdict, this group's destinations stay off air until the source
-matches. Check that the Audio Pipeline sample rate equals the rate the producer
-actually uses.
+Both change nothing and open no audio device. `ready` or `not_applicable` means
+the manager would launch now. `defer` exits with an error and states what does
+not match. Resolve it first: after a restart with that verdict, this group's
+destinations stay off air until the source matches. Check that the Audio
+Pipeline sample rate equals the rate the producer actually uses.
 
 ## Not covered
 

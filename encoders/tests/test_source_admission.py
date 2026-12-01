@@ -537,6 +537,30 @@ class GatedManagerTests(CandidateFixtureMixin, TransactionTestCase):
             self.assertLess(time.monotonic() - began, 1)
 
 
+class LaunchOrderAndStandaloneCheckTests(SimpleTestCase):
+    def test_the_shared_capture_group_is_launched_last(self):
+        groups = {"airtap": ["a"], "plughw:3,1": ["b"], "plughw:9,9": ["c"]}
+        self.assertEqual([device for device, _ in em._launch_order(groups)], ["plughw:3,1", "plughw:9,9", "airtap"])
+
+    def test_standalone_check_exit_status_and_report(self):
+        for admission, status in ((sa.Admission(sa.READY, node=NODE), 0), (sa.Admission(sa.NOT_APPLICABLE, "x"), 0),
+                                  (sa.Admission(sa.DEFER, "source_not_ready"), 1)):
+            rates = []
+
+            class Guard:
+                def __init__(self, pcm, rate):
+                    rates.append((pcm, rate()))
+
+                def check(self):
+                    return admission
+
+            output = StringIO()
+            with patch("sys.stdout", output):
+                self.assertEqual(sa.main(["--rate", "48000"], guard_class=Guard), status)
+            self.assertEqual(rates, [("airtap", 48000)])
+            self.assertIn(f"verdict: {admission.state}", output.getvalue())
+
+
 class SourceWaitHealthTests(SimpleTestCase):
     def evaluate(self, waited):
         root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="wait-state-")))
