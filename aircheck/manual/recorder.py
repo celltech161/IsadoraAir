@@ -12,7 +12,7 @@ from django.db import DatabaseError, close_old_connections
 from aircheck.manual import capture, encoder, restart, storage
 from aircheck.manual.authority import CommandConflict
 from aircheck.manual.config import Config, ContinuationPolicy, FRAME_BYTES, Preset, STARTUP_BUFFER_SECONDS
-from aircheck.manual.pcm import Ring
+from aircheck.manual.pcm import Boundary, Ring
 
 CAPTURE_CLOSE_WAIT = 0.750
 WORKER_STALL = 7
@@ -27,7 +27,7 @@ def boot_identity():
 
 
 class Session:
-    def __init__(self, recorder, cmd, recording_id, stage, arrival, config, plan, *, continuation=None):
+    def __init__(self, recorder, cmd, recording_id, stage, arrival, config, plan, boundary, *, continuation=None):
         self.lock = recorder.lock
         self.recording_id = recording_id
         self.root_id = str(continuation.pk) if continuation else recording_id
@@ -47,10 +47,15 @@ class Session:
         self.start_request = arrival
         self.stop_request = None
         self.accepted_ns = time.monotonic_ns()
-        self.start_sample = self.next_sample = recorder.ring.end
-        self.start_anchor = recorder.anchor
+        self.start_boundary = boundary
+        self.start_sample = boundary.sample
+        self.start_anchor = boundary.anchor
         self.stop_anchor = None
-        self.first_sample, buffered = recorder.ring.snapshot(config.rate * config.pre_roll)
+        self.stop_boundary = None
+        self.delivered = recorder.ring.end
+        self.first_sample = max(self.delivered - recorder.ring.frames, self.start_sample - config.rate * config.pre_roll)
+        _, buffered = recorder.ring.snapshot(max(0, self.delivered - self.first_sample))
+        self.next_sample = max(self.first_sample, self.delivered)
         self.pre_roll = deque(buffered)
         self.live = deque()
         self.queued_frames = self.high_water = 0
@@ -67,34 +72,56 @@ class Session:
         self.state = "starting"
         self.thread = None
 
-    def stop(self, command, arrival, anchor):
+    def stop(self, command, arrival, boundary):
         self.stop_command, self.stop_request = command, arrival
-        self.stop_sample, self.stop_anchor = self.next_sample, anchor
-        self.stop_target = self.stop_sample + self.config.post_roll * self.config.rate
+        self.stop_boundary = boundary
+        self.stop_sample, self.stop_anchor = boundary.sample, boundary.anchor
         self.intent_active = self.continuation_eligible = False
         self.state = "post_roll"
-        if self.stop_target == self.next_sample:
+        if self.stop_sample is None:
+            self.end("capture_placement_unverified")
+        else:
+            self.stop_target = self.stop_sample + self.config.post_roll * self.config.rate
+            self.finish_stop()
+
+    def finish_stop(self):
+        if (self.stop_boundary is not None and self.next_sample == self.stop_target and not self.start_boundary.pending
+                and not self.stop_boundary.pending):
             self.end("operator_stop")
+
+    def expire_placement(self, now):
+        for name, boundary in (("start", self.start_boundary), ("stop", self.stop_boundary)):
+            if boundary and boundary.pending and now >= boundary.deadline_ns:
+                self.end("capture_placement_timeout", detail={"command": name})
+                return True
+        return False
 
     def offer(self, chunk):
         if self.eof or self.aborted:
             return
-        if chunk.first_sample != self.next_sample:
+        if self.expire_placement(time.monotonic_ns()):
+            return
+        if chunk.first_sample != self.delivered:
             self.fail_input("capture_sequence_gap")
             return
-        frames = chunk.frames
+        self.delivered += chunk.frames
+        for name, boundary in (("start", self.start_boundary), ("stop", self.stop_boundary)):
+            if boundary and not boundary.confirm(self.delivered, chunk.anchor):
+                self.end("capture_placement_unverified", detail={"command": name})
+                return
+        frames = max(0, self.delivered - self.next_sample)
         if self.stop_target is not None:
             frames = min(frames, self.stop_target - self.next_sample)
         if frames + self.queued_frames > self.limit:
             self.fail_input("capture_queue_overflow")
             return
         if frames:
-            self.live.append(chunk.data[:frames * FRAME_BYTES])
+            offset = (self.next_sample - chunk.first_sample) * FRAME_BYTES
+            self.live.append(chunk.data[offset:offset + frames * FRAME_BYTES])
             self.queued_frames += frames
             self.high_water = max(self.high_water, self.queued_frames)
             self.next_sample += frames
-        if self.next_sample == self.stop_target:
-            self.end("operator_stop")
+        self.finish_stop()
 
     def end(self, reason, *, unexpected=False, detail=None):
         if self.eof:
@@ -114,6 +141,8 @@ class Session:
 
     def input_block(self):
         with self.lock:
+            if not self.eof:
+                self.expire_placement(time.monotonic_ns())
             if self.pre_roll:
                 return self.pre_roll.popleft(), False
             if self.live:
@@ -147,7 +176,10 @@ class Session:
                 "configuration": dict(asdict(self.config), preset=self.config.preset.value),
                 "encoder": self.plan.identity(), "source_file": self.stage.name,
                 "first_sample": self.first_sample, "start_sample": self.start_sample,
-                "start_anchor": self.start_anchor, "placement": "delivered_capture_boundary"}
+                "start_anchor": self.start_anchor,
+                "placement": ("projected_pcm_boundary" if self.start_boundary.deadline_ns is not None
+                              else "delivered_capture_boundary"),
+                "start_placement_deadline_ns": self.start_boundary.deadline_ns}
 
 
 class Recorder:
@@ -265,6 +297,14 @@ class Recorder:
     def ready_locked(self):
         return self.plan is not None and self.configuration_issue is None and self.capture_ready_locked()
 
+    def boundary(self, arrival, *, minimum=0, continuation=False):
+        requested = arrival["mono_ns"]
+        if continuation:
+            return Boundary(self.ring.end, self.anchor, requested, self.rate)
+        period = (self.generation or {}).get("granted", {}).get("period", 0)
+        return Boundary.select(self.ring.end, self.anchor, requested, self.rate, period, capture.STALL_PERIODS,
+                               minimum=minimum)
+
     def protect_cancellation(self, reason, *, target=None, evidence=None):
         with self.lock:
             session = self.active
@@ -333,6 +373,8 @@ class Recorder:
             if (not self.config.enabled or plan is None or self.admission_fenced
                     or self.configuration_issue or self.ring.generation is None):
                 return None, self.authority_issue or self.configuration_issue or self.unavailable or self.fault or self.capture_status
+            if self.boundary(arrival, continuation=continuation is not None).sample is None:
+                return None, "capture_placement_unverified"
             generation = self.ring.generation
         recording_id = str(uuid4())
         growth = config.rate * FRAME_BYTES * (config.pre_roll + config.post_roll + STARTUP_BUFFER_SECONDS + 1)
@@ -345,12 +387,18 @@ class Recorder:
         with self.lock:
             self.storage_issue = None
             if self.capture_ready_locked() and self.ring.generation == generation:
-                session = Session(self, cmd, recording_id, stage, arrival, config, plan, continuation=continuation)
-                session.thread = threading.Thread(target=self.record, args=(session,), name="manual-encoder", daemon=True)
-                self.active = session
-                return session, None
+                boundary = self.boundary(arrival, continuation=continuation is not None)
+                if boundary.sample is not None:
+                    session = Session(self, cmd, recording_id, stage, arrival, config, plan, boundary,
+                                      continuation=continuation)
+                    session.thread = threading.Thread(target=self.record, args=(session,), name="manual-encoder", daemon=True)
+                    self.active = session
+                    return session, None
+                failure = "capture_placement_unverified"
+            else:
+                failure = "source_changed_before_start"
         stage.close()
-        return None, "source_changed_before_start"
+        return None, failure
 
     def release_unstarted(self, session):
         session.stage.close()
@@ -416,12 +464,16 @@ class Recorder:
             if session and target in (session.recording_id, session.root_id):
                 if session.intent_active:
                     if action == "stop":
-                        session.stop(cmd, arrival, self.anchor)
+                        boundary = (self.boundary(arrival, minimum=session.start_sample)
+                                    if self.ring.generation == session.generation
+                                    else Boundary(None, None, arrival["mono_ns"], self.rate))
+                        session.stop(cmd, arrival, boundary)
                     else:
                         session.stop_command, session.stop_request = cmd, arrival
                         session.stop_sample, session.stop_anchor = session.next_sample, self.anchor
                         session.end("operator_cancel")
-                    return {"sample": session.stop_sample, "anchor": session.stop_anchor}
+                    return {"sample": session.stop_sample, "anchor": session.stop_anchor,
+                            "placement": session.stop_boundary.evidence() if session.stop_boundary else None}
                 session.continuation_eligible = False
                 session.stop_command, session.stop_request = cmd, arrival
         return {}
@@ -527,8 +579,10 @@ class Recorder:
                           stop_sample=session.stop_sample, stop_anchor=session.stop_anchor,
                           input_bytes=pump.input_bytes, pcm_sha256=pump.input_sha.hexdigest(),
                           accepted_first_sample=session.first_sample, accepted_end_sample=session.next_sample,
-                          pre_roll_frames=session.start_sample - session.first_sample,
-                          post_roll_frames=(session.next_sample - session.stop_sample
+                          start_placement=session.start_boundary.evidence(),
+                          stop_placement=session.stop_boundary.evidence() if session.stop_boundary else None,
+                          pre_roll_frames=min(session.next_sample, session.start_sample) - session.first_sample,
+                          post_roll_frames=(max(0, session.next_sample - session.stop_sample)
                                             if session.stop_sample is not None else 0),
                           queue_high_water_frames=session.high_water, first_output_mono_ns=session.first_output_ns,
                           validated_mono_ns=time.monotonic_ns(), encoder_exit=pump.exit_code,
