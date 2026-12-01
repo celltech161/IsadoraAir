@@ -1,3 +1,6 @@
+# Installed by the Update Center as an INSTALL_ONLY managed unit. An update
+# writes this file and reloads systemd; it never enables, starts or restarts
+# the recorder. Activation is a separate operator step (docs/MANUAL_AIRCHECK.md).
 [Unit]
 Description=IsadoraAir Manual Aircheck (independent recorder)
 After=postgresql.service

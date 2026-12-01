@@ -41,6 +41,10 @@
       "unit": "isadoraair-gunicorn.service"
     },
     {
+      "policy": "INSTALL_ONLY",
+      "unit": "isadoraair-manual-aircheck.service"
+    },
+    {
       "policy": "ENABLE_NOW",
       "unit": "isadoraair-monitoring.service"
     },

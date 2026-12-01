@@ -44,7 +44,7 @@ The command checks that all five are loaded and inactive. One-shot commands
 read `.env` afresh. The protected updater reads `.pgpass` for each `pg_dump`
 and needs no restart.
 
-The optional `isadoraair-manual-aircheck.service` is not part of that check.
+`isadoraair-manual-aircheck.service` is not part of that check.
 Where it runs, stop it before rotation and start it afterwards. See
 [Manual Aircheck failure and recovery](MANUAL_AIRCHECK.md#failure-and-recovery).
 

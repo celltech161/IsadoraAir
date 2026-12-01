@@ -10,25 +10,25 @@ remain in their existing tables.
 
 ## Existing station delivery
 
-The protected Update Center applies the two additive Aircheck migrations,
-collects the assets and restarts Gunicorn. The new service is a report-only
-optional unit in the release manifest. After the protected job succeeds and
-you verify its exact target, render it from a separate verified release
-checkout using the same station account and application root as Gunicorn.
-The service file uses the application's existing `.env` and venv.
+r0151 applies the two additive Aircheck migrations, collects the assets and
+restarts Gunicorn. It reports the recorder unit as optional and installs
+nothing.
+
+r0152 installs it. Under its signed protected policy, the Update Center renders
+`isadoraair-manual-aircheck.service` with the station's application account and
+root, writes it as `root:root` mode 0644 in the systemd unit directory, reloads
+systemd and checks that systemd loaded it. The unit is install-only: no update
+enables, starts or restarts it. An update from r0150 or r0151 does the same. A
+unit that was installed by hand is replaced only if its bytes differ, and its
+enabled and active state is left as it was. The Django Aircheck configuration
+is not changed. If a recorder is running during an update, it keeps the
+previous code until an OS operator restarts it, so stop any recording and the
+recorder before installing.
+
+After the protected job succeeds, confirm the delivered unit:
 
 ```bash
-: "${release_checkout:?set the verified approved release checkout}"
-: "${station_user:?set the existing application service account}"
-: "${station_root:?set the existing application root}"
-stage=$(mktemp -d)
-unit=isadoraair-manual-aircheck.service
-sed -e "s|@@ISA_USER@@|$station_user|g" -e "s|@@ISA_ROOT@@|$station_root|g" \
-  "$release_checkout/deploy/$unit" > "$stage/$unit"
-systemd-analyze verify "$stage/$unit"
-sudo install -o root -g root -m 0644 "$stage/$unit" "/etc/systemd/system/$unit"
-sudo systemctl daemon-reload
-systemctl show "$unit" -p ActiveState -p UnitFileState -p User -p Group -p PrivateIPC
+systemctl show isadoraair-manual-aircheck.service -p LoadState -p ActiveState -p UnitFileState -p User -p Group -p PrivateIPC
 ```
 
 On first delivery expect an inactive, disabled unit. Its runtime directory is
@@ -130,7 +130,7 @@ enable it again and restart the unit.
 
 **Database credential rotation.** The
 [credential rotation procedure](DATABASE_CREDENTIAL_ROTATION.md) does not
-check this optional unit, and a running recorder keeps the previous password.
+check the recorder unit, and a running recorder keeps the previous password.
 Before rotating, stop any recording in Studio, let publication settle, and run
 `sudo systemctl stop isadoraair-manual-aircheck.service`. After rotation
 completes, start the unit again if it was running.
