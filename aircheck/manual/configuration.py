@@ -95,12 +95,29 @@ class LiveConfiguration:
             recorder.set_configuration_issue(problem if requested.enabled else None)
             updated = recording_settings(requested, self.rate)
             if updated != recorder.config:
-                recorder.configure(updated, durable_disable=False)
+                resolved = recorder.verifier.resolve(updated)
+                if resolved is None:
+                    # Verification continues off this thread. The previous settings stay
+                    # applied and guard() refuses new Starts until the new ones are.
+                    return
+                recorder.configure(updated, durable_disable=False, resolved=resolved)
             self.config = requested
             recorder.authority.register_library = requested.register_library
             recorder.authority.library_category_id = requested.library_category_id
         except DatabaseError as exc:
             recorder.authority_fault(exc)
+
+
+def retry_state(leg):
+    """The stage a failed leg had reached, from its durable disposition."""
+    if leg.publication:
+        return "publishing"
+    if leg.recovered:
+        return "recovery"
+    # Source closure and source reconciliation both record a result. Without one,
+    # an interrupted source was never reconciled, so it goes back through that
+    # check instead of being treated as a normally completed recording.
+    return "pending" if leg.result else "writing"
 
 
 def apply_admin_action(leg_ids, action):
@@ -114,8 +131,7 @@ def apply_admin_action(leg_ids, action):
         rows = ManualRecordingLeg.objects.filter(pk__in=leg_ids, claim__isnull=True).order_by("pk")[:100]
         for leg in rows:
             if action == "retry_finalization" and leg.state in ("quarantined", "missing"):
-                state = "publishing" if leg.publication else "recovery" if leg.recovered else "pending"
-                fields = {"state": state}
+                fields = {"state": retry_state(leg)}
             elif action == "retry_library" and leg.state == "published" and leg.library_state == "failed":
                 fields = {"library_state": "pending"}
             elif action == "review_recovered" and leg.state == "published" and leg.recovered and leg.library_state == "review":

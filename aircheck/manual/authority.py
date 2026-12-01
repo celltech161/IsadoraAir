@@ -143,6 +143,10 @@ class Authority:
             return self.staging.record_cancellation(incumbent[0], reason, dict(evidence or {}, leg_id=incumbent[1]))
         return False
 
+    def witness_attempt(self, root_id, leg_id):
+        """Negative evidence for one attempted admission, independent of the cache."""
+        return self.staging.record_cancellation(root_id, "authority_uncertain", {"leg_id": leg_id})
+
     def release_waiting(self):
         # Called only after command admission has been fenced and its thread
         # joined, with no live encoder or unresolved authority failure.

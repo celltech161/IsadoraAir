@@ -7,9 +7,9 @@ import threading
 import time
 from uuid import UUID, uuid4
 
-from django.db import DatabaseError, close_old_connections
+from django.db import DatabaseError, InterfaceError, close_old_connections
 
-from aircheck.manual import capture, encoder, restart, storage
+from aircheck.manual import capture, dependencies, encoder, restart, storage
 from aircheck.manual.authority import CommandConflict
 from aircheck.manual.config import Config, ContinuationPolicy, FRAME_BYTES, Preset, STARTUP_BUFFER_SECONDS
 from aircheck.manual.pcm import Boundary, Ring
@@ -192,7 +192,7 @@ class Recorder:
         self.rate = config.rate
         self.source_identity = source_identity
         self.stage = stage
-        self.prepare, self.pump = prepare, pump
+        self.verifier, self.pump = dependencies.Verifier(prepare), pump
         self.capture = None
         self.active = self.last = self.generation = self.anchor = None
         self.generation_id = None
@@ -210,14 +210,17 @@ class Recorder:
         self.continuation_policy = ContinuationPolicy()
         self.configure(config)
 
-    def configure(self, config, *, durable_disable=True):
+    def configure(self, config, *, durable_disable=True, resolved=None):
+        """Apply settings for the next recording.
+
+        A supervised caller passes ``resolved`` from ``verifier.resolve`` so that
+        no dependency check runs here. Without it the check is synchronous, which
+        is only appropriate before worker supervision starts.
+        """
         if config.rate != self.rate:
             raise ValueError("station rate changes require capture reinitialization")
         with self.commands:
-            try:
-                plan, unavailable = (self.prepare(config), None) if config.enabled else (None, "disabled")
-            except encoder.EncoderError as exc:
-                plan, unavailable = None, str(exc)
+            plan, unavailable = resolved or self.verifier.check_now(config)
             if not config.enabled and durable_disable:
                 self.persist_cancellation("disabled")
             with self.lock:
@@ -316,6 +319,19 @@ class Recorder:
                 self.witness_issue = str(exc)
             return False
 
+    def witness_attempt(self, session):
+        """Withhold continuation of a Start whose commit outcome is unknown.
+
+        The transaction may have committed with its acknowledgement lost, so the
+        exact attempted identity is witnessed while it is still known. The cached
+        incumbent cannot name it: it is assigned only after a confirmed commit.
+        """
+        try:
+            self.authority.witness_attempt(session.root_id, session.recording_id)
+        except OSError as exc:
+            with self.lock:
+                self.witness_issue = str(exc)
+
     def authority_fault(self, exc):
         with self.lock:
             self.authority_issue = str(exc)
@@ -354,7 +370,7 @@ class Recorder:
                         response = self.start(command_id, arrival, actor)
                     else:
                         response = self.stop(command_id, target, arrival, actor, kind)
-            except DatabaseError as exc:
+            except (DatabaseError, InterfaceError) as exc:
                 if target:
                     self.protect_cancellation("operator_stop" if kind == "stop" else "operator_cancel", target=target,
                                               evidence={"command_id": command_id, "actor": actor, "requested": arrival})
@@ -425,7 +441,11 @@ class Recorder:
         except OSError as exc:
             self.release_unstarted(session)
             return self.authority.refuse(cmd, "start", None, actor, arrival, str(exc))
+        except CommandConflict:
+            self.release_unstarted(session)
+            raise
         except Exception:
+            self.witness_attempt(session)
             self.release_unstarted(session)
             raise
         if response.get("leg_id") == session.recording_id:
@@ -495,9 +515,12 @@ class Recorder:
                     self.persist_cancellation("continuation_incompatible_source")
                     return
                 config = Config(self.rate, Preset(previous["preset"]), pre_roll=0, post_roll=previous["post_roll"])
-                try:
-                    plan = self.plan if self.config.preset == config.preset and self.plan else self.prepare(config)
-                except encoder.EncoderError:
+                resolved = ((self.plan, None) if self.config.preset == config.preset and self.plan
+                            else self.verifier.resolve(config))
+                if resolved is None:
+                    return  # still being verified off this thread; a later tick collects it
+                plan, problem = resolved
+                if problem:
                     self.persist_cancellation("continuation_encoder_unavailable")
                     return
                 arrival = {"mono_ns": time.monotonic_ns(), "utc_ns": time.time_ns()}

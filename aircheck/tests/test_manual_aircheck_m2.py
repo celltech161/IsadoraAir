@@ -1,6 +1,7 @@
 """M2 qualification on disposable PostgreSQL and a private filesystem."""
 
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 import hashlib
 import multiprocessing
@@ -13,13 +14,14 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from django.db import DatabaseError, connection, connections
+from django.db import DatabaseError, OperationalError, connection, connections
 from django.test import TransactionTestCase, override_settings, tag
 from django.utils import timezone
 
-from aircheck.manual import capture, maintenance, restart, storage
+from aircheck.manual import capture, encoder, maintenance, restart, storage
 from aircheck.manual.authority import Authority, CommandConflict
 from aircheck.manual.config import Config, FRAME_BYTES, Preset
+from aircheck.manual.configuration import apply_admin_action
 from aircheck.manual.recorder import RECEIPTS, Recorder, boot_identity
 from aircheck.models import (AircheckSession, ManualCommandReceipt as Receipt, ManualOrphanStage,
                             ManualRecording as Recording, ManualRecordingLeg as Leg)
@@ -196,6 +198,232 @@ class M2Tests(TransactionTestCase):
         root.refresh_from_db()
         self.assertFalse(root.open)
         self.assertIsNone(late.waiting())
+
+    @contextmanager
+    def lost_commit_acknowledgement(self):
+        """PostgreSQL really commits once, then its acknowledgement is lost."""
+        wrapper = connections["default"]
+        commit = wrapper._commit
+        lost = []
+
+        def committed_then_lost():
+            commit()
+            if not lost:
+                lost.append(True)
+                raise OperationalError("connection lost before the COMMIT acknowledgement")
+
+        with patch.object(wrapper, "_commit", side_effect=committed_then_lost):
+            yield lost
+
+    def test_lost_start_commit_acknowledgement_never_resumes_after_restart(self):
+        r = self.recorder()
+        command = str(uuid4())
+        with self.lost_commit_acknowledgement() as lost:
+            reply = r.command(command, "start")
+        self.assertEqual(lost, [True])
+        self.assertEqual((reply["accepted"], reply["uncertain"]), (False, True))
+        root = Recording.objects.get()
+        self.assertTrue(root.open, "the Start did commit")
+        self.assertIsNone(self.authority.incumbent)
+        self.assertIsNone(r.active)
+        marker = self.staging.cancellation(root.pk)
+        self.assertEqual((marker["root_id"], marker["reason"], marker["evidence"]["leg_id"]),
+                         (str(root.pk), "authority_uncertain", str(root.current_leg_id)))
+        self.assertFalse(r.status()["ready"])
+
+        self.authority = self.new_authority()
+        self.authority.initialize()
+        root.refresh_from_db()
+        self.assertEqual((root.open, root.state, root.cancelled["reason"]),
+                         (False, "ended", "continuation_cancellation_uncertain"))
+        r = self.recorder()
+        r.try_continuation()
+        self.assertIsNone(r.active)
+        self.assertEqual(Leg.objects.count(), 1)
+        # The committed receipt still answers a replay of the same command.
+        self.assertTrue(r.command(command, "start")["accepted"])
+        self.assertIsNone(r.active)
+        self.assertEqual(Leg.objects.count(), 1)
+
+    def test_lost_continuation_commit_acknowledgement_never_resumes_again(self):
+        r = self.recorder()
+        start = r.command(str(uuid4()), "start")
+        self.feed(tone(self.rate, self.rate, 730))
+        r.end_capture(capture.GenerationEnd(self.generation, self.position, capture.SOURCE_LOST, {}))
+        wait_for(lambda: r.last if r.active is None else None)
+        self.generation, self.position = str(uuid4()), 0
+        r.capture_event("generation_start", generation=self.generation, granted={"rate": self.rate})
+        self.feed(tone(self.rate, self.rate // 2, 880))
+        resume = self.authority.continue_recording
+
+        def resume_then_lose(manifest):
+            with self.lost_commit_acknowledgement():
+                return resume(manifest)
+
+        with patch.object(self.authority, "continue_recording", side_effect=resume_then_lose):
+            r.try_continuation()
+        self.assertEqual(Leg.objects.count(), 2, "the continuation did commit")
+        self.assertIsNone(r.active)
+        self.assertEqual(self.staging.cancellation(start["recording_id"])["reason"], "authority_uncertain")
+        self.authority = self.new_authority()
+        self.authority.initialize()
+        self.assertIsNone(self.authority.waiting())
+        self.assertFalse(Recording.objects.get(pk=start["recording_id"]).open)
+
+    def test_uncertain_start_reports_an_unwritable_witness(self):
+        r = self.recorder()
+        with patch.object(self.authority, "start", side_effect=OperationalError("disconnected")), \
+                patch.object(self.staging, "record_cancellation", side_effect=OSError("staging unwritable")):
+            reply = r.command(str(uuid4()), "start")
+        self.assertTrue(reply["uncertain"])
+        self.assertEqual(r.status()["cancellation_witness_issue"], "staging unwritable")
+        self.assertFalse(r.status()["ready"])
+        self.assertIsNone(r.active)
+
+    def test_conflicting_start_command_is_not_witnessed_as_uncertain(self):
+        r = self.recorder()
+        with patch.object(self.authority, "start", side_effect=CommandConflict("conflict")), \
+                self.assertRaises(CommandConflict):
+            r.command(str(uuid4()), "start")
+        self.assertFalse(list(Path(self.staging.binding.root).glob(".cancel-*")))
+        self.assertIsNone(r.active)
+
+    def interrupted_source(self, *, keep_terminal_witness):
+        """The durable state left when a recorder dies before closing its leg."""
+        leg, _ = self.complete_recording()
+        directory = Path(self.staging.binding.root) / str(leg.pk)
+        if not keep_terminal_witness:
+            (directory / "result.json").unlink()
+        Leg.objects.filter(pk=leg.pk).update(state="writing", owner=uuid4(), result={}, due=None)
+        source = directory / leg.manifest["source_file"]
+        source.rename(directory / "held")
+        self.worker.tick()
+        leg.refresh_from_db()
+        self.assertEqual(leg.state, "missing", leg.problem)
+        (directory / "held").rename(source)
+        self.assertEqual(apply_admin_action([leg.pk], "retry_finalization"), 1)
+        leg.refresh_from_db()
+        self.assertEqual((leg.state, leg.attempts, leg.problem), ("writing", 0, ""))
+        return leg, source
+
+    def test_admin_retry_reconciles_an_interrupted_source_as_recovered(self):
+        leg, source = self.interrupted_source(keep_terminal_witness=False)
+        self.worker.tick()
+        leg.refresh_from_db()
+        self.assertEqual((leg.state, leg.recovered), ("recovery", True), leg.problem)
+        self.worker.tick()
+        leg.refresh_from_db()
+        self.assertEqual(leg.state, "published", leg.problem)
+        self.assertIn("-recovered.", leg.publication["name"])
+        self.assertTrue(leg.publication["completeness_uncertain"])
+        self.worker.tick()
+        self.assertTrue(source.exists(), "recovered publication keeps its source")
+
+    def test_admin_retry_keeps_a_proven_normal_completion_normal(self):
+        leg, _ = self.interrupted_source(keep_terminal_witness=True)
+        self.worker.tick()
+        leg.refresh_from_db()
+        self.assertEqual((leg.state, leg.recovered), ("pending", False), leg.problem)
+        self.worker.tick()
+        leg.refresh_from_db()
+        self.assertEqual(leg.state, "published", leg.problem)
+        self.assertNotIn("-recovered", leg.publication["name"])
+
+    def test_admin_retry_still_applies_source_validation(self):
+        leg, source = self.interrupted_source(keep_terminal_witness=False)
+        replacement = source.with_name("replacement")
+        replacement.write_bytes(source.read_bytes())
+        os.replace(replacement, source)  # same bytes, different identity
+        for _ in range(maintenance.MAX_FAILURES):
+            Leg.objects.filter(pk=leg.pk).update(due=timezone.now())
+            self.worker.tick()
+        leg.refresh_from_db()
+        self.assertIn(leg.state, ("writing", "quarantined"))
+        self.assertEqual(leg.publication, {})
+        self.assertFalse(list(self.destination_path.glob("*.flac")))
+        self.assertTrue(source.exists())
+
+    def test_ordinary_setting_changes_reuse_the_verified_encoder(self):
+        calls = []
+
+        def counting(config):
+            calls.append(config.preset)
+            return encoder.prepare(config)
+
+        r = Recorder(Config(44100, Preset.FLAC, 1, 0), {"pcm": "isolated"}, self.staging, self.authority,
+                     prepare=counting)
+        plan = r.plan
+        for changed in (Config(44100, Preset.FLAC, 2, 3), Config(44100, Preset.FLAC, 2, 3, enabled=False),
+                        Config(44100, Preset.FLAC, 3, 1)):
+            resolved = r.verifier.resolve(changed)
+            self.assertIsNotNone(resolved)
+            r.configure(changed, durable_disable=False, resolved=resolved)
+        self.assertEqual(calls, [Preset.FLAC])
+        self.assertIs(r.plan, plan)
+        # A changed executable is verified again rather than reused.
+        stale = replace(plan, executable=replace(plan.executable, signature=(0,)))
+        r.verifier.verified[(Preset.FLAC, 44100)] = stale
+        self.assertIsNotNone(wait_for(lambda: r.verifier.resolve(r.config)))
+        self.assertEqual(calls, [Preset.FLAC, Preset.FLAC])
+
+    def test_dependency_check_runs_off_the_caller_and_reports_failures(self):
+        release = threading.Event()
+        threads = []
+
+        def slow(config):
+            if config.preset is Preset.MP3_320:
+                threads.append(threading.current_thread().name)
+                self.assertTrue(release.wait(20))
+                raise encoder.EncoderError("FFmpeg does not supply libmp3lame")
+            return encoder.prepare(config)
+
+        r = Recorder(Config(44100, Preset.FLAC, 1, 0), {"pcm": "isolated"}, self.staging, self.authority,
+                     prepare=slow)
+        wanted = Config(44100, Preset.MP3_320, 1, 0)
+        began = time.monotonic()
+        self.assertIsNone(r.verifier.resolve(wanted))
+        self.assertIsNone(r.verifier.resolve(wanted))
+        self.assertLess(time.monotonic() - began, 2)
+        self.assertFalse(r.commands.locked())
+        self.assertEqual(threads, ["manual-dependency-check"])
+        release.set()
+        resolved = wait_for(lambda: r.verifier.resolve(wanted))
+        self.assertEqual(resolved, (None, "FFmpeg does not supply libmp3lame"))
+
+    def test_continuation_waits_for_verification_without_losing_intent(self):
+        release = threading.Event()
+        gate = []
+
+        def gated(config):
+            if gate and config.preset is Preset.FLAC:
+                self.assertTrue(release.wait(20))
+            return encoder.prepare(config)
+
+        r = self.recorder()
+        r.verifier.prepare = gated
+        start = r.command(str(uuid4()), "start")
+        self.feed(tone(self.rate, self.rate, 730))
+        r.end_capture(capture.GenerationEnd(self.generation, self.position, capture.SOURCE_LOST, {}))
+        wait_for(lambda: r.last if r.active is None else None)
+        r.configure(Config(self.rate, Preset.MP3_320, 1, 0))
+        r.verifier.verified.pop((Preset.FLAC, self.rate))
+        gate.append(True)
+        self.generation, self.position = str(uuid4()), 0
+        r.capture_event("generation_start", generation=self.generation, granted={"rate": self.rate})
+        self.feed(tone(self.rate, self.rate // 2, 880))
+        r.try_continuation()
+        self.assertIsNone(r.active)
+        self.assertEqual(Recording.objects.get(pk=start["recording_id"]).state, "waiting")
+        release.set()
+
+        def resumed():
+            r.try_continuation()
+            return r.active
+
+        self.assertEqual(wait_for(resumed).config.preset, Preset.FLAC)
+        self.feed(tone(self.rate, self.rate, 880))
+        self.assertTrue(r.command(str(uuid4()), "stop", start["recording_id"])["accepted"])
+        wait_for(lambda: r.last if r.active is None else None)
 
     def test_recovered_tail_and_parked_link_preserve_cancellation(self):
         r = self.recorder(preset=Preset.AAC_LC_256, post=1)
