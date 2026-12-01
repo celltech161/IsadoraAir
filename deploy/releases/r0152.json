@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "release_id": "r0152",
+  "previous_release_id": "r0151",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Aircheck activation readiness: fixes for the three r0151 review findings, shared airtap source admission, Admin filesystem selection, and protected install of isadoraair-manual-aircheck.service (left disabled and inactive) under protected generation 16. No migration. Restart Gunicorn, Monitoring and the encoders after a station airtap check, then refresh Runtime Recovery. Aircheck is not activated.",
+  "migrations_required": [],
+  "migration_compatibility": null,
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [
+    "isadoraair-manual-aircheck.service"
+  ],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-monitoring",
+    "isadoraair-encoders"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0081",
+  "protected_runtime": {
+    "generation": 16,
+    "descriptor_path": "deploy/updater_runtime/protected-runtime-descriptor.json",
+    "descriptor_sha256": "d6f62b676bf6c15cdec6d0e74d39e6582075f9467b76ab218203e80c35a15e44",
+    "minimum_bootstrap_protocol_version": 1,
+    "runtime_version": 13,
+    "manifest_protocol_version": 5,
+    "supported_wire_protocols": [
+      3,
+      4
+    ],
+    "attestations": [
+      "deploy/updater_attestations/r0152-primary.json"
+    ]
+  }
+}

@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "60cb37219986c0c8083d207cc2917f680bfd1e09dd98dd26f0f379d5ee835d8a",
+  "bundle_sha256": "3fe0c0bc51ba4f5082cc7247c14a0cf69f0ca121304d8d68362901df5901fc2c",
   "entrypoint": "updaterd.py",
   "files": [
     {
@@ -107,8 +107,8 @@
     {
       "mode": "0644",
       "path": "protected-policy.json",
-      "sha256": "1b3ce63035f2304f2425e5f1fe41c9ee316c17f13e07ceb07c1dfba0eb6f7ff1",
-      "size_bytes": 2013
+      "sha256": "ba886df2fde45ba4934712c661288e53e4d1b4ff20594b3ca041611b2fea6469",
+      "size_bytes": 2109
     },
     {
       "mode": "0644",
@@ -171,7 +171,7 @@
       "size_bytes": 9975
     }
   ],
-  "generation": 15,
+  "generation": 16,
   "manifest_protocol_version": 5,
   "runtime_version": 13,
   "schema_version": 1,
