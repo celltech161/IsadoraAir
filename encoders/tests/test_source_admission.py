@@ -27,6 +27,8 @@ from encoders.tests.test_encoder_manager import make_encoder
 from hardware.models import AudioPipeline
 from monitoring.services import probes
 
+# The manager fixtures patch the module attribute, so the real class is bound at import.
+REAL_ADMISSION = sa.AirtapAdmission
 NODE = "/dev/snd/pcmC3D1c"
 CHILD = 4242
 
@@ -53,9 +55,11 @@ class FakeKernel:
         assert (card_id, subdevice) == ("Loopback_1", 0)
         return dict(self.producer if direction == "p" else self.slave)
 
-    def guard(self, station_rate=None):
-        return sa.AirtapAdmission("airtap", lambda: station_rate or self.rate, resolver=lambda pcm: self.config,
-                                  cards=lambda: self.cards, reader=self.reader, proc_root=str(self.root))
+    def guard(self, station_rate=None, resolver=None):
+        """``resolver=alsa.resolve_dsnoop_slave`` parses a real ALSA configuration instead of the fixed one."""
+        return REAL_ADMISSION("airtap", lambda: station_rate or self.rate,
+                              resolver=resolver or (lambda pcm: self.config),
+                              cards=lambda: self.cards, reader=self.reader, proc_root=str(self.root))
 
     def child(self, pid=CHILD, *, fd=True, mapped=True, thread=None, node=NODE):
         base = self.root / str(pid)
@@ -123,11 +127,18 @@ class AdmissionEvidenceTests(SimpleTestCase):
         self.assertEqual(self.kernel.guard().check().state, sa.NOT_APPLICABLE)
         self.assertEqual(self.kernel.guard().producer_ready()[0], True)
 
-        def unsupported(pcm):
-            raise alsa.ConfigError("pcm.airtap: unsupported type 'hw'")
+        def unrelated(pcm):
+            raise alsa.NotSharedCapture("pcm.airtap: type 'hw' is not a dsnoop capture")
 
-        guard = sa.AirtapAdmission("airtap", lambda: 44100, resolver=unsupported)
-        self.assertEqual(guard.check().state, sa.NOT_APPLICABLE)
+        def unresolved(pcm):
+            raise alsa.ConfigError("pcm.airtap: plug slave.pcm must name or define a PCM")
+
+        self.assertEqual(sa.AirtapAdmission("airtap", lambda: 44100, resolver=unrelated).check().state,
+                         sa.NOT_APPLICABLE)
+        # An unresolved definition is never an exemption.
+        waiting = sa.AirtapAdmission("airtap", lambda: 44100, resolver=unresolved)
+        self.assertEqual(waiting.check().state, sa.DEFER)
+        self.assertFalse(waiting.producer_ready()[0])
 
     def test_attachment_needs_this_childs_descriptor_and_mapping(self):
         guard = self.kernel.guard()
@@ -486,6 +497,44 @@ class GatedManagerTests(CandidateFixtureMixin, TransactionTestCase):
         child.terminate.assert_called_once()
         self.assertEqual(self.manager._launch_kind["airtap"], "candidate")
 
+    def test_producer_lost_during_preflight_keeps_the_running_child(self):
+        """The producer-ready check passes, preflight runs and succeeds, and the producer goes away before the
+        old child would be stopped: the running child must stay on air and the candidate stays pending."""
+        _, child = self.running_accepted()
+        saved = self.lkg_bytes()
+        running_fingerprint = self.manager._running_fingerprint["airtap"]
+        original = self.manager._static_check_candidate
+
+        def lose_the_producer_during_preflight(*args, **kwargs):
+            result = original(*args, **kwargs)
+            self.assertTrue(result[0], result)
+            self.gate.producer = "source_not_ready"
+            return result
+
+        with patch.object(self.manager, "_static_check_candidate", side_effect=lose_the_producer_during_preflight):
+            self.manager._reconcile()
+        child.terminate.assert_not_called()
+        child.kill.assert_not_called()
+        self.assertIs(self.manager._procs["airtap"], child)
+        self.assertEqual(self.manager._running_fingerprint["airtap"], running_fingerprint)
+        self.assertEqual(self.manager._launch_kind["airtap"], "accepted")
+        self.assertEqual(self.read_group_state()["last_reconcile_result"], "source_deferred")
+        self.assertIsNone(self.read_group_state()["source_admission"])
+        self.assert_not_a_failure()
+        self.assertEqual(self.lkg_bytes(), saved)
+        # Existing retry semantics: the candidate is still pending and goes ahead once the producer is back.
+        self.manager._reconcile()
+        child.terminate.assert_not_called()
+        self.gate.producer = ""
+        self.manager._reconcile()
+        child.terminate.assert_called_once()
+        self.assertEqual(self.manager._launch_kind["airtap"], "candidate")
+        # Protection after attachment is unchanged: a source lost before the new child verifies releases it.
+        self.gate.verdict = (sa.RELEASE, "producer closed")
+        self.manager._check_source_attachments()
+        self.assertNotIn("airtap", self.manager._procs)
+        self.assertEqual(self.lkg_bytes(), saved)
+
     def test_source_lost_between_stop_and_replacement_keeps_both_configurations(self):
         _, child = self.running_accepted()
         saved = self.lkg_bytes()
@@ -535,6 +584,173 @@ class GatedManagerTests(CandidateFixtureMixin, TransactionTestCase):
             timer.join()
             child.terminate.assert_called_once()
             self.assertLess(time.monotonic() - began, 1)
+
+
+_config_files = iter(range(10**6))
+
+
+def alsa_config_file(directory, text):
+    """libasound re-reads a configuration only when its file identity changes, so every definition under test
+    gets a file of its own."""
+    path = Path(directory) / f"asound-{next(_config_files)}.conf"
+    path.write_text(text)
+    return path
+
+
+ALSA_DEFINITIONS = {
+    "named": 'pcm.airtap { type plug slave.pcm shared_airtap }\n'
+             'pcm.shared_airtap { type dsnoop ipc_key 40162 slave.pcm "hw:Loopback_1,1,0" }\n',
+    "station": 'pcm.airtap { type plug slave.pcm "airtap_ds" }\n'
+               'pcm.airtap_ds { type dsnoop ipc_key 4711 slave { pcm "hw:Loopback_1,1,0" rate 44100 channels 2 '
+               'format S16_LE period_size 16384 buffer_size 131072 } }\n',
+    "inline": 'pcm.airtap { type plug slave.pcm { type dsnoop ipc_key 40162 slave.pcm "hw:Loopback_1,1,0" } }\n',
+    "inline block": 'pcm.airtap { type plug slave { pcm { type dsnoop ipc_key 40162 slave { pcm "hw:Loopback_1,1,0" '
+                    'rate 44100 } } } }\n',
+    "inline with a hw slave definition": 'pcm.airtap { type plug slave.pcm { type dsnoop ipc_key 40162 slave { pcm '
+                                         '{ type hw card Loopback_1 device 1 subdevice 0 } } } }\n',
+}
+# Resolves completely and is conclusively not a dsnoop capture.
+UNRELATED_DEFINITIONS = {
+    "direct hardware": "pcm.airtap { type hw card 0 device 0 }\n",
+    "plug over null": "pcm.airtap { type plug slave.pcm { type null } }\n",
+}
+# Cannot be followed or is absent: an unresolved definition proves nothing, so it must wait.
+UNRESOLVED_DEFINITIONS = {
+    "wrapper over the dsnoop": 'pcm.airtap { type route slave.pcm shared_airtap }\n'
+                               'pcm.shared_airtap { type dsnoop ipc_key 40162 slave.pcm "hw:Loopback_1,1,0" }\n',
+    "plug over a plug that is not defined": "pcm.airtap { type plug slave.pcm nowhere }\n",
+    "no airtap at all": "pcm.something_else { type null }\n",
+    "dsnoop over a slave that is not hw": "pcm.airtap { type dsnoop ipc_key 7 slave.pcm other }\npcm.other { type null }\n",
+}
+
+
+class SharedAlsaDefinitionTests(SimpleTestCase):
+    """Real libasound parsing of the configuration under test."""
+
+    def setUp(self):
+        self.root = self.enterContext(tempfile.TemporaryDirectory(prefix="airtap-alsa-"))
+        self.kernel = FakeKernel(self.root)
+
+    def guard(self, config):
+        path = alsa_config_file(self.root, config)
+        self.enterContext(patch.dict(os.environ, {"ALSA_CONFIG_PATH": str(path)}))
+        return self.kernel.guard(resolver=alsa.resolve_dsnoop_slave)
+
+    def test_named_and_inline_definitions_resolve_to_the_same_capture(self):
+        seen = {}
+        for shape, config in ALSA_DEFINITIONS.items():
+            with self.subTest(shape):
+                config_path = alsa_config_file(self.root, config)
+                with patch.dict(os.environ, {"ALSA_CONFIG_PATH": str(config_path)}):
+                    resolved = alsa.resolve_dsnoop_slave("airtap")
+                self.assertEqual(resolved["hw"], {"card": "Loopback_1", "device": 1, "subdevice": 0}, shape)
+                seen[shape] = [item["type"] for item in resolved["chain"]]
+        self.assertEqual(seen["named"], ["plug", "dsnoop"])
+        self.assertEqual(seen["inline"], ["plug", "dsnoop"])
+
+    def test_every_spelling_defers_while_the_producer_is_absent_and_is_ready_when_compatible(self):
+        for shape, config in ALSA_DEFINITIONS.items():
+            with self.subTest(shape):
+                guard = self.guard(config)
+                self.kernel.producer, self.kernel.slave = {"state": "closed"}, {"state": "closed"}
+                absent = guard.check()
+                self.assertEqual(absent.state, sa.DEFER, (shape, absent))
+                self.assertIn("source_not_ready", absent.reason)
+                self.assertFalse(guard.producer_ready()[0])
+                self.kernel.producer = FakeKernel.running(44100)
+                ready = guard.check()
+                self.assertEqual((ready.state, ready.node), (sa.READY, NODE), (shape, ready.reason))
+                self.assertTrue(guard.producer_ready()[0])
+
+    def test_post_attachment_protection_covers_every_spelling(self):
+        for shape, config in ALSA_DEFINITIONS.items():
+            with self.subTest(shape):
+                guard = self.guard(config)
+                self.kernel.producer, self.kernel.slave = FakeKernel.running(44100), {"state": "closed"}
+                admission = guard.check()
+                self.assertEqual(admission.state, sa.READY)
+                pid = self.fresh_pid()
+                self.kernel.child(pid=pid, thread=pid + 1)
+                self.kernel.attach(owner=pid + 1)
+                self.assertEqual(guard.observe_attachment(admission, pid)[0], sa.ATTACHED)
+                self.kernel.slave = {"state": "RUNNING", "format": "S16_LE", "rate": 44100, "channels": 2,
+                                     "owner_pid": pid + 1}
+                self.assertEqual(guard.observe_attachment(admission, pid)[0], sa.RELEASE)
+                self.kernel.producer = {"state": "closed"}
+                self.assertTrue(guard.changed(admission))
+
+    def fresh_pid(self):
+        self.pids = getattr(self, "pids", 7000) + 10
+        return self.pids
+
+    def test_confirmed_unrelated_inputs_are_exempt_and_unresolved_ones_wait(self):
+        for shape, config in UNRELATED_DEFINITIONS.items():
+            with self.subTest(shape):
+                admission = self.guard(config).check()
+                self.assertEqual(admission.state, sa.NOT_APPLICABLE, (shape, admission.reason))
+        self.kernel.producer = {"state": "closed"}
+        for shape, config in UNRESOLVED_DEFINITIONS.items():
+            with self.subTest(shape):
+                guard = self.guard(config)
+                admission = guard.check()
+                self.assertEqual(admission.state, sa.DEFER, (shape, admission.reason))
+                self.assertIn("could not be resolved", admission.reason)
+                self.assertFalse(guard.producer_ready()[0])
+
+    def test_a_dsnoop_over_another_card_is_exempt(self):
+        self.kernel.cards = {0: ("Loopback", "Loopback"), 3: ("Loopback_1", "HDA-Intel")}
+        self.assertEqual(self.guard(ALSA_DEFINITIONS["inline"]).check().state, sa.NOT_APPLICABLE)
+
+
+class InlineAirtapManagerTests(CandidateFixtureMixin, TransactionTestCase):
+    """The same behaviour through the real manager when `airtap` is defined inline."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.enterContext(tempfile.TemporaryDirectory(prefix="airtap-inline-"))
+        self.kernel = FakeKernel(self.root)
+        config = alsa_config_file(self.root, ALSA_DEFINITIONS["inline"])
+        self.enterContext(patch.dict(os.environ, {"ALSA_CONFIG_PATH": str(config)}))
+        guard = self.kernel.guard(resolver=alsa.resolve_dsnoop_slave)
+        for patcher in (patch.object(em.source_admission, "AirtapAdmission", lambda *a, **k: guard),
+                        patch.object(sa, "ATTACH_CONFIRM_SECONDS", 0),
+                        patch.object(preflight_module, "run_preflight",
+                                     return_value=preflight_module.PreflightResult(ok=True))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.manager = em.EncoderManager()
+        self._live_procs.clear()
+
+    def test_absent_producer_defers_then_a_compatible_one_launches_and_is_watched(self):
+        encoders = [make_encoder()]
+        self.kernel.producer, self.kernel.slave = {"state": "closed"}, {"state": "closed"}
+        self.assertFalse(self.manager._launch_group("airtap", encoders))
+        self.assertEqual((self._live_procs, self.manager._attaching), ({}, {}))
+        self.assertEqual(self.read_group_state()["source_admission"]["state"], "waiting")
+        self.kernel.producer = FakeKernel.running(44100)
+        self.assertTrue(self.manager._launch_group("airtap", encoders))
+        self.assertIn("airtap", self.manager._attaching)
+        pid = self.manager._current["airtap"]["pid"]
+        self.kernel.child(pid=pid, thread=pid + 1)
+        self.kernel.attach(owner=pid + 1)
+        self.manager._check_source_attachments()
+        self.assertEqual(self.manager._attaching, {})
+        self.assertIsNone(self.read_group_state()["source_admission"])
+        # And the protection after attachment: a second launch whose source vanishes is released.
+        self.manager._stop_group_intentionally("airtap", "test")
+        self.kernel.slave = {"state": "closed"}
+        self.assertTrue(self.manager._launch_group("airtap", encoders))
+        child = self.manager._procs["airtap"]
+        self.kernel.producer = {"state": "closed"}
+        self.manager._check_source_attachments()
+        child.terminate.assert_called_once()
+        self.assertNotIn("airtap", self.manager._procs)
+
+    def test_a_custom_input_is_unaffected(self):
+        self.kernel.producer = {"state": "closed"}
+        self.assertTrue(self.manager._launch_group("plughw:3,1", [make_encoder(input_device="plughw:3,1")]))
+        self.assertEqual(self.manager._attaching, {})
+        self.assertIsNone(self.read_group_state(em._slug("plughw:3,1"))["source_admission"])
 
 
 class LaunchOrderAndStandaloneCheckTests(SimpleTestCase):

@@ -22,8 +22,13 @@ needs all of the following:
 At a station whose Legacy encoder converts through ALSA `plug`, the gate judges
 the physical 48 kHz geometry, not the converted rate.
 
-If `airtap` is not a dsnoop capture over snd-aloop, the gate does not apply. The
-manager logs that once and launches as before.
+`airtap` may name its dsnoop or define it inline under a `plug`; both resolve to the same
+capture and are gated alike. If the definition cannot be resolved, the group waits, because
+an unresolved definition proves nothing about what it opens. Only a definition that
+resolves to a terminal type other than dsnoop (direct hardware, null, a file, a sound
+server), or to a dsnoop over a card that is not snd-aloop, is exempt. The manager logs
+that once and launches as before. A wrapper such as `route` or `softvol` over the dsnoop
+is not followed and therefore waits; the station check reports it.
 
 ## After a launch
 

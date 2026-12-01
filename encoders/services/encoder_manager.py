@@ -3317,6 +3317,10 @@ class EncoderManager:
             return
 
         self._clear_runtime_capability_retry(input_device, desired_fp)
+        # Preflight can take seconds. Read the producer again at the destructive boundary itself, so a
+        # source lost meanwhile never costs the running child; the pending candidate simply retries.
+        if self._replacement_waits_for_source(input_device):
+            return
         self._record_reconcile_outcome(input_device, "replacement_started")
         if not self._stop_group_intentionally(input_device, reason=f"replacing with newly-preflighted configuration (fingerprint {desired_fp[:12]})"):
             # Phase 3F: could not confirm the old process is gone --

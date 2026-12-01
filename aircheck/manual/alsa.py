@@ -269,6 +269,15 @@ class ConfigError(Exception):
     pass
 
 
+class NotSharedCapture(ConfigError):
+    """The definition resolved completely and ends in a terminal PCM type that is not a dsnoop capture
+    (direct hardware, null, a file, a sound server). Anything this resolver cannot follow stays a plain
+    ConfigError, because an unresolved definition proves nothing about what it opens."""
+
+
+UNRELATED_TERMINAL_TYPES = frozenset({"hw", "null", "file", "pulse", "jack"})
+
+
 _HW_ARG = re.compile(r"^hw:(.*)$")
 
 
@@ -329,25 +338,38 @@ def resolve_dsnoop_slave(pcm_name):
     """Resolve <pcm_name> -> (plug) -> dsnoop -> hw slave from libasound's own
     configuration tree. Returns a dict with the chain and the hw slave. Raises
     ConfigError for any topology other than [plug ->] dsnoop -> hw: the
-    recorder refuses unsupported topologies instead of guessing."""
+    recorder refuses unsupported topologies instead of guessing.
+
+    A plug's ``slave.pcm`` may name a PCM or define one inline, and a dsnoop
+    may likewise name or define its hw slave inline; both spellings reach the
+    same substream and resolve identically. NotSharedCapture (a ConfigError)
+    is raised only for a terminal type that is conclusively not a dsnoop."""
     L = lib()
     top = _vp()
     _ck("snd_config_update_ref", L.snd_config_update_ref(ctypes.byref(top)))
     try:
         chain = []
         name = pcm_name
+        node = None
         for _depth in range(4):
-            node = _cfg_child(L, top, f"pcm.{name}")
             if node is None:
-                raise ConfigError(f"pcm.{name} is not defined")
+                node = _cfg_child(L, top, f"pcm.{name}")
+                if node is None:
+                    raise ConfigError(f"pcm.{name} is not defined")
             tnode = _cfg_child(L, node, "type")
             typ = _cfg_scalar(L, tnode) if tnode is not None else None
             chain.append({"pcm": name, "type": typ})
             if typ == "plug":
                 sp = _cfg_child(L, node, "slave.pcm")
-                if sp is None or L.snd_config_get_type(sp) != CONFIG_TYPE_STRING:
-                    raise ConfigError(f"pcm.{name}: plug slave.pcm must name a PCM")
-                name = _cfg_scalar(L, sp)
+                if sp is None:
+                    raise ConfigError(f"pcm.{name}: plug has no slave.pcm")
+                kind = L.snd_config_get_type(sp)
+                if kind == CONFIG_TYPE_STRING:
+                    name, node = _cfg_scalar(L, sp), None
+                elif kind == CONFIG_TYPE_COMPOUND:
+                    name, node = f"{name}.slave.pcm", sp
+                else:
+                    raise ConfigError(f"pcm.{name}: plug slave.pcm must name or define a PCM")
                 continue
             if typ == "dsnoop":
                 sp = _cfg_child(L, node, "slave.pcm")
@@ -375,6 +397,8 @@ def resolve_dsnoop_slave(pcm_name):
                 return {"chain": chain, "dsnoop_pcm": name, "hw": hw,
                         "ipc_key": _cfg_scalar(L, ipc) if ipc is not None else None,
                         "slave_hints": slave_hints}
+            if typ in UNRELATED_TERMINAL_TYPES:
+                raise NotSharedCapture(f"pcm.{name}: type {typ!r} is not a dsnoop capture")
             raise ConfigError(f"pcm.{name}: unsupported type {typ!r} (expected plug or dsnoop)")
         raise ConfigError(f"pcm.{pcm_name}: chain too deep")
     finally:

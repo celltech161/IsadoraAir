@@ -31,6 +31,7 @@ class Table:
     filesystems: tuple    # eligible, one per identity
     mount_points: tuple   # every mounted directory, eligible or not
     problem: str = ""
+    bound: tuple = ()     # (mount point, identity) for every eligible mount, including binds of a listed filesystem
 
     def holding(self, directory):
         """The eligible filesystem that holds ``directory``, if any. The longest
@@ -43,7 +44,9 @@ class Table:
         if not inside:
             return None
         point = max(inside, key=len)
-        return next((item for item in self.filesystems if item.mount_point == point), None)
+        identity = dict(self.bound).get(point)
+        return next((item for item in self.filesystems if item.identity == identity or
+                     (identity is None and item.mount_point == point)), None)
 
     def matching(self, identity):
         return next((item for item in self.filesystems if identity in item.aliases), None)
@@ -98,13 +101,14 @@ def discover(*, mountinfo="/proc/self/mountinfo", disk_root="/dev/disk", statvfs
                     fields[separator + 2].replace("\\040", " "))
     except (OSError, ValueError, IndexError) as exc:
         return Table((), (), f"Mounted filesystems could not be listed: {exc}")
-    found = {}
+    found, bound = {}, []
     for mount_point in sorted(mounted, key=lambda value: (len(value), value)):
         device, options, fstype, source = mounted[mount_point]
         if not suitable(mount_point, fstype, source, options):
             continue
         identities = disk_identities(device, disk_root, link_stat) if source.startswith("/dev/") else []
         preferred = identities[0] if identities else source
+        bound.append((mount_point, preferred))
         if preferred in found:
             continue  # a bind of a filesystem already listed at a shorter path
         try:
@@ -113,7 +117,7 @@ def discover(*, mountinfo="/proc/self/mountinfo", disk_root="/dev/disk", statvfs
         except OSError:
             free = None
         found[preferred] = Filesystem(preferred, frozenset([*identities, source]), mount_point, fstype, free)
-    return Table(tuple(found.values()), tuple(mounted))
+    return Table(tuple(found.values()), tuple(mounted), bound=tuple(bound))
 
 
 def free_text(free):

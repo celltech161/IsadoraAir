@@ -175,13 +175,21 @@ SystemEvents.
 After r0059 is installed and reviewed:
 
 1. Run `--preflight` while services are healthy.
-2. Stop the five persistent consumers in the order shown above.
-3. Run `--rotate` from an interactive root terminal.
-4. Start the five services and verify their state and application health.
-5. Run `--preflight` again from a new process.
-6. Audit journal and application events for the static rotation messages and
+2. If `isadoraair-manual-aircheck.service` is running, note that it was, stop
+   any recording in Studio, let publication settle, then stop it with
+   `sudo systemctl stop isadoraair-manual-aircheck.service`. The rotation
+   command does not check this unit, and a running recorder keeps the old
+   password.
+3. Stop the five persistent consumers in the order shown above.
+4. Run `--rotate` from an interactive root terminal.
+5. Start the five services and verify their state and application health.
+6. If the recorder was running in step 2, start it again with
+   `sudo systemctl start isadoraair-manual-aircheck.service` and check its
+   status in Monitoring.
+7. Run `--preflight` again from a new process.
+8. Audit journal and application events for the static rotation messages and
    confirm no credential-shaped value was emitted.
 
-If rotation reports a fully validated rollback, start the services again; the
-old credential remains authoritative. If it reports incomplete rollback, keep
+If rotation reports a fully validated rollback, start the services again (and
+the recorder, if it was running); the old credential remains authoritative. If it reports incomplete rollback, keep
 the services stopped and repair only the named authority before proceeding.

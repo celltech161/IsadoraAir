@@ -84,6 +84,16 @@ class DiscoveryTests(SimpleTestCase):
             with self.subTest(excluded):
                 self.assertIsNone(holds(excluded))
 
+    def test_a_bind_mount_of_a_listed_filesystem_still_holds_its_directories(self):
+        table = fixture_table()
+        media = table.matching("UUID=uuid-media")
+        self.assertEqual([item.mount_point for item in table.filesystems if item.identity == media.identity],
+                         ["/srv/isadoraair"], "one entry per filesystem")
+        for directory in ("/srv/isadoraair-bind/staging", "/srv/isadoraair-bind", "/srv/isadoraair/staging"):
+            with self.subTest(directory):
+                self.assertEqual(table.holding(directory), media)
+        self.assertEqual(table.holding("/srv/other"), table.matching("UUID=uuid-root"))
+
     def test_unreadable_evidence_is_reported_not_guessed(self):
         def failing(point):
             raise PermissionError("denied")
@@ -147,6 +157,14 @@ class MountFormTests(TestCase):
         row.refresh_from_db()
         self.assertEqual((row.destination_mount, storage_settings(row)[3]),
                          ("PARTUUID=part-archive", "PARTUUID=part-archive"))
+
+    def test_a_directory_under_a_bind_mount_marks_its_filesystem(self):
+        ManualAircheckConfig.objects.create(staging_directory="/srv/isadoraair-bind/staging",
+                                            destination="/srv/isadoraair-bind/out")
+        form = self.client.get(self.change_url()).context["adminform"].form
+        for name, role in (("staging_mount", "staging"), ("destination_mount", "destination")):
+            self.assertIn(f"holds the {role} directory", self.labels(form, name)["UUID=uuid-media"])
+        self.assertEqual(self.selected(form, "staging_mount"), "UUID=uuid-media")
 
     def test_destination_on_another_filesystem_is_pointed_out_not_selected(self):
         ManualAircheckConfig.objects.create(staging_directory="/srv/isadoraair/stage",

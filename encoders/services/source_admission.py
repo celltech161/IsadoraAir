@@ -7,6 +7,9 @@ producer is not running can pin parameters that the producer is then refused.
 
 This module judges that from kernel evidence and never opens a PCM:
 
+* the capture definition must resolve to a dsnoop over snd-aloop, whether `airtap` names its dsnoop or
+  defines it inline. A definition that cannot be resolved defers; only a definition that resolves to a
+  terminal type other than dsnoop (direct hardware, null, a file, a sound server) is exempt;
 * before a launch, the producer must be RUNNING with the expected native
   geometry, and a slave that is already open must match it;
 * after a launch, that exact child must be shown to hold and map the slave
@@ -79,8 +82,11 @@ class AirtapAdmission:
         """Return ``(None, capture_source, device_node)`` or ``(admission, None, "")``."""
         try:
             config = self.resolver(self.pcm)
-        except alsa.ConfigError as exc:
+        except alsa.NotSharedCapture as exc:
             return Admission(NOT_APPLICABLE, f"{self.pcm} is not a shared dsnoop capture: {exc}"), None, ""
+        except alsa.ConfigError as exc:
+            # An unresolved definition proves nothing about what it opens, so it never exempts a launch.
+            return Admission(DEFER, f"{self.pcm} could not be resolved to a shared capture: {exc}"), None, ""
         hardware = config["hw"]
         wanted = str(hardware["card"])
         found = next(((index, name, driver) for index, (name, driver) in self.cards().items()
