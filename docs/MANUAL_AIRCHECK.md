@@ -67,7 +67,10 @@ existing linger, or its approved `RemoveIPC=no` setting.
   staging in the station's retention and backup plan.
 - Choose the preset and handles. HE-AACv2 64 kbps is the default at a
   validated native 44.1 or 48 kHz. Preset and handle changes apply to
-  future sessions. Changes to native rate or either storage binding
+  future sessions. A changed encoder preset is verified apart from the
+  recording and command workers. Until that completes, the previous
+  settings stay applied and a new Start is refused while the
+  configuration is reconciling. Changes to native rate or either storage binding
   require a controlled service stop and restart with the new verified values.
 - Studio commands use the existing `aircheck.control` capability with
   authenticated requests and CSRF protection. Admin configuration still
@@ -104,11 +107,36 @@ and fences new Start. Correct the dependency and restart the isolated
 recorder through the OS workflow. Preserve its bound staging, durable
 PostgreSQL intent and permanent recordings for reconciliation.
 
+**Database errors.** A recorder database error leaves its command authority
+unconfirmed. This includes a PostgreSQL restart or upgrade while the recorder
+is idle. The recorder then refuses new Start until an OS operator restarts the
+service with `sudo systemctl restart isadoraair-manual-aircheck.service`. The
+unit does not restart itself for this. An active recording ends without
+automatic continuation, and its source is retained. A Start whose database
+commit could not be confirmed is marked so that it does not resume after the
+restart. That mark is written to staging. If Monitoring still shows a recording
+intent that should not resume, or reports a cancellation witness problem,
+first clear **Enabled** in Admin, which durably cancels the open intent. Then
+enable it again and restart the unit.
+
+**Database credential rotation.** The
+[credential rotation procedure](DATABASE_CREDENTIAL_ROTATION.md) does not
+check this optional unit, and a running recorder keeps the previous password.
+Before rotating, stop any recording in Studio, let publication settle, and run
+`sudo systemctl stop isadoraair-manual-aircheck.service`. After rotation
+completes, start the unit again if it was running.
+
 Recovery from an unexpected interruption can produce a separate linked
 `-contN` file, with a recorded gap. A committed Stop ends the intent even
 when source finalization is still pending. The qualified limits are 30 minutes
 and ten continuations per rolling 24 hours. Source completeness can remain
 uncertain after a failure. Preserve the stage and evidence in that case.
+
+For a missing or quarantined recording, Admin's **Retry finalization** resumes
+from the stage that failed. A source left by an interrupted recorder is checked
+again from its staged evidence. It is published as normally completed only if
+that evidence proves an operator Stop and a successful encoder finish;
+otherwise it is published as recovered. All source checks still apply.
 
 Before application source advance, keep Manual Aircheck inactive and use
 the protected job's plan, durable milestones and checkpoint rules. After
