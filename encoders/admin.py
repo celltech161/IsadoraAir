@@ -194,6 +194,13 @@ def _describe_group_status(slug, input_device, encoders):
             f"switching configurations. Check Recent Events on /monitoring/, fix the underlying "
             f"problem, then save a corrected configuration to try again."
         )}
+    admission = group_state.get("source_admission") or {}
+    if admission.get("state") == "waiting":
+        return {"level": "warning", "message": (
+            f"{label}: WAITING for the shared capture source, so no stream from this group is running "
+            f"yet ({admission.get('reason', '')}). The saved and last-known-good configurations are "
+            f"unchanged, and IsadoraAir retries automatically."
+        )}
     if launch_kind == "candidate":
         return {"level": "warning", "message": (
             f"{label}: the saved configuration is running on PROBATION, not yet accepted -- "

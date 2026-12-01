@@ -57,6 +57,7 @@ from encoders.models import Encoder  # noqa: E402
 from hardware.models import AudioPipeline  # noqa: E402
 from monitoring.models import emit_event  # noqa: E402
 from isadoraair.version_info import capture_runtime_commit  # noqa: E402
+from encoders.services import source_admission  # noqa: E402
 
 # Paired with the StereoTool HD Output ALSA loopback bridge (second,
 # independent Loopback card -- see PROJECT_NOTES.md for the card layout).
@@ -1407,6 +1408,21 @@ class EncoderManager:
         # _remove_group_intentionally.
         self._reconcile_origin = {}
 
+        # --- 1.26-A: shared airtap source admission --------------------
+        # Applies only to the DEFAULT_INPUT_DEVICE group; every other
+        # input keeps its existing behaviour. A source deferral is not a
+        # failure: it never advances the failure backoff, rejects a
+        # candidate, fails a rollback or changes the last-known-good.
+        self._source_guard = source_admission.AirtapAdmission(
+            DEFAULT_INPUT_DEVICE, lambda: AudioPipeline.load().sample_rate)
+        self._attaching = {}          # device -> AttachmentWatch for the live, unverified child
+        self._launch_admission = {}   # device -> the Admission its verified child was launched against
+        self._source_wait = {}        # device -> {"reason", "since"} until a child verifies attachment
+        self._source_deferred_now = set()  # the current attempt ended in a source deferral
+        self._source_delay = {}       # device -> delay for that deferral's retry
+        self._source_releases = {}    # device -> consecutive released children (spacing index)
+        self._source_unguarded = set()  # devices already reported as not the shared topology
+
     def start(self):
         self.running = True
         close_old_connections()
@@ -1424,12 +1440,30 @@ class EncoderManager:
         active_encoders = sum(len(v) for v in groups.values())
         print(f"Encoders started ({len(self._procs)} process(es), {active_encoders} stream(s)).")
         while self.running:
-            time.sleep(HEALTH_CHECK_SECONDS)
+            self._wait_for_health_tick()
             self._check_health()
         self.stop()
 
+    def _wait_for_health_tick(self):
+        """Sleep until the next health tick. While a launched child has not yet
+        verified its attachment to the shared capture, watch it closely."""
+        deadline = time.monotonic() + HEALTH_CHECK_SECONDS
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            if not self._attaching:
+                time.sleep(remaining)
+                return
+            self._check_source_attachments()
+            if not self.running:
+                return
+            time.sleep(min(remaining, source_admission.ATTACH_POLL_SECONDS))
+
     def stop(self):
         self.running = False
+        self._attaching.clear()
+        self._launch_admission.clear()
         for proc in self._procs.values():
             proc.terminate()
         for proc in self._procs.values():
@@ -1565,6 +1599,9 @@ class EncoderManager:
             # start (see __init__), None if git was unavailable then.
             # Redundant across groups by design (see __init__ comment).
             "runtime_commit": self._runtime_commit,
+            # 1.26-A: why this group has no verified reader of the shared
+            # capture yet, if that is the case. None otherwise.
+            "source_admission": self._source_admission_state(input_device),
         }
         try:
             _atomic_write_json(_group_state_path(input_device), state)
@@ -1581,6 +1618,8 @@ class EncoderManager:
         this is turned into an operator-facing message."""
         if self._critical_stopped.get(input_device):
             return "critical_stopped"
+        if input_device in self._source_wait and input_device not in self._current:
+            return "source_deferred"
         kind = self._launch_kind.get(input_device, "accepted")
         if kind == "candidate":
             return "candidate_probation"
@@ -1675,12 +1714,121 @@ class EncoderManager:
         counter that could let one group's failures throttle another's
         retries. Also refreshes the group-state file's next_retry_at
         immediately, rather than leaving it stale until the next tick."""
+        if input_device in self._source_deferred_now:
+            # The source, not the child or its configuration, is why there is
+            # no child. The failure backoff is left exactly where it was.
+            delay = self._source_delay.get(input_device, source_admission.SOURCE_RETRY_SECONDS)
+            self._retry_at[input_device] = time.monotonic() + delay
+            self._write_group_state(input_device, next_retry_at=time.time() + delay)
+            return delay
         index = self._retry_index.get(input_device, 0)
         delay = RETRY_BACKOFF_SECONDS[min(index, len(RETRY_BACKOFF_SECONDS) - 1)]
         self._retry_index[input_device] = index + 1
         self._retry_at[input_device] = time.monotonic() + delay
         self._write_group_state(input_device, next_retry_at=time.time() + delay)
         return delay
+
+    # ------------------------------------------------------------------
+    # 1.26-A: shared airtap source admission
+    # ------------------------------------------------------------------
+
+    def _admission(self, input_device):
+        """The verdict for a launch now, or None for an input that is not gated."""
+        if input_device != DEFAULT_INPUT_DEVICE:
+            return None
+        return self._source_guard.check()
+
+    def _source_admission_state(self, input_device):
+        watch = self._attaching.get(input_device)
+        if watch is not None:
+            return {"state": "attaching", "reason": watch.detail, "since": watch.since}
+        wait = self._source_wait.get(input_device)
+        if wait is not None and input_device not in self._current:
+            return {"state": "waiting", "reason": wait["reason"], "since": wait["since"]}
+        return None
+
+    def _defer_for_source(self, input_device, reason, delay=source_admission.SOURCE_RETRY_SECONDS):
+        """Record that there is deliberately no child because of the source.
+        Always returns False; the caller's _schedule_retry spaces the retry."""
+        first = input_device not in self._source_wait
+        wait = self._source_wait.setdefault(input_device, {"since": time.time()})
+        wait["reason"] = reason
+        self._source_deferred_now.add(input_device)
+        self._source_delay[input_device] = delay
+        self._current.pop(input_device, None)
+        self._running_fingerprint.pop(input_device, None)
+        self._running_encoders.pop(input_device, None)
+        self._log(input_device, f"Waiting for the shared capture source: {reason}", force=first)
+        if first:
+            emit_event(
+                category="encoder", level="warning",
+                title=f"Encoder group '{input_device}' waiting for its capture source",
+                detail={"input_device": input_device, "reason": reason},
+                dedupe_key=f"encoder|source-wait|{input_device}",
+            )
+        self._mark_audio_state_dead(input_device)
+        self._write_group_state(input_device)
+        return False
+
+    def _release_for_source(self, input_device, reason, delay=None):
+        """Stop exactly this group's child because of the source, and retry
+        later without judging its configuration. A candidate stays a candidate
+        for the next attempt, and the last-known-good is untouched."""
+        if not self._stop_group_intentionally(
+                input_device, reason=f"releasing the shared capture: {reason}", terminate_wait=1):
+            return False  # still tracked; the next poll tries again
+        self._launch_kind[input_device] = "accepted"
+        if delay is None:
+            index = self._source_releases.get(input_device, 0)
+            spacing = source_admission.RELEASE_BACKOFF_SECONDS
+            delay = spacing[min(index, len(spacing) - 1)]
+            self._source_releases[input_device] = index + 1
+        self._defer_for_source(input_device, reason, delay=delay)
+        self._schedule_retry(input_device)
+        return True
+
+    def _check_source_attachments(self):
+        for input_device in list(self._attaching):
+            self._guarded(input_device, "source attachment check",
+                          lambda d=input_device: self._check_source_attachment(d))
+
+    def _check_source_attachment(self, input_device):
+        watch = self._attaching.get(input_device)
+        proc = self._procs.get(input_device)
+        current = self._current.get(input_device)
+        if watch is None:
+            return
+        if proc is None or not current or current["generation"] != watch.generation or proc.pid != watch.pid:
+            self._attaching.pop(input_device, None)  # authority changed; this child is no longer ours to judge
+            return
+        if proc.poll() is not None:
+            return  # _handle_exit decides what this exit means
+        verdict, detail = watch.step()
+        if verdict == source_admission.RELEASE:
+            self._release_for_source(input_device, detail)
+        elif verdict == source_admission.ATTACHED:
+            self._attaching.pop(input_device, None)
+            self._launch_admission[input_device] = watch.admission
+            self._source_wait.pop(input_device, None)
+            self._source_releases.pop(input_device, None)
+            self._log(input_device, f"Verified attachment to the shared capture (pid={watch.pid}): {detail}", force=True)
+            if self._launch_kind.get(input_device) in ("candidate", "rollback"):
+                # Probation, and its deadline, begin with verified attachment.
+                self._start_qualification_clock(input_device)
+            self._write_group_state(input_device)
+        elif watch.expired():
+            self._release_for_source(
+                input_device,
+                f"no verified attachment within {source_admission.ATTACH_DEADLINE_SECONDS}s: {detail}",
+                delay=source_admission.ATTACH_TIMEOUT_COOLDOWN_SECONDS)
+
+    def _source_change(self, input_device):
+        """Why this child's launch-time source no longer holds, or ""."""
+        watch = self._attaching.get(input_device)
+        admission = watch.admission if watch else self._launch_admission.get(input_device)
+        if admission is None:
+            return ""
+        return self._source_guard.changed(admission)
 
     # ------------------------------------------------------------------
     # Launch / supervision
@@ -1712,6 +1860,7 @@ class EncoderManager:
         retry/backoff/event machinery as a Popen() failure always
         used), never an exception escaping to the supervisor loop."""
         meta = self._group_meta(input_device)
+        self._source_deferred_now.discard(input_device)
 
         # file.watch() in the generated script throws an uncaught runtime
         # error if this file doesn't exist yet at the moment Liquidsoap
@@ -1773,6 +1922,14 @@ class EncoderManager:
             script_path.write_text(script, encoding="utf-8")
         except OSError as exc:
             return self._record_launch_failure(input_device, meta, exc, "failed to write encoder script")
+
+        # 1.26-A: the last decision before spawning. Every launch path --
+        # ordinary, candidate, last-known-good, rollback and reconciliation
+        # -- passes here, including saved script overrides.
+        admission = self._admission(input_device)
+        if admission is not None and admission.state == source_admission.DEFER:
+            self._unlink_script_best_effort(input_device, script_path)
+            return self._defer_for_source(input_device, admission.reason)
 
         launched_at = time.time()
 
@@ -1847,6 +2004,16 @@ class EncoderManager:
         # never for qualification (_qualify_expected is separate and
         # narrower-scoped).
         self._running_encoders[input_device] = encoders
+        self._attaching.pop(input_device, None)
+        self._launch_admission.pop(input_device, None)
+        if admission is not None and admission.state == source_admission.READY:
+            self._attaching[input_device] = source_admission.AttachmentWatch(
+                self._source_guard, admission, proc.pid, generation)
+        else:
+            self._source_wait.pop(input_device, None)
+            if admission is not None and input_device not in self._source_unguarded:
+                self._source_unguarded.add(input_device)
+                self._log(input_device, f"Shared-capture admission not applicable: {admission.reason}", force=True)
         self._write_group_state(input_device)
         names = ", ".join(e.name for e in encoders)
         self._log(input_device, f"Started (Liquidsoap pid={proc.pid}, generation={generation}) -> {names}", force=True)
@@ -1908,12 +2075,27 @@ class EncoderManager:
         # rollback/critical-stop, never the ordinary infra retry an
         # already-"accepted" child's crash gets).
         kind = self._launch_kind.get(input_device, "accepted")
+        # 1.26-A: an unverified child, or one on probation, that exits after
+        # its source changed did not fail on its own account.
+        source_change = ""
+        if input_device in self._attaching or kind in ("candidate", "rollback"):
+            source_change = self._source_change(input_device)
+        self._attaching.pop(input_device, None)
+        self._launch_admission.pop(input_device, None)
 
         self._procs.pop(input_device, None)
         script_path = self._scripts.pop(input_device, None)
         self._unlink_script_best_effort(input_device, script_path)
         self._stabilized.pop(input_device, None)
         self._clear_qualification_tracking(input_device)
+
+        if source_change:
+            self._log(input_device, f"Liquidsoap exited (code {returncode}) after its capture source changed.", force=True)
+            self._launch_kind[input_device] = "accepted"
+            self._reconcile_origin.pop(input_device, None)
+            self._defer_for_source(input_device, source_change)
+            self._schedule_retry(input_device)
+            return
 
         meta = self._group_meta(input_device)
         meta["consecutive_failures"] += 1
@@ -2088,11 +2270,18 @@ class EncoderManager:
             )
             lkg_script, lkg_meta = None, None
         lkg_fp = (lkg_meta or {}).get("fingerprint")
+        self._source_deferred_now.discard(input_device)
         # Read-through cache (see __init__) -- this process is the only
         # LKG writer, so this is always ground truth, no extra I/O for
         # _write_group_state's heartbeat to pay later.
         self._accepted_fingerprint[input_device] = lkg_fp
         rejected = self._rejected_fingerprints.get(input_device, set())
+
+        # 1.26-A: decide before rendering or judging anything. _start_group
+        # re-checks immediately before spawning.
+        admission = self._admission(input_device)
+        if admission is not None and admission.state == source_admission.DEFER:
+            return self._defer_for_source(input_device, admission.reason)
 
         if lkg_script is not None and desired_fp == lkg_fp:
             self._launch_kind[input_device] = "accepted"
@@ -2399,6 +2588,15 @@ class EncoderManager:
             dedupe_key=f"encoder|rollback-started|{input_device}",
         )
         ok = self._start_group(input_device, lkg_expected or encoders, script_override=lkg_script)
+        if not ok and input_device in self._source_deferred_now:
+            # Not a rollback failure: nothing was launched. The rejected
+            # candidate stays rejected, so the retry launches the
+            # last-known-good once the source is back.
+            self._launch_kind[input_device] = "accepted"
+            if self._reconcile_origin.pop(input_device, False):
+                self._record_reconcile_outcome(input_device, "rollback_deferred_source")
+            self._schedule_retry(input_device)
+            return
         if not ok:
             # _start_group already recorded its own failure bookkeeping/
             # event for the launch failure itself -- this additionally
@@ -2605,6 +2803,12 @@ class EncoderManager:
         crash path, which fires for a process that already exited on
         its own). Terminates the not-yet-trustworthy child first, then
         routes exactly like a crash during probation would."""
+        source_change = self._source_change(input_device)
+        if source_change:
+            self._release_for_source(input_device, source_change)
+            return
+        self._attaching.pop(input_device, None)
+        self._launch_admission.pop(input_device, None)
         proc = self._procs.get(input_device)
         if proc is not None:
             try:
@@ -2653,6 +2857,8 @@ class EncoderManager:
         kind = self._launch_kind.get(input_device)
         if kind not in ("candidate", "rollback"):
             return
+        if input_device in self._attaching:
+            return  # probation starts with verified attachment
         current = self._current.get(input_device)
         if not current:
             return
@@ -2869,7 +3075,7 @@ class EncoderManager:
         )
         self._record_reconcile_outcome(input_device, "blocked_desired_collision", reason)
 
-    def _stop_group_intentionally(self, input_device, reason):
+    def _stop_group_intentionally(self, input_device, reason, terminate_wait=5):
         """Phase 3F: safely stop a group's CURRENT live child as a
         deliberate act (about to be replaced or removed) -- distinct
         from _handle_exit's crash path in every way that matters:
@@ -2905,7 +3111,7 @@ class EncoderManager:
             confirmed_gone = False
             try:
                 proc.terminate()
-                proc.wait(timeout=5)
+                proc.wait(timeout=terminate_wait)
                 confirmed_gone = True
             except subprocess.TimeoutExpired:
                 try:
@@ -2949,6 +3155,8 @@ class EncoderManager:
         self._current.pop(input_device, None)
         self._running_fingerprint.pop(input_device, None)
         self._running_encoders.pop(input_device, None)
+        self._attaching.pop(input_device, None)
+        self._launch_admission.pop(input_device, None)
         self._clear_qualification_tracking(input_device)
         # Defense in depth: an intentional stop tears down whatever
         # candidate/rollback was in flight (e.g. this group is being
@@ -3020,6 +3228,10 @@ class EncoderManager:
         self._accepted_fingerprint.pop(input_device, None)
         self._desired_fingerprint.pop(input_device, None)
         self._reconcile_origin.pop(input_device, None)
+        self._source_wait.pop(input_device, None)
+        self._source_deferred_now.discard(input_device)
+        self._source_delay.pop(input_device, None)
+        self._source_releases.pop(input_device, None)
         self._clear_qualification_tracking(input_device)
         self._log(input_device, "No enabled encoders left for this device, not restarting.", force=True)
         emit_event(
@@ -3032,6 +3244,19 @@ class EncoderManager:
             _group_state_path(input_device).unlink(missing_ok=True)
         except OSError:
             pass
+        return True
+
+    def _replacement_waits_for_source(self, input_device):
+        """Never stop a running child for a replacement the source would
+        refuse. Only the producer is judged: the current child holds the slave."""
+        if input_device != DEFAULT_INPUT_DEVICE or input_device not in self._procs:
+            return False
+        ready, reason = self._source_guard.producer_ready()
+        if ready:
+            return False
+        meta = self._group_meta(input_device)
+        if meta["last_reconcile_result"] != "source_deferred":
+            self._record_reconcile_outcome(input_device, "source_deferred", reason)
         return True
 
     def _reconcile_changed_group(self, input_device, desired_encoders, desired_fp):
@@ -3057,6 +3282,9 @@ class EncoderManager:
             # the group is already running its current accepted/LKG
             # configuration, which simply stays as-is.
             return
+
+        if self._replacement_waits_for_source(input_device):
+            return  # the current child keeps running; re-evaluated next tick
 
         if self._runtime_capability_probe_deferred(input_device, desired_fp):
             # The current healthy/LKG child remains untouched. This
@@ -3103,6 +3331,14 @@ class EncoderManager:
         self._reconcile_origin[input_device] = True
 
         ok = self._start_group(input_device, desired_encoders, script_override=candidate_script)
+        if not ok and input_device in self._source_deferred_now:
+            # The source went away after the old child was stopped. The
+            # candidate is unjudged: the retry runs its ordinary pipeline.
+            self._reconcile_origin.pop(input_device, None)
+            self._launch_kind[input_device] = "accepted"
+            self._record_reconcile_outcome(input_device, "source_deferred")
+            self._schedule_retry(input_device)
+            return
         if not ok:
             # Phase 3G: a Popen() failure here happens AFTER the old
             # proven child is already gone -- this is NOT an ordinary
@@ -3278,6 +3514,8 @@ class EncoderManager:
                 # tick's single transition slot; another unrelated
                 # changed group remains eligible to reconcile.
                 continue
+            if self._replacement_waits_for_source(input_device):
+                continue  # likewise leaves this tick's transition slot free
             candidates.append(("changed", input_device, encoders, desired_fp))
 
         if not candidates or transitioning:
@@ -3380,8 +3618,12 @@ class EncoderManager:
         # healthy run must not let it go stale just because nothing
         # happened. (_write_group_state already contains its own
         # exceptions internally; _guarded here is pure defense in depth.)
-        for input_device in list(self._procs.keys()):
-            self._guarded(input_device, "state heartbeat", lambda d=input_device: self._write_group_state(d))
+        # A group waiting for its source has no child but is still supervised.
+        for input_device in sorted(set(self._procs) | (set(self._source_wait) & set(self._retry_at))):
+            retry_at = self._retry_at.get(input_device)
+            next_retry = None if retry_at is None else time.time() + max(0, retry_at - time.monotonic())
+            self._guarded(input_device, "state heartbeat",
+                          lambda d=input_device, n=next_retry: self._write_group_state(d, next_retry_at=n))
 
     def _retry_group(self, input_device):
         """One retry-loop iteration's worth of work, extracted from
@@ -3403,6 +3645,7 @@ class EncoderManager:
             # "removed" classification -- one implementation.
             self._remove_group_intentionally(input_device)
             return
-        self._log(input_device, "Retrying...", force=True)
+        if input_device not in self._source_wait:
+            self._log(input_device, "Retrying...", force=True)
         if not self._launch_group(input_device, encoders):
             self._schedule_retry(input_device)

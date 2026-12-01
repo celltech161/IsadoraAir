@@ -649,6 +649,21 @@ class StartupClassifierScriptTests(TestCase):
 # ---------------------------------------------------------------------
 # EncoderManager
 # ---------------------------------------------------------------------
+class UngatedSource:
+    """Stands for a capture outside the 1.26-A shared topology, so these tests
+    never depend on the host's ALSA configuration. test_source_admission.py
+    covers the gate itself."""
+
+    def check(self):
+        return em.source_admission.Admission(em.source_admission.NOT_APPLICABLE, "test fixture")
+
+    def producer_ready(self):
+        return True, ""
+
+    def changed(self, admission):
+        return ""
+
+
 class EncoderManagerFixtureMixin:
     def setUp(self):
         super().setUp()
@@ -665,6 +680,7 @@ class EncoderManagerFixtureMixin:
             # last-known-good; both default to station paths.
             patch.object(lkg, "CANDIDATE_DIR", self.state_dir / "candidate"),
             patch.object(lkg, "LKG_DIR", self.state_dir / "lkg"),
+            patch.object(em.source_admission, "AirtapAdmission", lambda *args, **kwargs: UngatedSource()),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)

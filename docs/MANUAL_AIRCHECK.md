@@ -79,8 +79,10 @@ existing linger, or its approved `RemoveIPC=no` setting.
 
 ## Enable or disable
 
-Production activation requires the separately accepted 1.26-A source-lifecycle
-hardening, station-specific readiness and operator approval. After those
+Production activation requires the accepted
+[1.26-A shared source admission](ENCODER_SOURCE_ADMISSION.md) to be installed
+and running in the encoder manager, with station-specific readiness and
+operator approval. After those
 gates, save **Enabled** in Admin. Start the unit as an OS operator with
 `sudo systemctl start isadoraair-manual-aircheck.service`. In Monitoring,
 verify the selected preset, verified producer, native stereo capture, storage

@@ -487,6 +487,10 @@ ENCODER_STARTUP_ALLOWANCE_SECONDS = 30
 # comfortable margin against scheduling jitter without being loose
 # enough to miss a real stall for long.
 ENCODER_GROUP_STALE_SECONDS = 30
+
+# 1.26-A: how long a group may wait for its shared capture source before the
+# warning becomes critical.
+ENCODER_SOURCE_WAIT_WARNING_SECONDS = 120
 # Matches probe_audio_silence's own established 180s bound exactly (3x
 # Liquidsoap's 60s heartbeat) -- same file, same convention, not a
 # second independently-tuned threshold for the same signal.
@@ -679,6 +683,19 @@ def evaluate_encoder_group_health(slug, encoders, systemd_unit):
             "reason": "encoder manager not reporting -- its own supervision loop may be stuck",
             "group_state_age_seconds": group_age,
         }
+
+    # 1.26-A: the manager is deliberately running no reader until the shared
+    # capture source is usable. A short wait is a warning; a long one means
+    # the destinations are off air.
+    admission = group_state.get("source_admission") or {}
+    if admission.get("state") == "waiting":
+        since = admission.get("since")
+        waited = max(0, now - since) if isinstance(since, (int, float)) else None
+        detail.update({"source_admission": admission, "source_waiting_seconds": waited,
+                       "next_retry_at": group_state.get("next_retry_at")})
+        status = ("warning" if waited is not None and waited <= ENCODER_SOURCE_WAIT_WARNING_SECONDS
+                  else "critical")
+        return status, {**detail, "reason": f"waiting for the shared capture source -- {admission.get('reason', '')}"}
 
     consecutive_failures = group_state.get("consecutive_failures", 0)
     detail.update({

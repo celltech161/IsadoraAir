@@ -16,6 +16,7 @@ from django.test import TestCase
 import encoders.services.encoder_manager as em
 from encoders.models import Encoder
 from encoders.services import lkg as lkg_module
+from encoders.tests.test_encoder_manager import UngatedSource
 from monitoring.models import MonitorCheck
 from monitoring.services import probes
 
@@ -456,7 +457,8 @@ class RestartStaleStateRegressionTests(ProbeEncoderGroupFixtureMixin, TestCase):
         # every configured group on process startup.
         with patch.object(em.subprocess, "Popen", return_value=MagicMock(pid=999, poll=MagicMock(return_value=None))), \
              patch.object(em, "SCRIPT_DIR", Path(self._tmpdir.name) / "liquidsoap"), \
-             patch.object(em, "NOW_PLAYING_PATH", str(Path(self._tmpdir.name) / "now_playing.json")):
+             patch.object(em, "NOW_PLAYING_PATH", str(Path(self._tmpdir.name) / "now_playing.json")), \
+             patch.object(em.source_admission, "AirtapAdmission", lambda *a, **k: UngatedSource()):
             (Path(self._tmpdir.name) / "liquidsoap").mkdir(parents=True, exist_ok=True)
             manager = em.EncoderManager()
             ok = manager._start_group("airtap", [make_encoder(name="post-restart")])
@@ -500,7 +502,8 @@ class RestartStaleStateRegressionTests(ProbeEncoderGroupFixtureMixin, TestCase):
 
         with patch.object(em.subprocess, "Popen", return_value=MagicMock(pid=999, poll=MagicMock(return_value=None))), \
              patch.object(em, "SCRIPT_DIR", Path(self._tmpdir.name) / "liquidsoap"), \
-             patch.object(em, "NOW_PLAYING_PATH", str(Path(self._tmpdir.name) / "now_playing.json")):
+             patch.object(em, "NOW_PLAYING_PATH", str(Path(self._tmpdir.name) / "now_playing.json")), \
+             patch.object(em.source_admission, "AirtapAdmission", lambda *a, **k: UngatedSource()):
             (Path(self._tmpdir.name) / "liquidsoap").mkdir(parents=True, exist_ok=True)
             manager = em.EncoderManager()
             manager._start_group("airtap", [make_encoder(name="post-restart")])
