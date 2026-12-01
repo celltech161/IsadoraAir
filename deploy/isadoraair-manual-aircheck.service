@@ -20,4 +20,5 @@ TimeoutStopSec=15s
 Restart=on-failure
 RestartSec=5s
 
-# Review template. M4 owns installation and explicit station activation.
+[Install]
+WantedBy=multi-user.target

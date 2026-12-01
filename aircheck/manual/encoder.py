@@ -17,6 +17,9 @@ READ_SIZE = 65536
 PREVIEW_LIMIT = 65536
 FDKAAC = ("/usr/local/bin/fdkaac", "/usr/bin/fdkaac")
 FFMPEG = "/usr/bin/ffmpeg"
+# A cold launch in the integration guest took 9.522 seconds. Bound each
+# FFmpeg startup probe while leaving live transport and drain limits independent.
+FFMPEG_PROBE_TIMEOUT = 15
 
 
 class EncoderError(RuntimeError):
@@ -39,13 +42,13 @@ def file_signature(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def inspect_executable(path, args, banner, *, check_exit=True):
+def inspect_executable(path, args, banner, *, check_exit=True, timeout=3):
     target = os.path.realpath(path)
     try:
         with open(target, "rb") as binary:
             signature = file_signature(os.fstat(binary.fileno()))
             sha = hashlib.file_digest(binary, "sha256").hexdigest()
-        version = subprocess.run([target, *args], capture_output=True, timeout=3, stdin=subprocess.DEVNULL)
+        version = subprocess.run([target, *args], capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
         lines = (version.stdout + version.stderr).decode(errors="replace").splitlines()
         if (check_exit and version.returncode) or not lines or not lines[0].startswith(banner):
             raise EncoderError(f"{path} did not identify as {banner}")
@@ -84,7 +87,7 @@ class Plan:
 
 
 def prepare(config):
-    ffmpeg = inspect_executable(FFMPEG, ["-version"], "ffmpeg version")
+    ffmpeg = inspect_executable(FFMPEG, ["-version"], "ffmpeg version", timeout=FFMPEG_PROBE_TIMEOUT)
     if config.preset in (Preset.HE_AAC_V2_64, Preset.AAC_LC_256):
         path = next((p for p in FDKAAC if os.path.isfile(p)), None)
         if path is None:
@@ -103,7 +106,7 @@ def prepare(config):
     codec = "libmp3lame" if is_mp3 else "flac"
     try:
         probe = subprocess.run([ffmpeg.path, "-hide_banner", "-h", f"encoder={codec}"],
-                               capture_output=True, stdin=subprocess.DEVNULL, check=True, timeout=3)
+                               capture_output=True, stdin=subprocess.DEVNULL, check=True, timeout=FFMPEG_PROBE_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as exc:
         raise EncoderError(f"cannot verify FFmpeg encoder {codec}: {exc}") from exc
     if not probe.stdout.startswith(f"Encoder {codec} ".encode()):
