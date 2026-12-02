@@ -1303,7 +1303,7 @@ class LegacyLkgCollisionTests(ReconciliationFixtureMixin, TransactionTestCase):
 # ---------------------------------------------------------------------
 # Aircheck/airtap protection: changing a NON-airtap group leaves the
 # airtap process, its generation, and (by construction -- see
-# _reconcile's per-device isolation) its telnet/aircheck hosting
+# _reconcile's per-device isolation) its shared-capture hosting
 # completely untouched.
 # ---------------------------------------------------------------------
 class AircheckAirtapProtectionTests(ReconciliationFixtureMixin, TransactionTestCase):
@@ -1327,12 +1327,9 @@ class AircheckAirtapProtectionTests(ReconciliationFixtureMixin, TransactionTestC
         self.assertEqual(manager._launch_kind["plughw:3,1"], "candidate")
 
     def test_airtap_replacement_only_launches_new_child_after_old_one_confirmed_stopped(self):
-        """The generated script only ever hosts telnet/aircheck for
-        DEFAULT_INPUT_DEVICE (host_aircheck = input_device ==
-        DEFAULT_INPUT_DEVICE, set in _static_check_candidate/
-        _launch_group) -- so two children never compete for port 1234
-        as long as the old one is confirmed gone before the new one is
-        launched, which _reconcile_changed_group always does via
+        """Only one child may hold the shared airtap capture, so the old
+        one must be confirmed gone before the new one is launched, which
+        _reconcile_changed_group always does via
         _stop_group_intentionally BEFORE _start_group."""
         manager = em.EncoderManager()
         encoder = make_saved_encoder(host="10.0.0.1")

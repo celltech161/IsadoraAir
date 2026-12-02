@@ -400,11 +400,9 @@ def validate_group(encoders):
     normalized destinations. Returns list[str] naming the conflicting
     rows by name/id so the operator can find them.
 
-    Telnet/aircheck single-owner is deliberately NOT checked here --
-    it's controlled entirely by input_device == DEFAULT_INPUT_DEVICE
-    (a constant match in encoder_manager.py's _start_group), not by any
-    Encoder-row field, so two groups can't structurally both claim it
-    regardless of what's in the DB. Nothing to validate."""
+    (Before 2.1-A a telnet/aircheck single-owner rule was also explicitly
+    not checked here; the Legacy Aircheck recorder and its telnet server
+    no longer exist, so there is no such owner to validate.)"""
     errors = []
     by_key = {}
     for enc in encoders:

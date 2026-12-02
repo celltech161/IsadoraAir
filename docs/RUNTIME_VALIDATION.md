@@ -92,12 +92,10 @@ require its engine.
 - Any enabled streaming `Encoder` using AAC requires fdkaac. Its bitrate maps
   to HE-AACv2 (up to 64 kbps), HE-AAC (up to 96 kbps), or AAC-LC (above 96
   kbps), matching the live script renderer.
-- An `AircheckConfig` using HE-AAC requires fdkaac only when an enabled encoder
-  group actually hosts the always-on aircheck output on the canonical input
-  device.
+- The retired Legacy Aircheck configuration (`AircheckConfig`, kept as read-only
+  history since 2.1-A) never contributes a requirement.
 - An enabled Manual Aircheck configuration requires fdkaac for HE-AACv2 or
-  AAC-LC. This selection is independent of the encoder groups and Legacy
-  Aircheck. The disabled default, MP3 and FLAC add no fdkaac requirement.
+  AAC-LC. This selection is independent of the encoder groups. The disabled default, MP3 and FLAC add no fdkaac requirement.
 
 Selected disabled voices, malformed selected voice/model records, malformed
 weather schedules, unsupported engines, and an enabled road schedule with no

@@ -43,7 +43,7 @@ snd_aloop (post-StereoTool)
   |    44.1 kHz
   |    period 16,384 frames / 371.52 ms; buffer 131,072 frames / 2.97 s
   v
-Liquidsoap -> encoders / Aircheck / distribution
+Liquidsoap -> encoders / distribution
 ```
 
 The diagnostics never open another PCM device or add another ALSA consumer.
@@ -210,7 +210,7 @@ disfavors Engine producer starvation and Engine-side playback underrun.
 
 It does not exclude B/C/D behavior, StereoTool processing, PCM-content defects,
 FM-only output behavior, or downstream distribution. The post-ST Aircheck
-showed no gross collapse but was lossy HE-AACv2 and cannot exclude a 5-20 ms
+(recorded by the then Liquidsoap-hosted Legacy Aircheck, since retired) showed no gross collapse but was lossy HE-AACv2 and cannot exclude a 5-20 ms
 underlying artifact.
 
 The preserved evidence archive is stored durably at:

@@ -38,9 +38,7 @@ class DashboardDensityTemplateTests(TestCase):
                          "Last heartbeat ${Math.round(heartbeatAge)}s ago",
                          '${label} for ${hours} hrs',               # audio stable/down for
                          "Connected since ${window.stationFormatString(",
-                         "Down since ${window.stationFormatString(",
-                         "formatSince(m.checked_at) + ' ago'",
-                         "Last idle rollover: ${formatSince(rollover)} ago"):
+                         "Down since ${window.stationFormatString("):  # (2.1-A: the Legacy Aircheck card's two renderers were retired)
             with self.subTest(fragment):
                 self.assertIn(fragment, self.body)
 

@@ -1,12 +1,14 @@
 # Manual Aircheck station runbook
 
-Aircheck in the Studio Console controls the dedicated recorder. Legacy Aircheck
-uses the existing Liquidsoap output and its own controls. Fresh install and
+Aircheck in the Studio Console controls the dedicated recorder, which is the
+station's only supported Aircheck system. The earlier Liquidsoap-hosted Legacy
+Aircheck was retired in 2.1-A (see the
+[retirement runbook](LEGACY_AIRCHECK_RETIREMENT.md)); its configuration and
+session tables remain as read-only history. Fresh install and
 disaster-recovery stage 90 render and install the new unit through their
 existing unit-file loop. The default startup lists leave it disabled. A fresh
 database or an upgraded database without a Manual Aircheck configuration
-leaves the recorder disabled. Legacy configuration and recording authority
-remain in their existing tables.
+leaves the recorder disabled.
 
 ## Existing station delivery
 
@@ -45,7 +47,7 @@ existing linger, or its approved `RemoveIPC=no` setting.
   routing, PostgreSQL and service identity. The intended KOGR source is
   post-StereoTool at 44.1 kHz. The intended WRJE source is Studio Monitor
   before StereoTool at 48 kHz. Read the live producer parameters at each
-  station. Keep its existing physical routing and Legacy Aircheck.
+  station. Keep its existing physical routing.
 - Verify FFmpeg with FFprobe and the selected FLAC or libmp3lame encoder when
   applicable. For either AAC preset, use the trusted fdkaac/libfdk-aac
   component and its real HE-AAC/AAC-LC validation. Use the established E4
@@ -150,9 +152,11 @@ otherwise it is published as recovered. All source checks still apply.
 Before application source advance, keep Manual Aircheck inactive and use
 the protected job's plan, durable milestones and checkpoint rules. After
 source advance, prefer an ordinary protected fix-forward release. As an
-operator rollback of **activation**, disable the new recorder and use the
-existing Legacy Aircheck path. Preserve the database schema and all stages,
-recordings, rendered units and local configuration. A release rollback
+operator rollback of **activation**, disable the affected recorder (Manual
+Aircheck configuration, then stop `isadoraair-manual-aircheck.service`) and
+repair it; streaming is unaffected and there is no other Aircheck system to
+switch to (Legacy Aircheck was retired in 2.1-A). Preserve the database schema
+and all stages, recordings, rendered units and local configuration. A release rollback
 requires separately authorized whole-station disaster recovery from a
 compatible backup and payload. The protected updater is forward-only.
 [Update Center recovery rules](UPDATE_CENTER.md#failure-retry-and-rollback) ·

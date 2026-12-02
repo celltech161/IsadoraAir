@@ -22,7 +22,7 @@ from isadoraair.runtime_validation import (
     validate_fdkaac_capability,
 )
 
-from . import lkg
+from . import legacy_guard, lkg
 from .encoder_manager import script_requires_fdkaac
 
 # Bounded -- Phase 2E's own requirement. `--check` is a pure static
@@ -99,10 +99,11 @@ def check_dependencies(encoders, *, script_path=None, script_text=None):
     ALSA source. Returns PreflightResult.
 
     When the exact rendered script is supplied, it is authoritative for
-    fdkaac requirement discovery (including Aircheck and persisted LKG
-    content). The encoder-list fallback preserves the public helper's
-    direct-call behavior for streaming AAC without consulting or creating
-    AircheckConfig."""
+    fdkaac requirement discovery (streaming AAC, including persisted LKG
+    content), and a script that still contains the retired Legacy Aircheck
+    recorder fails preflight outright (2.1-A launch guard; marker names
+    only). The encoder-list fallback preserves the public helper's
+    direct-call behavior for streaming AAC."""
     problems = []
     capability_detail = None
     capability_failure_kind = None
@@ -121,6 +122,15 @@ def check_dependencies(encoders, *, script_path=None, script_text=None):
             script_text = Path(script_path).read_text(encoding="utf-8")
         except OSError:
             problems.append("rendered Liquidsoap script could not be read")
+            ordinary_problem_count += 1
+
+    if script_text is not None:
+        legacy_markers = legacy_guard.find_legacy_aircheck_markers(script_text)
+        if legacy_markers:
+            problems.append(
+                "script contains the retired Legacy Aircheck recorder "
+                f"(markers: {', '.join(legacy_markers)})"
+            )
             ordinary_problem_count += 1
 
     streaming_aac = any(getattr(encoder, "format", None) == "aac" for encoder in encoders)

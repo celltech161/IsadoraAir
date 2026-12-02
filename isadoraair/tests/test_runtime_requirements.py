@@ -269,14 +269,23 @@ class StationInspectionTests(TestCase):
         self._encoder(enabled=True, format="mp3", bitrate_kbps=192)
         self.assertEqual(inspect_station_selection().fdkaac_reasons, ())
 
-    def test_aircheck_requires_fdkaac_only_when_its_encoder_group_is_active(self):
+    def test_retired_legacy_aircheck_row_never_requires_fdkaac(self):
+        # 2.1-A: the historical AircheckConfig row (HE-AAC) no longer drives any
+        # runtime component, whichever encoder groups are active.
         AircheckConfig.objects.create(pk=1, audio_format="he_aac")
-        self._encoder(input_device="other")
-        self.assertNotIn("active aircheck output selects he_aac", inspect_station_selection().fdkaac_reasons)
-        Encoder.objects.all().delete()
-        self._encoder(input_device="airtap")
+        for device in ("other", "airtap"):
+            with self.subTest(device=device):
+                Encoder.objects.all().delete()
+                self._encoder(input_device=device, format="mp3", bitrate_kbps=192)
+                selection = inspect_station_selection()
+                self.assertEqual(selection.fdkaac_reasons, ())
+                self.assertFalse(resolve_runtime_requirements(selection).components["fdkaac"].required)
+
+    def test_streaming_aac_still_requires_fdkaac_on_any_group(self):
+        AircheckConfig.objects.create(pk=1, audio_format="mp3")
+        self._encoder(input_device="airtap", format="aac", bitrate_kbps=64)
         selection = inspect_station_selection()
-        self.assertEqual(selection.fdkaac_reasons, ("active aircheck output selects he_aac",))
+        self.assertEqual(len(selection.fdkaac_reasons), 1)
         self.assertTrue(resolve_runtime_requirements(selection).components["fdkaac"].required)
 
     def test_enabled_manual_aircheck_aac_requires_fdkaac_without_a_streaming_encoder(self):

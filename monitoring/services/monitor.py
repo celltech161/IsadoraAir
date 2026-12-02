@@ -30,7 +30,7 @@ from monitoring.models import (  # noqa: E402
     TransmitterConfig,
     emit_event,
 )
-from monitoring.services import sd_notify, supervision  # noqa: E402
+from monitoring.services import run_check, sd_notify, supervision  # noqa: E402
 from monitoring.services.notify import (  # noqa: E402
     clear_notification_incident,
     maybe_notify,
@@ -103,6 +103,10 @@ class MonitorManager:
                 },
                 dedupe_key="monitor|unclean-restart-recovered",
             )
+
+        # 2.1-A: the default /run tmpfs capacity check used to be seeded by the
+        # retired Legacy Aircheck recovery timer.  Idempotent and never raises.
+        run_check.ensure_run_tmpfs_monitor_check()
 
         signal.signal(signal.SIGTERM, self._handle_signal)
         signal.signal(signal.SIGINT, self._handle_signal)

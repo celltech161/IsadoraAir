@@ -1,10 +1,16 @@
 [Unit]
-Description=Bound the Aircheck working buffer once a minute during idle and active sessions
+Description=Deprecated IsadoraAir Aircheck working-buffer timer (inert compatibility unit; Legacy Aircheck was retired in 2.1-A)
 
 [Timer]
-OnBootSec=1min
-OnUnitActiveSec=1min
+# The protected updater can activate this name on a catch-up install
+# (policy generation 16 lists it ENABLE_NOW). An elapsed, non-persistent
+# one-shot has no boot or recurring deadline and stays active/elapsed when
+# enabled, so it never starts its inert service. Same pattern as the r0150
+# road-condition generation timer. Disable it during station convergence.
+OnCalendar=2000-01-01 00:00:00 UTC
 Persistent=false
+RemainAfterElapse=yes
+Unit=isadoraair-aircheck-buffer.service
 
 [Install]
 WantedBy=timers.target

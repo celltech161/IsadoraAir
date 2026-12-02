@@ -387,9 +387,10 @@ class DashboardTemplateSanityTests(TestCase):
 
         self.assertNotIn('id="aircheckLed"', body)
         self.assertNotIn('id="aircheckCaption"', body)
-        self.assertIn("pillText = 'READY'; stateClass = 'ok'", body)
-        self.assertIn("pillText = 'REC'; stateClass = 'critical'", body)
-        self.assertIn("pillText = 'FINALIZING'; stateClass = 'warning'", body)
+        # 2.1-A: the legacy card's pill states are gone; the independent recorder's card remains.
+        self.assertNotIn("pillText = 'READY'; stateClass = 'ok'", body)
+        self.assertNotIn("bufferGuardStatus", body)
+        self.assertIn("manualAircheckMonitor", body)
 
         rbds_section = body.split("<h2>RBDS</h2>", 1)[1].split(
             "<h2>Recent Failed Logins</h2>", 1

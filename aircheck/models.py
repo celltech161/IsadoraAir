@@ -10,26 +10,16 @@ FORMAT_CHOICES = [
     ("wav", "WAV (uncompressed PCM)"),
 ]
 
-# Default ffmpeg bitrate per format. HE-AAC is intended for compliance-
-# archive quality (~30 MB/hr), MP3 320 is for high-quality airchecks
-# an operator might want to review or reuse (~140 MB/hr).
-DEFAULT_BITRATE_BY_FORMAT = {
-    "he_aac": "64k",
-    "mp3": "320k",
-    # FLAC/WAV don't take a bitrate arg -- the field is ignored for
-    # those but stays visible in admin so switching format doesn't
-    # lose the last-remembered value.
-    "flac": "",
-    "wav": "",
-}
-
-
 class AircheckConfig(models.Model):
-    """Singleton -- one row edited via Django admin. Everything the
-    aircheck recorder needs (format, bitrate, output directory). The
-    manual on/off button on /monitoring/ reads this config each time
-    a new session starts, so an admin change takes effect on the
-    next Start Recording press without any restart."""
+    """RETIRED (2.1-A) -- historical record only.
+
+    The Liquidsoap-hosted Legacy Aircheck recorder that this singleton
+    configured no longer exists: nothing reads it, renders from it or
+    records with it.  The table and its row are kept, read-only, as
+    provenance of how Legacy Aircheck was configured; the independent
+    recorder is configured by ManualAircheckConfig.  Its field
+    definitions are deliberately unchanged (and its help text left as
+    historically written) so retirement needs no migration."""
 
     audio_format = models.CharField(
         max_length=16, choices=FORMAT_CHOICES, default="he_aac",
@@ -83,46 +73,15 @@ class AircheckConfig(models.Model):
     def __str__(self):
         return "Aircheck Configuration"
 
-    def save(self, *args, **kwargs):
-        self.pk = 1
-        super().save(*args, **kwargs)
-
-    @classmethod
-    def load(cls):
-        obj, _ = cls.objects.get_or_create(pk=1)
-        return obj
-
-    def clean(self):
-        if self.audio_format in ("he_aac", "mp3") and not self.bitrate:
-            # Auto-fill rather than reject -- form-side friendlier.
-            self.bitrate = DEFAULT_BITRATE_BY_FORMAT.get(self.audio_format, "")
-
-    def effective_bitrate(self):
-        return self.bitrate or DEFAULT_BITRATE_BY_FORMAT.get(self.audio_format, "")
-
-    def file_extension(self):
-        return {
-            "he_aac": "m4a",
-            "mp3": "mp3",
-            "flac": "flac",
-            "wav": "wav",
-        }.get(self.audio_format, "bin")
-
 
 class AircheckSession(models.Model):
-    """One row per record-start -> record-stop cycle. Populated by
-    the API endpoints (start_time on creation, end_time + size_bytes
-    on stop). Rows aren't strictly needed for playback -- the files
-    on disk are the authoritative record -- but the table is useful
-    for a Recent Aircheck list on /monitoring/ and for cleanup
-    (identifying orphaned files whose row is missing, or rows whose
-    file was manually deleted).
+    """RETIRED (2.1-A) -- historical record only.
 
-    still_running defaults to True on create; the stop endpoint flips
-    it and sets ended_at. The legacy ffmpeg_pid is not used by the
-    Liquidsoap-owned recorder. Long logical sessions may have durable
-    internal segments, but still produce this row's single filename.
-    """
+    One row per Legacy Aircheck record-start -> record-stop cycle.  No
+    code writes it any more; existing rows are kept read-only as
+    provenance for the legacy recordings (and their Library tracks) and
+    the Session 37 incident.  Field definitions are unchanged so
+    retirement needs no migration."""
     started_at = models.DateTimeField(auto_now_add=True)
     ended_at = models.DateTimeField(null=True, blank=True)
     filename = models.CharField(max_length=512)  # absolute path

@@ -1,6 +1,7 @@
 """P2 1.13B2 -- "Disk: /run (runtime tmpfs)" MonitorCheck: idempotent
-runtime provisioning (aircheck.services.recovery.ensure_run_tmpfs_
-monitor_check), replacing P2 1.13B's removed RunPython migration.
+runtime provisioning (monitoring.services.run_check.ensure_run_tmpfs_
+monitor_check, moved from the retired Legacy Aircheck recovery module in
+2.1-A), replacing P2 1.13B's removed RunPython migration.
 Proves the row participates in the SAME generic disk-probe/threshold/
 polling machinery as every other "disk" kind check -- never a parallel
 tmpfs-specific implementation."""
@@ -8,9 +9,8 @@ from unittest.mock import MagicMock, patch
 
 from django.test import TestCase
 
-from aircheck.services import recovery
 from monitoring.models import MonitorCheck
-from monitoring.services import monitor, probes
+from monitoring.services import monitor, probes, run_check as recovery
 
 
 class RunDiskCheckProvisioningTests(TestCase):
@@ -97,12 +97,27 @@ class RunDiskCheckProvisioningTests(TestCase):
             status, detail = probes.probe_disk(check)
         self.assertEqual(status, "critical")
 
-    def test_27_uses_the_same_generic_disk_probe_no_aircheck_specific_logic(self):
-        import aircheck.services.recorder as recorder_module
-        self.assertFalse(hasattr(recorder_module, "probe_disk"))
-        self.assertFalse(hasattr(recorder_module, "probe_run_tmpfs"))
+    def test_27_uses_the_same_generic_disk_probe_no_tmpfs_specific_logic(self):
         self.assertFalse(hasattr(recovery, "probe_disk"))
         self.assertFalse(hasattr(recovery, "probe_run_tmpfs"))
+
+    def test_seeding_runs_when_the_monitoring_service_starts(self):
+        # Retiring Legacy Aircheck's recovery timer must not lose the seed.
+        self.assertFalse(MonitorCheck.objects.filter(disk_path="/run").exists())
+        manager = monitor.MonitorManager()
+
+        class _Stop(Exception):
+            pass
+
+        with patch.object(monitor, "STATE_PATH", MagicMock()), \
+                patch.object(monitor.supervision, "record_new_invocation", return_value=(None, False)), \
+                patch.object(manager, "_load_persisted_notification_state"), \
+                patch.object(monitor.signal, "signal"), \
+                patch.object(monitor, "close_old_connections"), \
+                patch.object(manager, "_run_cycle", side_effect=_Stop):
+            with self.assertRaises(_Stop):
+                manager.start()
+        self.assertTrue(MonitorCheck.objects.filter(name="Disk: /run (runtime tmpfs)").exists())
 
     def test_28_tmpfs_fullness_measured_via_the_normal_probe_on_real_run(self):
         recovery.ensure_run_tmpfs_monitor_check()

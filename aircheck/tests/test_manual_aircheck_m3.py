@@ -15,6 +15,7 @@ from django.contrib.auth.models import Group, Permission
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.db import connections, transaction
+from django.forms.models import model_to_dict
 from django.test import Client, TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -63,7 +64,8 @@ class SettingsTests(TestCase):
         self.assertContains(page, 'name="pre_roll" value="5"')
         self.assertContains(page, 'name="post_roll" value="5"')
         self.assertNotContains(page, 'name="bitrate"')
-        legacy = AircheckConfig.load()
+        legacy = AircheckConfig.objects.create(pk=1)
+        legacy_before = model_to_dict(legacy)
         offered = mounts.Table((mounts.Filesystem("UUID=material-fixture", frozenset({"UUID=material-fixture"}),
                                                   "/srv/isadoraair", "ext4", 20 * storage.GiB),),
                                ("/", "/srv/isadoraair"))
@@ -77,17 +79,17 @@ class SettingsTests(TestCase):
         config = requested_configuration()
         self.assertEqual((config.enabled, config.register_library, config.preset, config.pre_roll, config.post_roll),
                          (False, False, "flac", 0, 15))
-        self.assertEqual(AircheckConfig.load().effective_bitrate(), legacy.effective_bitrate())
+        self.assertEqual(model_to_dict(AircheckConfig.objects.get(pk=1)), legacy_before)
 
     def test_admin_labels_distinguish_aircheck_and_legacy(self):
         index = self.client.get(reverse("admin:app_list", args=["aircheck"]))
         labels = {model["object_name"]: model["name"] for model in index.context["app_list"][0]["models"]}
-        self.assertEqual(labels, {"AircheckConfig": "Legacy Aircheck configuration",
-                                  "AircheckSession": "Legacy Aircheck sessions",
+        self.assertEqual(labels, {"AircheckConfig": "Legacy Aircheck configuration (retired)",
+                                  "AircheckSession": "Legacy Aircheck sessions (retired)",
                                   "ManualAircheckConfig": "Aircheck configuration",
                                   "ManualRecordingLeg": "Aircheck recordings"})
         legacy = self.client.get(reverse("admin:aircheck_aircheckconfig_changelist"), follow=True)
-        self.assertEqual(legacy.context["title"], "Change Legacy Aircheck configuration")
+        self.assertEqual(legacy.context["title"], "Select Legacy Aircheck configuration (retired) to view")
         inventory = self.client.get(reverse("admin:aircheck_manualrecordingleg_changelist"))
         self.assertEqual(inventory.context["title"], "Select Aircheck recording to change")
 
@@ -217,7 +219,7 @@ def operator(name, allowed=True):
 
 @override_settings(SECURE_SSL_REDIRECT=False)
 class ApiTests(TestCase):
-    def test_authorization_csrf_server_actor_and_separation_from_legacy(self):
+    def test_authorization_csrf_and_server_actor(self):
         who = operator("console_operator")
         denied = operator("console_viewer", allowed=False)
         post = reverse("aircheck:manual-command")
@@ -235,8 +237,7 @@ class ApiTests(TestCase):
         self.assertEqual(self.client.post(post, body, content_type="application/json").status_code, 403)
         self.assertEqual(self.client.get(state).status_code, 403)
         self.assertNotContains(self.client.get("/"), 'id="manualAircheckBtn"')
-        with (patch("aircheck.manual.protocol.request", return_value={"command_id": command_id, "accepted": True}) as send,
-              patch("aircheck.views.start_recording", side_effect=AssertionError("legacy routing"))):
+        with patch("aircheck.manual.protocol.request", return_value={"command_id": command_id, "accepted": True}) as send:
             response = csrf.post(post, body, content_type="application/json", secure=True,
                                  HTTP_X_CSRFTOKEN=token, HTTP_REFERER="https://testserver/")
             self.assertEqual(response.status_code, 200, response.content)

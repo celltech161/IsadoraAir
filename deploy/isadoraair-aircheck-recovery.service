@@ -1,12 +1,11 @@
 [Unit]
-Description=IsadoraAir Aircheck pending-finalization retry and recovery retention
-After=network.target postgresql.service isadoraair-encoders.service
+Description=Deprecated IsadoraAir Aircheck recovery service (inert compatibility unit; Legacy Aircheck was retired in 2.1-A)
+Documentation=file:@@ISA_ROOT@@/docs/LEGACY_AIRCHECK_RETIREMENT.md
+
+# Inert: see isadoraair-aircheck-buffer.service. The independent recorder
+# keeps its own finalization, recovery and retention inside
+# isadoraair-manual-aircheck.service; nothing here touches it.
 
 [Service]
 Type=oneshot
-Nice=19
-User=@@ISA_USER@@
-Group=@@ISA_USER@@
-WorkingDirectory=@@ISA_ROOT@@
-ExecStart=@@ISA_ROOT@@/venv/bin/python @@ISA_ROOT@@/manage.py maintain_aircheck_recovery
-EnvironmentFile=@@ISA_ROOT@@/.env
+ExecStart=/bin/true

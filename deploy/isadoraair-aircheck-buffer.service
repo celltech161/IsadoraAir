@@ -1,12 +1,13 @@
 [Unit]
-Description=IsadoraAir Aircheck working-buffer rollover and active segmentation
-After=network.target postgresql.service isadoraair-encoders.service
+Description=Deprecated IsadoraAir Aircheck working-buffer service (inert compatibility unit; Legacy Aircheck was retired in 2.1-A)
+Documentation=file:@@ISA_ROOT@@/docs/LEGACY_AIRCHECK_RETIREMENT.md
+
+# This unit exists only so protected updater policy generation 16 keeps a
+# valid INSTALL_ONLY entry and so a restore or catch-up that still names it
+# finds a harmless unit. It performs nothing: the management command it used to
+# run no longer exists, and the Liquidsoap recording output it bounded is gone.
+# Permanent removal is deferred to the deployment/updater project.
 
 [Service]
 Type=oneshot
-Nice=19
-User=@@ISA_USER@@
-Group=@@ISA_USER@@
-WorkingDirectory=@@ISA_ROOT@@
-ExecStart=@@ISA_ROOT@@/venv/bin/python @@ISA_ROOT@@/manage.py maintain_aircheck_buffer
-EnvironmentFile=@@ISA_ROOT@@/.env
+ExecStart=/bin/true

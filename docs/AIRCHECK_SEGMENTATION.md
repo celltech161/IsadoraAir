@@ -1,3 +1,8 @@
+> **Historical (2.1-A).** This describes the retired Legacy Aircheck's active-session
+> segmentation. That recorder is removed; the independent recorder
+> (`docs/MANUAL_AIRCHECK.md`) is the only supported Aircheck. See
+> `docs/LEGACY_AIRCHECK_RETIREMENT.md`. Kept for the Session 37 incident record only.
+
 # Aircheck active-session segmentation
 
 One logical Aircheck session may contain any number of internal source

@@ -1,7 +1,7 @@
 """Tests for library.management.commands.sync_track_file's core
 sync_track_file() function (extracted from the command's own handle()
-so aircheck.services.recorder can call it directly -- see
-aircheck/tests/test_recorder.py's LibrarySyncTests for that side).
+so other callers can use it directly; the retired Legacy Aircheck recorder was
+one).
 
 ffmpeg decode is mocked (same idiom as
 test_analyze_waveform_move_recovery.py) so these tests don't need a

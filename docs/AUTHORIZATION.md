@@ -390,7 +390,7 @@ this document.
 | `webrequests.administer` | no | no (existing staff-only check unchanged) |
 | `monitoring.restart_service` | no | **yes** (2.5A) |
 | `monitoring.reset_listener_counters` | no | **yes** (2.5D) — peak/TLH resets |
-| `aircheck.control` | no | **yes** (2.5D) — start/stop Aircheck recording |
+| `aircheck.control` | no | **yes** (2.5D) — start/stop Aircheck recording (the independent recorder's command endpoint since 2.1-A) |
 | `active_message.produce` | no | **yes** (2.22D1) — prepare urgent/public-address messages, bind media (`active_messages.services`; see docs/ACTIVE_MESSAGES.md) |
 | `active_message.control` | no | **yes** (2.22D1) — activate, Replay Now, clear, expiry, domain policy |
 | `system.administer` | no | no (reserved; nothing is gated on it yet) |
@@ -440,7 +440,7 @@ distinction").
 | all playlist-definition mutation methods on `/api/playlists/...` | `rotations_playlists.edit` | excludes `play-now`, which remains `playout.queue_manage` |
 | `api_log_build/update/delete/reorder/item_swap` | `schedule.edit` | log reads and preview/dry-run remain capability-free |
 | `POST /monitoring/api/listeners/reset-peak/`, `reset-tlh/` | `monitoring.reset_listener_counters` | Remote Host reachability does not grant reset authority |
-| `POST /api/aircheck/start/`, `stop/` | `aircheck.control` | status read remains capability-free |
+| `POST /api/aircheck/manual/command/` | `aircheck.control` | status read remains capability-free. The retired Legacy Aircheck `start/` and `stop/` endpoints (removed in 2.1-A) previously carried this gate. |
 | `POST /api/library/upload/` (`api_library_upload`) | `library.upload` | Contributor's category-auto-pin rule applies AFTER this gate, unchanged (see "Roadmap 2.5E" below) |
 | `PATCH`/`DELETE /api/tracks/<pk>/` (`api_track_detail`), general branch | `library.manage_tracks` | Contributor/remote_dj's own-upload-delete carve-out is a separate, narrower path — see below |
 | `DELETE /api/tracks/<pk>/`, Contributor own-upload carve-out | `library.upload` | AND the pre-existing ownership rule (own upload, not yet `ready2air`) — capability alone never authorizes deleting a track that isn't the caller's own unreviewed upload |

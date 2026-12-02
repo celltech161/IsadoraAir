@@ -88,6 +88,8 @@ from django.conf import settings
 
 from encoders.models import RUNTIME_AFFECTING_FIELDS
 
+from . import legacy_guard
+
 # tmpfs, matching encoder_manager.py's own SCRIPT_DIR -- candidates are
 # exactly as ephemeral as the active script, just structurally kept out
 # of the path that actually gets Popen()'d until proven.
@@ -155,7 +157,17 @@ _KEEP_VERSIONS = 2
 # cumulative wall-clock signal as advisory arrival jitter rather than implying
 # media continuity, and forces the corrected script through probation after v4
 # was promoted during live validation.
-ENCODER_CONFIG_FORMAT_VERSION = 5
+#
+# 5 -> 6 (2.1-A Legacy Aircheck retirement): the main-air script no longer
+# contains the Liquidsoap Aircheck output.file or telnet server.  The retired
+# AircheckConfig was never part of the fingerprint, so without this bump the
+# desired fingerprint would equal the persisted v5 LKG and the accepted fast
+# path would relaunch the old legacy-bearing script verbatim.  The bump forces
+# every group through a fresh candidate (validate, preflight, probation) once.
+# A v5 LKG is additionally refused outright by legacy_guard (read_lkg returns
+# no LKG for it) and moved aside as non-launchable evidence by
+# quarantine_legacy_lkg; it is never rewritten and relabelled as qualified.
+ENCODER_CONFIG_FORMAT_VERSION = 6
 
 
 def _ensure_dir(path, mode):
@@ -280,6 +292,7 @@ def write_candidate(slug, script_text):
     callers (encoder_manager.py's _launch_group, admin.py's
     _run_predispatch_preflight) are responsible for containing it; see
     this module's own docstring."""
+    legacy_guard.assert_no_legacy_aircheck(script_text, context="candidate script")
     _ensure_dir(CANDIDATE_DIR, _DIR_MODE)
     suffix = format(time.time_ns(), "x")
     path = CANDIDATE_DIR / f"{slug}_{suffix}.liq"
@@ -382,6 +395,13 @@ def read_lkg(slug):
         except (OSError, ValueError):
             meta = None
 
+    # 2.1-A: a persisted script that still contains the retired Legacy Aircheck
+    # recorder is not a launchable last-known-good, whatever its integrity.
+    # Fail closed exactly like a corrupt pair; quarantine_legacy_lkg moves it
+    # aside as evidence.
+    if legacy_guard.script_contains_legacy_aircheck(script_text):
+        return None, None
+
     if meta is None or "script_sha256" not in meta:
         # No hash to verify against -- return unverified rather than
         # failing closed (see docstring: legacy/corrupt metadata is
@@ -416,6 +436,12 @@ def describe_lkg_problem(slug):
             return f"last-known-good pointer refers to a missing version ({version_id!r})"
         script_text, meta = read_lkg(slug)
         if script_text is None:
+            raw = script_path.read_text(encoding="utf-8")
+            if legacy_guard.script_contains_legacy_aircheck(raw):
+                return (
+                    f"last-known-good version {version_id!r} predates the Legacy Aircheck retirement "
+                    "and is not launchable (quarantined as evidence)"
+                )
             return f"last-known-good version {version_id!r} exists but failed script/metadata integrity verification"
         return ""
     except OSError as exc:
@@ -477,6 +503,7 @@ def write_lkg(slug, script_text, meta):
         write+fsync temp current, os.replace(current) -> fsync
             slug_dir (durabilizes current's -- and versions_dir's,
             if this was the first promotion -- directory entries)."""
+    legacy_guard.assert_no_legacy_aircheck(script_text, context="last-known-good promotion")
     _ensure_dir(LKG_DIR, _DIR_MODE)
     slug_dir = _slug_dir(slug)
     # Both levels explicitly chmod'd: mkdir(parents=True) would
@@ -527,9 +554,87 @@ def _prune_old_versions(versions_dir, keep):
         if entry.name in keep:
             continue
         try:
+            # 2.1-A: a legacy-bearing version is retirement evidence, never
+            # ordinary pruning fodder; quarantine_legacy_lkg moves it aside.
+            if legacy_guard.script_contains_legacy_aircheck(
+                    (entry / "script.liq").read_text(encoding="utf-8")):
+                continue
+        except (OSError, ValueError):
+            pass
+        try:
             shutil.rmtree(entry)
         except OSError:
             pass
+
+
+#: Directory, beside ``versions/``, holding LKG versions that contain the
+#: retired Legacy Aircheck recorder.  Never read as an LKG, never pruned.
+LEGACY_QUARANTINE_DIRNAME = "quarantine-legacy-aircheck"
+_QUARANTINE_NOTE = "NON-LAUNCHABLE-EVIDENCE.txt"
+_QUARANTINE_NOTE_TEXT = (
+    "These last-known-good versions were rendered before the 2.1-A Legacy Aircheck\n"
+    "retirement and contain the retired recorder and telnet server.  They are kept\n"
+    "only as evidence of what was running.  They are NOT launchable: the encoder\n"
+    "manager refuses them on every path and never rewrites them as qualified.\n"
+    "Each script.liq holds destination credentials (mode 0600); do not copy, print\n"
+    "or attach it.\n"
+)
+
+
+def quarantine_legacy_lkg(slug):
+    """Move every legacy-bearing LKG version of ``slug`` into
+    ``LKG_DIR/<slug>/quarantine-legacy-aircheck/`` as non-launchable evidence.
+
+    2.1-A Option A: nothing is deleted and nothing is rewritten.  Each version
+    directory is *renamed* (same filesystem, so the 0600 script and 0700
+    directory modes travel with it), the quarantine directory is 0700, and a
+    ``current`` pointer that referenced a quarantined version is moved aside
+    too, so the group has no LKG until a clean version-6 configuration is
+    promoted.  Idempotent; safe to call on every launch.  Returns a dict of
+    non-secret facts: ``{"quarantined": [version ids], "pointer_moved": bool}``.
+
+    Raises OSError on a filesystem failure; callers contain it (a failure
+    leaves read_lkg/_start_group's guards fully effective, so the only cost is
+    that the evidence stays in ``versions/`` where pruning also skips it).
+    """
+    result = {"quarantined": [], "pointer_moved": False}
+    versions_dir = _versions_dir(slug)
+    if not versions_dir.is_dir():
+        return result
+    quarantine_dir = _slug_dir(slug) / LEGACY_QUARANTINE_DIRNAME
+    moved_ids = []
+    for entry in sorted(versions_dir.iterdir()):
+        script_path = entry / "script.liq"
+        if not entry.is_dir() or not script_path.is_file():
+            continue
+        if not legacy_guard.script_contains_legacy_aircheck(script_path.read_text(encoding="utf-8")):
+            continue
+        _ensure_dir(quarantine_dir, _DIR_MODE)
+        target = quarantine_dir / entry.name
+        n = 1
+        while target.exists():
+            n += 1
+            target = quarantine_dir / f"{entry.name}.{n}"
+        os.rename(entry, target)
+        os.chmod(target, _DIR_MODE)
+        moved_ids.append(entry.name)
+    if moved_ids:
+        _fsync_dir(versions_dir)
+        _fsync_dir(quarantine_dir)
+        note = quarantine_dir / _QUARANTINE_NOTE
+        if not note.exists():
+            _atomic_write_text(note, _QUARANTINE_NOTE_TEXT, _META_FILE_MODE)
+    pointer_id = _read_current_version_id(slug)
+    if pointer_id is not None and not _version_dir(slug, pointer_id).exists() and (
+            pointer_id in moved_ids or (quarantine_dir / pointer_id).exists()):
+        _ensure_dir(quarantine_dir, _DIR_MODE)
+        pointer = _current_pointer_path(slug)
+        target = quarantine_dir / f"current.pointer.{int(time.time())}"
+        os.rename(pointer, target)
+        _fsync_dir(_slug_dir(slug))
+        result["pointer_moved"] = True
+    result["quarantined"] = moved_ids
+    return result
 
 
 def lkg_exists(slug):

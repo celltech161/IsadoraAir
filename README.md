@@ -115,9 +115,9 @@ A factual comparison against systems stations evaluating IsadoraAir are likely a
 - Gated on cue markers being set, so a voice track can never land inside a track's vocal window
 
 **Aircheck Recording**
-- On-demand start/stop from any dashboard, capturing the actual on-air signal — not a re-decode of the library file
-- An always-ready backend means no per-session subprocess and no contention with the streaming encoders; active recordings segment safely to bound the working file and recover interrupted finalization
-- Finalized recordings are compactly archived (HE-AAC) and can be auto-indexed into the library for operator review
+- On-demand start/stop from the Studio Console, capturing the actual on-air signal through the independent recorder (`isadoraair-manual-aircheck.service`) — not a re-decode of the library file, and with no recording branch inside the streaming encoder
+- Long recordings are segmented safely and interrupted finalization is recovered; finalized recordings are published to the Library for operator review
+- The earlier Liquidsoap-hosted Legacy Aircheck was retired in 2.1-A; its historical configuration and sessions remain read-only (see `docs/LEGACY_AIRCHECK_RETIREMENT.md`)
 
 **Streaming Encoders**
 - Icecast and Shoutcast (v1/v2) relay, including Live365 and Radio.co provider presets, with multiple simultaneous streams grouped by input device

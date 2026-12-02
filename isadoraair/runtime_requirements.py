@@ -138,9 +138,8 @@ def inspect_station_selection() -> StationSelection:
     """Read authoritative Django configuration without creating any rows."""
 
     from aircheck.manual.config import Preset
-    from aircheck.models import AircheckConfig, ManualAircheckConfig
+    from aircheck.models import ManualAircheckConfig
     from encoders.models import Encoder
-    from encoders.services.encoder_manager import DEFAULT_INPUT_DEVICE
     from isadoraair.tts.models import StationTTSVoice
     from road_conditions.models import RoadConditionsConfiguration
     from webrequests.models import WebRequestConfig
@@ -226,11 +225,6 @@ def inspect_station_selection() -> StationSelection:
                 "he_aac" if encoder.bitrate_kbps <= 96 else "aac_lc"
             )
             fdkaac_reasons.add(f"enabled encoder '{encoder.name}' selects {profile}")
-
-    if any((encoder.input_device or DEFAULT_INPUT_DEVICE) == DEFAULT_INPUT_DEVICE for encoder in enabled_encoders):
-        aircheck = AircheckConfig.objects.filter(pk=1).only("audio_format", "bitrate").first()
-        if aircheck is not None and aircheck.audio_format == "he_aac":
-            fdkaac_reasons.add("active aircheck output selects he_aac")
 
     manual_preset = (ManualAircheckConfig.objects.filter(pk=1, enabled=True)
                      .values_list("preset", flat=True).first())

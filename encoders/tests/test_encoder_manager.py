@@ -36,8 +36,6 @@ def make_encoder(name="test-mp3", **overrides):
 # build_liquidsoap_script
 # ---------------------------------------------------------------------
 class BuildLiquidsoapScriptTests(TestCase):
-    # TestCase, not SimpleTestCase: the host_aircheck=True path reads
-    # AircheckConfig (a real singleton DB row) via _aircheck_block().
     def test_startup_state_is_starting_not_healthy(self):
         """Regression test for the actual root cause of the 2026-08-05
         outage: the unconditional startup write must be "starting"/null,
@@ -89,22 +87,43 @@ class BuildLiquidsoapScriptTests(TestCase):
         self.assertNotIn("start_blank", script)
         self.assertIn("classify_startup", script)
 
-    def test_aircheck_and_telnet_gated_together(self):
-        with_aircheck = em.build_liquidsoap_script("airtap", [make_encoder()], host_aircheck=True, generation="g")
-        without_aircheck = em.build_liquidsoap_script("airtap", [make_encoder()], host_aircheck=False, generation="g")
-        self.assertIn("settings.server.telnet.set(true)", with_aircheck)
-        self.assertIn("aircheck_output = output.file(", with_aircheck)
-        self.assertNotIn("settings.server.telnet.set(true)", without_aircheck)
-        self.assertNotIn("aircheck_output = output.file(", without_aircheck)
+    def test_script_never_contains_legacy_aircheck_or_telnet(self):
+        """2.1-A: the retired Legacy Aircheck recorder and its telnet server are
+        never rendered, whatever the group, format, diagnostics or the historical
+        AircheckConfig row."""
+        from aircheck.models import AircheckConfig
+        from encoders.services import legacy_guard
 
-    def test_post_stereotool_diagnostic_reuses_only_aircheck_source(self):
+        AircheckConfig.objects.update_or_create(pk=1, defaults={"audio_format": "he_aac", "bitrate": "64k"})
+        for shared_capture in (True, False):
+            for diagnostics in (True, False):
+                for fmt, bitrate in (("mp3", 320), ("mp3", 128), ("aac", 64), ("aac", 96), ("aac", 128)):
+                    with self.subTest(shared=shared_capture, diag=diagnostics, fmt=fmt, bitrate=bitrate):
+                        script = em.build_liquidsoap_script(
+                            "airtap", [make_encoder(format=fmt, bitrate_kbps=bitrate)],
+                            shared_capture=shared_capture, generation="g",
+                            audio_gap_diagnostics_enabled=diagnostics)
+                        self.assertEqual(legacy_guard.find_legacy_aircheck_markers(script), [])
+                        for text in ("settings.server.telnet", "server.register", "output.file(",
+                                     "aircheck_output", "aircheck-current", "aircheck.reopen", ":1234"):
+                            self.assertNotIn(text, script)
+                        self.assertEqual(script.count("source = input.alsa"), 1)
+
+    def test_host_aircheck_parameter_is_gone(self):
+        with self.assertRaises(TypeError):
+            em.build_liquidsoap_script("airtap", [make_encoder()], host_aircheck=True, generation="g")
+        for name in ("AIRCHECK_TELNET_HOST", "AIRCHECK_TELNET_PORT", "AIRCHECK_CURRENT_PATH",
+                     "AIRCHECK_OUTPUT_ID", "_aircheck_block", "_aircheck_format_block", "_telnet_server_block"):
+            self.assertFalse(hasattr(em, name), name)
+
+    def test_post_stereotool_diagnostic_reuses_only_the_shared_capture_source(self):
         """Post-ST evidence must piggyback on the one existing airtap
         consumer, never add a second input.alsa or affect non-Aircheck groups."""
         with_aircheck = em.build_liquidsoap_script(
-            "airtap", [make_encoder()], host_aircheck=True, generation="diag-gen",
+            "airtap", [make_encoder()], shared_capture=True, generation="diag-gen",
             audio_gap_diagnostics_enabled=True)
         without_aircheck = em.build_liquidsoap_script(
-            "airtap", [make_encoder()], host_aircheck=False, generation="diag-gen")
+            "airtap", [make_encoder()], shared_capture=False, generation="diag-gen")
 
         self.assertEqual(with_aircheck.count("source = input.alsa"), 1)
         self.assertIn("source.on_frame(before=false, synchronous=true, observe_post_stereotool_frame_callback)",
@@ -125,9 +144,9 @@ class BuildLiquidsoapScriptTests(TestCase):
         self.assertIn("levels_db = source.dB_levels()", with_aircheck)
         self.assertNotIn("write_post_stereotool_diag", without_aircheck)
 
-    def test_disabled_diagnostics_omit_callback_without_altering_aircheck(self):
+    def test_disabled_diagnostics_omit_callback_and_leave_streaming_unchanged(self):
         script = em.build_liquidsoap_script(
-            "airtap", [make_encoder()], host_aircheck=True, generation="g",
+            "airtap", [make_encoder()], shared_capture=True, generation="g",
             audio_gap_diagnostics_enabled=False,
         )
 
@@ -136,47 +155,40 @@ class BuildLiquidsoapScriptTests(TestCase):
         self.assertNotIn("source.on_frame", script)
         self.assertNotIn("source.time()", script)
         self.assertNotIn(em.POST_STEREOTOOL_DIAG_PATH, script)
-        self.assertIn("settings.server.telnet.set(true)", script)
-        self.assertIn("aircheck_output = output.file(", script)
+        self.assertIn("output.shoutcast(", script)
         self.assertEqual(script.count("source = input.alsa"), 1)
 
-    def test_exact_script_detector_recognizes_he_aac_aircheck_with_mp3_stream(self):
+    def test_historical_aircheck_row_never_makes_a_script_require_fdkaac(self):
         from aircheck.models import AircheckConfig
 
-        AircheckConfig.objects.update_or_create(
-            pk=1,
-            defaults={"audio_format": "he_aac", "bitrate": "64k"},
-        )
-        script = em.build_liquidsoap_script(
-            "airtap",
-            [make_encoder(format="mp3")],
-            host_aircheck=True,
-            generation="g",
-        )
-        self.assertTrue(em.script_requires_fdkaac(script))
-
-    def test_exact_script_detector_skips_mp3_flac_and_wav_aircheck(self):
-        from aircheck.models import AircheckConfig
-
-        for audio_format in ("mp3", "flac", "wav"):
+        for audio_format in ("he_aac", "mp3", "flac", "wav"):
             with self.subTest(audio_format=audio_format):
                 AircheckConfig.objects.update_or_create(
                     pk=1,
-                    defaults={"audio_format": audio_format, "bitrate": "320k"},
+                    defaults={"audio_format": audio_format, "bitrate": "64k"},
                 )
                 script = em.build_liquidsoap_script(
                     "airtap",
                     [make_encoder(format="mp3")],
-                    host_aircheck=True,
+                    shared_capture=True,
                     generation="g",
                 )
                 self.assertFalse(em.script_requires_fdkaac(script))
+
+    def test_exact_script_detector_recognizes_aac_stream_on_the_shared_capture_group(self):
+        script = em.build_liquidsoap_script(
+            "airtap",
+            [make_encoder(format="aac", bitrate_kbps=64)],
+            shared_capture=True,
+            generation="g",
+        )
+        self.assertTrue(em.script_requires_fdkaac(script))
 
     def test_exact_script_detector_recognizes_aac_stream_on_non_aircheck_group(self):
         script = em.build_liquidsoap_script(
             "plughw:9,9",
             [make_encoder(format="aac", bitrate_kbps=128)],
-            host_aircheck=False,
+            shared_capture=False,
             generation="g",
         )
         self.assertTrue(em.script_requires_fdkaac(script))
@@ -197,7 +209,7 @@ class BuildLiquidsoapScriptTests(TestCase):
                     station_name=f"Uses {em.FDKAAC_PATH} elsewhere",
                 )
             ],
-            host_aircheck=False,
+            shared_capture=False,
             generation="g",
         )
         script += (
@@ -312,7 +324,6 @@ class BuildLiquidsoapScriptTests(TestCase):
 
 
 class BuildLiquidsoapScriptRealSyntaxTests(TestCase):
-    # TestCase: host_aircheck=True below reads AircheckConfig.
     """Actually invokes `liquidsoap --check` against generated output --
     skipped cleanly if liquidsoap isn't on PATH (CI/dev boxes without
     it), matching this project's own convention of live-verifying
@@ -325,7 +336,7 @@ class BuildLiquidsoapScriptRealSyntaxTests(TestCase):
         script = em.build_liquidsoap_script(
             "airtap",
             [make_encoder(name="a", format="mp3", mount="/1"), make_encoder(name="b", format="aac", mount="/2", bitrate_kbps=64)],
-            host_aircheck=True, generation="synxtest",
+            shared_capture=True, generation="synxtest",
             audio_gap_diagnostics_enabled=True,
         )
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -391,16 +402,13 @@ class AudioGapFeatureGateStartupTests(TestCase):
 
         self.assertFalse(manager._audio_gap_diagnostics_enabled)
         script = em.build_liquidsoap_script(
-            "airtap", [make_encoder()], host_aircheck=True, generation="g",
+            "airtap", [make_encoder()], shared_capture=True, generation="g",
             audio_gap_diagnostics_enabled=manager._audio_gap_diagnostics_enabled,
         )
         self.assertNotIn("write_post_stereotool_diag", script)
 
 
 class StartupClassifierScriptTests(TestCase):
-    # TestCase: build_liquidsoap_script's host_aircheck path (unused
-    # here, host_aircheck=False throughout) would read AircheckConfig;
-    # kept as TestCase for consistency with the other real-syntax class.
     """2026-08-06 post-deployment investigation, round 2: real, timed
     runs of the ACTUAL generated script (not a hand-written mockup) --
     same "live-verify Liquidsoap behavior, don't just assert on text"

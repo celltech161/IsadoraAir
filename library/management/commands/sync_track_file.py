@@ -15,8 +15,7 @@ from library.services.related_artists import resolve_fallback_metadata
 
 def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=False):
     """Sync exactly one file into the library and force fresh analysis.
-    Built for ingestion pipelines (e.g. syndicated show fetchers, and
-    aircheck.services.recorder's Stop path) that write or replace a file
+    Built for ingestion pipelines (e.g. syndicated show fetchers) that write or replace a file
     at a known path under LIBRARY_ROOT and need the Track row's tags AND
     waveform/cue points to reflect the new content immediately -- unlike
     import_songs, which leaves analysis fields stale on a same-path

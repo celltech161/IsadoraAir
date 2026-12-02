@@ -53,8 +53,8 @@ def fdkaac_evidence(status=STATUS_PASS, *, diagnostics=(), binary_present=True):
 
 
 FDKAAC_SCRIPT = (
-    f'output = output.file(%external(process="{FDKAAC_PATH} -R --raw-channels 2 '
-    '--raw-rate 44100 -p 29 -o - -", header=false), "out.aac", source)'
+    f'output_1 = output.shoutcast(%external(process="{FDKAAC_PATH} -R --raw-channels 2 '
+    '--raw-rate 44100 -p 29 -o - -", header=false), host="x", source)'
 )
 
 
@@ -126,7 +126,7 @@ class CheckDependenciesTests(SimpleTestCase):
         self.assertTrue(result.ok)
         capability.assert_not_called()
 
-    def test_vorbis_only_non_aircheck_group_does_not_validate_fdkaac(self):
+    def test_vorbis_only_group_does_not_validate_fdkaac(self):
         with (
             patch.object(preflight.shutil, "which", return_value="/usr/bin/liquidsoap"),
             patch.object(preflight, "_is_executable", return_value=True),
@@ -150,7 +150,7 @@ class CheckDependenciesTests(SimpleTestCase):
         self.assertTrue(result.ok)
         capability.assert_called_once()
 
-    def test_exact_he_aac_aircheck_script_with_mp3_vorbis_streams_validates_fdkaac(self):
+    def test_exact_script_with_fdkaac_output_validates_fdkaac_even_with_mp3_vorbis_encoder_rows(self):
         encoders = [make_encoder(format="mp3"), make_encoder(format="vorbis")]
         with (
             patch.object(preflight.shutil, "which", return_value="/usr/bin/liquidsoap"),
@@ -172,7 +172,7 @@ class CheckDependenciesTests(SimpleTestCase):
             capability.call_args.kwargs["reasons"],
         )
 
-    def test_non_fdkaac_aircheck_formats_do_not_validate_fdkaac(self):
+    def test_non_fdkaac_output_formats_do_not_validate_fdkaac(self):
         formats = {
             "mp3": "%mp3(bitrate=320)",
             "flac": "%flac",
@@ -187,15 +187,15 @@ class CheckDependenciesTests(SimpleTestCase):
             ):
                 result = preflight.check_dependencies(
                     [make_encoder(format="mp3")],
-                    script_text=f"aircheck_output = output.file({rendered_format}, source)",
+                    script_text=f"output_1 = output.shoutcast({rendered_format}, host=\"x\", source)",
                 )
             self.assertTrue(result.ok)
             capability.assert_not_called()
 
-    def test_aac_stream_still_validates_with_non_he_aac_aircheck(self):
+    def test_aac_stream_still_validates_alongside_non_fdkaac_outputs(self):
         script = (
             FDKAAC_SCRIPT
-            + '\naircheck_output = output.file(%flac, "out.flac", source)'
+            + '\noutput_2 = output.shoutcast(%flac, host="y", source)'
         )
         with (
             patch.object(preflight.shutil, "which", return_value="/usr/bin/liquidsoap"),
@@ -473,3 +473,33 @@ class RealCandidatePreflightIntegrationTests(SimpleTestCase):
                  patch("encoders.services.preflight.lkg.LKG_DIR", lkg_dir):
                 result = preflight.run_preflight(script_path, [enc])
         self.assertTrue(result.ok, result.detail)
+
+
+class LegacyAircheckPreflightTests(SimpleTestCase):
+    """2.1-A: a script that still contains the retired Legacy Aircheck recorder
+    never passes the static candidate pipeline, whatever else it contains."""
+
+    def _check(self, script):
+        with (
+            patch.object(preflight.shutil, "which", return_value="/usr/bin/liquidsoap"),
+            patch.object(preflight, "_is_executable", return_value=True),
+            patch.object(preflight, "validate_fdkaac_capability", return_value=fdkaac_evidence()),
+        ):
+            return preflight.check_dependencies([make_encoder(format="mp3")], script_text=script)
+
+    def test_legacy_recorder_script_is_refused_with_marker_names_only(self):
+        script = (
+            'settings.server.telnet.set(true)\n'
+            'aircheck_output = output.file(%flac, "/run/isadoraair/aircheck-current.audio", source)\n'
+            'server.register(namespace="aircheck", "reopen", f)\n'
+            'output_1 = output.shoutcast(%mp3(bitrate=128), host="x", password="hunter2-secret", source)\n'
+        )
+        result = self._check(script)
+        self.assertFalse(result.ok)
+        self.assertIn("retired Legacy Aircheck", result.reason)
+        self.assertIn("output.file", result.reason)
+        self.assertNotIn("hunter2-secret", result.reason)
+        self.assertNotIn("hunter2-secret", repr(result.detail))
+
+    def test_clean_streaming_script_is_not_refused(self):
+        self.assertTrue(self._check(FDKAAC_SCRIPT).ok)

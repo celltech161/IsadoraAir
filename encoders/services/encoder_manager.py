@@ -57,7 +57,7 @@ from encoders.models import Encoder  # noqa: E402
 from hardware.models import AudioPipeline  # noqa: E402
 from monitoring.models import emit_event  # noqa: E402
 from isadoraair.version_info import capture_runtime_commit  # noqa: E402
-from encoders.services import source_admission  # noqa: E402
+from encoders.services import legacy_guard, source_admission  # noqa: E402
 
 # Paired with the StereoTool HD Output ALSA loopback bridge (second,
 # independent Loopback card -- see PROJECT_NOTES.md for the card layout).
@@ -84,20 +84,23 @@ from encoders.services import source_admission  # noqa: E402
 # reader justification -- a few hundred KB of extra kernel ring buffer
 # is a trivial cost against another silent, monitoring-invisible dead-air
 # incident. If this DEFAULT_INPUT_DEVICE is ever changed again, remember
-# `_start_group`'s `host_aircheck = input_device == DEFAULT_INPUT_DEVICE`
+# `_start_group`'s `shared_capture = input_device == DEFAULT_INPUT_DEVICE`
 # match is a literal string compare -- an Encoder row whose input_device
-# doesn't match this constant silently loses aircheck + the telnet
-# server, not just its own capture (confirmed hit live during this same
+# doesn't match this constant silently loses the shared-capture-only
+# features (the post-StereoTool audio-gap diagnostics latch, the launch
+# ordering and the 1.26-A source admission), not just its own capture.
+# (Before 2.1-A this same compare also gated the retired Legacy Aircheck
+# recorder and its telnet server; confirmed hit live during the 2026-08-05
 # incident: switching the DB rows to "airtap" without updating this
-# constant dropped aircheck from the generated script with no error).
+# constant dropped aircheck from the generated script with no error.)
 DEFAULT_INPUT_DEVICE = "airtap"
 
 # Absolute path, not looked up via PATH -- upstream nu774/fdkaac built
 # from source under /usr/local (see _format_block's own comment for
 # why Ubuntu's packaged fdkaac/liquidsoap's %fdkaac binding are both
 # unsuitable). Named here (Phase 2 hardening) rather than left as two
-# separately hardcoded literals in _format_block and
-# _aircheck_format_block, so encoders/services/preflight.py's
+# separately hardcoded literals in _format_block and the (retired)
+# Aircheck format block, so encoders/services/preflight.py's
 # dependency check can verify the EXACT path the generated script will
 # actually invoke, not a PATH-based guess that could disagree with it.
 FDKAAC_PATH = "/usr/local/bin/fdkaac"
@@ -166,26 +169,6 @@ BLANK_DETECT_THRESHOLD_DB = -40.0
 # Watched live by the generated Liquidsoap script via file.watch().
 NOW_PLAYING_PATH = "/run/isadoraair/now_playing.json"
 
-# Aircheck-in-liquidsoap: this liquidsoap process hosts a single
-# output.file that always writes to AIRCHECK_CURRENT_PATH (a tmpfs
-# working file), with reopen wired to telnet so a Start/Stop cycle
-# just cuts a fresh file at the same path. aircheck.services.recorder
-# is a telnet client that (Start) triggers reopen and remembers the
-# session's intended final destination, then (Stop) triggers another
-# reopen and moves the just-closed working file to that destination.
-#
-# Why the fixed path (rather than a runtime-controlled getter)?
-# Tried the getter form live 2026-07-20 -- output.file's `.reopen()`
-# closes the current file but does NOT re-invoke its filename getter
-# on this liquidsoap version; writes silently stop entirely after
-# the first reopen. Fixed path + rename dance sidesteps that.
-#
-# Only ONE liquidsoap group per manager runs telnet+aircheck -- two
-# processes binding the same port would clash. See _start_group.
-AIRCHECK_TELNET_HOST = "127.0.0.1"
-AIRCHECK_TELNET_PORT = 1234
-AIRCHECK_CURRENT_PATH = "/run/isadoraair/aircheck-current.audio"
-AIRCHECK_OUTPUT_ID = "aircheck"
 # Latest post-StereoTool frame evidence from the already-open airtap source.
 # This is metrics-only (frame cadence + dB levels), atomically overwritten on
 # tmpfs, and consumed by Engine's bounded audio-gap diagnostic ring.  No
@@ -279,9 +262,10 @@ def script_requires_fdkaac(script_text):
 
     A plain occurrence of the path/name (including encoder metadata or
     comments) is not enough.  This deliberately recognizes the exact
-    one-line shape emitted by _format_block/_aircheck_format_block and
-    therefore remains backward-compatible with persisted pre-r0058 LKG
-    scripts without adding mutable sidecar metadata.
+    one-line shape emitted by _format_block and therefore remains
+    backward-compatible with persisted pre-r0058 LKG scripts without
+    adding mutable sidecar metadata.  Streaming AAC is the only renderer
+    that emits it since 2.1-A retired the Legacy Aircheck recorder.
     """
     if not isinstance(script_text, str):
         return False
@@ -302,7 +286,7 @@ def _substitute_generation(script_text, new_generation):
     comments) would then reject every write against, since a NEWER
     entry could already exist in the audio-state file from the
     candidate that just failed. Every other property of the script
-    (encoders, aircheck/telnet, credentials) is exactly what was
+    (encoders, credentials) is exactly what was
     proven to work and must NOT be touched -- only this one line.
 
     Raises ValueError if the expected line isn't found exactly once --
@@ -690,114 +674,8 @@ def _output_block(encoder, source_var, dest_key):
     ]
 
 
-def _aircheck_format_block(cfg):
-    """Format for the aircheck output.file, driven by AircheckConfig.
-    Format changes require an encoder-manager restart to take effect
-    (the format bakes into the script at build time). Bitrate changes
-    also require a restart. Path/directory/filename_template changes do
-    NOT require a restart -- those are resolved at Start button press
-    time by aircheck.services.recorder from the config's current values.
-
-    Kept parallel to _format_block (encoder streaming) rather than
-    factored together on purpose: aircheck may want lossless (flac/wav)
-    options that make no sense for a streaming encoder, and streaming
-    may want CBR/ABR quality knobs that aren't meaningful for archival."""
-    fmt = cfg.audio_format
-    br = cfg.effective_bitrate() or "64k"
-    br_k = int(str(br).lower().rstrip("k")) if str(br).lower().endswith("k") else int(br) // 1000
-    if fmt == "he_aac":
-        # fdkaac -f 2 emits ADTS-framed AAC to stdout (streamable), not
-        # -f 5 m4a (which requires seekable output to backfill the moov
-        # atom on close and thus can't be piped via %external). The
-        # aircheck recorder's stop path finalizes he_aac sessions with
-        # `ffmpeg -c copy adts.aac -> session.m4a` -- a container swap,
-        # no re-encode. Profile tiers match the streaming Encoder path:
-        # -p 29 = HE-AACv2 up through 64k, -p 5 = HE-AACv1 at 80-96k,
-        # -p 2 = LC at 128k+. -a 1 = afterburner on for extra quality.
-        if br_k <= 64:
-            profile = 29
-        elif br_k <= 96:
-            profile = 5
-        else:
-            profile = 2
-        cmd = (
-            f"{FDKAAC_PATH} -R --raw-channels 2 --raw-rate 44100 "
-            f"--raw-format S16L -p {profile} -b {br_k * 1000} -f 2 -a 1 -S -o - -"
-        )
-        return f"%external(process={_liq_string(cmd)}, header=false)"
-    if fmt == "mp3":
-        if br_k >= 192:
-            return f"%mp3(bitrate={br_k})"
-        return f"%mp3.abr(bitrate={br_k}, internal_quality=0)"
-    if fmt == "flac":
-        return "%flac"
-    if fmt == "wav":
-        return "%wav"
-    return "%mp3(bitrate=192)"  # defensive fallback
-
-
-def _aircheck_block():
-    """Liquidsoap fragment: single output.file that always writes the
-    live air source to AIRCHECK_CURRENT_PATH (on tmpfs). Session Start
-    calls `aircheck.reopen` over telnet -- that closes the current
-    working file and opens a fresh one at the same path. Session Stop
-    calls reopen again and then aircheck.services.recorder moves the
-    working file to the session's final destination.
-
-    Design note: we ALWAYS encode, even when idle. On this box the mp3
-    pipe is ~1% of one core so this is a fine trade for zero-glitch
-    session-start (no encoder spin-up latency).
-
-    reopen_delay defaults to 120s in liquidsoap, which would silently
-    swallow a Stop-then-quick-Start. We drop it to 0 so back-to-back
-    session toggles work.
-
-    flush=true forces a write-through on every encoded chunk so the
-    Stop-then-move sequence sees a complete file instead of a
-    still-buffered tail."""
-    from aircheck.models import AircheckConfig  # lazy to avoid import cycle at module load
-    cfg = AircheckConfig.load()
-    fmt_block = _aircheck_format_block(cfg)
-    return [
-        '',
-        '# --- Aircheck output.file (Start/Stop cut files via telnet reopen) ---',
-        f'aircheck_output = output.file(',
-        f'  id={_liq_string(AIRCHECK_OUTPUT_ID)},',
-        f'  fallible=true,',
-        f'  flush=true,',
-        f'  reopen_delay={{0.}},',
-        f'  {fmt_block},',
-        f'  {_liq_string(AIRCHECK_CURRENT_PATH)},',
-        f'  source',
-        f')',
-        # server.register exposes the output's .reopen() method as a
-        # telnet command. Callback signature is (string) -> string;
-        # arg is ignored, return value is echoed to the caller.
-        'def aircheck_reopen_handler(_) =',
-        '  aircheck_output.reopen()',
-        '  "reopened"',
-        'end',
-        f'server.register(namespace={_liq_string(AIRCHECK_OUTPUT_ID)}, "reopen", aircheck_reopen_handler)',
-    ]
-
-
-def _telnet_server_block():
-    """Liquidsoap fragment enabling the local telnet control server so
-    aircheck.services.recorder can toggle aircheck_path + call
-    aircheck.reopen without an encoder restart. Bound to localhost
-    only -- no external exposure. Only injected on the main-air group
-    (see EncoderManager._start_group) because two liquidsoap processes
-    binding the same port would clash."""
-    return [
-        f'settings.server.telnet.set(true)',
-        f'settings.server.telnet.bind_addr.set({_liq_string(AIRCHECK_TELNET_HOST)})',
-        f'settings.server.telnet.port.set({AIRCHECK_TELNET_PORT})',
-        '',
-    ]
-
-
 def build_liquidsoap_script(
-    input_device, encoders, host_aircheck=False, generation="",
+    input_device, encoders, shared_capture=False, generation="",
     audio_gap_diagnostics_enabled=False,
 ):
     """One shared `input.alsa` (the device is only ever opened once) fanned
@@ -848,11 +726,6 @@ def build_liquidsoap_script(
     encoders = list(encoders)
     audio_state_path = str(_audio_state_path(input_device))
     lines = []
-    if host_aircheck:
-        # Telnet server must be configured BEFORE any source/output
-        # definitions (liquidsoap parses `settings.*` at script-eval
-        # time, and some settings are read-only once sources exist).
-        lines += _telnet_server_block()
     lines += [
         # buffer_size=1.0s: input.alsa defaults to `null` (= one frame
         # duration = ~20ms = 882 samples), which the raw plughw driver
@@ -1165,9 +1038,11 @@ def build_liquidsoap_script(
         'update_now_playing()',
         '',
     ]
-    if host_aircheck and audio_gap_diagnostics_enabled:
-        # Attach to the SAME blank.detect-wrapped source already feeding both
-        # encoders and Aircheck.  source.on_frame therefore observes the real
+    if shared_capture and audio_gap_diagnostics_enabled:
+        # `shared_capture` is the one main-air group whose input_device is
+        # DEFAULT_INPUT_DEVICE (the post-StereoTool airtap tap).  Attach to the
+        # SAME blank.detect-wrapped source already feeding the streaming
+        # outputs.  source.on_frame therefore observes the real
         # post-StereoTool airtap without opening another PCM consumer.  The
         # synchronous callback does only constant-time ref/counter work, so a
         # 10-20ms transport delay is latched at the actual frame boundary. A
@@ -1214,8 +1089,6 @@ def build_liquidsoap_script(
         ]
     for encoder, key in zip(encoders, dest_keys):
         lines += _output_block(encoder, "source", key)
-    if host_aircheck:
-        lines += _aircheck_block()
     return "\n".join(lines) + "\n"
 
 
@@ -1242,8 +1115,8 @@ class EncoderManager:
             self._audio_gap_diagnostics_enabled = bool(
                 AudioPipeline.load().audio_gap_diagnostics_enabled)
         except Exception as exc:
-            # Optional instrumentation fails closed without preventing encoders
-            # or Aircheck from starting.
+            # Optional instrumentation fails closed without preventing
+            # encoders from starting.
             print(
                 "Failed to read audio-gap diagnostic setting "
                 f"({exc}); diagnostics disabled")
@@ -1892,16 +1765,34 @@ class EncoderManager:
             except ValueError as exc:
                 return self._record_launch_failure(input_device, meta, exc, "failed to prepare rollback script")
         else:
-            # Attach the aircheck output.file + telnet server only to the
-            # main-air group (the one whose input_device matches
-            # DEFAULT_INPUT_DEVICE). Rationale: two liquidsoap processes
-            # can't bind the same telnet port, and aircheck records what
-            # goes to air -- that's the DEFAULT_INPUT_DEVICE tap.
-            host_aircheck = input_device == DEFAULT_INPUT_DEVICE
+            # `shared_capture` marks the main-air group (the one whose
+            # input_device matches DEFAULT_INPUT_DEVICE, the post-StereoTool
+            # airtap tap).  It only enables the optional audio-gap diagnostics
+            # latch; no recorder, telnet server or other control listener is
+            # ever rendered (2.1-A).
             script = build_liquidsoap_script(
-                input_device, encoders, host_aircheck=host_aircheck,
+                input_device, encoders,
+                shared_capture=input_device == DEFAULT_INPUT_DEVICE,
                 generation=generation,
                 audio_gap_diagnostics_enabled=self._audio_gap_diagnostics_enabled,
+            )
+
+        # 2.1-A: fail-closed launch guard.  Whatever its provenance -- a fresh
+        # render, an accepted-fast-path LKG, a rejected-candidate fallback, a
+        # rollback, a reconciliation candidate or a generation-substituted
+        # copy -- a script that still contains the retired Legacy Aircheck
+        # recorder is neither written to SCRIPT_DIR nor launched.  Only marker
+        # names are reported; the script itself holds credentials.
+        legacy_markers = legacy_guard.find_legacy_aircheck_markers(script)
+        if legacy_markers:
+            return self._record_launch_failure(
+                input_device,
+                meta,
+                legacy_guard.LegacyAircheckScriptError(
+                    legacy_markers,
+                    "persisted last-known-good" if script_override is not None else "rendered script",
+                ),
+                "legacy Aircheck launch guard refused the script",
             )
 
         # r0058: the exact script about to be launched is authoritative.
@@ -2258,6 +2149,7 @@ class EncoderManager:
         )
         self._desired_fingerprint[input_device] = desired_fp
         self._reset_runtime_capability_retry_for_new_fingerprint(input_device, desired_fp)
+        self._quarantine_legacy_lkg(input_device, slug)
         try:
             lkg_script, lkg_meta = lkg_module.read_lkg(slug)
         except OSError as exc:
@@ -2294,8 +2186,8 @@ class EncoderManager:
             self._launch_kind[input_device] = "accepted"
             self._clear_qualification_tracking(input_device)
             # Launch the exact already-qualified script, not a fresh
-            # rendering that may differ in Aircheck format/bitrate even
-            # though those fields are not yet in the encoder fingerprint.
+            # rendering.  _start_group's legacy guard still refuses a
+            # persisted script that predates the 2.1-A retirement.
             ok = self._start_group(input_device, encoders, script_override=lkg_script)
             if ok:
                 self._running_fingerprint[input_device] = desired_fp
@@ -2388,6 +2280,43 @@ class EncoderManager:
             )
         return ok
 
+    def _quarantine_legacy_lkg(self, input_device, slug):
+        """2.1-A: move any pre-retirement (legacy-bearing) LKG aside as
+        non-launchable evidence before the LKG is consulted.  Contained: a
+        failure leaves read_lkg's and _start_group's own guards fully in
+        force.  Event detail carries version ids and counts only -- never
+        script text."""
+        from . import lkg as lkg_module
+
+        try:
+            result = lkg_module.quarantine_legacy_lkg(slug)
+        except OSError as exc:
+            self._log(input_device, f"Failed to quarantine legacy-bearing last-known-good ({exc}); it remains refused.", force=True)
+            emit_event(
+                category="encoder", level="error",
+                title=f"Encoder group '{input_device}' could not quarantine a legacy last-known-good",
+                detail={"input_device": input_device, "error": str(exc)},
+                dedupe_key=f"encoder|legacy-lkg-quarantine-failed|{input_device}",
+            )
+            return
+        if result["quarantined"] or result["pointer_moved"]:
+            self._log(
+                input_device,
+                f"Quarantined {len(result['quarantined'])} pre-2.1-A last-known-good version(s) as non-launchable evidence; "
+                "a clean candidate will be rendered, preflighted and qualified.",
+                force=True,
+            )
+            emit_event(
+                category="encoder", level="warning",
+                title=f"Encoder group '{input_device}' quarantined its pre-retirement last-known-good",
+                detail={
+                    "input_device": input_device,
+                    "quarantined_versions": result["quarantined"],
+                    "pointer_moved": result["pointer_moved"],
+                },
+                dedupe_key=f"encoder|legacy-lkg-quarantined|{input_device}",
+            )
+
     def _static_check_candidate(self, input_device, encoders, generation_label="preflight-check"):
         """Validate -> render -> write to CANDIDATE_DIR -> liquidsoap
         --check, the exact sequence a configuration must pass before it
@@ -2418,15 +2347,15 @@ class EncoderManager:
             return False, None, "validation", "; ".join(errors), {}
 
         slug = _slug(input_device)
-        host_aircheck = input_device == DEFAULT_INPUT_DEVICE
         script = build_liquidsoap_script(
-            input_device, encoders, host_aircheck=host_aircheck,
+            input_device, encoders,
+            shared_capture=input_device == DEFAULT_INPUT_DEVICE,
             generation=generation_label,
             audio_gap_diagnostics_enabled=self._audio_gap_diagnostics_enabled,
         )
         try:
             candidate_path = lkg_module.write_candidate(slug, script)
-        except OSError as exc:
+        except (OSError, legacy_guard.LegacyAircheckScriptError) as exc:
             # Same failure class as an ordinary preflight rejection --
             # the candidate could not even be rendered to disk to be
             # checked. Never let this propagate and crash the
@@ -2761,7 +2690,7 @@ class EncoderManager:
         }
         try:
             lkg_module.write_lkg(slug, script_text, meta)
-        except OSError as exc:
+        except (OSError, legacy_guard.LegacyAircheckScriptError) as exc:
             # NOT force=True: this can legitimately retry every health
             # tick if persistence stays broken -- _log's own 30s
             # identical-message throttle keeps the journal sane; emit_
@@ -2969,7 +2898,7 @@ class EncoderManager:
 
         Checked only against self._running_encoders -- what's
         genuinely live right now, the real collision risk (two
-        processes racing for one ALSA/network/telnet resource) -- not
+        processes racing for one ALSA/network resource) -- not
         against every other group's LKG regardless of whether it's
         currently running; a group with no live child holds nothing to
         collide with. Returns a list of (destination_key, other_
@@ -3097,7 +3026,7 @@ class EncoderManager:
         one more confirmation: if the process STILL can't be confirmed
         gone after SIGKILL, this refuses to proceed (returns False)
         rather than risk a second process racing the first for the
-        same ALSA device, Shoutcast destination, or aircheck telnet
+        same ALSA device, Shoutcast destination, or other
         port (Phase 3F's hard requirement). That is a deliberately
         conservative, rare-case failure mode -- NOTHING is cleared in
         that case (self._current/_procs/_running_fingerprint/etc. are
