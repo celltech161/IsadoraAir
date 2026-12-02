@@ -19,6 +19,12 @@ Safety properties, all enforced by construction:
 * changes nothing in the database.
 
 Exit status is non-zero when any group would be refused or fail preflight.
+
+``--writer-state-only`` / ``--require-writer-stopped`` additionally prove that the
+retired Legacy Aircheck writer is gone (no open handle on its working file, buffer
+not changing).  The supported transition stops ``isadoraair-encoders`` before the
+install because that writer has no size limit of its own and its only limiter,
+``maintain_aircheck_buffer``, is removed by the install.
 """
 import shutil
 import tempfile
@@ -27,7 +33,7 @@ from pathlib import Path
 from django.core.management.base import BaseCommand, CommandError
 
 from encoders.models import Encoder
-from encoders.services import legacy_guard, lkg, preflight
+from encoders.services import legacy_guard, legacy_writer, lkg, preflight
 from encoders.services.encoder_manager import (
     DEFAULT_INPUT_DEVICE,
     _group_by_input_device,
@@ -60,7 +66,29 @@ class Command(BaseCommand):
     help = ("Render and statically preflight the version-6 encoder scripts for the current configuration, "
             "and report how the persisted LKG will be treated. Opens no audio device, changes nothing.")
 
+    def add_arguments(self, parser):
+        parser.add_argument("--writer-state-only", action="store_true",
+                            help="Only report whether a retired Legacy Aircheck writer is still running "
+                                 "(no database access, no rendering); non-zero if one is.")
+        parser.add_argument("--require-writer-stopped", action="store_true",
+                            help="Also fail unless no retired Legacy Aircheck writer is running.")
+
+    def _writer_state(self):
+        """True when no legacy writer is running. Reads /proc link targets and file sizes only."""
+        problems = legacy_writer.writer_problems()
+        if problems:
+            for problem in problems:
+                self.stdout.write(f"legacy writer: RUNNING - {problem}")
+            return False
+        self.stdout.write("legacy writer: none (no open handle on the working file, buffer not changing)")
+        return True
+
     def handle(self, *args, **options):
+        if options["writer_state_only"]:
+            if not self._writer_state():
+                raise CommandError("A retired Legacy Aircheck writer is still running; stop "
+                                   "isadoraair-encoders before installing the retirement release.")
+            return
         diagnostics = bool(AudioPipeline.load().audio_gap_diagnostics_enabled) \
             if AudioPipeline.objects.exists() else False
         groups = _group_by_input_device(Encoder.objects.filter(enabled=True))
@@ -75,8 +103,11 @@ class Command(BaseCommand):
                 failed |= not self._check_group(scratch, input_device, encoders, diagnostics)
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
+        if options["require_writer_stopped"] and not self._writer_state():
+            failed = True
         if failed:
-            raise CommandError("At least one encoder group would be refused or fail preflight.")
+            raise CommandError("At least one encoder group would be refused or fail preflight, "
+                               "or a retired Legacy Aircheck writer is still running.")
 
     def _check_group(self, scratch, input_device, encoders, diagnostics):
         slug = _slug(input_device)

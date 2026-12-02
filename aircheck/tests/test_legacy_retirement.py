@@ -71,7 +71,11 @@ class RetiredSurfaceTests(SimpleTestCase):
             if not path or path.startswith(("docs/releases/", "deploy/releases/")) or "/migrations/" in path:
                 continue
             if path in {"aircheck/tests/test_legacy_retirement.py", "encoders/tests/test_legacy_retirement.py",
-                        "encoders/tests/test_encoder_manager.py"} or path.startswith("updatecenter/tests/test_r0"):
+                        "encoders/tests/test_encoder_manager.py",
+                        "encoders/tests/test_legacy_writer.py", "encoders/services/legacy_writer.py",
+                        "docs/LEGACY_AIRCHECK_RETIREMENT.md",
+                        "encoders/management/commands/check_encoder_retirement_readiness.py",
+                        "encoders/services/legacy_guard.py", "monitoring/services/run_check.py"} or path.startswith("updatecenter/tests/test_r0"):
                 continue  # these assert the symbols' absence or pin historical releases
             try:
                 content = (BASE / path).read_text()
