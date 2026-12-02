@@ -411,14 +411,14 @@ class UnclassifiableLkgTests(LiquidsoapLaunchProbe, CandidateFixtureMixin, Trans
     slug = "airtap"
 
     def deny(self, *paths):
-        real = Path.read_bytes
+        real = os.open
         denied = {Path(p) for p in paths}
 
-        def read_bytes(path):
-            if Path(path) in denied:
+        def open_file(path, *args, **kwargs):
+            if not isinstance(path, int) and Path(path) in denied:
                 raise PermissionError("injected unreadable script")
-            return real(path)
-        return patch.object(Path, "read_bytes", read_bytes)
+            return real(path, *args, **kwargs)
+        return patch.object(lkg_module.os, "open", open_file)
 
     def test_unreadable_old_legacy_version_survives_quarantine_and_clean_promotion(self):
         write_legacy_lkg(self.slug, fingerprint="older-legacy")
@@ -490,6 +490,20 @@ class UnclassifiableLkgTests(LiquidsoapLaunchProbe, CandidateFixtureMixin, Trans
             lkg_module.write_lkg(self.slug, clean, {"fingerprint": f"clean-{n}"})
         self.assertEqual(len(list(lkg_module._versions_dir(self.slug).iterdir())), lkg_module._KEEP_VERSIONS)
 
+    def test_nonregular_script_is_refused_and_preserved(self):
+        lkg_module.write_lkg(self.slug, 'generation = "original"\n', {"fingerprint": "old"})
+        version = lkg_module._version_dir(self.slug, lkg_module._read_current_version_id(self.slug))
+        script = version / "script.liq"
+        script.unlink()
+        script.symlink_to(version / "absent")
+        self.assertEqual(lkg_module.classify_version(version), lkg_module.UNCLASSIFIABLE)
+        self.assertEqual(lkg_module.read_lkg(self.slug), (None, None))
+        self.assertEqual(lkg_module.quarantine_legacy_lkg(self.slug)["unclassified"], [version.name])
+        for n in range(3):
+            lkg_module.write_lkg(self.slug, 'generation = "clean"\n', {"fingerprint": f"clean-{n}"})
+        self.assertTrue(script.is_symlink())
+        self.assertTrue((version / "metadata.json").is_file())
+
     def test_a_failed_move_is_reported_and_the_legacy_version_stays_refused(self):
         write_legacy_lkg(self.slug)
         with patch.object(lkg_module.os, "rename", side_effect=OSError("read-only")):
@@ -548,7 +562,7 @@ class RetirementGateCommandTests(CandidateFixtureMixin, TransactionTestCase):
         self.assertIn("unclassifiable=1", text)
 
     def converge(self, *, accepted=True, live_script=None, health="ok", telnet=0, recorder="ready",
-                 register=False, leg=("published", "disabled", None)):
+                 register=False, leg=("published", "disabled", None), requested_at=None, open_recording=False):
         from aircheck.models import ManualAircheckConfig, ManualRecording
         import datetime
         import uuid
@@ -566,10 +580,11 @@ class RetirementGateCommandTests(CandidateFixtureMixin, TransactionTestCase):
         # bulk_create: the station row's own save() validates real mounts and takes the recorder fence.
         ManualAircheckConfig.objects.filter(pk=1).delete()
         ManualAircheckConfig.objects.bulk_create([ManualAircheckConfig(pk=1, enabled=True, register_library=register)])
+        now = datetime.datetime.now(datetime.timezone.utc)
         if leg is not None:
-            now = datetime.datetime.now(datetime.timezone.utc)
             recording = ManualRecording.objects.create(
-                id=uuid.uuid4(), open=False, state="finished", requested_at=now, applied={}, authority="test",
+                id=uuid.uuid4(), open=open_recording, state="active" if open_recording else "finished",
+                requested_at=requested_at or now, applied={}, authority="test",
                 name="test", current_leg_id=uuid.uuid4(), owner=uuid.uuid4())
             track = None
             if leg[2]:
@@ -587,7 +602,7 @@ class RetirementGateCommandTests(CandidateFixtureMixin, TransactionTestCase):
                       return_value=(health, {"reason": "r"})), \
                 patch("aircheck.manual.views.status_snapshot",
                       return_value={"state": recorder, "ready": recorder == "ready"}):
-            return self.call("--converged")
+            return self.call("--converged", "--recorded-after", (now - datetime.timedelta(minutes=1)).isoformat())
 
     def test_converged_passes_only_when_everything_holds(self):
         status, text = self.converge()
@@ -625,6 +640,22 @@ class RetirementGateCommandTests(CandidateFixtureMixin, TransactionTestCase):
     def test_registered_recording_passes_when_registration_is_enabled(self):
         status, text = self.converge(register=True, leg=("published", "registered", "track"))
         self.assertEqual(status, 0, text)
+
+    def test_converged_requires_a_recording_boundary_with_offset(self):
+        for args in ((), ("--recorded-after", "2025-01-01"), ("--recorded-after", "invalid")):
+            status, text = self.call("--converged", *args)
+            self.assertEqual(status, 1)
+            self.assertIn("requires --recorded-after", text)
+
+    def test_historical_or_still_open_recording_is_not_convergence(self):
+        from datetime import datetime, timezone
+
+        status, text = self.converge(requested_at=datetime(2025, 1, 1, tzinfo=timezone.utc))
+        self.assertEqual(status, 1)
+        self.assertIn("found none", text)
+        status, text = self.converge(open_recording=True)
+        self.assertEqual(status, 1)
+        self.assertIn("still open", text)
 
 
 def legacy_writer_props_active():

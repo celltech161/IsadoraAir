@@ -79,6 +79,7 @@ is not a reason to fail the operation that already succeeded."""
 import hashlib
 import json
 import os
+import stat
 import time
 import uuid
 from pathlib import Path
@@ -354,6 +355,20 @@ def _read_current_version_id(slug):
     return version_id or None
 
 
+def _read_regular_script(path):
+    """A missing entry is distinct from one that cannot safely be read."""
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError("LKG script is not a regular file")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError as exc:
+        raise OSError("LKG script disappeared during inspection") from exc
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise ValueError("LKG script is not a regular file")
+        return handle.read().decode("utf-8")
+
+
 def read_lkg(slug):
     """Returns (script_text, meta) for the persisted LKG of this slug,
     or (None, None) if no VALID LKG exists -- covers both "never
@@ -374,7 +389,7 @@ def read_lkg(slug):
     forward-compatibility allowance, not a live migration concern.
 
     Never raises OSError itself for the ordinary "file doesn't exist"
-    case (checked via .is_file() first); a genuine I/O error while
+    case; a genuine I/O error while
     reading an existing file DOES propagate -- callers are responsible
     for containing that, same as every other filesystem boundary in
     this module (see module docstring)."""
@@ -384,13 +399,12 @@ def read_lkg(slug):
     version_dir = _version_dir(slug, version_id)
     script_path = version_dir / "script.liq"
     meta_path = version_dir / "metadata.json"
-    if not script_path.is_file():
-        return None, None
     try:
-        script_text = script_path.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        # 2.1-A: an undecodable script cannot be classified, so it is never
-        # launchable; fail closed like a corrupt pair (a fresh candidate runs).
+        if not stat.S_ISDIR(version_dir.lstat().st_mode):
+            return None, None
+        script_text = _read_regular_script(script_path)
+    except (FileNotFoundError, ValueError):
+        # Absent, undecodable and nonregular scripts are never launchable.
         return None, None
 
     meta = None
@@ -436,12 +450,11 @@ def describe_lkg_problem(slug):
         if version_id is None:
             return "no last-known-good configuration has ever been promoted for this group"
         version_dir = _version_dir(slug, version_id)
-        script_path = version_dir / "script.liq"
-        if not script_path.is_file():
-            return f"last-known-good pointer refers to a missing version ({version_id!r})"
         script_text, meta = read_lkg(slug)
         if script_text is None:
             kind = classify_version(version_dir)
+            if kind == NO_SCRIPT:
+                return f"last-known-good pointer refers to a missing version ({version_id!r})"
             if kind == LEGACY:
                 return (
                     f"last-known-good version {version_id!r} predates the Legacy Aircheck retirement "
@@ -562,15 +575,19 @@ def classify_version(version_dir):
     non-directory entry, undecodable bytes.  Callers treat it as possible
     evidence: never launched, never pruned.
     """
+    version_dir = Path(version_dir)
     try:
-        raw = (Path(version_dir) / "script.liq").read_bytes()
+        if not stat.S_ISDIR(version_dir.lstat().st_mode):
+            return UNCLASSIFIABLE
     except FileNotFoundError:
         return NO_SCRIPT
     except OSError:
         return UNCLASSIFIABLE
     try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
+        text = _read_regular_script(version_dir / "script.liq")
+    except FileNotFoundError:
+        return NO_SCRIPT
+    except (OSError, ValueError):
         return UNCLASSIFIABLE
     return LEGACY if legacy_guard.script_contains_legacy_aircheck(text) else CLEAN
 

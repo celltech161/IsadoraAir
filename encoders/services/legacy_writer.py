@@ -28,6 +28,7 @@ caller's UID.  Any failure to read or parse one of them gives ``INDETERMINATE``,
 never ``STOPPED``.  Nothing here writes, signals or opens anything for writing,
 and no process command line or file content is read.
 """
+import re
 import subprocess
 from pathlib import Path
 
@@ -42,6 +43,7 @@ INDETERMINATE = "indeterminate"
 _SHOW_PROPERTIES = ("LoadState", "ActiveState", "SubState", "MainPID", "ControlPID",
                     "Job", "ControlGroup", "UnitFileState")
 _TCP_LISTEN = "0A"
+_TCP_STATE = re.compile(r"[0-9A-Fa-f]{2}")
 
 
 def systemctl_show(unit=ENCODER_UNIT, timeout=15):
@@ -96,11 +98,16 @@ def tcp_listeners(port, tables=("/proc/net/tcp", "/proc/net/tcp6")):
             raise
         if not lines or "local_address" not in lines[0]:
             raise ValueError(f"{table} is not a TCP socket table")
+        address_length = 32 if table.endswith("6") else 8
+        endpoint = re.compile(rf"[0-9A-Fa-f]{{{address_length}}}:[0-9A-Fa-f]{{4}}")
         for line in lines[1:]:
             fields = line.split()
-            if len(fields) < 4 or ":" not in fields[1]:
+            if (len(fields) < 10 or not re.fullmatch(r"[0-9]+:", fields[0])
+                    or not all(endpoint.fullmatch(field) for field in fields[1:3])
+                    or not _TCP_STATE.fullmatch(fields[3]) or not 1 <= int(fields[3], 16) <= 0x0D
+                    or not re.fullmatch(r"[0-9]+", fields[9])):
                 raise ValueError(f"{table} has a malformed row")
-            if fields[3] == _TCP_LISTEN and int(fields[1].rsplit(":", 1)[1], 16) == port:
+            if fields[3].upper() == _TCP_LISTEN and int(fields[1].rsplit(":", 1)[1], 16) == port:
                 count += 1
     return count
 

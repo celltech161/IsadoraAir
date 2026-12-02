@@ -602,7 +602,7 @@ def _uses_shoutcast_dnas_probe(enc):
     return provider == "generic" and enc.protocol in ("shoutcast1", "shoutcast2")
 
 
-def evaluate_encoder_group_health(slug, encoders, systemd_unit):
+def evaluate_encoder_group_health(slug, encoders, systemd_unit, *, accepted_fingerprint=None):
     """The truthful aggregate for one encoder input-device group,
     combining every signal a single systemd/audio_silence check could
     not, on its own, tell apart during the real 2026-08-05 outage:
@@ -638,7 +638,10 @@ def evaluate_encoder_group_health(slug, encoders, systemd_unit):
     plain values (slug, an explicit encoders list, systemd_unit)
     instead of a MonitorCheck row so it has no dependency on a
     MonitorCheck existing at all -- qualification must work even on an
-    install that hasn't configured an "Encoder Stream Health" check."""
+    install that hasn't configured an "Encoder Stream Health" check.
+
+    For retirement convergence, require the same live group snapshot
+    to describe an accepted child running the specified fingerprint."""
     import json
     from collections import defaultdict
     from types import SimpleNamespace
@@ -697,6 +700,13 @@ def evaluate_encoder_group_health(slug, encoders, systemd_unit):
                   else "critical")
         return status, {**detail, "reason": f"waiting for the shared capture source -- {admission.get('reason', '')}"}
 
+    if accepted_fingerprint is not None and (
+        group_state.get("launch_kind") != "accepted"
+        or group_state.get("running_fingerprint") != accepted_fingerprint
+        or admission.get("state") == "attaching"
+    ):
+        return "warning", {**detail, "reason": "live child is not running the desired accepted configuration"}
+
     consecutive_failures = group_state.get("consecutive_failures", 0)
     detail.update({
         "consecutive_failures": consecutive_failures,
@@ -717,6 +727,14 @@ def evaluate_encoder_group_health(slug, encoders, systemd_unit):
     manager_generation = group_state.get("generation")
     if manager_pid is None or manager_generation is None:
         return "critical", {**detail, "reason": "no live child process for this group"}
+    if accepted_fingerprint is not None:
+        try:
+            live = (type(manager_pid) is int and manager_pid > 0
+                    and psutil.Process(manager_pid).status() not in (psutil.STATUS_DEAD, psutil.STATUS_ZOMBIE))
+        except psutil.Error:
+            live = False
+        if not live:
+            return "critical", {**detail, "reason": "the accepted child is no longer verifiably live"}
 
     # 4. Liquidsoap's own self-report -- MUST be the same generation the
     # manager currently considers live (Phase 8's core hardening point:

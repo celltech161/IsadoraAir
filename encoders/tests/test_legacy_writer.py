@@ -207,6 +207,17 @@ class ListenerTests(SimpleTestCase):
             server.close()
         self.assertEqual(lw.tcp_listeners(port), 0)
 
+    def test_truncated_or_invalid_socket_rows_cannot_clear_stop_gate(self):
+        rows = ("  0: 0100007F:04D2 00000000:0000 0\n", self.row(1234, "0"),
+                self.row(1234, "ZZ"), self.row(1234, "FF"), self.row(1234, "0A").replace("04D2", "4D2"))
+        for row in rows:
+            with self.subTest(row=row):
+                path = self.table(row)
+                verdict, _ = lw.encoder_service_stopped(
+                    show=lambda: dict(STOPPED_PROPS), populated=lambda _: False,
+                    listeners=lambda port: lw.tcp_listeners(port, (path,)))
+                self.assertEqual(verdict, lw.INDETERMINATE)
+
 
 class EncodersStoppedCommandTests(SimpleTestCase):
     """SimpleTestCase: the mode needs no database."""

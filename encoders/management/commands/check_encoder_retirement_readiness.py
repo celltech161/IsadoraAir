@@ -25,18 +25,19 @@ fingerprint prefixes and verdicts.
                      INDETERMINATE, which fails like NOT STOPPED.
 
 --converged          After the install.  The encoder service is active, every
-                     enabled group's accepted LKG is the expected version-6
-                     configuration, its live script has no legacy marker and
+                     group's live accepted child and persisted LKG match the
+                     expected v6 fingerprint, its script has no legacy marker and
                      its Monitoring health is ok, nothing listens on the
                      legacy telnet port, the independent recorder is ready, and
-                     the most recent finished recording was published (and
-                     registered in the Library when that is configured).
+                     the one test recording requested after --recorded-after
+                     finished and was published (with registration as configured).
 
 Exit status is non-zero whenever a gate does not pass.
 """
 import shutil
 import subprocess
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
 from django.core.management.base import BaseCommand, CommandError
@@ -93,12 +94,24 @@ class Command(BaseCommand):
                                "by themselves (no database access).")
         mode.add_argument("--converged", action="store_true",
                           help="Verify the station converged on the retirement release.")
+        parser.add_argument("--recorded-after", metavar="TIMESTAMP",
+                            help="Required with --converged. ISO 8601 time with offset, recorded after the "
+                                 "install and before starting a single test recording.")
 
     def handle(self, *args, **options):
+        recorded_after = options["recorded_after"]
+        if recorded_after is not None and not options["converged"]:
+            raise CommandError("--recorded-after requires --converged.")
         if options["encoders_stopped"]:
             return self._encoders_stopped()
         if options["converged"]:
-            return self._converged()
+            try:
+                boundary = datetime.fromisoformat(recorded_after or "")
+            except ValueError:
+                boundary = None
+            if boundary is None or boundary.tzinfo is None:
+                raise CommandError("--converged requires --recorded-after as an ISO 8601 timestamp with offset.")
+            return self._converged(boundary)
         return self._ready_to_stop()
 
     # -- gate 1: before the stop -------------------------------------------------
@@ -179,7 +192,7 @@ class Command(BaseCommand):
 
     # -- gate 3: after the install -----------------------------------------------
 
-    def _converged(self):
+    def _converged(self, recorded_after):
         from monitoring.services.probes import evaluate_encoder_group_health
 
         failed = False
@@ -206,7 +219,8 @@ class Command(BaseCommand):
             accepted = (meta or {}).get("fingerprint")
             live_markers = self._live_script_markers(slug)
             health, detail = evaluate_encoder_group_health(
-                slug, lkg.resolve_expected_destinations(slug, encoders, "accepted"), legacy_writer.ENCODER_UNIT)
+                slug, lkg.resolve_expected_destinations(slug, encoders, "accepted"), legacy_writer.ENCODER_UNIT,
+                accepted_fingerprint=desired)
             ok = accepted == desired and live_markers == 0 and health == "ok"
             self.stdout.write(f"group: {input_device}")
             self.stdout.write(f"  expected v{lkg.ENCODER_CONFIG_FORMAT_VERSION} configuration accepted: "
@@ -223,7 +237,7 @@ class Command(BaseCommand):
         self.stdout.write(f"legacy telnet listeners: {'unknown' if telnet is None else telnet}")
         failed |= telnet != 0
 
-        failed |= not self._recorder_converged()
+        failed |= not self._recorder_converged(recorded_after)
         if failed:
             raise CommandError("The station has not converged on the retirement release.")
         self.stdout.write("CONVERGED")
@@ -236,16 +250,22 @@ class Command(BaseCommand):
             return None
         return len(legacy_guard.find_legacy_aircheck_markers(text))
 
-    def _recorder_converged(self):
+    def _recorder_converged(self, recorded_after):
         from aircheck.manual.views import status_snapshot
         from aircheck.models import ManualAircheckConfig, ManualRecording
 
         status = status_snapshot()
         self.stdout.write(f"independent recorder: {status.get('state')}")
         ok = status.get("state") == "ready" and bool(status.get("ready"))
-        recording = ManualRecording.objects.filter(open=False).order_by("-requested_at").first()
-        if recording is None:
-            self.stdout.write("  latest finished recording: none (make a short test recording first)")
+        recordings = list(ManualRecording.objects.filter(requested_at__gt=recorded_after)
+                          .order_by("requested_at", "pk")[:2])
+        if len(recordings) != 1:
+            self.stdout.write("  expected exactly one test recording requested after "
+                              f"{recorded_after.isoformat()} (found {'multiple' if recordings else 'none'})")
+            return False
+        recording = recordings[0]
+        if recording.open:
+            self.stdout.write(f"  test recording {recording.pk}: still open")
             return False
         register = ManualAircheckConfig.objects.filter(pk=1).values_list("register_library", flat=True).first()
         expected_library = "registered" if register else "disabled"
@@ -253,7 +273,7 @@ class Command(BaseCommand):
         published = bool(legs) and all(leg["state"] == "published" for leg in legs)
         library_ok = all(leg["library_state"] == expected_library
                          and (leg["library_track_id"] is not None) == bool(register) for leg in legs)
-        self.stdout.write(f"  latest finished recording: requested {recording.requested_at.isoformat()}, "
+        self.stdout.write(f"  test recording {recording.pk}: requested {recording.requested_at.isoformat()}, "
                           f"{len(legs)} leg(s), published: {'yes' if published else 'NO'}")
         self.stdout.write(f"  Library registration ({'enabled' if register else 'disabled'}): "
                           + ("as configured" if library_ok else
