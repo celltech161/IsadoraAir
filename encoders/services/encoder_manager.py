@@ -2290,7 +2290,7 @@ class EncoderManager:
 
         try:
             result = lkg_module.quarantine_legacy_lkg(slug)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             self._log(input_device, f"Failed to quarantine legacy-bearing last-known-good ({exc}); it remains refused.", force=True)
             emit_event(
                 category="encoder", level="error",
@@ -2315,6 +2315,25 @@ class EncoderManager:
                     "pointer_moved": result["pointer_moved"],
                 },
                 dedupe_key=f"encoder|legacy-lkg-quarantined|{input_device}",
+            )
+        if result["unclassified"] or result["failed"]:
+            # Kept in place, refused by read_lkg and never pruned; reported so
+            # an operator can look.  Version ids only, never script text.
+            self._log(
+                input_device,
+                f"{len(result['unclassified'])} last-known-good version(s) could not be classified and "
+                f"{len(result['failed'])} legacy version(s) could not be moved; they are kept, refused and not pruned.",
+                force=True,
+            )
+            emit_event(
+                category="encoder", level="warning",
+                title=f"Encoder group '{input_device}' has last-known-good versions kept as unverified evidence",
+                detail={
+                    "input_device": input_device,
+                    "unclassified_versions": result["unclassified"],
+                    "unmoved_legacy_versions": result["failed"],
+                },
+                dedupe_key=f"encoder|legacy-lkg-unclassified|{input_device}",
             )
 
     def _static_check_candidate(self, input_device, encoders, generation_label="preflight-check"):

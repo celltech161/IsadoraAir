@@ -8,13 +8,17 @@ of a pre-retirement script (the markers the guard keys on) and carries only a
 fake credential, so the test output can be inspected freely.
 """
 import hashlib
+import os
 import stat
+from io import StringIO
+from pathlib import Path
 from unittest.mock import patch
 
+from django.core.management import CommandError, call_command
 from django.test import SimpleTestCase, TransactionTestCase
 
 import encoders.services.encoder_manager as em
-from encoders.services import legacy_guard
+from encoders.services import legacy_guard, legacy_writer, source_admission
 from encoders.services import lkg as lkg_module
 from encoders.services import preflight as preflight_module
 from encoders.tests.test_candidate_qualification import CandidateFixtureMixin
@@ -175,7 +179,7 @@ class LkgStoreTests(CandidateFixtureMixin, TransactionTestCase):
     def test_clean_lkg_round_trips_and_is_never_quarantined(self):
         clean = em.build_liquidsoap_script("airtap", [make_encoder()], shared_capture=True, generation="g")
         lkg_module.write_lkg(self.slug, clean, {"fingerprint": "fp6"})
-        self.assertEqual(lkg_module.quarantine_legacy_lkg(self.slug), {"quarantined": [], "pointer_moved": False})
+        self.assertEqual(lkg_module.quarantine_legacy_lkg(self.slug), {"quarantined": [], "unclassified": [], "failed": [], "pointer_moved": False})
         script, meta = lkg_module.read_lkg(self.slug)
         self.assertEqual(script, clean)
         self.assertEqual(meta["fingerprint"], "fp6")
@@ -204,7 +208,7 @@ class LkgStoreTests(CandidateFixtureMixin, TransactionTestCase):
         self.assertTrue((quarantine / "NON-LAUNCHABLE-EVIDENCE.txt").is_file())
         self.assertEqual(lkg_module.read_lkg(self.slug), (None, None))
         # Idempotent.
-        self.assertEqual(lkg_module.quarantine_legacy_lkg(self.slug), {"quarantined": [], "pointer_moved": False})
+        self.assertEqual(lkg_module.quarantine_legacy_lkg(self.slug), {"quarantined": [], "unclassified": [], "failed": [], "pointer_moved": False})
 
     def test_promoting_a_clean_lkg_never_prunes_legacy_evidence(self):
         write_legacy_lkg(self.slug, "fp-a", "gen-a")
@@ -398,3 +402,231 @@ class TransitionTests(LiquidsoapLaunchProbe, CandidateFixtureMixin, TransactionT
         self.assertTrue(ok)
         self.assertEqual(manager._launch_kind["airtap"], "candidate")
         self.assertEqual(legacy_guard.find_legacy_aircheck_markers((self.script_dir / "encoders_airtap.liq").read_text()), [])
+
+
+class UnclassifiableLkgTests(LiquidsoapLaunchProbe, CandidateFixtureMixin, TransactionTestCase):
+    """Codex P1-C: an unreadable or undecodable version is never launched,
+    never pruned, and never stops a clean LKG or a fresh candidate."""
+
+    slug = "airtap"
+
+    def deny(self, *paths):
+        real = Path.read_bytes
+        denied = {Path(p) for p in paths}
+
+        def read_bytes(path):
+            if Path(path) in denied:
+                raise PermissionError("injected unreadable script")
+            return real(path)
+        return patch.object(Path, "read_bytes", read_bytes)
+
+    def test_unreadable_old_legacy_version_survives_quarantine_and_clean_promotion(self):
+        write_legacy_lkg(self.slug, fingerprint="older-legacy")
+        old = lkg_module._version_dir(self.slug, lkg_module._read_current_version_id(self.slug))
+        digest = hashlib.sha256((old / "script.liq").read_bytes()).hexdigest()
+        write_legacy_lkg(self.slug, fingerprint="current-legacy")
+        clean = em.build_liquidsoap_script("airtap", [make_encoder()], shared_capture=True, generation="g")
+        with self.deny(old / "script.liq"):
+            result = lkg_module.quarantine_legacy_lkg(self.slug)  # no longer raises
+            self.assertEqual(result["unclassified"], [old.name])
+            self.assertEqual(len(result["quarantined"]), 1)
+            self.assertEqual(lkg_module.classify_version(old), lkg_module.UNCLASSIFIABLE)
+            for n in range(3):
+                lkg_module.write_lkg(self.slug, clean, {"fingerprint": f"clean-{n}"})
+        self.assertEqual(hashlib.sha256((old / "script.liq").read_bytes()).hexdigest(), digest)
+        self.assertEqual(lkg_module.read_lkg(self.slug)[1]["fingerprint"], "clean-2")
+
+    def test_real_permission_denial_is_unclassifiable_and_kept(self):
+        if os.geteuid() == 0:
+            self.skipTest("root ignores file modes")
+        write_legacy_lkg(self.slug, fingerprint="legacy")
+        old = lkg_module._version_dir(self.slug, lkg_module._read_current_version_id(self.slug))
+        os.chmod(old / "script.liq", 0)
+        self.addCleanup(os.chmod, old / "script.liq", 0o600)
+        self.assertEqual(lkg_module.classify_version(old), lkg_module.UNCLASSIFIABLE)
+        self.assertEqual(lkg_module.quarantine_legacy_lkg(self.slug)["unclassified"], [old.name])
+        clean = em.build_liquidsoap_script("airtap", [make_encoder()], shared_capture=True, generation="g")
+        for n in range(3):
+            lkg_module.write_lkg(self.slug, clean, {"fingerprint": f"clean-{n}"})
+        self.assertTrue((old / "script.liq").exists())
+
+    def test_malformed_noncurrent_version_does_not_stop_the_clean_accepted_launch(self):
+        encoder = make_encoder()
+        desired = lkg_module.compute_fingerprint("airtap", [encoder])
+        clean = em.build_liquidsoap_script("airtap", [encoder], shared_capture=True, generation="g")
+        lkg_module.write_lkg(self.slug, clean, {"fingerprint": desired})
+        stale = lkg_module._versions_dir(self.slug) / "older-inactive-version"
+        stale.mkdir()
+        (stale / "script.liq").write_bytes(b"\xff\xfe")
+        manager = em.EncoderManager()
+        with patch.object(em, "emit_event") as events, patch.object(preflight_module, "run_preflight") as preflight:
+            self.assertTrue(manager._launch_group("airtap", [encoder]))
+            preflight.assert_not_called()
+        self.assertEqual(manager._launch_kind["airtap"], "accepted")
+        self.assertEqual(len(self.liquidsoap_launches()), 1)
+        self.assertEqual((stale / "script.liq").read_bytes(), b"\xff\xfe")
+        keys = [c.kwargs.get("dedupe_key") for c in events.call_args_list]
+        self.assertIn("encoder|legacy-lkg-unclassified|airtap", keys)
+        for n in range(3):
+            lkg_module.write_lkg(self.slug, clean, {"fingerprint": f"later-{n}"})
+        self.assertTrue((stale / "script.liq").exists())
+
+    def test_malformed_current_version_is_refused_and_a_fresh_candidate_runs(self):
+        lkg_module.write_lkg(self.slug, 'generation = "g"\n', {"fingerprint": "x"})
+        current = lkg_module._version_dir(self.slug, lkg_module._read_current_version_id(self.slug))
+        (current / "script.liq").write_bytes(b"\xff\xfe")
+        self.assertEqual(lkg_module.read_lkg(self.slug), (None, None))
+        self.assertIn("could not be read or classified", lkg_module.describe_lkg_problem(self.slug))
+        manager = em.EncoderManager()
+        with patch.object(preflight_module, "run_preflight", return_value=preflight_module.PreflightResult(ok=True)):
+            self.assertTrue(manager._launch_group("airtap", [make_encoder()]))
+        self.assertEqual(manager._launch_kind["airtap"], "candidate")
+        launched = (self.script_dir / "encoders_airtap.liq").read_text()
+        self.assertEqual(legacy_guard.find_legacy_aircheck_markers(launched), [])
+
+    def test_ordinary_clean_versions_are_still_pruned(self):
+        clean = em.build_liquidsoap_script("airtap", [make_encoder()], shared_capture=True, generation="g")
+        for n in range(4):
+            lkg_module.write_lkg(self.slug, clean, {"fingerprint": f"clean-{n}"})
+        self.assertEqual(len(list(lkg_module._versions_dir(self.slug).iterdir())), lkg_module._KEEP_VERSIONS)
+
+    def test_a_failed_move_is_reported_and_the_legacy_version_stays_refused(self):
+        write_legacy_lkg(self.slug)
+        with patch.object(lkg_module.os, "rename", side_effect=OSError("read-only")):
+            result = lkg_module.quarantine_legacy_lkg(self.slug)
+        self.assertEqual(len(result["failed"]), 1)
+        self.assertEqual(result["quarantined"], [])
+        self.assertEqual(lkg_module.read_lkg(self.slug), (None, None))
+
+
+class RetirementGateCommandTests(CandidateFixtureMixin, TransactionTestCase):
+    """Codex P2: the default gate requires shared-capture readiness; --converged
+    requires the expected v6 acceptance, stream health, no legacy listener and
+    a published (and, when configured, registered) test recording."""
+
+    def setUp(self):
+        super().setUp()
+        from hardware.models import AudioPipeline
+        AudioPipeline.objects.update_or_create(pk=1, defaults={"sample_rate": 44100})
+        self.encoder = make_encoder()
+        self.encoder.save()
+
+    @staticmethod
+    def admission(result):
+        """The shared fixture replaces AirtapAdmission with a stub; replace it again with one reporting ``result``."""
+        from types import SimpleNamespace
+        return patch.object(source_admission, "AirtapAdmission", lambda *_a, **_k: SimpleNamespace(check=lambda: result))
+
+    def call(self, *args):
+        out = StringIO()
+        try:
+            call_command("check_encoder_retirement_readiness", *args, stdout=out)
+            return 0, out.getvalue()
+        except CommandError as exc:
+            return 1, out.getvalue() + str(exc)
+
+    def test_default_gate_requires_ready_shared_capture(self):
+        ok = preflight_module.PreflightResult(ok=True)
+        for state, expected in ((source_admission.READY, 0), (source_admission.DEFER, 1),
+                                (source_admission.NOT_APPLICABLE, 1)):
+            with self.subTest(state), patch.object(preflight_module, "run_preflight", return_value=ok), \
+                    self.admission(source_admission.Admission(state, "" if state == "ready" else "why")):
+                status, text = self.call()
+                self.assertEqual(status, expected, text)
+                self.assertIn(f"shared capture: {state}", text)
+                self.assertIn("rendered legacy markers: 0", text)
+        self.assertNotIn(FAKE_PASSWORD, text)
+
+    def test_default_gate_reports_unclassifiable_lkg_versions_without_failing(self):
+        stale = lkg_module._versions_dir("airtap") / "v-bad"
+        stale.mkdir(parents=True)
+        (stale / "script.liq").write_bytes(b"\xff")
+        with patch.object(preflight_module, "run_preflight", return_value=preflight_module.PreflightResult(ok=True)), \
+                self.admission(source_admission.Admission(source_admission.READY, "")):
+            status, text = self.call()
+        self.assertEqual(status, 0, text)
+        self.assertIn("unclassifiable=1", text)
+
+    def converge(self, *, accepted=True, live_script=None, health="ok", telnet=0, recorder="ready",
+                 register=False, leg=("published", "disabled", None)):
+        from aircheck.models import ManualAircheckConfig, ManualRecording
+        import datetime
+        import uuid
+        if accepted is True:
+            fp = lkg_module.compute_fingerprint("airtap", [self.encoder])
+        else:
+            fp = accepted
+        if fp:
+            clean = em.build_liquidsoap_script("airtap", [self.encoder], shared_capture=True, generation="g")
+            lkg_module.write_lkg("airtap", clean, {"fingerprint": fp})
+        self.script_dir.mkdir(parents=True, exist_ok=True)
+        (self.script_dir / "encoders_airtap.liq").write_text(
+            live_script if live_script is not None else
+            em.build_liquidsoap_script("airtap", [self.encoder], shared_capture=True, generation="g"))
+        # bulk_create: the station row's own save() validates real mounts and takes the recorder fence.
+        ManualAircheckConfig.objects.filter(pk=1).delete()
+        ManualAircheckConfig.objects.bulk_create([ManualAircheckConfig(pk=1, enabled=True, register_library=register)])
+        if leg is not None:
+            now = datetime.datetime.now(datetime.timezone.utc)
+            recording = ManualRecording.objects.create(
+                id=uuid.uuid4(), open=False, state="finished", requested_at=now, applied={}, authority="test",
+                name="test", current_leg_id=uuid.uuid4(), owner=uuid.uuid4())
+            track = None
+            if leg[2]:
+                from library.models import Track
+                from library.models import Artist
+                track = Track.objects.create(title="t", filepath="/srv/test/t.m4a", filename="t.m4a",
+                                             artist=Artist.objects.create(name="a"))
+            recording.legs.create(id=uuid.uuid4(), ordinal=1, started_at=now, owner=uuid.uuid4(), manifest={},
+                                  state=leg[0], library_state=leg[1], library_track=track)
+        props = dict(legacy_writer_props_active())
+        with patch.object(legacy_writer, "systemctl_show", return_value=props), \
+                patch.object(legacy_writer, "tcp_listeners",
+                             **({"side_effect": telnet} if isinstance(telnet, Exception) else {"return_value": telnet})), \
+                patch("monitoring.services.probes.evaluate_encoder_group_health",
+                      return_value=(health, {"reason": "r"})), \
+                patch("aircheck.manual.views.status_snapshot",
+                      return_value={"state": recorder, "ready": recorder == "ready"}):
+            return self.call("--converged")
+
+    def test_converged_passes_only_when_everything_holds(self):
+        status, text = self.converge()
+        self.assertEqual(status, 0, text)
+        self.assertIn("CONVERGED", text)
+        self.assertNotIn(FAKE_PASSWORD, text)
+
+    def test_a_clean_but_stale_lkg_is_not_convergence(self):
+        status, text = self.converge(accepted="a-clean-v5-or-older-fingerprint")
+        self.assertEqual(status, 1)
+        self.assertIn("accepted: NO", text)
+        self.assertEqual(self.converge(accepted=None)[0], 1)
+
+    def test_each_failed_condition_fails_convergence(self):
+        cases = {
+            "legacy live script": dict(live_script=legacy_script()),
+            "stream unhealthy": dict(health="critical"),
+            "telnet listener": dict(telnet=1),
+            "telnet unknown": dict(telnet=OSError("denied")),
+            "recorder not ready": dict(recorder="unavailable"),
+            "no finished recording": dict(leg=None),
+            "not published": dict(leg=("failed", "disabled", None)),
+            "registration expected": dict(register=True, leg=("published", "pending", None)),
+            "registration unexpected": dict(register=False, leg=("published", "registered", "track")),
+        }
+        for name, kwargs in cases.items():
+            with self.subTest(name):
+                from aircheck.models import ManualRecording, ManualRecordingLeg
+                ManualRecordingLeg.objects.all().delete()
+                ManualRecording.objects.all().delete()
+                status, text = self.converge(**kwargs)
+                self.assertEqual(status, 1, text)
+                self.assertNotIn(FAKE_PASSWORD, text)
+
+    def test_registered_recording_passes_when_registration_is_enabled(self):
+        status, text = self.converge(register=True, leg=("published", "registered", "track"))
+        self.assertEqual(status, 0, text)
+
+
+def legacy_writer_props_active():
+    return {"LoadState": "loaded", "ActiveState": "active", "SubState": "running", "MainPID": "4101",
+            "ControlPID": "0", "Job": "", "ControlGroup": legacy_writer.DEFAULT_CGROUP, "UnitFileState": "disabled"}

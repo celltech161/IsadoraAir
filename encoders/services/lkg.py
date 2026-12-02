@@ -386,7 +386,12 @@ def read_lkg(slug):
     meta_path = version_dir / "metadata.json"
     if not script_path.is_file():
         return None, None
-    script_text = script_path.read_text(encoding="utf-8")
+    try:
+        script_text = script_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        # 2.1-A: an undecodable script cannot be classified, so it is never
+        # launchable; fail closed like a corrupt pair (a fresh candidate runs).
+        return None, None
 
     meta = None
     if meta_path.is_file():
@@ -436,15 +441,17 @@ def describe_lkg_problem(slug):
             return f"last-known-good pointer refers to a missing version ({version_id!r})"
         script_text, meta = read_lkg(slug)
         if script_text is None:
-            raw = script_path.read_text(encoding="utf-8")
-            if legacy_guard.script_contains_legacy_aircheck(raw):
+            kind = classify_version(version_dir)
+            if kind == LEGACY:
                 return (
                     f"last-known-good version {version_id!r} predates the Legacy Aircheck retirement "
                     "and is not launchable (quarantined as evidence)"
                 )
+            if kind == UNCLASSIFIABLE:
+                return f"last-known-good version {version_id!r} could not be read or classified and is not launchable"
             return f"last-known-good version {version_id!r} exists but failed script/metadata integrity verification"
         return ""
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return f"last-known-good state could not be inspected: {exc}"
 
 
@@ -538,6 +545,36 @@ def write_lkg(slug, script_text, meta):
     _prune_old_versions(versions_dir, keep={v for v in (version_id, old_version_id) if v})
 
 
+#: classify_version() results.
+CLEAN = "clean"
+LEGACY = "legacy"
+UNCLASSIFIABLE = "unclassifiable"
+NO_SCRIPT = "no_script"
+
+
+def classify_version(version_dir):
+    """2.1-A: what one LKG version directory holds, without ever raising.
+
+    ``legacy``: its script carries the retired Legacy Aircheck recorder.
+    ``clean``: its script was read, decoded and carries no legacy marker.
+    ``no_script``: the directory has no ``script.liq`` (a half-written version).
+    ``unclassifiable``: anything else -- an unreadable file or directory, a
+    non-directory entry, undecodable bytes.  Callers treat it as possible
+    evidence: never launched, never pruned.
+    """
+    try:
+        raw = (Path(version_dir) / "script.liq").read_bytes()
+    except FileNotFoundError:
+        return NO_SCRIPT
+    except OSError:
+        return UNCLASSIFIABLE
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return UNCLASSIFIABLE
+    return LEGACY if legacy_guard.script_contains_legacy_aircheck(text) else CLEAN
+
+
 def _prune_old_versions(versions_dir, keep):
     """Best-effort deletion of every version directory NOT in `keep`
     (see _KEEP_VERSIONS / module docstring). Never raises -- pruning
@@ -553,14 +590,12 @@ def _prune_old_versions(versions_dir, keep):
     for entry in entries:
         if entry.name in keep:
             continue
-        try:
-            # 2.1-A: a legacy-bearing version is retirement evidence, never
-            # ordinary pruning fodder; quarantine_legacy_lkg moves it aside.
-            if legacy_guard.script_contains_legacy_aircheck(
-                    (entry / "script.liq").read_text(encoding="utf-8")):
-                continue
-        except (OSError, ValueError):
-            pass
+        # 2.1-A: only a version positively classified as clean (or one with no
+        # script at all) is ordinary pruning fodder.  Legacy-bearing versions
+        # are retirement evidence, and a version that cannot be read or decoded
+        # might be; both are kept.
+        if classify_version(entry) not in (CLEAN, NO_SCRIPT):
+            continue
         try:
             shutil.rmtree(entry)
         except OSError:
@@ -593,30 +628,38 @@ def quarantine_legacy_lkg(slug):
     promoted.  Idempotent; safe to call on every launch.  Returns a dict of
     non-secret facts: ``{"quarantined": [version ids], "pointer_moved": bool}``.
 
-    Raises OSError on a filesystem failure; callers contain it (a failure
-    leaves read_lkg/_start_group's guards fully effective, so the only cost is
-    that the evidence stays in ``versions/`` where pruning also skips it).
+    Each version is handled on its own: a version that cannot be read or
+    decoded is reported in ``unclassified`` and left where it is (read_lkg
+    refuses it and pruning keeps it), and a legacy version whose move fails is
+    reported in ``failed`` (it stays refused and unpruned).  Neither stops the
+    other versions, nor a clean current LKG or a fresh candidate.  Only a
+    failure to list the store itself raises OSError; callers contain it.
     """
-    result = {"quarantined": [], "pointer_moved": False}
+    result = {"quarantined": [], "unclassified": [], "failed": [], "pointer_moved": False}
     versions_dir = _versions_dir(slug)
     if not versions_dir.is_dir():
         return result
     quarantine_dir = _slug_dir(slug) / LEGACY_QUARANTINE_DIRNAME
     moved_ids = []
     for entry in sorted(versions_dir.iterdir()):
-        script_path = entry / "script.liq"
-        if not entry.is_dir() or not script_path.is_file():
+        kind = classify_version(entry)
+        if kind == UNCLASSIFIABLE:
+            result["unclassified"].append(entry.name)
             continue
-        if not legacy_guard.script_contains_legacy_aircheck(script_path.read_text(encoding="utf-8")):
+        if kind != LEGACY:
             continue
-        _ensure_dir(quarantine_dir, _DIR_MODE)
-        target = quarantine_dir / entry.name
-        n = 1
-        while target.exists():
-            n += 1
-            target = quarantine_dir / f"{entry.name}.{n}"
-        os.rename(entry, target)
-        os.chmod(target, _DIR_MODE)
+        try:
+            _ensure_dir(quarantine_dir, _DIR_MODE)
+            target = quarantine_dir / entry.name
+            n = 1
+            while target.exists():
+                n += 1
+                target = quarantine_dir / f"{entry.name}.{n}"
+            os.rename(entry, target)
+            os.chmod(target, _DIR_MODE)
+        except OSError:
+            result["failed"].append(entry.name)
+            continue
         moved_ids.append(entry.name)
     if moved_ids:
         _fsync_dir(versions_dir)

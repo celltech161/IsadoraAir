@@ -2,13 +2,12 @@
 
 Retired surfaces are absent, the historical models/rows survive read-only, no
 migration is produced, the independent recorder's contract is untouched, and the
-operator tooling (provenance export, Session-37 preservation script) works on
+read-only provenance export works on
 synthetic trees only -- nothing here reads a station path.
 """
 import hashlib
 import importlib.util
 import json
-import os
 import re
 import subprocess
 import tempfile
@@ -158,120 +157,3 @@ class ProvenanceExportTests(TestCase):
             self.assertEqual(fact["bytes"], 12)
             self.assertEqual(legacy.read_bytes(), b"legacy-bytes")
         self.assertEqual(AircheckSession.objects.count(), 1)
-
-
-SCRIPT = BASE / "deploy/preserve_legacy_aircheck_evidence.sh"
-SEGMENTS = [f"segment-00000{n}.aac" for n in range(1, 6)]
-PARTIAL = ".aircheck-20261124-220236.aircheck-partial-37.m4a"
-
-
-class PreservationScriptTests(SimpleTestCase):
-    """The exact operator procedure, against a synthetic copy of the KOGR layout."""
-
-    def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
-        self.source = self.root / "music" / "Aircheck"
-        self.staging = self.source / ".isadoraair-aircheck-staging" / "37"
-        self.staging.mkdir(parents=True)
-        for index, name in enumerate(SEGMENTS):
-            (self.staging / name).write_bytes(bytes([index]) * (1000 + index))
-        (self.staging / "segments.ffconcat").write_text("ffconcat version 1.0\n" + "".join(f"file '{n}'\n" for n in SEGMENTS))
-        (self.source / PARTIAL).write_bytes(b"partial-m4a" * 100)
-        self.final = self.source / "aircheck-20261124-203605.m4a"
-        self.final.write_bytes(b"published-legacy")
-        self.manual_stage = self.source / ".manual-aircheck-v1"
-        self.manual_stage.mkdir()
-        (self.manual_stage / "journal").write_bytes(b"independent-recorder-state")
-        self.evidence = self.root / "evidence" / "kogr"
-        self.record = self.root / "provenance.json"
-        self.record.write_text("{}")
-
-    def run_script(self, *extra, execute=True, evidence=None):
-        argv = ["bash", str(SCRIPT), "--source-dir", str(self.source), "--evidence-dir", str(evidence or self.evidence),
-                "--record", str(self.record), "--inventory", str(self.final), *extra]
-        if execute:
-            argv.append("--execute")
-        return subprocess.run(argv, capture_output=True, text=True)
-
-    def snapshot(self):
-        return {str(p.relative_to(self.source)): (p.stat().st_size, hashlib.sha256(p.read_bytes()).hexdigest())
-                for p in sorted(self.source.rglob("*")) if p.is_file()}
-
-    def test_dry_run_prints_the_exact_plan_and_writes_nothing(self):
-        before = self.snapshot()
-        result = self.run_script(execute=False)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("DRY RUN", result.stdout)
-        for name in SEGMENTS + ["segments.ffconcat", f"partial-37.m4a"]:
-            self.assertIn(name, result.stdout)
-        self.assertFalse(self.evidence.exists())
-        self.assertEqual(self.snapshot(), before)
-
-    def test_execute_copies_hashes_verifies_and_leaves_the_source_untouched(self):
-        before = self.snapshot()
-        result = self.run_script()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.snapshot(), before)
-        manifest = [line.split("\t") for line in (self.evidence / "MANIFEST.tsv").read_text().splitlines()[1:]]
-        self.assertEqual(len(manifest), 8)  # 5 segments + ffconcat + partial + 1 record
-        for rel, size, digest, source in manifest:
-            copy = self.evidence / rel
-            self.assertEqual(copy.stat().st_size, int(size))
-            self.assertEqual(hashlib.sha256(copy.read_bytes()).hexdigest(), digest)
-            self.assertEqual(oct(copy.stat().st_mode & 0o777), "0o400")
-            self.assertEqual(hashlib.sha256(Path(source).read_bytes()).hexdigest(), digest)
-        self.assertEqual(oct(self.evidence.stat().st_mode & 0o777), "0o700")
-        inventory = (self.evidence / "INVENTORY.tsv").read_text()
-        self.assertIn(str(self.final), inventory)
-        self.assertIn(hashlib.sha256(b"published-legacy").hexdigest(), inventory)
-        self.assertFalse((self.evidence / self.final.name).exists())  # inventory only, never copied
-        check = subprocess.run(["sha256sum", "--check", "--strict", "SHA256SUMS"], cwd=self.evidence,
-                               capture_output=True, text=True)
-        self.assertEqual(check.returncode, 0, check.stdout)
-
-    def test_unexpected_staging_entries_are_reported_and_never_copied_or_touched(self):
-        (self.staging / "stray.tmp").write_bytes(b"x")
-        before = self.snapshot()
-        result = self.run_script()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("stray.tmp", result.stderr)
-        self.assertFalse((self.evidence / "staging-37" / "stray.tmp").exists())
-        self.assertEqual(self.snapshot(), before)
-
-    def test_a_missing_expected_file_refuses_before_writing(self):
-        (self.staging / "segment-000003.aac").unlink()
-        result = self.run_script()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(self.evidence.exists())
-
-    def test_refuses_an_evidence_directory_inside_the_library_or_nonempty(self):
-        for bad in (self.source / "evidence", self.source, self.source.parent):
-            with self.subTest(bad=str(bad)):
-                result = self.run_script(evidence=bad)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertFalse((self.source / "evidence").exists())
-        self.evidence.mkdir(parents=True)
-        (self.evidence / "old").write_text("x")
-        result = self.run_script()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual((self.evidence / "old").read_text(), "x")
-
-    def test_refuses_symlinked_sources_and_relative_or_dotdot_paths(self):
-        (self.staging / "segment-000002.aac").unlink()
-        (self.staging / "segment-000002.aac").symlink_to(self.source / "aircheck-20261124-203605.m4a")
-        self.assertNotEqual(self.run_script().returncode, 0)
-        (self.staging / "segment-000002.aac").unlink()
-        (self.staging / "segment-000002.aac").write_bytes(b"x" * 1001)
-        result = subprocess.run(["bash", str(SCRIPT), "--source-dir", "relative/dir", "--evidence-dir",
-                                 str(self.evidence)], capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        result = subprocess.run(["bash", str(SCRIPT), "--source-dir", str(self.source) + "/../Aircheck",
-                                 "--evidence-dir", str(self.evidence)], capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-
-    def test_script_contains_no_deletion_move_or_glob_over_the_library(self):
-        text = SCRIPT.read_text()
-        code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
-        self.assertIsNone(re.search(r"\brm\b|\bmv\s+[^\n]*\$source|\bfind\b[^\n]*-delete|\s-exec(?:dir)?\b|\bshred\b|\btruncate\b", code))

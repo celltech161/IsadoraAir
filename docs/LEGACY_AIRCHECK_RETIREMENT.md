@@ -18,18 +18,17 @@ back to.
 | Liquidsoap script | No `output.file` recording branch, no `aircheck_*` helpers, no telnet server (`settings.server.telnet`, `server.register`). `build_liquidsoap_script(..., shared_capture=, ...)` replaces the overloaded `host_aircheck` flag. |
 | Encoder config version | `ENCODER_CONFIG_FORMAT_VERSION` 5 -> 6. Every group's fingerprint changes (see section 4). |
 | Launch guard | `encoders/services/legacy_guard.py` refuses any script with a legacy marker on **every** launch path (fast path, candidate, rejected-fingerprint fallback, prelaunch fallback, rollback, generation substitution, reconciliation) and in LKG read/write/candidate/preflight. It tokenises: comments and string contents are ignored, an unterminated string fails closed. Markers are reported by name only, never by line. |
-| LKG | A persisted LKG that contains legacy markers is non-launchable. `quarantine_legacy_lkg` moves it (modes, bytes and hash preserved, directory 0700) to `LKG_DIR/<slug>/quarantine-legacy-aircheck/<version>` with a `NON-LAUNCHABLE-EVIDENCE.txt` note, and never prunes it. |
+| LKG | A persisted LKG that contains legacy markers is non-launchable. `quarantine_legacy_lkg` moves it (modes, bytes and hash preserved, directory 0700) to `LKG_DIR/<slug>/quarantine-legacy-aircheck/<version>` with a `NON-LAUNCHABLE-EVIDENCE.txt` note, and never prunes it. A version that cannot be read or decoded is kept in place, never launched and never pruned; it does not block a clean LKG or a fresh candidate. |
 | Endpoints / commands | Removed routes: `GET /api/aircheck/status/` (`aircheck:api-status`), `POST /api/aircheck/start/` (`api-start`), `POST /api/aircheck/stop/` (`api-stop`) and their handlers in `aircheck/views.py`. Removed commands: `maintain_aircheck_buffer`, `maintain_aircheck_recovery`. Removed modules: `aircheck/services/` (`recorder`, `recovery`), `aircheck/views.py`. Kept: `/api/aircheck/manual/status/`, `/api/aircheck/manual/command/` (both gated by `aircheck.control`). |
 | Models | `AircheckConfig` / `AircheckSession` and their rows are kept as read-only history (admin: view only, even for a superuser). No migration. |
 | Monitoring | The legacy card, polling and assets are removed. `ensure_run_tmpfs_monitor_check()` moved to `monitoring/services/run_check.py` and runs when the monitoring service starts (the `/run` tmpfs capacity check is retained). |
 | systemd | The four `isadoraair-aircheck-{buffer,recovery}.{service,timer}` templates are **inert compatibility units** (`ExecStart=/bin/true`; timers `OnCalendar=2000-01-01 00:00:00 UTC`, `Persistent=false`, `RemainAfterElapse=yes`). Same names, same protected policy (generation 16, no policy change, no manual Git advance). |
 | Backup | The music exclusion is unchanged. Published legacy recordings stay in the Library. |
 
-New operator tools (all read-only or dry-run by default):
+New operator tools (both read-only):
 
-* `manage.py check_encoder_retirement_readiness` - section 6 (`--writer-state-only` proves the legacy writer is stopped).
-* `manage.py export_legacy_aircheck_provenance [--hash-files]` - JSON of the historical rows and files.
-* `deploy/preserve_legacy_aircheck_evidence.sh` - section 5.
+* `manage.py check_encoder_retirement_readiness` - the three transition gates of section 6 (default: ready to stop; `--encoders-stopped`: ready to install; `--converged`: done).
+* `manage.py export_legacy_aircheck_provenance [--hash-files]` - JSON of the historical rows and files (section 5).
 
 ## 2. The legacy writer and why the transition is controlled
 
@@ -54,26 +53,26 @@ All references are to r0152 `2100a46` unless stated. *Verified* = read in source
 
 ### 2.2 The supported transition: stop the writer before the install
 
-The invariant is: **no supported transition or documented failure state leaves a legacy writer running without effective buffer maintenance.** It holds by removing the writer *before* the maintenance is removed:
+The invariant is: **no supported transition or documented failure state leaves a legacy writer running without its buffer maintenance.** It holds by removing the writer *before* the maintenance is removed, and by never starting the encoders again until the code they will run is established:
 
-1. The operator stops `isadoraair-encoders` (this also ends the writer) after the checks that need it running.
-2. The install then runs with no writer. A failure at any updater step leaves the encoders stopped, which is safe (no writer, no growth).
-3. The encoders are started only on the new code (updater restart, or by hand), where the legacy guard makes launching a legacy writer impossible.
-4. If the install never advances the source, the abort is to start the encoders on the **old** code, where the old timers and commands are still intact.
+1. The operator **disables** `isadoraair-encoders` (no boot start while the transition is incomplete; the updater's explicit `systemctl restart` still starts a disabled unit) and **stops** it. Stopping ends the manager and every process in its cgroup, Liquidsoap included.
+2. `check_encoder_retirement_readiness --encoders-stopped` proves it from systemd: unit inactive, no main/control process, no queued job, unit disabled, the service cgroup gone or empty, nothing listening on the legacy telnet port `127.0.0.1:1234`. Anything it cannot read is INDETERMINATE, which blocks the install like a running writer.
+3. The install runs with no writer. The updater starts `isadoraair-encoders` only in its declared restart, which comes after the source has advanced, so it runs the new code; the legacy guard makes launching a legacy writer impossible there.
+4. Every failure is resolved by its recorded milestones (section 6.1), never by a blind restart.
 
-Cost, stated plainly: all stream groups are off air from the stop until the encoders start again, which is the whole install (source fast-forward, optional `collectstatic`, unit reconcile, then the earlier service restarts) plus the new manager's startup and candidate probation. That is longer than the roughly in-place restart the previous procedure assumed; the duration was **not measured** and must be recorded at the station. Plan it for a low-impact window and announce it.
+Cost, stated plainly: every stream group is off air from the stop until the new encoders connect, which is the whole install plus the new manager's startup and candidate probation. The duration was **not measured**; record it at the station and plan a low-impact window.
 
-The independent recorder is not stopped by this. Its readiness is judged from the producer's PCM substream (`aircheck/manual/source.py`), not from the encoder service; this was read in source, not exercised.
+The independent recorder is not stopped by this. Its readiness is judged from the producer's PCM substream (`aircheck/manual/source.py`), not from the encoder service.
 
 ## 3. LKG transition (Option A, fix-forward)
 
 On the first manager start on the new code, per group:
 
-1. `_launch_group` quarantines legacy-bearing LKG versions (contained: an `OSError` is logged and raised as a monitor event, never fatal).
+1. `_launch_group` classifies every stored LKG version: `clean`, `legacy`, `unclassifiable` (unreadable file or directory, undecodable bytes) or `no_script`. Legacy versions are moved to the quarantine directory; unclassifiable ones stay where they are. Neither is ever launched or pruned, each version is handled on its own, and any failure is logged and raised as a monitor event, never fatal. A clean current LKG or a fresh candidate proceeds regardless.
 2. With no valid LKG the launch is a **candidate** under the normal probation.
 3. On probation success the v6 script is promoted to LKG.
 
-There is deliberately **no fallback to a legacy script**. If the first v6 candidate fails the group stays down and the failure is recorded. The fix is forward: correct the cause and restart `isadoraair-encoders` on the new code. Once the source has advanced, never restore, copy or launch a legacy-bearing script, and never roll the checkout back to r0152 to "get the old encoder back": that path would resurrect the unmaintained writer. `check_encoder_retirement_readiness` (section 6, step 4) exists so a bad candidate is found before the encoders are stopped.
+There is deliberately **no fallback to a legacy script**. If the first v6 candidate fails the group stays down and the failure is recorded. The fix is forward: correct the cause and restart `isadoraair-encoders` on the new code. Once the source has advanced, never restore, copy or launch a legacy-bearing script, and never roll the checkout back to r0152 to "get the old encoder back": that path would resurrect the unmaintained writer. The default `check_encoder_retirement_readiness` gate (section 6, step 5) exists so a bad candidate is found before the encoders are stopped.
 
 ## 4. Interruption terms (expected vs. measured)
 
@@ -85,116 +84,233 @@ These are different things and are not interchangeable:
 
 Other groups: their fingerprints also change under v6, so each gets a fresh candidate launch on the first start. The format bump itself causes no later restart.
 
-## 5. Preserving the KOGR Session 37 evidence
+## 5. Preserving the KOGR Session 37 evidence (operator procedure, KOGR only)
 
-Run on KOGR **before** the encoders are stopped, from a release checkout (never write under `/opt/isadoraair`). The script only reads the Library, names every source file explicitly (no glob, no recursion), refuses an evidence directory inside or containing the Library/Aircheck/waveform/recorder trees, a non-empty directory or any symlink, copies the five ADTS segments, `segments.ffconcat` and the hidden partial M4A, hashes before and after, verifies with `sha256sum --check --strict`, and re-hashes the sources. This engineering assignment does **not** execute it.
+This is a one-time, operator-supervised task, not a product feature. It must be complete and accepted **before** anything in section 6 is stopped. It reads and copies only; it never moves, renames or deletes an original. This engineering assignment does **not** execute it.
+
+### 5.1 What is preserved
+
+Exact sources, from the 2026-12-01 read-only KOGR inventory (`~/isadoraair-2.1-a-legacy-aircheck-retirement/kogr_legacy_files.txt`). Session 37 has **no database row** (it was deleted in admin), so these files are its only record.
+
+| Bundle path | Source | Bytes |
+|---|---|---|
+| `session37/segment-000001.aac` | `/srv/isadoraair/music/Aircheck/.isadoraair-aircheck-staging/37/segment-000001.aac` | 67121152 |
+| `session37/segment-000002.aac` | same directory, `segment-000002.aac` | 67379200 |
+| `session37/segment-000003.aac` | same directory, `segment-000003.aac` | 67379200 |
+| `session37/segment-000004.aac` | same directory, `segment-000004.aac` | 67424256 |
+| `session37/segment-000005.aac` | same directory, `segment-000005.aac` | 27762688 |
+| `session37/segments.ffconcat` | same directory, `segments.ffconcat` | 445 |
+| `session37/.aircheck-20261124-220236.aircheck-partial-37.m4a` | `/srv/isadoraair/music/Aircheck/.aircheck-20261124-220236.aircheck-partial-37.m4a` | 294669735 |
+| `legacy-files/aircheck-20261124-203605.m4a` | `/srv/isadoraair/music/Aircheck/aircheck-20261124-203605.m4a` (published, in the Library) | 784939 |
+| `legacy-files/aircheck-20261128-134818.m4a` | `/srv/isadoraair/music/Aircheck/aircheck-20261128-134818.m4a` (published, in the Library) | 2422318 |
+| `legacy-files/aircheck-20260720-230453.m4a` | `/srv/isadoraair/aircheck/aircheck-20260720-230453.m4a` (legacy-named, not in the Library) | 77989 |
+| `legacy-files/aircheck-20260720-230527.mp3` | `/srv/isadoraair/aircheck/aircheck-20260720-230527.mp3` (legacy-named, not in the Library) | 45567 |
+| `records/provenance.json` | `manage.py export_legacy_aircheck_provenance --hash-files` (historical config/session rows, Library tracks and file hashes) | - |
+| `records/session37-investigation-README.md` | `~/isadoraair-aircheck-37-investigation-evidence/README.md` | - |
+| `records/session37-investigation-SHA256SUMS` | `~/isadoraair-aircheck-37-investigation-evidence/SHA256SUMS` (118 entries) | - |
+| `records/1.23-b-ARCHITECTURE_ASSESSMENT.md` | `~/isadoraair-1.23-aircheck-evidence/ARCHITECTURE_ASSESSMENT.md` | - |
+| `records/2.1-a-inventory-REPORT.md` | `~/isadoraair-2.1-a-legacy-aircheck-retirement/REPORT.md` | - |
+| `records/kogr_units.txt`, `kogr_runtime.txt`, `kogr_lkg_and_buffer.txt`, `kogr_db_readonly.txt`, `kogr_legacy_files.txt` | the same 2.1-A inventory directory (5 files; `kogr_runtime.txt` is the redacted copy) | - |
+| `SOURCES.sha256` | SHA-256 of every source file above, by absolute path, taken before copying | - |
+
+That is **22 files**, plus `SHA256SUMS` (every one of the 22) and `COMPLETE` (written last). If any byte count differs from the table, or a source is missing, stop and ask: the inventory is out of date. The published recordings stay in the Library; the bundle holds copies. The full Session 37 investigation directory (about 2.5 GB, including the recovery candidate) is preserved as-is in step 5.3.
+
+### 5.2 Build the bundle on the station
+
+As the application user. `E` is outside the Library, the music tree and the recorder directories; it must not exist yet.
 
 ```bash
-# 1. Dry run: prints every source with byte counts and writes nothing.
-deploy/preserve_legacy_aircheck_evidence.sh \
-    --source-dir /srv/isadoraair/music/Aircheck \
-    --evidence-dir /srv/isadoraair/evidence/legacy-aircheck-session37-KOGR
+E=/srv/isadoraair/evidence/legacy-aircheck-2.1-a-KOGR
+S=/srv/isadoraair/music/Aircheck/.isadoraair-aircheck-staging/37
+L=/srv/isadoraair/music/Aircheck
+I=~/isadoraair-2.1-a-legacy-aircheck-retirement
 ```
 
-```bash
-# 2. Provenance export (read-only): historical config/session rows, Library tracks, file facts with SHA-256.
-cd /path/to/verified-release-checkout
-/opt/isadoraair/venv/bin/python manage.py export_legacy_aircheck_provenance --hash-files \
-    > /srv/isadoraair/evidence/legacy-aircheck-provenance-KOGR.json
-```
-
-Before step 3, assemble the record list:
-
-* **Historical incident reports and provenance.** Pass every relevant existing report as its own `--record /absolute/path` (the Session 37 incident and investigation reports, the 2026-11-24 audit notes, and the provenance export from step 2). Do not add a directory: each record is one named regular file.
-* **Surviving published legacy recordings.** Inventory **both** published legacy recordings in place with `--inventory` (hashed, not copied, never moved). Name them from the provenance export's `library_tracks`/`files` entries (they match `aircheck-YYYYMMDD-HHMMSS.<ext>`); do not infer them from a glob. The earlier example named only `aircheck-20261124-203605.m4a`; add the second surviving recording by its exact path.
-
-```bash
-# 3. Execute. Repeat --record and --inventory once per file.
-deploy/preserve_legacy_aircheck_evidence.sh --execute \
-    --source-dir /srv/isadoraair/music/Aircheck \
-    --evidence-dir /srv/isadoraair/evidence/legacy-aircheck-session37-KOGR \
-    --record /srv/isadoraair/evidence/legacy-aircheck-provenance-KOGR.json \
-    --record /absolute/path/to/each/incident-report \
-    --inventory /srv/isadoraair/music/Aircheck/aircheck-20261124-203605.m4a \
-    --inventory /srv/isadoraair/music/Aircheck/<second-surviving-legacy-recording>
-```
-
-Record the printed `SHA256SUMS` digest. Nothing is moved or deleted; the published legacy recordings stay in the Library. Do not touch the independent recorder's staging, publication or recovery directories.
-
-**Operator acceptance requirement (independent copy).** The evidence directory is on the station. Acceptance of this step additionally requires a copy stored **independently of the station** (another host or removable media of the operator's choosing), re-verified there with `cd <copy> && sha256sum --check --strict SHA256SUMS`, with the verification output and the `SHA256SUMS` digest recorded. This does not change the automated backup policy, which keeps excluding the music tree. Do not proceed to the encoder stop until this is done.
-
-Diagnostics stay credential-safe throughout: no command here prints a script line, a destination credential or an LKG script; outputs are counts, names, hashes and verdicts.
-
-## 6. Station convergence runbook (KOGR)
-
-Everything here is an **operator action on the station**; the release does none of it by itself. Do not run it as part of the engineering review.
-
-1. **Baseline.** Note the installed release and commit (`git -C /opt/isadoraair rev-parse HEAD` must be the r0152 commit), protected generation (16), encoder and destination status, the independent recorder's state, and that the last backup succeeded. Confirm `isadoraair-aircheck-buffer.timer` is active.
-2. **No active recording.** Neither recorder may be recording and no legacy session may be running. Do not proceed mid-recording.
-3. **Preserve evidence** (section 5): dry run, provenance export, execute, and the independent verified copy.
-4. **Pre-stop validation** (read-only; run from a separate verified release checkout with the production venv and environment, as the application user). The encoders must still be running for the old LKG to be assessed:
+1. **Check every path.** `test ! -e "$E"` must succeed. Run `namei -l` on `$(dirname "$E")` and on every source path in the table: every component must be a directory (`d`) and the last a regular file (`-`), never a link (`l`). Run `stat -c '%F %s %n'` on every source: `regular file` and the table's byte count.
+2. **Hash the sources** (this is the inventory, including both published recordings):
 
    ```bash
-   /opt/isadoraair/venv/bin/python manage.py check_encoder_retirement_readiness
+   install -d -m 0700 "$E" "$E/session37" "$E/legacy-files" "$E/records"
+   sha256sum "$S"/segment-00000{1,2,3,4,5}.aac "$S/segments.ffconcat" \
+       "$L/.aircheck-20261124-220236.aircheck-partial-37.m4a" \
+       "$L/aircheck-20261124-203605.m4a" "$L/aircheck-20261128-134818.m4a" \
+       /srv/isadoraair/aircheck/aircheck-20260720-230453.m4a /srv/isadoraair/aircheck/aircheck-20260720-230527.mp3 \
+       > "$E/SOURCES.sha256"
    ```
 
-   Expect, for every enabled group: no validation problems, `rendered legacy markers: 0`, `preflight: ok`, a `launch kind on restart` and the fdkaac need. Non-zero exit = **stop**; do not stop the encoders or install.
-5. **Confirm the release manifest declares `isadoraair-encoders` in `services_requiring_restart`** (section 8). If it does not, do not proceed: the install would not start the encoders again.
-6. **Stop the legacy writer** (this is when listener interruption begins; note the time):
+3. **Copy** (no glob over a Library directory; every name explicit):
+
+   ```bash
+   cp --no-dereference --preserve=mode,timestamps "$S"/segment-00000{1,2,3,4,5}.aac "$S/segments.ffconcat" \
+       "$L/.aircheck-20261124-220236.aircheck-partial-37.m4a" "$E/session37/"
+   cp --no-dereference --preserve=mode,timestamps "$L/aircheck-20261124-203605.m4a" "$L/aircheck-20261128-134818.m4a" \
+       /srv/isadoraair/aircheck/aircheck-20260720-230453.m4a /srv/isadoraair/aircheck/aircheck-20260720-230527.mp3 \
+       "$E/legacy-files/"
+   cp ~/isadoraair-aircheck-37-investigation-evidence/README.md "$E/records/session37-investigation-README.md"
+   cp ~/isadoraair-aircheck-37-investigation-evidence/SHA256SUMS "$E/records/session37-investigation-SHA256SUMS"
+   cp ~/isadoraair-1.23-aircheck-evidence/ARCHITECTURE_ASSESSMENT.md "$E/records/1.23-b-ARCHITECTURE_ASSESSMENT.md"
+   cp "$I/REPORT.md" "$E/records/2.1-a-inventory-REPORT.md"
+   cp "$I"/kogr_units.txt "$I"/kogr_runtime.txt "$I"/kogr_lkg_and_buffer.txt "$I"/kogr_db_readonly.txt \
+       "$I"/kogr_legacy_files.txt "$E/records/"
+   ```
+
+4. **Provenance export** (read-only; from the verified release checkout `R`, with the station environment, as the application user):
+
+   ```bash
+   sudo systemd-run --quiet --wait --pipe --uid=<app-user> --gid=<app-user> -p WorkingDirectory="$R" \
+       -p EnvironmentFile=/opt/isadoraair/.env \
+       /opt/isadoraair/venv/bin/python manage.py export_legacy_aircheck_provenance --hash-files \
+       > "$E/records/provenance.json"
+   ```
+
+   Confirm `provenance.json` lists both published recordings, and that its `sha256` values for them equal the ones in `SOURCES.sha256`.
+5. **Verify, then mark complete** (`COMPLETE` is written only if every check passes):
+
+   ```bash
+   cd "$E" && sha256sum --check --strict SOURCES.sha256 \
+     && find . -type f ! -name SHA256SUMS ! -name COMPLETE -printf '%P\n' | LC_ALL=C sort > /dev/shm/bundle.list \
+     && test "$(wc -l < /dev/shm/bundle.list)" -eq 22 \
+     && xargs -d '\n' -a /dev/shm/bundle.list sha256sum > SHA256SUMS \
+     && sha256sum --check --strict SHA256SUMS \
+     && diff <(cut -d' ' -f1 SOURCES.sha256 | sort) \
+             <(grep -E '  (session37|legacy-files)/' SHA256SUMS | cut -d' ' -f1 | sort) \
+     && sha256sum SHA256SUMS > COMPLETE && cat COMPLETE; rm -f /dev/shm/bundle.list
+   ```
+
+   The first check proves the originals did not change during the copy; the count, the full checksum list, and the source-to-copy digest comparison prove the bundle is exactly the 22 files. A bundle without `COMPLETE` is **incomplete**, whatever else it contains. Record the printed `SHA256SUMS` digest in the acceptance record (below), outside the bundle.
+
+### 5.3 Independent copy
+
+Copy the whole bundle directory **and** `~/isadoraair-aircheck-37-investigation-evidence` to storage independent of the station (another host or removable media of the operator's choosing), then verify each copy there:
+
+```bash
+cd <copy>/legacy-aircheck-2.1-a-KOGR && sha256sum --check --strict SHA256SUMS \
+  && sha256sum --check --strict COMPLETE \
+  && test "$(find . -type f ! -name SHA256SUMS ! -name COMPLETE | wc -l)" -eq 22 \
+  && test "$(wc -l < SHA256SUMS)" -eq 22
+```
+
+```bash
+cd <copy>/isadoraair-aircheck-37-investigation-evidence && sha256sum --check --strict SHA256SUMS \
+  && sha256sum SHA256SUMS
+```
+
+Both digests must equal the recorded ones: the bundle's `SHA256SUMS` digest from 5.2, and the investigation `SHA256SUMS` digest (which begins `0d58d57e`; record it in full from the station first). A copy that lost a file fails the first check; one whose checksum list was edited fails the `COMPLETE` check.
+
+### 5.4 Acceptance
+
+The operator records: the station bundle path, the independent location, both `SHA256SUMS` digests, the file counts (22 and 118), the verification output from both locations, and the explicit statement **"Session 37 evidence bundle complete and independently verified."** Section 6 may not start without it. The station bundle stays where it is; nothing in the Library or the staging directory is moved or deleted. The backup policy is unchanged (it still excludes the music tree); the independent copy is the preservation.
+
+Diagnostics stay credential-safe throughout: nothing here prints a script line, a destination credential or an LKG script.
+
+## 6. Station transition (KOGR)
+
+Every step is an **operator action on the station**; the release does none of it. Do not run it as part of the engineering review.
+
+Gates run from a verified checkout `R` of the release commit (a separate clone, never a linked worktree of `/opt/isadoraair`), with the station environment, as the application user:
+
+```bash
+gate() { sudo systemd-run --quiet --wait --pipe --uid=<app-user> --gid=<app-user> -p WorkingDirectory="$R" \
+    -p EnvironmentFile=/opt/isadoraair/.env \
+    /opt/isadoraair/venv/bin/python manage.py check_encoder_retirement_readiness "$@"; }
+```
+
+Updater facts used below come from the job's own durable state, `/var/lib/isadoraair-updater/jobs/<job-id>.json` (`state`, `failure_classification`, `milestones`; read it with `sudo python3 -m json.tool`), and from `systemctl show`, never from what the job was expected to do.
+
+1. **Baseline.** `git -C /opt/isadoraair rev-parse HEAD` is the r0152 commit and `git -C /opt/isadoraair status --porcelain` is empty; protected generation 16; no Update Center job in `accepted` or `running`; last backup succeeded; `systemctl is-enabled isadoraair-encoders` is `enabled` and `isadoraair-aircheck-buffer.timer` is active. Record the encoder and destination status and the independent recorder's state.
+2. **No recording in progress**, on either recorder.
+3. **KOGR: section 5 accepted.**
+4. **Confirm the release manifest** declares `isadoraair-gunicorn`, `isadoraair-monitoring` and `isadoraair-encoders` in `services_requiring_restart` (section 8). If not, stop: the install would not start the encoders.
+5. **Ready to stop** (encoders still running):
+
+   ```bash
+   gate
+   ```
+
+   It must end `READY to stop the encoders`: `shared capture: ready` (the existing `check_airtap_admission` gate), and for every enabled group no validation problem, `rendered legacy markers: 0` and `preflight: ok`. Anything else: stop here; nothing has changed.
+6. **Disable, then stop** (listener interruption begins; note the time):
+
+   ```bash
+   sudo systemctl disable isadoraair-encoders
+   ```
 
    ```bash
    sudo systemctl stop isadoraair-encoders
    ```
 
-   Then prove it, as the application user:
+7. **Ready to install:**
 
    ```bash
-   systemctl is-active isadoraair-encoders        # expect: inactive
-   /opt/isadoraair/venv/bin/python manage.py check_encoder_retirement_readiness --writer-state-only
+   gate --encoders-stopped
    ```
 
-   The second command must print `legacy writer: none` and exit 0. If it reports a running writer, do not install; stop the process holding the file via the service, never by `rm`/`kill` of arbitrary pids, and re-check. Re-check `is-active` immediately before starting the install.
-7. **Install** through the Update Center. The updater advances the source, reconciles the four inert units (nothing is enabled or started for them), restarts the declared services in order, and starts `isadoraair-encoders` on the new code last, then runs its postflight checks.
-8. **Verify** (all must hold; note the time each destination reconnects):
-   * the updater job succeeded and HEAD is the release commit;
-   * all enabled destinations connected;
-   * the v6 script promoted to LKG (`check_encoder_retirement_readiness` shows a valid clean LKG; legacy versions appear only under `quarantine-legacy-aircheck`);
-   * no legacy markers in the live script, nothing listening on the old telnet port (`:1234`), no process holding `/run/isadoraair/aircheck-current.audio`, and the file not changing (`--writer-state-only`);
-   * the independent recorder reports `capture_ready` and a **short test recording** completes and appears in the Library.
-9. **Disable the inert timers** (tidy-up, after convergence): `sudo systemctl disable --now isadoraair-aircheck-buffer.timer isadoraair-aircheck-recovery.timer`.
-10. **Remove obsolete `/run` files**, only now, after step 8 confirms no process holds them: `/run/isadoraair/aircheck-current.audio`, `/run/isadoraair/aircheck.lock`, `/run/isadoraair/aircheck_buffer_state.json` (exact names, no globs).
-11. **Fresh backup** and confirm it succeeds. (A protected-runtime generation change would require a recovery-payload refresh; this release does not change the generation.)
+   It must print `encoder service: STOPPED`. `NOT STOPPED` or `INDETERMINATE` means **do not install**: read the reasons, fix them through systemd (never `kill`/`rm` of arbitrary pids or files), and re-run. Run it again immediately before starting the install.
+8. **Install** through the Update Center (direct or cumulative). It advances the source, reconciles the four inert units (nothing enabled or started for them), restarts the declared services in order, starts `isadoraair-encoders` on the new code, then runs postflight.
+9. **Converged.** Make a short test recording on the independent recorder and let it finish, then:
 
-### 6.1 Abort and fix-forward by state
+   ```bash
+   gate --converged
+   ```
 
-| State | Writer | Safe action |
-|---|---|---|
-| **A. Before step 6** (nothing stopped) | Old writer, maintained by the old timers | Abort freely; change nothing. |
-| **B. Pre-install abort** (encoders stopped, install not started, or the job failed before `source_advanced`, e.g. validation, fetch, preflight) | None | Check `git -C /opt/isadoraair rev-parse HEAD` is still the r0152 commit and the old timer is active, then `sudo systemctl start isadoraair-encoders`. This is the pre-retirement state with its maintenance intact; the old LKG and old code are still consistent. Re-plan the window. |
-| **C. Interrupted or failed install, source advanced, convergence incomplete** (failure at `collectstatic`, unit reconcile or any service restart, or an `AMBIGUOUS_INTERRUPTED_SERVICE_RESTART`) | None (encoders still stopped; the updater never starts them before its own encoder restart) | Do **not** start the old code and do not roll the checkout back. Resolve the recorded failure as the Update Center instructs (it is `manual=True` here), confirm HEAD is the release commit, then either let a re-run complete the declared restarts or `sudo systemctl start isadoraair-encoders` on the new code. A start on the new code cannot launch a legacy writer. |
-| **D. Failed first v6 candidate** (encoders running on new code, a group down) | None | Fix-forward only: read the group failure in Monitoring (credential-safe), correct the cause (configuration, source, destination), `sudo systemctl restart isadoraair-encoders`. No legacy fallback and no legacy LKG, ever. Quarantined versions stay as evidence. |
-| **E. Successful convergence** | None | Steps 8-11. |
-| **F. Out-of-procedure install** (the encoders were left running and the source advanced) | Old writer, **unmaintained** | Not a supported path, but recover immediately: `sudo systemctl restart isadoraair-encoders` (the new code starts; the old child is terminated), then `--writer-state-only` and step 8. The `/run` capacity check is only a detective alarm, never the control. |
+   It must end `CONVERGED`: encoder service active; for every enabled group `expected v6 configuration accepted: yes` (the accepted LKG fingerprint equals the one the current configuration renders, not merely "a clean LKG exists"), `live script legacy markers: 0` and `stream health: ok` (the Monitoring evaluation, including destination connectivity); `legacy telnet listeners: 0`; independent recorder `ready`; the test recording published, and registered in the Library exactly when `register_library` is enabled. Note when each destination reconnected. If a group is still on probation, wait and re-run.
+10. **Restore boot enablement:**
+
+    ```bash
+    sudo systemctl enable isadoraair-encoders
+    ```
+
+    and confirm `systemctl is-enabled isadoraair-encoders` prints `enabled`.
+11. **Disable the inert timers:** `sudo systemctl disable --now isadoraair-aircheck-buffer.timer isadoraair-aircheck-recovery.timer`.
+12. **Remove obsolete `/run` files**, only now: `/run/isadoraair/aircheck-current.audio`, `/run/isadoraair/aircheck.lock`, `/run/isadoraair/aircheck_buffer_state.json` (exact names, no globs).
+13. **Fresh backup**, and confirm it succeeds. (No protected-runtime generation change, so no recovery-payload refresh.)
+
+### 6.1 Failures, by recorded state
+
+First wait until no job is `accepted` or `running` (a running job may be about to restart the encoders itself). Then classify by the job's `milestones`. "Verified release checkout" below means `git -C /opt/isadoraair rev-parse HEAD` equals the release commit **and** `git -C /opt/isadoraair status --porcelain` is empty. Never start the encoders on a checkout that is neither verified r0152 (state B) nor a verified release checkout.
+
+| State | How it is recognised | Writer | Safe action |
+|---|---|---|---|
+| **A. Before step 6** | nothing stopped | Old writer, maintained by the old timers | Abort freely; nothing changed. |
+| **B. Safe pre-install abort** | step 7 passed and either no job was started, or the job is terminal and its milestones include **none** of `migration_started`, `database_verified`, `source_advanced` | None | Resume r0152 only after all of: `HEAD` is the r0152 commit and `status --porcelain` is empty; `sudo systemctl start isadoraair-aircheck-buffer.service` then `systemctl show -p Result isadoraair-aircheck-buffer.service` is `Result=success` (the old maintenance still works); `isadoraair-aircheck-buffer.timer` active. Then `sudo systemctl enable isadoraair-encoders` and `sudo systemctl start isadoraair-encoders`. Re-plan the window. If any check fails, treat as C. |
+| **C. Mutation crossed, encoder restart not begun** | milestones include `migration_started`, `database_verified` or `source_advanced`, but not `service_restart_started_isadoraair_encoders` | None (the updater has not touched the encoders; confirm `gate --encoders-stopped` still says STOPPED) | Do **not** resume r0152 and never roll the checkout back. Resolve the recorded failure as the Update Center instructs and let the install complete; its declared restart starts the new code. Only if the encoders must run before that: with no job running and a verified release checkout, `sudo systemctl start isadoraair-encoders`. Then step 9. |
+| **D. Encoder restart ambiguous** | `service_restart_started_isadoraair_encoders` without `service_restarted_isadoraair_encoders` (`AMBIGUOUS_INTERRUPTED_SERVICE_RESTART`) | None from the old code: the restart began after `source_advanced` | Confirm a verified release checkout. If `systemctl show -p ActiveState isadoraair-encoders` is `active`, do not restart it; run step 9. If not, `sudo systemctl start isadoraair-encoders`, then step 9. Resolve the job as the Update Center instructs. |
+| **E. Failure after the encoder restart** | `service_restarted_isadoraair_encoders` present, job failed later (for example `POSTFLIGHT_SOURCE_FAILED`, `POSTFLIGHT_SCHEMA_FAILED`) | None: the encoders are running the new code | Do not stop or restart the encoders to "reset" them. Confirm a verified release checkout, run step 9, and resolve the postflight failure as the Update Center instructs. A failed job does **not** mean the encoders are stopped. |
+| **F. First v6 candidate failed** | job succeeded or E, `gate --converged` shows a group not accepted or unhealthy after probation | None | Fix-forward only: read the group failure in Monitoring (credential-safe), correct the cause (configuration, source, destination), then `sudo systemctl restart isadoraair-encoders` on the verified release checkout. There is no legacy fallback and no legacy LKG. Quarantined and unclassifiable versions stay as evidence. |
+| **G. Converged** | `gate --converged` ends `CONVERGED` | None | Steps 10-13. |
+| **H. Out of procedure** | the install ran with the encoders running | Old writer, **unmaintained** | Stop it first: `sudo systemctl disable isadoraair-encoders`, `sudo systemctl stop isadoraair-encoders`, `gate --encoders-stopped` must say STOPPED. Then classify by the job's milestones as above (C, D or E) and follow that row. Never restart encoders while the job or checkout state is unknown. The `/run` capacity check is only an alarm, not the control. |
+
+A reboot during the transition does not start the encoders (they are disabled). After a reboot, classify by the job's milestones exactly as above; an updater that resumes the job starts the encoders only in its declared restart, after `source_advanced`.
+
+**Direct and cumulative updates** follow the same procedure. A cumulative update from an older release may run earlier releases' migrations before `source_advanced`; once `migration_started` is recorded the state is C, never B. If an intermediate release changed `isadoraair-encoders.service`, the updater's unit reconcile `enable --now`s it **after** `source_advanced`: that starts the new code and restores boot enablement early, which is safe; continue at step 9.
 
 If the stop in step 6 is not acceptable for the station's schedule, do not install; there is no supported in-place alternative.
 
 ## 7. WRJE
 
-The same, but first run **inventory only**: a dry run of the preserve script (the Session 37 files will not exist there and the script exits non-zero on missing files, which is the expected result), `export_legacy_aircheck_provenance --hash-files`, and `check_encoder_retirement_readiness`. Preserve any legacy session evidence that exists, and the independent verified copy, before stopping anything. WRJE runs at 48 kHz (KOGR 44.1 kHz); the check reports its own groups. The same stop-before-install sequence and state table apply.
+The same procedure without the Session 37 bundle. First, **inventory only**: `export_legacy_aircheck_provenance --hash-files`, and an `ls -la` of `/srv/isadoraair/music/Aircheck`, its `.isadoraair-aircheck-staging` and `/srv/isadoraair/aircheck`. Any legacy session evidence found there gets the same treatment as section 5 (exact names, hashes before and after, a `COMPLETE` marker, an independent verified copy, explicit acceptance) before anything is stopped. WRJE runs at 48 kHz (KOGR 44.1 kHz); the gates report its own groups.
 
 ## 8. Release preparation requirements (for the later release work)
 
-* The release manifest must list `isadoraair-encoders` in `services_requiring_restart`, so the installed release starts the encoder service again after the declared earlier restarts.
-* The release notes must carry the section 6 stop-before-install instruction as a mandatory pre-install step and state that the install must not run with the encoder service active.
-* No signed-policy change and no protected-runtime generation change are required or made (section 1, systemd row). A general signed unit-retirement capability remains the deployment/updater project's.
+* Protected-runtime generation 16 unchanged; no signed-policy change.
+* All four inert compatibility units (`isadoraair-aircheck-{buffer,recovery}.{service,timer}`) in `systemd_units_changed`; the managed-unit removal list empty.
+* `services_requiring_restart` includes `isadoraair-gunicorn` (the removed routes), `isadoraair-monitoring` (it seeds the retained `/run` check at startup) and `isadoraair-encoders`.
+* The release notes carry section 6 as a mandatory pre-install procedure, including disable/stop, the `--encoders-stopped` gate, the failure table and the requirement that direct and cumulative installs never run with the encoder service active.
+* KOGR: section 5 accepted before installation. Both stations: `gate --converged` and steps 10-13 after it.
+* A general signed unit-retirement capability (to delete the four unit names) remains the deployment/updater project's.
 
-## 9. Residual limitations
+## 9. Residual limitations and native qualification
 
-* Real Liquidsoap, systemd and VM behaviour were not exercised by this change's automated tests (scripts are rendered and statically validated; `Popen` is mocked). A bounded native qualification needs a separate VM approval; the first v6 candidate's real qualification is part of it.
-* The unmaintained-writer growth rate and the real interruption duration were not measured.
+* Real Liquidsoap, systemd and the trusted updater were not exercised by this change's tests: scripts are rendered and statically validated, `Popen` and `systemctl` are mocked, cgroup trees are synthetic (with one real-kernel positive control of the cgroup read and one of the socket table).
+* `--encoders-stopped` relies on cgroup v2 and on the encoder unit having no `Delegate=`; both are checked natively below. It reads the socket table of its own network namespace; the encoder unit has no `PrivateNetwork=`.
 * The guard is lexical: a hand-edited custom script that builds the markers at runtime from string concatenation would not be recognised (no supported path to the legacy recorder exists in this codebase).
-* `--writer-state-only` inspects only processes owned by the calling user (the application user runs the encoder service); run it as that user. It reads link targets and file sizes only.
-* The operator stop depends on the operator following the sequence; the updater cannot enforce it (state F documents the recovery).
-* `systemd-analyze verify` cannot run inside the kernel test sandbox (it creates `/run/systemd`); it was run outside the sandbox on rendered copies.
-* Permanent removal of the four unit names, and a general signed-retirement capability, belong to the deployment/updater project.
+* The operator stop depends on the operator following section 6; the updater cannot enforce it (state H documents the recovery).
+* The unmaintained-writer growth rate and the real interruption duration were not measured.
+* `systemd-analyze verify` cannot run inside the kernel test sandbox; it was run outside the sandbox on rendered copies.
 * A Shoutcast destination password was exposed in an earlier investigation transcript (not by this change). Consider rotating it; this work did not.
+
+Bounded native qualification (separately authorised), on a disposable station image:
+
+| Session | Minimum evidence |
+|---|---|
+| **A. Streaming and LKG** | At 44.1 kHz and WRJE-like 48 kHz: real Liquidsoap syntax, shared producer attachment, diagnostics file and Engine reader. A representative destination (custom input, metadata, silence feedback). A seeded v5 LKG with synthetic credentials plus one unreadable and one undecodable version: guard rejection, private quarantine with hashes, unclassifiable versions kept, clean v6 qualified and promoted. Destination disconnect/reconnect measured separately from startup and probation. |
+| **B. Transition and recovery** | Real systemd and the unchanged protected updater. Steps 5-13 end to end; `--encoders-stopped` NOT STOPPED with a real legacy child running (cgroup populated, `:1234` listening) and STOPPED after disable/stop. One failure before `source_advanced` (state B, including the maintenance check), one after it before the encoder restart (C), and one ambiguous restart or postflight failure (D/E). One reboot during the transition: encoders stay down. Effective unit state and drop-ins, no next or catch-up elapse of the inert timers, no old listener. A manual recording published and registered as configured. |

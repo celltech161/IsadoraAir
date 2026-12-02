@@ -6,8 +6,8 @@ Prints one JSON document to stdout: the ``AircheckConfig`` row, every
 ``AircheckSession`` row, and the Library tracks that point at Legacy Aircheck
 recordings (the file names the legacy recorder generated, ``aircheck-YYYYMMDD-
 HHMMSS.<ext>``), with each file's size and, with ``--hash-files``, its SHA-256.
-The operator keeps the output beside the Session 37 evidence
-(``deploy/preserve_legacy_aircheck_evidence.sh --record``).
+The operator keeps the output in the Session 37 evidence bundle
+(docs/LEGACY_AIRCHECK_RETIREMENT.md section 5).
 
 Strictly read-only: the whole read runs in a ``SET TRANSACTION READ ONLY``
 transaction, files are only ``stat``ed / read, and nothing is created, moved or
