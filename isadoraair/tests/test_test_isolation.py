@@ -18,6 +18,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import unittest
 from io import StringIO
 from pathlib import Path
 from unittest import mock
@@ -38,7 +40,15 @@ class _Scratch(SimpleTestCase):
         self.tmp = Path(os.path.realpath(self._tmp.name))
         self.station = self.tmp / "station"
         self.station.mkdir()
-        self.addCleanup(iso.clear_blocked_writes)
+        self.mark = iso.blocked_mark()
+        self.addCleanup(iso.discard_blocked_since, self.mark)
+
+    def refused(self):
+        """What the guard has refused since this test began (never earlier tests' evidence)."""
+        return iso.blocked_since(self.mark)
+
+    def forget_expected(self):
+        iso.discard_blocked_since(self.mark)
 
     def protected(self):
         return iso.protect_for_test(self.station)
@@ -108,7 +118,7 @@ class WriteBoundaryTests(_Scratch):
             for label, attempt in attempts.items():
                 with self.subTest(label), self.assertRaises(iso.ProtectedPathWriteBlocked):
                     attempt()
-            self.assertEqual(len(iso.blocked_writes()), len(attempts))
+            self.assertEqual(len(self.refused()), len(attempts))
         self.assertEqual(self.file.read_bytes(), b"station data")
         self.assertEqual(sorted(p.name for p in self.station.iterdir()), ["1.json"])
         self.assertEqual((elsewhere / "src").read_bytes(), b"x")
@@ -122,7 +132,7 @@ class WriteBoundaryTests(_Scratch):
             (self.tmp / "free.txt").write_text("fine")
             shutil.copyfile(self.file, self.tmp / "copied")            # reading a protected source is allowed
             (self.tmp / "dir").mkdir()
-        self.assertEqual(iso.blocked_writes(), [])
+        self.assertEqual(self.refused(), [])
 
     def test_a_symlink_into_protected_storage_cannot_be_written_through_but_can_be_removed(self):
         alias = self.tmp / "alias"
@@ -147,7 +157,7 @@ class WriteBoundaryTests(_Scratch):
             except iso.ProtectedPathWriteBlocked:
                 pass
         self.assertEqual(swallowed, [])
-        self.assertEqual(len(iso.blocked_writes()), 1)                    # ...and it is recorded regardless
+        self.assertEqual(len(self.refused()), 1)                    # ...and it is recorded regardless
 
     def test_a_swallowed_refusal_still_fails_the_run(self):
         with self.protected():
@@ -156,11 +166,11 @@ class WriteBoundaryTests(_Scratch):
             except BaseException:                                          # noqa: BLE001 -- swallow it entirely
                 pass
         stream = StringIO()
-        self.assertEqual(iso.fail_on_blocked(0, stream), 1)
+        self.assertEqual(iso.fail_on_blocked(0, stream), self.mark + 1)
         self.assertIn("ISOLATION FAILURE", stream.getvalue())
         self.assertIn(str(self.file), stream.getvalue())
-        iso.clear_blocked_writes()
-        self.assertEqual(iso.fail_on_blocked(0, StringIO()), 0)
+        self.forget_expected()
+        self.assertEqual(iso.fail_on_blocked(0, StringIO()), self.mark)
 
     def test_a_per_test_override_pointing_at_scratch_works_and_one_pointing_at_the_station_does_not(self):
         scratch = self.tmp / "scratch"
@@ -582,7 +592,7 @@ class DescriptorRelativeWriteTests(_Scratch):
                 unnamed.write(b"abc")
                 unnamed.truncate(1)
             subprocess.run([sys.executable, "-c", "print('pipe ok')"], check=True, capture_output=True)
-        self.assertEqual(iso.blocked_writes(), [])
+        self.assertEqual(self.refused(), [])
         self.assertEqual((self.scratch / "moved.json").read_bytes(), b"ok")
         self.assertEqual((self.scratch / "opened.txt").read_text(), "ok")
 
@@ -592,7 +602,7 @@ class DescriptorRelativeWriteTests(_Scratch):
                 os.unlink("1.json", dir_fd=self.station_fd)
             except BaseException:                                          # noqa: BLE001 -- swallow it entirely
                 pass
-        self.assertEqual(iso.fail_on_blocked(0, StringIO()), 1)
+        self.assertEqual(iso.fail_on_blocked(0, StringIO()), self.mark + 1)
         self.assertStationUntouched()
 
     def test_a_descriptor_opened_before_the_guard_saw_it_is_a_documented_residual(self):
@@ -802,7 +812,7 @@ class StationRuntimeRootTests(_Scratch):
     LIVE_STATE = "/run/isadoraair/rbds_state.json"
 
     def test_every_runtime_root_and_its_var_run_alias_is_protected_and_absent(self):
-        for suffix in ("", "-validation", "-render", "-updater", "-updater-bootstrap"):
+        for suffix in ("", "-validation", "-render", "-updater", "-updater-bootstrap", "-manual"):
             for base in ("/run", "/var/run"):
                 root = f"{base}/isadoraair{suffix}"
                 with self.subTest(root):
@@ -835,7 +845,7 @@ class StationRuntimeRootTests(_Scratch):
         for label, attempt in attempts.items():
             with self.subTest(label), self.assertRaises(iso.ProtectedPathWriteBlocked):
                 attempt()
-        self.assertEqual(len(iso.blocked_writes()), len(attempts))
+        self.assertEqual(len(self.refused()), len(attempts))
         self.assertFalse(os.path.lexists("/run/isadoraair"))
         self.assertFalse(os.path.lexists("/run/isadoraair-updater"))
         self.assertEqual(staged.read_text(), "{}")
@@ -892,8 +902,8 @@ class StationRuntimeRootTests(_Scratch):
         for label, call, path in attempts:
             with self.subTest(label), self.assertRaises(iso.ProtectedPathWriteBlocked):
                 call(path)
-        self.assertEqual(len(iso.blocked_writes()), len(attempts))
-        iso.clear_blocked_writes()
+        self.assertEqual(len(self.refused()), len(attempts))
+        self.forget_expected()
         scratch = str(self.tmp / "scratch.sock")
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
             server.bind(scratch)
@@ -901,14 +911,14 @@ class StationRuntimeRootTests(_Scratch):
             connect(scratch)
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as abstract:
             abstract.bind(f"\0isadoraair-test-{os.getpid()}")
-        self.assertEqual(iso.blocked_writes(), [])
+        self.assertEqual(self.refused(), [])
 
     def test_reads_of_runtime_state_are_not_refused(self):
         self.assertFalse(os.path.exists(self.LIVE_STATE))
         self.assertFalse(Path(self.LIVE_STATE).is_file())
         with self.assertRaises(FileNotFoundError):
             open(self.LIVE_STATE, encoding="utf-8").read()
-        self.assertEqual(iso.blocked_writes(), [])
+        self.assertEqual(self.refused(), [])
 
     def test_a_swallowed_runtime_refusal_still_fails_the_run(self):
         try:
@@ -916,9 +926,137 @@ class StationRuntimeRootTests(_Scratch):
         except BaseException:                                              # noqa: BLE001 -- swallow it entirely
             pass
         stream = StringIO()
-        self.assertEqual(iso.fail_on_blocked(0, stream), 1)
+        self.assertEqual(iso.fail_on_blocked(0, stream), self.mark + 1)
         self.assertIn("ISOLATION FAILURE", stream.getvalue())
         self.assertIn("/run/isadoraair/rbds_state.tmp", stream.getvalue())
+
+
+class RecorderSocketIsolationTests(_Scratch):
+    """The manual recorder's socket takes Start and Stop from this user: a test must
+    neither reach it nor be configured to."""
+
+    STATION_SOCKET = "/run/isadoraair-manual/manual-aircheck.sock"
+
+    def test_the_recorder_runtime_and_its_alias_are_refused_for_every_kind_of_access(self):
+        from aircheck.manual import protocol
+        self.assertEqual(str(Path(protocol.RUNTIME_DIR) / protocol.SOCKET_NAME), self.STATION_SOCKET)
+        alias = "/var" + self.STATION_SOCKET
+
+        def sock(method, path):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                getattr(client, method)(path)
+
+        attempts = (lambda: sock("connect", self.STATION_SOCKET), lambda: sock("connect", alias),
+                    lambda: sock("bind", self.STATION_SOCKET),
+                    lambda: os.mkdir(os.path.dirname(self.STATION_SOCKET)),
+                    lambda: os.remove(self.STATION_SOCKET), lambda: open(alias + ".lock", "w"))
+        for attempt in attempts:
+            with self.assertRaises(iso.ProtectedPathWriteBlocked):
+                attempt()
+        self.assertEqual(len(self.refused()), len(attempts))
+        self.assertFalse(os.path.lexists(os.path.dirname(self.STATION_SOCKET)))
+
+    def test_the_configured_recorder_socket_is_inside_the_namespace(self):
+        namespace = settings.ISADORAAIR_TEST_ISOLATION["namespace"]
+        self.assertEqual(settings.MANUAL_AIRCHECK_SOCKET, os.path.join(namespace, "manual-aircheck.sock"))
+        self.assertIsNone(iso.protected_match(settings.MANUAL_AIRCHECK_SOCKET))
+
+    def configure(self, configured):
+        values = {"BASE_DIR": BASE, "DATABASES": settings.DATABASES, "MANUAL_AIRCHECK_SOCKET": configured}
+        self.addCleanup(iso._CONFIGURED_PROTECTED.discard, configured)
+        state = iso.configure_settings(values, environ=dict(os.environ))
+        return values["MANUAL_AIRCHECK_SOCKET"], state
+
+    def test_a_configured_station_socket_is_replaced_and_itself_protected(self):
+        namespace = settings.ISADORAAIR_TEST_ISOLATION["namespace"]
+        for configured in (self.STATION_SOCKET, "/var" + self.STATION_SOCKET, "/var/lib/station-custom/rec.sock"):
+            with self.subTest(configured):
+                effective, state = self.configure(configured)
+                self.assertEqual(effective, os.path.join(namespace, "manual-aircheck.sock"))
+                self.assertEqual(state["stale_configuration"]["MANUAL_AIRCHECK_SOCKET"], configured)
+                self.assertTrue(iso.protected_match(configured))
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client, \
+             self.assertRaises(iso.ProtectedPathWriteBlocked):
+            client.connect("/var/lib/station-custom/rec.sock")
+
+    def test_a_scratch_socket_override_is_still_replaced_but_not_protected(self):
+        scratch = str(self.tmp / "mine.sock")
+        effective, _state = self.configure(scratch)
+        self.assertNotEqual(effective, scratch)
+        self.assertIsNone(iso.protected_match(scratch))
+
+    def test_effective_settings_naming_a_recorder_socket_are_a_problem(self):
+        namespace = settings.ISADORAAIR_TEST_ISOLATION["namespace"]
+        link = self.tmp / "innocent.sock"
+        link.symlink_to(self.STATION_SOCKET)
+        for value in (self.STATION_SOCKET, "/var" + self.STATION_SOCKET, str(link)):
+            with self.subTest(value):
+                problems = iso.effective_problems(
+                    lambda name: value if name == "MANUAL_AIRCHECK_SOCKET" else getattr(settings, name, None),
+                    namespace)
+                self.assertEqual([p for p in problems if "MANUAL_AIRCHECK_SOCKET" in p],
+                                 [f"MANUAL_AIRCHECK_SOCKET={value!r} names a production service socket"])
+
+
+class RefusalLedgerTests(_Scratch):
+    """A test discards only the refusals it provoked itself, in either execution order."""
+
+    def provoke(self, name):
+        target = self.station / name
+        with self.protected(), self.assertRaises(iso.ProtectedPathWriteBlocked):
+            target.mkdir()
+        return str(target)
+
+    def run_fixture_that_provokes(self):
+        outer = self
+
+        class Fixture(_Scratch):
+            def runTest(self):
+                with self.protected(), self.assertRaises(iso.ProtectedPathWriteBlocked):
+                    (self.station / "inner").mkdir()
+                outer.assertEqual(len(self.refused()), 1)
+
+        result = unittest.TestResult()
+        Fixture().run(result)
+        self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+
+    def paths(self):
+        return [entry[1] for entry in self.refused()]
+
+    def test_evidence_recorded_before_a_fixture_survives_its_cleanup(self):
+        earlier = self.provoke("earlier")
+        self.run_fixture_that_provokes()
+        self.assertEqual(self.paths(), [earlier])
+        self.assertEqual(iso.fail_on_blocked(0, StringIO()), self.mark + 1)
+
+    def test_a_fixture_that_ran_first_neither_hides_nor_adds_to_later_evidence(self):
+        self.run_fixture_that_provokes()
+        self.assertEqual(self.paths(), [])
+        later = self.provoke("later")
+        self.assertEqual(self.paths(), [later])
+
+    def test_another_threads_refusal_is_not_discarded(self):
+        mine = self.provoke("mine")
+        theirs = []
+        with self.protected():
+            def other():
+                try:
+                    (self.station / "theirs").mkdir()
+                except iso.ProtectedPathWriteBlocked as exc:
+                    theirs.append(exc.path)
+
+            thread = threading.Thread(target=other)
+            thread.start()
+            thread.join(10)
+        self.assertEqual(self.paths(), [mine] + theirs)
+        iso.discard_blocked_since(self.mark)
+        self.assertEqual(self.paths(), theirs)
+        # The remaining entry was provoked on purpose by this test: remove exactly it.
+        with iso._hook_lock:
+            del iso._blocked[self.mark:]
+
+    def test_nothing_can_empty_the_whole_ledger(self):
+        self.assertFalse(hasattr(iso, "clear_blocked_writes"))
 
 
 class EngineCommandQueueTests(SimpleTestCase):
@@ -927,6 +1065,7 @@ class EngineCommandQueueTests(SimpleTestCase):
 
     def test_the_default_queue_is_inside_the_namespace(self):
         from isadoraair import engine_commands
+        mark = iso.blocked_mark()
         namespace = settings.ISADORAAIR_TEST_ISOLATION["namespace"]
         for path in (engine_commands.ENGINE_COMMAND_QUEUE_DIR, engine_commands.ENGINE_COMMAND_LOCK_PATH):
             self.assertTrue(str(path).startswith(namespace + os.sep), path)
@@ -934,4 +1073,4 @@ class EngineCommandQueueTests(SimpleTestCase):
         committed = engine_commands.enqueue_engine_command({"command": "isolation-probe"})
         self.addCleanup(lambda: committed.unlink(missing_ok=True))
         self.assertEqual(committed.parent, engine_commands.ENGINE_COMMAND_QUEUE_DIR)
-        self.assertEqual(iso.blocked_writes(), [])
+        self.assertEqual(iso.blocked_since(mark), [])

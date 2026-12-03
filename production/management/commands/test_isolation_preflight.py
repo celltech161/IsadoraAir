@@ -57,6 +57,7 @@ class Command(BaseCommand):
             ("connect  station updater socket directory", lambda: _connect(f"/run/isadoraair-updater/{probe_name}.sock")),
         ]
         results, failed = [], False
+        mark = test_isolation.blocked_mark()
         try:
             for label, action in probes:
                 try:
@@ -71,7 +72,7 @@ class Command(BaseCommand):
                 results.append({"probe": label, "outcome": outcome})
         finally:
             os.unlink(symlink)                                  # removing a link never touches its target
-        test_isolation.clear_blocked_writes()                    # these refusals were deliberate
+        test_isolation.discard_blocked_since(mark)               # these refusals were deliberate
 
         ancestor = {path: bool(test_isolation.protected_match(path, ancestors=True))
                     for path in ("/srv", "/srv/isadoraair", "/var/lib", "/opt", "/run")}

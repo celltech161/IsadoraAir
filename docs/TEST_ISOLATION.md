@@ -105,6 +105,9 @@ A value configured in the environment or `.env` is **not honoured**; one that na
 protected path is printed as a NOTICE. The network ingest URL and key are blanked,
 `HOUR_REFILL_INSTALL_ARMED` is forced false, and the production validation/render sockets
 are replaced by unreachable namespace paths unless the guarded runner supplies its own.
+The manual recorder socket (`MANUAL_AIRCHECK_SOCKET`, default under
+`/run/isadoraair-manual`) is **always** replaced, because the runner never supplies one; a
+configured path elsewhere on the host is also added to the protected roots.
 
 ### Layer 2: Python write boundary
 
@@ -155,8 +158,8 @@ one. The test-name, superuser and identity-query checks still apply.
 Protected roots: `/srv/isadoraair`, `/var/lib/isadoraair`, `/opt/isadoraair` (and the
 checkout it resolves to), `/opt/isadoraair-runtime`, `/etc/isadoraair`, the station's runtime
 trees `/run/isadoraair`, `/run/isadoraair-validation`, `/run/isadoraair-render`,
-`/run/isadoraair-updater` and `/run/isadoraair-updater-bootstrap` (each also as
-`/var/run/...`), plus any path the production environment file names for the six root
+`/run/isadoraair-updater`, `/run/isadoraair-updater-bootstrap` and
+`/run/isadoraair-manual` (each also as `/var/run/...`), plus any path the production environment file names for the six root
 settings.
 
 The runtime trees hold live state the running services publish and read
@@ -189,7 +192,10 @@ configuration change is needed.
   override. It should assert that `Track.waveform_path` is under it and parse the JSON.
   Join any worker thread, and assert it finished, before the scratch directory is removed.
 * A test that deliberately provokes a refusal registers a simulated station directory with
-  `test_isolation.protect_for_test(path)` and calls `clear_blocked_writes()` in a cleanup.
+  `test_isolation.protect_for_test(path)`, takes `mark = test_isolation.blocked_mark()` and
+  adds `discard_blocked_since(mark)` as a cleanup. That discards only what this test's own
+  thread was refused after the mark; earlier evidence still fails the run. Assert with
+  `blocked_since(mark)`, never the whole ledger, so the result does not depend on test order.
   Never aim a provocation at a real `/srv` path.
 * An `override_settings` of a root to a protected path is not rejected at override time,
   because some tests read such a literal. Any write through it is refused by layer 2, and

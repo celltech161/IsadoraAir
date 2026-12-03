@@ -87,17 +87,25 @@ PATH_SETTINGS = {
 SOCKET_SETTINGS = {
     "PRODUCTION_VALIDATION_SOCKET": "validator.sock",
     "PRODUCTION_RENDER_SOCKET": "render.sock",
+    "MANUAL_AIRCHECK_SOCKET": "manual-aircheck.sock",
 }
-PRODUCTION_SOCKET_DIRS = ("/run/isadoraair", "/run/isadoraair-validation", "/run/isadoraair-render")
+#: Sockets the guarded runner never hands down. Whatever the settings configure is replaced
+#: by a namespace path, and a configured path elsewhere on the host is itself protected.
+NEVER_INHERITED_SOCKETS = ("MANUAL_AIRCHECK_SOCKET",)
+PRODUCTION_SOCKET_DIRS = tuple(
+    f"{base}/isadoraair{suffix}"
+    for base in ("/run", "/var/run")
+    for suffix in ("", "-validation", "-render", "-manual")
+)
 BLANK_SETTINGS = ("WEB_REQUESTS_INGEST_URL", "WEB_REQUESTS_INGEST_API_KEY")
 
 #: The station's runtime trees (tmpfs): live state files the running services publish
 #: (rbds_state.json, engine_state.json, ...), the engine command queue and locks, and the
-#: validation, render and updater sockets. ``/var/run`` is the same directory on a station.
+#: validation, render, updater and manual-recorder sockets. ``/var/run`` is the same directory on a station.
 STATION_RUNTIME_ROOTS = tuple(
     f"{base}/isadoraair{suffix}"
     for base in ("/run", "/var/run")
-    for suffix in ("", "-validation", "-render", "-updater", "-updater-bootstrap")
+    for suffix in ("", "-validation", "-render", "-updater", "-updater-bootstrap", "-manual")
 )
 #: Fixed protected roots (plus the live checkout reached through /opt/isadoraair
 #: and any path the production environment file names; see ``protected_roots``).
@@ -186,6 +194,9 @@ def _within(child, root):
 
 
 _EXTRA_PROTECTED = []
+#: Station objects named by this process's own configuration (a recorder socket moved from
+#: its default path). Only ever added to.
+_CONFIGURED_PROTECTED = set()
 _static_cache = []
 _cache_lock = threading.Lock()
 
@@ -220,7 +231,7 @@ def protected_roots():
             roots.discard("/")
             _static_cache.append(frozenset(roots))
         roots = set(_static_cache[0])
-        for extra in _EXTRA_PROTECTED:
+        for extra in list(_CONFIGURED_PROTECTED) + _EXTRA_PROTECTED:
             roots.update(_forms(extra))
         return frozenset(roots)
 
@@ -470,6 +481,19 @@ def sandbox_problems(environ=None):
     return problems
 
 
+def _production_socket(value):
+    """Whether any form of ``value`` (as written, or symlinks resolved) is a station socket."""
+    return any(_within(form, directory) for form in _forms(os.fspath(value)) for directory in PRODUCTION_SOCKET_DIRS)
+
+
+def _protect_configured_socket(path, namespace):
+    """Keep tests away from a configured station socket that is not under a known root."""
+    real = _real(path)
+    if _within(real, namespace) or any(_within(real, base) for base in approved_bases()):
+        return                       # already disposable scratch
+    _CONFIGURED_PROTECTED.add(path)
+
+
 def effective_problems(get, namespace, databases=None, environ=None):
     """Every reason the effective configuration is unsafe; ``get(name)`` reads a setting."""
     environ = os.environ if environ is None else environ
@@ -493,7 +517,8 @@ def effective_problems(get, namespace, databases=None, environ=None):
         problems.append("HOUR_REFILL_INSTALL_ARMED must be false in test runs")
     for name in SOCKET_SETTINGS:
         value = get(name)
-        if value and any(_within(_lexical(os.fspath(value)), d) for d in PRODUCTION_SOCKET_DIRS):
+        if value and (_production_socket(value)
+                      or (name in NEVER_INHERITED_SOCKETS and protected_match(os.fspath(value)))):
             problems.append(f"{name}={str(value)!r} names a production service socket")
     if databases is not None:
         problem = _database_problem(databases, environ)
@@ -546,7 +571,9 @@ def configure_settings(namespace_settings, environ=None):
     environ["HOUR_REFILL_INSTALL_ARMED"] = "false"
     for name, filename in SOCKET_SETTINGS.items():
         configured = namespace_settings.get(name)
-        if not configured or any(_within(_lexical(str(configured)), d) for d in PRODUCTION_SOCKET_DIRS):
+        if name in NEVER_INHERITED_SOCKETS and configured:
+            _protect_configured_socket(_absolute(str(configured)), namespace)
+        if not configured or name in NEVER_INHERITED_SOCKETS or _production_socket(str(configured)):
             if configured:
                 stale[name] = str(configured)
             value = os.path.join(namespace, filename)  # unreachable unless the guarded runner supplies a socket
@@ -668,8 +695,15 @@ def _event_target(value, dir_fd=None):
         raise _Unresolvable(f"{path!r} relative to an unreadable working directory: {exc.strerror}") from None
 
 
+class _Refusal(tuple):
+    """``(event, path, root, stack)``, remembering the thread that was refused."""
+
+    thread = None
+
+
 def _refuse(event, path, root):
-    entry = (event, path, root, "".join(traceback.format_stack(limit=8)[:-2]))
+    entry = _Refusal((event, path, root, "".join(traceback.format_stack(limit=8)[:-2])))
+    entry.thread = threading.get_ident()
     with _hook_lock:
         _blocked.append(entry)
     raise ProtectedPathWriteBlocked(event, path, root)
@@ -770,10 +804,27 @@ def blocked_writes():
         return list(_blocked)
 
 
-def clear_blocked_writes():
-    """For the guard's own regression tests, which provoke refusals on purpose."""
+def blocked_mark():
+    """A position in the refusal ledger, taken before provoking refusals on purpose."""
     with _hook_lock:
-        del _blocked[:]
+        return len(_blocked)
+
+
+def blocked_since(mark):
+    with _hook_lock:
+        return list(_blocked[mark:])
+
+
+def discard_blocked_since(mark):
+    """Forget only the refusals this thread caused after ``mark``.
+
+    For tests that provoke refusals deliberately. Earlier evidence, and anything another
+    thread was refused meanwhile, stays in the ledger and still fails the run. There is
+    deliberately no way to empty the whole ledger.
+    """
+    me = threading.get_ident()
+    with _hook_lock:
+        _blocked[mark:] = [entry for entry in _blocked[mark:] if entry.thread != me]
 
 
 # ------------------------------------------------------------------------ engagement

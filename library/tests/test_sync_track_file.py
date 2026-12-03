@@ -170,8 +170,10 @@ class ProtectedWaveformCollisionTests(TestCase):
         Category.objects.create(code="Aircheck", name="Aircheck", kind=kind)
         self.clip = self.library / "Aircheck" / "collide.mp3"
         self.clip.write_bytes(b"not really an mp3 -- decode is mocked")
-        # Deliberate refusals below must not be counted as isolation failures by the runner.
-        self.addCleanup(test_isolation.clear_blocked_writes)
+        # Deliberate refusals below must not be counted as isolation failures by the runner;
+        # only the ones this test causes are discarded.
+        self.mark = test_isolation.blocked_mark()
+        self.addCleanup(test_isolation.discard_blocked_since, self.mark)
 
     def _station_protected(self):
         """Declare the simulated station directory protected (after the sentinel is planted)."""
@@ -199,7 +201,7 @@ class ProtectedWaveformCollisionTests(TestCase):
         written = self.scratch / f"{track.id}.json"
         self.assertTrue(written.is_file())
         self.assertEqual(json.loads(written.read_text())["track_id"], track.id)
-        self.assertEqual(test_isolation.blocked_writes(), [])
+        self.assertEqual(test_isolation.blocked_since(self.mark), [])
 
     def test_a_waveform_directory_misconfigured_to_station_storage_is_refused_not_overwritten(self):
         track, _ = self._sync(WAVEFORMS_DIR=str(self.scratch))
@@ -211,7 +213,7 @@ class ProtectedWaveformCollisionTests(TestCase):
         self.assertEqual(sorted(p.name for p in self.protected.iterdir()), [sentinel.name])
         # The boundary stops the very first mutation aimed at the station directory (the
         # directory-ensuring mkdir in get_waveforms_dir), before any file is opened.
-        blocked = test_isolation.blocked_writes()
+        blocked = test_isolation.blocked_since(self.mark)
         self.assertGreaterEqual(len(blocked), 1)
         for event, path, root, _stack in blocked:
             self.assertEqual(root, str(self.protected), event)
