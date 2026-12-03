@@ -243,6 +243,18 @@ add priming delay to file positions.
    interruption. No multi-hour run is needed.
 8. **Stop under backlog (VM).** Stop the service just after a replayed 120 s
    Start and record the outcome.
+9. **Endpoint evidence (VM, then each station).** On ordinary recordings, with
+   handles, a historical Stop and a future Stop, both `first_sample_utc` and
+   `end_sample_utc` must be `witnessed`. Any other status on healthy capture
+   means the real anchors are sparser or less regular than assumed.
+10. **Duration across interruption (VM).** With a 30-minute limit, interrupt the
+    source, then reboot once. Check each leg's `span.offset_ns` against the
+    elapsed time: never less, and no more than 5 s over per reboot.
+11. **Slow staging (VM).** Delay the staging filesystem and Start at a retained
+    instant, and continue near the limit. The Start is accepted, the limit holds,
+    and no unused staging directory remains. Do not do this on a station.
+12. **Repeated Stop.** Send a second Stop during a post-roll. It is refused and
+    the leg result still names the first command.
 
 Commands for steps 4 and 5 are signed in a station-account shell:
 
