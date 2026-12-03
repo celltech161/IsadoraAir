@@ -561,7 +561,7 @@ class RetirementGateCommandTests(CandidateFixtureMixin, TransactionTestCase):
         self.assertEqual(status, 0, text)
         self.assertIn("unclassifiable=1", text)
 
-    def converge(self, *, accepted=True, live_script=None, health="ok", telnet=0, recorder="ready",
+    def converge(self, *, accepted=True, live_script=None, health="ok", telnet=0, recorder="ready", recorder_ready=None,
                  register=False, leg=("published", "disabled", None), requested_at=None, open_recording=False):
         from aircheck.models import ManualAircheckConfig, ManualRecording
         import datetime
@@ -595,13 +595,18 @@ class RetirementGateCommandTests(CandidateFixtureMixin, TransactionTestCase):
             recording.legs.create(id=uuid.uuid4(), ordinal=1, started_at=now, owner=uuid.uuid4(), manifest={},
                                   state=leg[0], library_state=leg[1], library_track=track)
         props = dict(legacy_writer_props_active())
+        recorder_status = {
+            "namespace": "manual-aircheck", "state": recorder,
+            "ready": recorder == "ready" if recorder_ready is None else recorder_ready,
+            "recording_id": None, "leg_id": None, "intent_active": False,
+            "durable": {"intent": None, "pending_finalization": False},
+        }
         with patch.object(legacy_writer, "systemctl_show", return_value=props), \
                 patch.object(legacy_writer, "tcp_listeners",
                              **({"side_effect": telnet} if isinstance(telnet, Exception) else {"return_value": telnet})), \
                 patch("monitoring.services.probes.evaluate_encoder_group_health",
                       return_value=(health, {"reason": "r"})), \
-                patch("aircheck.manual.views.status_snapshot",
-                      return_value={"state": recorder, "ready": recorder == "ready"}):
+                patch("aircheck.manual.protocol.request", return_value=recorder_status):
             return self.call("--converged", "--recorded-after", (now - datetime.timedelta(minutes=1)).isoformat())
 
     def test_converged_passes_only_when_everything_holds(self):
@@ -623,6 +628,10 @@ class RetirementGateCommandTests(CandidateFixtureMixin, TransactionTestCase):
             "telnet listener": dict(telnet=1),
             "telnet unknown": dict(telnet=OSError("denied")),
             "recorder not ready": dict(recorder="unavailable"),
+            "busy recorder": dict(recorder="recording"),
+            "continuation waiting": dict(recorder="awaiting_continuation"),
+            "previous staged result without current readiness": dict(recorder="staged", recorder_ready=False),
+            "nonboolean readiness": dict(recorder="staged", recorder_ready="true"),
             "no finished recording": dict(leg=None),
             "not published": dict(leg=("failed", "disabled", None)),
             "registration expected": dict(register=True, leg=("published", "pending", None)),
@@ -640,6 +649,14 @@ class RetirementGateCommandTests(CandidateFixtureMixin, TransactionTestCase):
     def test_registered_recording_passes_when_registration_is_enabled(self):
         status, text = self.converge(register=True, leg=("published", "registered", "track"))
         self.assertEqual(status, 0, text)
+
+    def test_native_staged_result_with_ready_recorder_and_registered_publication_converges(self):
+        status, text = self.converge(recorder="staged", recorder_ready=True, register=True,
+                                     leg=("published", "registered", "track"))
+        self.assertEqual(status, 0, text)
+        self.assertIn("independent recorder: staged (ready for Start: yes)", text)
+        self.assertIn("Library registration (enabled): as configured", text)
+        self.assertIn("CONVERGED", text)
 
     def test_converged_requires_a_recording_boundary_with_offset(self):
         for args in ((), ("--recorded-after", "2025-01-01"), ("--recorded-after", "invalid")):

@@ -255,8 +255,10 @@ class Command(BaseCommand):
         from aircheck.models import ManualAircheckConfig, ManualRecording
 
         status = status_snapshot()
-        self.stdout.write(f"independent recorder: {status.get('state')}")
-        ok = status.get("state") == "ready" and bool(status.get("ready"))
+        # The display state can retain the last result, including "staged".
+        # The recorder's ready flag is the authority for current Start readiness.
+        ok = status.get("ready") is True
+        self.stdout.write(f"independent recorder: {status.get('state')} (ready for Start: {'yes' if ok else 'no'})")
         recordings = list(ManualRecording.objects.filter(requested_at__gt=recorded_after)
                           .order_by("requested_at", "pk")[:2])
         if len(recordings) != 1:
