@@ -30,7 +30,6 @@ IsadoraAir is developed around, and runs, a working radio station. It is publish
 
 * **Implemented and in everyday use** at the reference station: the playout engine, Library, scheduling and log generation, Console, streaming encoders, RBDS, Monitoring, Reports, weather ingestion, the Update Center, and backup/restore.
 * **Implemented but off by default** (a station must configure and enable them): Remote DJ, Remote DJ automatic reconnect, Hour Refill, AMBER-family alerts, the independent Aircheck recorder, web requests, native spoken/produced content types, and the native active-message airing path (which is closed until a later cutover).
-* **Retired:** the Liquidsoap-hosted *Legacy Aircheck* recorder has been removed from the code in the 2.1-A work. Its historical configuration and recordings remain readable. Native and production acceptance of that retirement is still outstanding; stations migrate with the procedure in [`docs/LEGACY_AIRCHECK_RETIREMENT.md`](docs/LEGACY_AIRCHECK_RETIREMENT.md).
 * **Not implemented:** see [Not implemented yet](#not-implemented-yet).
 
 ## Features
@@ -82,9 +81,9 @@ IsadoraAir is developed around, and runs, a working radio station. It is publish
 - Live now-playing metadata to every stream; silence detection surfaced to Monitoring; shared-capture admission so the encoders and the Aircheck recorder open the program-audio capture device consistently ([`docs/ENCODER_SOURCE_ADMISSION.md`](docs/ENCODER_SOURCE_ADMISSION.md))
 
 **Aircheck recording** *(independent recorder; disabled until configured)*
-- Start and stop from the Studio Console. A dedicated service (`isadoraair-manual-aircheck.service`) records the actual on-air signal from the shared capture, with no recording branch inside the streaming encoder and no re-decode of a library file
+- Start and stop from the Studio Console. A dedicated service (`isadoraair-manual-aircheck.service`) records the actual on-air signal from the shared capture, with no re-decode of a library file
 - Selectable encoder presets (HE-AACv2 64 kbps is the default; AAC-LC, MP3 and FLAC are available), staging and destination storage checks, recovery of interrupted recordings, and optional publication to the Library for review
-- It needs station-specific configuration and readiness checks before activation ([`docs/MANUAL_AIRCHECK.md`](docs/MANUAL_AIRCHECK.md)). The earlier Liquidsoap-hosted recorder is retired; native and production acceptance of the retirement is outstanding ([`docs/LEGACY_AIRCHECK_RETIREMENT.md`](docs/LEGACY_AIRCHECK_RETIREMENT.md))
+- It needs station-specific configuration and readiness checks before activation ([`docs/MANUAL_AIRCHECK.md`](docs/MANUAL_AIRCHECK.md))
 
 **Weather, severe weather and alerts**
 - Native NWS ingestion of current conditions and forecasts, spoken weather products, and weather data fed to RadioText
@@ -142,7 +141,7 @@ IsadoraAir (Django 5.2 LTS)
 ├── authz/                  # Roles, capabilities, talent windows, authorization audit
 ├── hardware/               # Audio I/O, ducking, stable device identity
 ├── encoders/               # Liquidsoap encoder manager, provider presets, LKG rollback
-├── aircheck/               # Independent Aircheck recorder service + retired-legacy history
+├── aircheck/               # Independent Aircheck recorder service and recording history
 ├── monitoring/             # Health checks, release skew, self-health
 ├── rbds/                   # UECP/ASCII RDS client
 ├── weather/, weather_ingest/, road_conditions/   # NWS/AMBER, forecasts, road reports
@@ -312,7 +311,7 @@ These are direction, not shipped features. In particular, the following are **no
 | Backup and disaster recovery | [`docs/DISASTER_RECOVERY.md`](docs/DISASTER_RECOVERY.md), [`docs/DISASTER_RECOVERY_STATUS.md`](docs/DISASTER_RECOVERY_STATUS.md) |
 | Scheduling | [`docs/SCHEDULE_PROFILES.md`](docs/SCHEDULE_PROFILES.md) |
 | Library integrity and cue markers | [`docs/LIBRARY_RECONCILIATION.md`](docs/LIBRARY_RECONCILIATION.md), [`docs/CUE_MARKERS.md`](docs/CUE_MARKERS.md) |
-| Aircheck | [`docs/MANUAL_AIRCHECK.md`](docs/MANUAL_AIRCHECK.md), [`docs/LEGACY_AIRCHECK_RETIREMENT.md`](docs/LEGACY_AIRCHECK_RETIREMENT.md) |
+| Aircheck | [`docs/MANUAL_AIRCHECK.md`](docs/MANUAL_AIRCHECK.md) |
 | Streaming | [`docs/ENCODER_SOURCE_ADMISSION.md`](docs/ENCODER_SOURCE_ADMISSION.md), [`docs/HE_AAC_FDKAAC_PROVENANCE.md`](docs/HE_AAC_FDKAAC_PROVENANCE.md) |
 | Weather and alerts | [`docs/WEATHER_ALERT_COMBINED.md`](docs/WEATHER_ALERT_COMBINED.md), [`docs/WEATHER_INGEST_MONOREPO.md`](docs/WEATHER_INGEST_MONOREPO.md) |
 | Permissions | [`docs/AUTHORIZATION.md`](docs/AUTHORIZATION.md) |
