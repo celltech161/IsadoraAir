@@ -63,6 +63,8 @@ class ScratchBinding:
 
 
 class M2Tests(TransactionTestCase):
+    capture_clock = None
+
     def setUp(self):
         super().setUp()
         path = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="m2-private-")))
@@ -101,8 +103,13 @@ class M2Tests(TransactionTestCase):
         while self.r.active and self.r.active.queued_frames > self.rate:
             time.sleep(.002)
         frames = len(data) // FRAME_BYTES
-        self.r.put_nowait(capture.Chunk(self.generation, self.position, frames, data,
-                                       {"sample": self.position + frames, "htstamp_ns": time.monotonic_ns()}))
+        anchor = {"sample": self.position + frames, "htstamp_ns": time.monotonic_ns()}
+        if self.capture_clock:
+            # Wall-clock evidence as ALSA capture supplies it, on a simulated boot's clocks.
+            mono = self.capture_clock["mono_ns"] + (self.position + frames) * 10**9 // self.rate
+            anchor.update(htstamp_ns=mono, realtime_mono_ns=mono,
+                          realtime_ns=mono + self.capture_clock["utc_ns"] - self.capture_clock["mono_ns"])
+        self.r.put_nowait(capture.Chunk(self.generation, self.position, frames, data, anchor))
         self.position += frames
 
     def complete_recording(self, rate=44100, preset=Preset.FLAC, *, seconds=1):
@@ -1186,6 +1193,7 @@ class M2Tests(TransactionTestCase):
                     else:
                         self.assertTrue(root.open)
                         self.assertEqual(root.interruption["boot_id"], old_clock["boot_id"])
+                        self.capture_clock = now
                         self.resume_and_stop(root_id, root_id)
 
     def test_repeated_restart_does_not_extend_the_admission_deadline(self):

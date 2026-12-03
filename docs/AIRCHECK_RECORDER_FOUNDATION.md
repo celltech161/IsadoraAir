@@ -9,6 +9,24 @@ Unchanged: one open recording intent, one capture reader, one active encoder
 session, continuation, staging, publication and Library registration. Playout
 is not touched.
 
+## Product requirements
+
+This is a broadcast recorder, not an editing system.
+
+* Capturing the whole intended program comes before exact boundaries. Extra audio
+  is acceptable; missing intended audio is not. Pre-roll and post-roll exist to
+  give an editor that margin.
+* The maximum duration protects resources against a runaway recording. A short,
+  bounded overrun is acceptable.
+* A timestamp is either supported by evidence or reported as unknown. Uncertain
+  times are not reconstructed.
+* Simple behaviour is preferred over handling rare timing combinations.
+
+None of this permits unbounded recording, dropped or duplicated audio within a
+recording, false timestamp certainty, unauthorized operations or weaker storage
+protection. Release review judges operational consequences against these
+requirements; a minor timing deviation alone does not block a release.
+
 ## Scheduler commands
 
 The scheduler is a separate authority, `scheduler:<occurrence UUID>`, stored as
@@ -87,7 +105,8 @@ manifest (`start_boundary`, `first_sample_utc_ns`, `span`) and result:
 
 An end is dated by the anchors recorded about that sample, so a later clock step
 does not move an earlier endpoint. `status` is `witnessed`, `ambiguous`
-(`capture_clock_step`: the clock moved between the two neighbouring reads;
+(`capture_clock_step`: the clock moved between the two neighbouring reads, or
+between two reads that reported the same hardware position;
 `capture_timestamp_inconsistent`) or `unavailable`
 (`capture_timestamp_unavailable`; `capture_timestamp_gap`: no anchor within three
 periods). Only `witnessed` carries a time. The audio and the sample numbers are
@@ -166,9 +185,16 @@ shortfall, A is already closed and no combined recording can be made.
   left to grant.
 * Each reboot crossing is charged an extra 5 s, the UTC disagreement the clock
   check accepts, so uncertainty never gives back time already spent. A recording
-  can therefore end up to 5 s early per reboot, plus whatever the clocks really
-  differed by. Later legs in the same boot are measured monotonically and are not
-  charged again. The existing age and witness checks are unchanged.
+  can therefore end early by that 5 s plus whatever the clocks really differed by,
+  about 10 s per reboot at the edge of tolerance. Later legs in the same boot are
+  measured monotonically and are not charged again. The existing age and witness
+  checks are unchanged.
+* After a reboot, the first sample's UTC must be `witnessed` and agree (within
+  50 ms) with the wall clock at admission. Otherwise no continuation starts: the
+  intent closes with `continuation_clock_uncertain`, the unused reservation is
+  removed and the audio already recorded is published as recovered. It is not
+  retried and no clock is reconstructed. A continuation in the same boot is
+  measured monotonically and does not depend on this.
 * At the limit the input ends on that sample, the encoder drains, the intent
   closes with cancellation reason `duration_limit`, and a healthy source
   publishes normally. An encoder or capture fault still gives a failed or
@@ -249,12 +275,21 @@ add priming delay to file positions.
    means the real anchors are sparser or less regular than assumed.
 10. **Duration across interruption (VM).** With a 30-minute limit, interrupt the
     source, then reboot once. Check each leg's `span.offset_ns` against the
-    elapsed time: never less, and no more than 5 s over per reboot.
+    elapsed time: never less, and no more than about 10 s over per reboot. A
+    normal reboot must be continued, not refused `continuation_clock_uncertain`.
 11. **Slow staging (VM).** Delay the staging filesystem and Start at a retained
     instant, and continue near the limit. The Start is accepted, the limit holds,
     and no unused staging directory remains. Do not do this on a station.
 12. **Repeated Stop.** Send a second Stop during a post-roll. It is refused and
     the leg result still names the first command.
+13. **Anchor behaviour.** Record how often hardware positions repeat and reads
+    lack timestamps, and the active session's anchor count with resident size.
+14. **Boundaries without the recorder's clock.** Locate the marker in the decoded
+    file independently of the recorder's timestamps.
+15. **Overlap and source change (VM).** Start B while A's finalizer holds its
+    claim; change the capture generation and confirm no PCM is mixed.
+16. **Backpressure (VM).** Block the encoder until the queue bound, and confirm
+    the guarded termination.
 
 Commands for steps 4 and 5 are signed in a station-account shell:
 
@@ -283,9 +318,11 @@ protocol.request(protocol.signed_command("start", uuid.uuid4(), None, actor, {
   leaves no reservation.
 * A Start refused by the database after its manifest was written, or whose commit
   outcome is unknown, still leaves its reservation for the orphan inventory.
-* If another process closes the recording between a Stop's check and its commit,
-  the audio is already cut and the cancellation witness may name the refused
-  command. Only an Admin disable can do that.
+* If an Admin disable closes the recording between a Stop's check and its commit,
+  the audio is already cut. The recording stays `disabled` and the receipt says
+  refused, but the cancellation witness may name the refused command, and if the
+  leg's close is also interrupted, recovery can copy `operator_stop` and that
+  command ID from `result.json` into the leg result. Accepted limitation.
 
 ## Requirements carried to Release B
 
@@ -314,6 +351,8 @@ Not implemented here.
     program A. This release has only the in-process `probe_start()`, and its
     answer can expire while A drains.
 14. The Start shortfall in the Start reply.
+15. Take who ended a recording from the recording and its command receipts, not
+    from a leg result (see the Admin-disable limitation above).
 
 Recorder behaviour a coordinator has to plan for: command IDs must change on
 retry after a refusal; the Start reply does not carry the shortfall (read the

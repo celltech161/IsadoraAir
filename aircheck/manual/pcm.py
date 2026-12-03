@@ -157,15 +157,24 @@ def utc_at(anchors, sample, rate, period, stall_periods):
         return None, {"status": status, "reason": reason, "sample": sample}
 
     before = after = None
+    same = []                       # catch-up reads can report one hardware position twice
     for anchor in anchors:
-        if anchor.sample <= sample:
+        if anchor.sample < sample:
             before = anchor
-        if anchor.sample >= sample:
+        elif anchor.sample == sample:
+            same.append(anchor)
+        else:
             after = anchor
             break
-    if before and before.sample == sample:
-        near = before
-    elif before and after and after.sample != sample:
+    if same:
+        offsets = [anchor.offset_ns for anchor in same]
+        if max(offsets) - min(offsets) > CLOCK_STEP_NS:
+            return unknown("ambiguous", "capture_clock_step")
+        dates = [anchor.utc_ns for anchor in same]
+        if period and max(dates) - min(dates) > period * NS_PER_SECOND // rate:
+            return unknown("ambiguous", "capture_timestamp_inconsistent")
+        near = same[0]
+    elif before and after:
         if abs(after.offset_ns - before.offset_ns) > CLOCK_STEP_NS:
             return unknown("ambiguous", "capture_clock_step")
         if period and abs(before.utc_of(sample, rate) - after.utc_of(sample, rate)) > period * NS_PER_SECOND // rate:

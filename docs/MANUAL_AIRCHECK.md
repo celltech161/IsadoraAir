@@ -94,7 +94,10 @@ recording that reaches it and publishes it normally. The length includes
 handles, interruption gaps and continuation files. A change applies to the next
 recording, never to one in progress. After a reboot the recorder counts up to a
 few seconds against the limit that it cannot measure exactly, so a continued
-recording can end slightly early, never late.
+recording is meant to end slightly early rather than late. If the time after a
+reboot cannot be trusted, it does not continue at all; what was already recorded
+is published as recovered. The limit protects disk space and is not an exact
+cut: record the handles you need and trim afterwards.
 
 The page shows what the running recorder enforces. After an update, a recorder
 that has not been restarted enforces no limit and the page says so. For this

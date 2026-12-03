@@ -15,7 +15,7 @@ from uuid import uuid4
 from django.db import DatabaseError
 from django.test import SimpleTestCase
 
-from aircheck.manual import capture, protocol, restart, storage
+from aircheck.manual import capture, encoder, maintenance, protocol, restart, storage
 from aircheck.manual import config as manual_config
 from aircheck.manual.authority import Authority, CommandConflict
 from aircheck.manual.config import Config, Preset
@@ -65,10 +65,52 @@ class EndpointMappingTests(SimpleTestCase):
             self.assertEqual((utc, evidence["reason"]), (None, "capture_timestamp_gap"))
         self.assertIsNotNone(self.map(anchors, PERIOD + 3 * PERIOD)[0])
 
+    def test_a_position_reported_twice_across_a_step_is_ambiguous(self):
+        position = 2 * PERIOD
+        first = self.anchor(position)
+        again = Anchor(position, first.mono_ns + 8_000_000, EPOCH + self.STEP)
+        utc, evidence = self.map([first, again], position)
+        self.assertEqual((utc, evidence["status"], evidence["reason"]), (None, "ambiguous", "capture_clock_step"))
+        neighbours = [self.anchor(PERIOD), first, again, self.anchor(3 * PERIOD, EPOCH + self.STEP)]
+        self.assertEqual(self.map(neighbours, position - 100)[0], first.utc_of(position - 100, RATE))
+        later = self.map(neighbours, position + 100)[0]
+        self.assertAlmostEqual(later, self.true_utc(position + 100, EPOCH + self.STEP), delta=10_000_000)
+        same_clock = Anchor(position, first.mono_ns + 8_000_000, EPOCH)
+        self.assertEqual(self.map([first, same_clock], position)[0], first.utc_ns)
+        far_apart = Anchor(position, first.mono_ns + SECOND, EPOCH)
+        self.assertEqual(self.map([first, far_apart], position)[1]["reason"], "capture_timestamp_inconsistent")
+
     def test_neighbours_that_disagree_about_a_sample_are_ambiguous(self):
         skewed = Anchor(2 * PERIOD, 100 * SECOND + 3 * SECOND, EPOCH)
         utc, evidence = self.map([self.anchor(PERIOD), skewed], PERIOD + 10)
         self.assertEqual((utc, evidence["reason"]), (None, "capture_timestamp_inconsistent"))
+
+
+class AnchorRetentionTests(PlacedFixture):
+    def test_pruning_keeps_both_observations_of_the_released_position(self):
+        self.make()
+        self.feed(1)
+        start = self.start()
+        self.assertTrue(start["accepted"], start)
+        session = self.recorder.active
+        position = self.position + PERIOD
+        for offset in (0, 2 * SECOND):
+            self.clock.offset = EPOCH + offset
+            self.clock.mono += SECOND // 100
+            anchor = dict(self.anchor(position))
+            self.recorder.put_nowait(capture.Chunk(self.generation, self.position, PERIOD,
+                                                   numbered(self.position, PERIOD), anchor))
+            self.position += PERIOD
+        wait_for(lambda: session.released >= position)
+        session.trim_anchors()
+        self.assertEqual([a.offset_ns for a in session.anchors if a.sample == position], [EPOCH, EPOCH + 2 * SECOND])
+        self.assertEqual(session.utc_at(position)[1]["status"], "ambiguous")
+        self.feed(2)
+        wait_for(lambda: session.released >= self.position)
+        session.trim_anchors()
+        self.assertEqual(len(session.anchors), 1)                # and nothing accumulates afterwards
+        self.assertTrue(self.stop(start["recording_id"])["accepted"])
+        self.result()
 
 
 class EndpointRecorderTests(PlacedFixture):
@@ -577,6 +619,79 @@ class RebootDurationTests(Durable):
         self.finished()
 
 
+class UntrustedRebootTests(Durable):
+    """Across a reboot the span rests on UTC; without it no continuation starts."""
+
+    def interrupted_then_rebooted(self):
+        self.new_generation()
+        self.r.pump = encoder.Pump                       # a real source, so it can be published
+        root = self.start()
+        self.play(3)
+        self.interrupt()
+        self.reboot(10)
+        self.assertEqual(Recording.objects.get(pk=root).state, "waiting")
+        return root
+
+    def capture(self, *anchors):
+        """A new generation of two periods whose anchors are (hardware periods, wall correction) or None."""
+        self.generation, self.position = str(uuid4()), 0
+        self.r.capture_event("generation_start", generation=self.generation,
+                             granted={"rate": RATE, "period": PERIOD})
+        for anchor in anchors:
+            self.clock.mono += SECOND // 10
+            raw = {}
+            if anchor:
+                periods, correction = anchor
+                raw = {"sample": int(periods * PERIOD), "htstamp_ns": self.clock.mono,
+                       "realtime_mono_ns": self.clock.mono,
+                       "realtime_ns": self.clock.time_ns() + correction * SECOND}
+            self.r.put_nowait(capture.Chunk(self.generation, self.position, PERIOD,
+                                            numbered(self.position, PERIOD), raw))
+            self.position += PERIOD
+
+    def check_refused_and_preserved(self, root):
+        before = self.directories()
+        self.r.try_continuation()
+        self.assertIsNone(self.r.active)
+        self.closed(root, "continuation_clock_uncertain")
+        self.assertEqual((len(self.legs(root)), self.directories()), (1, before))
+        worker = maintenance.Worker(self.authority, self.staging, self.destination)
+        for _ in range(4):
+            worker.tick()
+        leg = self.legs(root)[0]
+        self.assertEqual((leg.state, leg.recovered), ("published", True), leg.problem)
+        self.assertGreaterEqual(leg.publication["frames"], 3 * RATE)
+
+    def test_a_correction_between_the_neighbouring_reads(self):
+        root = self.interrupted_then_rebooted()
+        self.capture((1.5, -8), (3, 0))
+        self.check_refused_and_preserved(root)
+
+    def test_no_wall_clock_evidence_at_all(self):
+        root = self.interrupted_then_rebooted()
+        self.capture(None, None)
+        self.check_refused_and_preserved(root)
+
+    def test_a_correction_since_the_newest_read(self):
+        for correction in (-8, -3600):                   # the anchors agree with each other, not with now
+            with self.subTest(correction=correction):
+                root = self.interrupted_then_rebooted()
+                self.capture((1, correction), (2, correction))
+                self.check_refused_and_preserved(root)
+
+    def test_a_same_boot_continuation_does_not_depend_on_utc(self):
+        root = self.start()
+        self.play(3)
+        self.interrupt()
+        self.capture((1.5, -8), (3, 0))
+        self.r.try_continuation()
+        self.assertIsNotNone(self.r.active)
+        self.assertEqual(self.r.active.first_sample_utc["status"], "ambiguous")
+        self.assertLess(self.r.active.span["offset_ns"], 5 * SECOND)
+        self.r.command(str(uuid4()), "stop", root)
+        self.finished()
+
+
 class AcceptedStopEvidenceTests(Durable):
     def terminal(self, root, accepted, result):
         leg = Leg.objects.get(pk=root)
@@ -696,7 +811,8 @@ class AcceptedStopEvidenceTests(Durable):
 
 
 # Reuse the M2 fixtures without running the M2 tests a second time.
-for _class in (Durable, ContinuationDurationTests, RebootDurationTests, AcceptedStopEvidenceTests):
+for _class in (Durable, ContinuationDurationTests, RebootDurationTests, UntrustedRebootTests,
+               AcceptedStopEvidenceTests):
     for _name in dir(m2.M2Tests):
         if _name.startswith("test_") and _name not in vars(_class):
             setattr(_class, _name, None)

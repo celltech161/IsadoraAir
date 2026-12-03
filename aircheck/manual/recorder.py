@@ -15,10 +15,11 @@ from aircheck.manual.authority import CommandConflict, DURATION_LIMIT, MIN_REMAI
 from aircheck.manual.config import (Config, ContinuationPolicy, FRAME_BYTES, HOLD_BACK_SECONDS, MAX_HANDLE_SECONDS,
                                     MAX_PLACEMENT_AGE_SECONDS, MAX_STOP_LEAD_SECONDS, Preset, RING_SECONDS,
                                     STARTUP_BUFFER_SECONDS, limit_seconds)
-from aircheck.manual.pcm import Anchor, Boundary, NS_PER_SECOND, PlacementError, Ring, utc_at
+from aircheck.manual.pcm import Anchor, Boundary, CLOCK_STEP_NS, NS_PER_SECOND, PlacementError, Ring, utc_at
 
 CAPTURE_CLOSE_WAIT = 0.750
 WORKER_STALL = 7
+CLOCK_UNCERTAIN = "continuation_clock_uncertain"
 logger = logging.getLogger(__name__)
 
 
@@ -129,7 +130,9 @@ class Session:
         """Record when this leg's first sample was heard, and where its limit falls.
 
         A continuation (``span`` carries the earlier leg's evidence) is charged up to
-        this first sample, including all the time spent preparing it.
+        this first sample, including all the time spent preparing it. Across a reboot
+        that charge rests on the sample's UTC; if the evidence cannot establish it,
+        ``span_uncertain`` is set and the leg must not start.
         """
         rate = self.config.rate
         continuing = "previous" in span
@@ -138,12 +141,22 @@ class Session:
             utc_ns = mono_ns + anchor.offset_ns
         else:
             # Without capture evidence a continuation is dated now, never at its earlier admission.
-            now = self.clock() if continuing else arrival
+            now = span["now"] if continuing else arrival
             age = (self.delivered - self.first_sample) * NS_PER_SECOND // rate
             mono_ns, utc_ns = now["mono_ns"] - age, now["utc_ns"] - age
         self.first_sample_utc_ns, self.first_sample_utc = self.utc_at(self.first_sample)
         origin = {"boot_id": self.boot_id, "mono_ns": mono_ns, "utc_ns": utc_ns}
         limit = span["limit_seconds"]
+        earlier = ((span.get("previous") or {}).get("origin") or {}) if continuing else {}
+        self.span_uncertain = False
+        if limit is not None and earlier and earlier.get("boot_id") != self.boot_id:
+            # Witnessed, and by the offset the wall clock still has now.
+            now = span["now"]
+            if (self.first_sample_utc_ns is None or abs(
+                    now["utc_ns"] - now["mono_ns"] - self.first_sample_utc["anchor"]["utc_offset_ns"]) > CLOCK_STEP_NS):
+                self.span_uncertain = True
+            else:
+                origin["utc_ns"] = self.first_sample_utc_ns
         offset = (restart.consumed_ns(limit, span["previous"], span["witness"], origin) if continuing
                   else span["offset_ns"]) or 0
         self.span = {"limit_seconds": limit, "offset_ns": offset, "origin": origin}
@@ -154,8 +167,13 @@ class Session:
         return utc_at(self.anchors, sample, self.config.rate, self.period, capture.STALL_PERIODS)
 
     def trim_anchors(self):
-        """Keep the evidence from the newest anchor at or before the audio already released."""
-        while len(self.anchors) > 1 and self.anchors[1].sample <= self.released:
+        """Keep every observation of the newest position at or before the audio already released."""
+        floor = None
+        for anchor in self.anchors:
+            if anchor.sample > self.released:
+                break
+            floor = anchor.sample
+        while floor is not None and self.anchors[0].sample < floor:
             self.anchors.popleft()
 
     def spent(self):
@@ -642,6 +660,8 @@ class Recorder:
             with self.lock:
                 self.storage_issue = str(exc)
             return None, str(exc)
+        if continuation:
+            span = dict(span, now=self.authority.clock())       # after staging, and before taking the lock
         with self.lock:
             self.storage_issue = None
             if self.capture_ready_locked() and self.ring.generation == generation:
@@ -649,7 +669,9 @@ class Recorder:
                 if boundary is not None:
                     session = Session(self, cmd, recording_id, stage, arrival, config, plan, boundary,
                                       continuation=continuation, request=request, span=span)
-                    if continuation and session.spent():
+                    if continuation and session.span_uncertain:
+                        failure = CLOCK_UNCERTAIN
+                    elif continuation and session.spent():
                         failure = DURATION_LIMIT
                     else:
                         session.thread = threading.Thread(target=self.record, args=(session,), name="manual-encoder",
@@ -831,8 +853,8 @@ class Recorder:
                                   hold_back_seconds=root.applied.get("hold_back_seconds", 0))
                 session, failure = self.reserve_session(None, arrival, config, plan, continuation=root, request=request)
                 if not session:
-                    if failure == DURATION_LIMIT:
-                        self.persist_cancellation(DURATION_LIMIT)
+                    if failure in (DURATION_LIMIT, CLOCK_UNCERTAIN):
+                        self.persist_cancellation(failure)
                     elif self.storage_issue:
                         self.persist_cancellation("storage_unavailable")
                     return
