@@ -145,6 +145,42 @@ class Boundary:
         return result
 
 
+def utc_at(anchors, sample, rate, period, stall_periods):
+    """The wall time of a sample position, from evidence about that stretch of audio.
+
+    ``anchors`` are in capture order. Returns ``(utc_ns, evidence)``; ``utc_ns`` is
+    None, and the evidence says why, when no anchor is near enough or the neighbours
+    belong to different clock segments. A later clock offset is never applied to
+    earlier audio.
+    """
+    def unknown(status, reason):
+        return None, {"status": status, "reason": reason, "sample": sample}
+
+    before = after = None
+    for anchor in anchors:
+        if anchor.sample <= sample:
+            before = anchor
+        if anchor.sample >= sample:
+            after = anchor
+            break
+    if before and before.sample == sample:
+        near = before
+    elif before and after and after.sample != sample:
+        if abs(after.offset_ns - before.offset_ns) > CLOCK_STEP_NS:
+            return unknown("ambiguous", "capture_clock_step")
+        if period and abs(before.utc_of(sample, rate) - after.utc_of(sample, rate)) > period * NS_PER_SECOND // rate:
+            return unknown("ambiguous", "capture_timestamp_inconsistent")
+        near = min((before, after), key=lambda a: abs(sample - a.sample))
+    else:
+        near = after or before
+    if near is None:
+        return unknown("unavailable", "capture_timestamp_unavailable")
+    if abs(sample - near.sample) > (stall_periods * period if period else rate):
+        return unknown("unavailable", "capture_timestamp_gap")
+    return near.utc_of(sample, rate), {"status": "witnessed", "reason": None, "sample": sample,
+                                       "anchor": near.evidence()}
+
+
 class Ring:
     def __init__(self, capacity):
         self.capacity = capacity

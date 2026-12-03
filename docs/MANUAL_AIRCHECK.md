@@ -92,11 +92,16 @@ existing linger, or its approved `RemoveIPC=no` setting.
 and can be set from 30 minutes to 24 hours in half hours. The recorder ends a
 recording that reaches it and publishes it normally. The length includes
 handles, interruption gaps and continuation files. A change applies to the next
-recording, never to one in progress.
+recording, never to one in progress. After a reboot the recorder counts up to a
+few seconds against the limit that it cannot measure exactly, so a continued
+recording can end slightly early, never late.
 
 The page shows what the running recorder enforces. After an update, a recorder
-that has not been restarted enforces no limit and the page says so; restart it
-with no recording in progress. The storage figure beside the slider is an
+that has not been restarted enforces no limit and the page says so. For this
+update, follow the order in the
+[recorder foundation](AIRCHECK_RECORDER_FOUNDATION.md#deployment): confirm no
+recording is active, stop the recorder, update, then start it and check the
+reported limit. The storage figure beside the slider is an
 estimate for one recording. FLAC has no fixed size; the uncompressed figure
 shown for it is a reference only. The free-space reserve applies as before.
 

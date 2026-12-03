@@ -3,6 +3,7 @@
 from collections import OrderedDict, deque
 from dataclasses import asdict, dataclass, replace
 import errno
+import logging
 import threading
 import time
 from uuid import UUID, uuid4
@@ -10,14 +11,15 @@ from uuid import UUID, uuid4
 from django.db import DatabaseError, InterfaceError, close_old_connections
 
 from aircheck.manual import capture, dependencies, encoder, protocol, restart, storage
-from aircheck.manual.authority import CommandConflict, DURATION_LIMIT, NORMAL_END_REASONS
+from aircheck.manual.authority import CommandConflict, DURATION_LIMIT, MIN_REMAINDER_NS, NORMAL_END_REASONS
 from aircheck.manual.config import (Config, ContinuationPolicy, FRAME_BYTES, HOLD_BACK_SECONDS, MAX_HANDLE_SECONDS,
                                     MAX_PLACEMENT_AGE_SECONDS, MAX_STOP_LEAD_SECONDS, Preset, RING_SECONDS,
                                     STARTUP_BUFFER_SECONDS, limit_seconds)
-from aircheck.manual.pcm import Anchor, Boundary, NS_PER_SECOND, PlacementError, Ring
+from aircheck.manual.pcm import Anchor, Boundary, NS_PER_SECOND, PlacementError, Ring, utc_at
 
 CAPTURE_CLOSE_WAIT = 0.750
 WORKER_STALL = 7
+logger = logging.getLogger(__name__)
 
 
 RECEIPTS = 128
@@ -103,7 +105,10 @@ class Session:
         replayed = self.replay_end - self.first_sample
         self.catch_up_frames = (replayed // 4 if request.placed and replayed > config.rate * MAX_HANDLE_SECONDS
                                 else 0)
-        self.witness = recorder.ring.anchor_near(self.delivered)
+        # Capture-time evidence for the samples still able to become the end.
+        self.period = recorder.period()
+        self.anchors = deque(recorder.ring.anchors)
+        self.trim_anchors()
         self.stop_sample = self.stop_target = self.stop_end = self.stop_handle = None
         self.first_output_ns = None
         self.intent_active = True
@@ -121,21 +126,42 @@ class Session:
             self.enforce_limit()
 
     def _place_span(self, anchor, arrival, span):
-        """Record when this leg's first sample was heard, and where its limit falls."""
+        """Record when this leg's first sample was heard, and where its limit falls.
+
+        A continuation (``span`` carries the earlier leg's evidence) is charged up to
+        this first sample, including all the time spent preparing it.
+        """
         rate = self.config.rate
+        continuing = "previous" in span
         if anchor:
             mono_ns = anchor.mono_of(self.first_sample, rate)
             utc_ns = mono_ns + anchor.offset_ns
         else:
+            # Without capture evidence a continuation is dated now, never at its earlier admission.
+            now = self.clock() if continuing else arrival
             age = (self.delivered - self.first_sample) * NS_PER_SECOND // rate
-            mono_ns, utc_ns = arrival["mono_ns"] - age, arrival["utc_ns"] - age
-        self.first_sample_utc_ns = utc_ns if anchor else None
+            mono_ns, utc_ns = now["mono_ns"] - age, now["utc_ns"] - age
+        self.first_sample_utc_ns, self.first_sample_utc = self.utc_at(self.first_sample)
+        origin = {"boot_id": self.boot_id, "mono_ns": mono_ns, "utc_ns": utc_ns}
         limit = span["limit_seconds"]
-        offset = span["offset_ns"] or 0
-        self.span = {"limit_seconds": limit, "offset_ns": offset,
-                     "origin": {"boot_id": self.boot_id, "mono_ns": mono_ns, "utc_ns": utc_ns}}
+        offset = (restart.consumed_ns(limit, span["previous"], span["witness"], origin) if continuing
+                  else span["offset_ns"]) or 0
+        self.span = {"limit_seconds": limit, "offset_ns": offset, "origin": origin}
         self.limit_sample = (None if limit is None else
                              self.first_sample + max(0, limit * NS_PER_SECOND - offset) * rate // NS_PER_SECOND)
+
+    def utc_at(self, sample):
+        return utc_at(self.anchors, sample, self.config.rate, self.period, capture.STALL_PERIODS)
+
+    def trim_anchors(self):
+        """Keep the evidence from the newest anchor at or before the audio already released."""
+        while len(self.anchors) > 1 and self.anchors[1].sample <= self.released:
+            self.anchors.popleft()
+
+    def spent(self):
+        """Whether the span is too far gone for this leg to record anything."""
+        limit = self.span["limit_seconds"]
+        return limit is not None and limit * NS_PER_SECOND - self.span["offset_ns"] < MIN_REMAINDER_NS
 
     @property
     def queued_frames(self):
@@ -198,7 +224,10 @@ class Session:
             self.fail_input("capture_sequence_gap")
             return
         self.delivered += chunk.frames
-        self.witness = Anchor.read(chunk.anchor) or self.witness
+        witness = Anchor.read(chunk.anchor)
+        if witness and (not self.anchors or witness.mono_ns > self.anchors[-1].mono_ns):
+            self.anchors.append(witness)
+            self.trim_anchors()
         for name, boundary in (("start", self.start_boundary), ("stop", self.stop_boundary)):
             if boundary and not boundary.confirm(self.delivered, chunk.anchor):
                 self.end("capture_placement_unverified", detail={"command": name})
@@ -299,8 +328,9 @@ class Session:
         overrun = max(0, end - self.stop_end) if self.stop_end is not None else 0
         short = max(0, self.stop_end - end) if self.stop_end is not None else 0
         span = self.span
-        return {"first_sample_utc_ns": self.first_sample_utc_ns,
-                "end_sample_utc_ns": self.witness.utc_of(end, rate) if self.witness else None,
+        end_utc_ns, end_utc = self.utc_at(end)
+        return {"first_sample_utc_ns": self.first_sample_utc_ns, "first_sample_utc": self.first_sample_utc,
+                "end_sample_utc_ns": end_utc_ns, "end_sample_utc": end_utc,
                 "pre_roll_frames": pre_roll, "post_roll_frames": post_roll,
                 "handle_shortfall_frames": max(0, self.config.pre_roll * rate - pre_roll),
                 "start_shortfall_frames": late, "stop_overrun_frames": overrun, "stop_shortfall_frames": short,
@@ -443,13 +473,19 @@ class Recorder:
         return (self.generation or {}).get("granted", {}).get("period", 0)
 
     def place(self, at_utc_ns, arrival, *, minimum, lead_seconds):
-        """Place a requested instant, or say why the evidence cannot. Lock held."""
+        """Place a requested instant, or say why the evidence cannot. Lock held.
+
+        The request is judged against the command's arrival; whether the capture
+        evidence is still current is judged against the clock now, because reading
+        authority or preparing storage may have taken a while since.
+        """
+        observed = {"mono_ns": time.monotonic_ns(), "utc_ns": time.time_ns()}
         lead = at_utc_ns - arrival["utc_ns"]
         if lead > lead_seconds * NS_PER_SECOND or -lead > MAX_PLACEMENT_AGE_SECONDS * NS_PER_SECOND:
             return None, "placement_timestamp_out_of_range"
         period = self.period()
         try:
-            location = self.ring.locate(at_utc_ns, arrival, self.rate, period, capture.STALL_PERIODS)
+            location = self.ring.locate(at_utc_ns, observed, self.rate, period, capture.STALL_PERIODS)
         except PlacementError as exc:
             return None, str(exc)
         sample = max(location.sample, minimum)
@@ -462,7 +498,7 @@ class Recorder:
                             offset_ns=location.anchor.offset_ns)
         if sample > self.ring.end:
             horizon = capture.STALL_PERIODS * period * NS_PER_SECOND // self.rate
-            boundary.deadline_ns = max(mono_ns, arrival["mono_ns"]) + horizon
+            boundary.deadline_ns = max(mono_ns, observed["mono_ns"]) + horizon
         return boundary, None
 
     def start_boundary(self, arrival, *, continuation=False):
@@ -613,13 +649,24 @@ class Recorder:
                 if boundary is not None:
                     session = Session(self, cmd, recording_id, stage, arrival, config, plan, boundary,
                                       continuation=continuation, request=request, span=span)
-                    session.thread = threading.Thread(target=self.record, args=(session,), name="manual-encoder", daemon=True)
-                    self.active = session
-                    return session, None
+                    if continuation and session.spent():
+                        failure = DURATION_LIMIT
+                    else:
+                        session.thread = threading.Thread(target=self.record, args=(session,), name="manual-encoder",
+                                                          daemon=True)
+                        self.active = session
+                        return session, None
             else:
                 failure = "source_changed_before_start"
-        stage.close()
+        self.discard_reservation(recording_id, stage)
         return None, failure
+
+    def discard_reservation(self, recording_id, stage, notes=()):
+        """Remove a reservation known never to have been committed; keep anything unexpected."""
+        try:
+            self.stage.discard(recording_id, stage, notes)
+        except OSError as exc:
+            logger.warning("Unused manual recording reservation %s was left in place: %s", recording_id, exc)
 
     def release_unstarted(self, session):
         session.stage.close()
@@ -689,13 +736,19 @@ class Recorder:
                           lead_seconds=MAX_STOP_LEAD_SECONDS)
 
     def stop(self, cmd, target, arrival, actor, action):
-        if actor.startswith(protocol.SCHEDULER_PREFIX):
-            # Refuse before any cancellation witness: a manual recording is not the scheduler's.
-            opened_by = self.authority.opening_authority(target)
-            if opened_by is None or not opened_by.startswith(protocol.SCHEDULER_PREFIX):
-                return self.authority.refuse(cmd, action, target, actor, arrival,
-                                             "manual_recording_is_not_active" if opened_by is None
-                                             else "scheduler_cannot_stop_manual_recording")
+        # Refuse before any cancellation witness or cut: a refused command must leave the
+        # accepted evidence alone, and a manual recording is not the scheduler's.
+        scheduled = actor.startswith(protocol.SCHEDULER_PREFIX)
+        try:
+            opened_by, known = self.authority.opening_authority(target), True
+        except (DatabaseError, InterfaceError):
+            if scheduled:
+                raise
+            known = False                      # a manual Stop still ends audio without the database
+        if known and opened_by is None:
+            return self.authority.refuse(cmd, action, target, actor, arrival, "manual_recording_is_not_active")
+        if scheduled and not opened_by.startswith(protocol.SCHEDULER_PREFIX):
+            return self.authority.refuse(cmd, action, target, actor, arrival, "scheduler_cannot_stop_manual_recording")
         with self.lock:
             placed, reason = self.plan_stop(target, arrival)
         if reason:
@@ -712,8 +765,17 @@ class Recorder:
             if not witnessed:
                 self.cut_stop(cmd, target, arrival, action, placed)
             with self.lock:
+                session = self.active
+                if session and target in (session.recording_id, session.root_id) and session.stop_command is None:
+                    session.stop_command, session.stop_request = cmd, arrival
                 if self.last and target in (self.last["recording_id"], self.last.get("root_id")):
                     self.last = dict(self.last, continuation_eligible=False, stop_command_id=cmd, stop_request=arrival)
+        else:
+            # Closed by another writer between the check and the commit: not this command's end.
+            with self.lock:
+                session = self.active
+                if session and session.stop_command == cmd:
+                    session.stop_command = session.stop_request = None
         return response
 
     def cut_stop(self, cmd, target, arrival, action, placed=None):
@@ -733,8 +795,8 @@ class Recorder:
                     return {"sample": session.stop_sample, "anchor": session.stop_anchor,
                             "cut_sample": session.stop_target,
                             "placement": session.stop_boundary.evidence() if session.stop_boundary else None}
+                # Already ending. Only an accepted command may name itself in the evidence.
                 session.continuation_eligible = False
-                session.stop_command, session.stop_request = cmd, arrival
         return {}
 
     def try_continuation(self):
@@ -767,9 +829,11 @@ class Recorder:
                 arrival = {"mono_ns": time.monotonic_ns(), "utc_ns": time.time_ns()}
                 request = Request(opened_by=root.authority,
                                   hold_back_seconds=root.applied.get("hold_back_seconds", 0))
-                session, _ = self.reserve_session(None, arrival, config, plan, continuation=root, request=request)
+                session, failure = self.reserve_session(None, arrival, config, plan, continuation=root, request=request)
                 if not session:
-                    if self.storage_issue:
+                    if failure == DURATION_LIMIT:
+                        self.persist_cancellation(DURATION_LIMIT)
+                    elif self.storage_issue:
                         self.persist_cancellation("storage_unavailable")
                     return
                 try:
@@ -786,7 +850,10 @@ class Recorder:
                 if accepted:
                     self.launch(session)
                 else:
-                    self.release_unstarted(session)
+                    # The database refused it without creating a leg: nothing owns this reservation.
+                    with self.lock:
+                        self.active = None
+                    self.discard_reservation(session.recording_id, session.stage, notes=("start.json",))
             except DatabaseError as exc:
                 self.authority_fault(exc)
 
@@ -920,8 +987,7 @@ class Recorder:
                     "duration_limit": {"configured_minutes": self.config.max_duration_minutes, "active": active_limit},
                     "hold_back": None if not session or not session.hold_back else
                     {"seconds": session.hold_back,
-                     "earliest_exact_stop_utc_ns": (session.witness.utc_of(session.released, self.rate)
-                                                    if session.witness else None)},
+                     "earliest_exact_stop_utc_ns": session.utc_at(session.released)[0]},
                     "queued_frames": session.queued_frames if session else 0,
                     "capture_state": self.capture_status, "capture_ready": self.capture_ready_locked(),
                     "source_generation": self.generation_id,

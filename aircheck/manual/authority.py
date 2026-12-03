@@ -295,24 +295,39 @@ class Authority:
         if root and target in (str(root.pk), str(root.current_leg_id)):
             return root.authority
 
+    def previous_span(self, root):
+        manifest = Leg.objects.filter(pk=root.current_leg_id, recording=root).values_list("manifest", flat=True).first()
+        return (manifest or {}).get("span")
+
     def span_after(self, root, witness, now):
         """(limit_ns, elapsed_ns) of a limited recording, or None if it was accepted without a limit."""
         limit = root.applied.get("max_seconds")
         if limit is None:
             return None
-        manifest = Leg.objects.filter(pk=root.current_leg_id, recording=root).values_list("manifest", flat=True).first()
-        try:
-            elapsed = restart.span_elapsed_ns(manifest["span"], witness, now)
-        except (KeyError, TypeError):
-            elapsed = limit * 10**9          # the remainder cannot be proven, so none is granted
-        return limit * 10**9, elapsed
+        return limit * 10**9, restart.consumed_ns(limit, self.previous_span(root), witness, now)
 
     def continuation_span(self, root):
-        """The span record for the next leg of a waiting recording."""
-        span = self.span_after(root, root.interruption, self.clock())
-        if span is None:
-            return {"limit_seconds": None, "offset_ns": None}
-        return {"limit_seconds": root.applied["max_seconds"], "offset_ns": span[1]}
+        """What the next leg needs to charge the span at its own first sample.
+
+        The offset is not computed here: staging still has to be prepared, and the
+        time that takes belongs to the recording.
+        """
+        return {"limit_seconds": root.applied.get("max_seconds"), "previous": self.previous_span(root),
+                "witness": root.interruption}
+
+    def span_refusal(self, root, span):
+        """The offset a continuation manifest persists must be the proven one, with time left."""
+        limit = root.applied.get("max_seconds")
+        if limit is None:
+            return None if span.get("limit_seconds") is None else "continuation_duration_unproven"
+        origin = span.get("origin")
+        if not restart.valid_clock(origin):
+            return "continuation_duration_unproven"
+        proven = restart.consumed_ns(limit, self.previous_span(root), root.interruption, origin)
+        if span.get("limit_seconds") != limit or span.get("offset_ns") != proven:
+            return "continuation_duration_unproven"
+        if limit * 10**9 - proven < MIN_REMAINDER_NS:
+            return DURATION_LIMIT
 
     def waiting(self):
         return Recording.objects.filter(open=True, owner=self.owner, state="waiting").first()
@@ -354,7 +369,7 @@ class Authority:
                 return False
             if self.configuration_guard(continuing=True):
                 return False
-            reason = self.continuation_refusal(root)
+            reason = self.continuation_refusal(root) or self.span_refusal(root, manifest.get("span") or {})
             if marker or reason:
                 self._cancel(root, "continuation_cancelled_by_witness" if marker else reason, {"witness": marker})
                 return False

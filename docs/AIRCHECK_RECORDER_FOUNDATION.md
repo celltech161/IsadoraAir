@@ -49,6 +49,16 @@ knows the engine-to-capture delay adds it to `at_utc_ns`.
 A command is refused, with the reason in its receipt, when the instant cannot be
 placed. It never falls back to "now".
 
+The requested instant and its 60 s / 25 h range are judged against the command's
+arrival. Whether the capture evidence is current is judged against the clock at
+the moment of placement. A Start is placed twice, before and after its staging is
+prepared; the second placement revalidates the generation, the retained PCM and
+the clock evidence. Capture advancing meanwhile is accepted. Audio that left the
+ring meanwhile is reported as a shortfall, as for any old instant. A refusal at
+the second placement removes the empty reservation. Only the exact directory
+still holding that Start's empty source is removed; anything else is left for the
+orphan inventory.
+
 | Refusal | Meaning |
 |---|---|
 | `capture_generation_changed` | Capture restarted, or the stated generation is not current. |
@@ -72,7 +82,16 @@ manifest (`start_boundary`, `first_sample_utc_ns`, `span`) and result:
 | `stop_outcome` | `placed`, `overrun`, `shortfall`, `unconfirmed`, `clock_stepped`; `null` for a manual Stop. |
 | `stop_overrun_frames` | Audio already given to the encoder past the requested end. It cannot be cut. |
 | `stop_shortfall_frames` | Requested audio that never arrived. |
-| `first_sample_utc_ns`, `end_sample_utc_ns` | Capture wall time of the actual ends. |
+| `first_sample_utc_ns`, `end_sample_utc_ns` | Capture wall time of the actual ends, or `null`. |
+| `first_sample_utc`, `end_sample_utc` | The evidence for them: `status`, `reason`, `sample` and the anchor used. |
+
+An end is dated by the anchors recorded about that sample, so a later clock step
+does not move an earlier endpoint. `status` is `witnessed`, `ambiguous`
+(`capture_clock_step`: the clock moved between the two neighbouring reads;
+`capture_timestamp_inconsistent`) or `unavailable`
+(`capture_timestamp_unavailable`; `capture_timestamp_gap`: no anchor within three
+periods). Only `witnessed` carries a time. The audio and the sample numbers are
+exact in all three cases. Requested instants stay in `stop_placement`.
 
 `extrapolated` means the instant is older than every retained anchor. The
 shortfall is then an estimate, and a clock step before the ring cannot be seen.
@@ -86,6 +105,16 @@ earliest and latest capture time, anchor residuals), `hold_back`
 (`earliest_exact_stop_utc_ns`), `queued_frames` and `duration_limit`.
 `Recorder.probe_start()` answers "can this instant still be started, and for how
 long?" inside the recorder process; it has no socket command in this release.
+
+## Accepted Stop evidence
+
+Once a Stop or Cancel is accepted, its command ID, request, cancellation witness
+and endpoint are the recording's. A later command for a recording that is no
+longer open is refused with `manual_recording_is_not_active` before anything is
+written or cut, and gets only its own receipt. Replaying the accepted command
+returns its stored reply; reusing its ID differently is a command conflict. A
+command names itself in the evidence of a draining leg only once accepted. If the
+database cannot be read, a user's Stop still ends the audio, as before.
 
 ## Ring, hold-back and memory
 
@@ -126,21 +155,46 @@ shortfall, A is already closed and no combined recording can be made.
   changes affect later recordings only.
 * The span starts at the first recorded sample, so it includes handles and
   replayed audio. It includes interruption gaps and continuation legs; a
-  continuation neither resets nor extends it.
+  continuation neither resets nor extends it. It is wall span, not encoded audio
+  length: a gap uses up the limit without adding audio.
 * Within a leg it is counted in samples. Across a gap it uses the monotonic
   clock, or verified UTC across a reboot.
+* A continuation is charged up to its own first accepted sample, so the time spent
+  preparing staging counts. That one offset sets its sample limit and is the one
+  persisted; the commit recomputes it and refuses a manifest that differs
+  (`continuation_duration_unproven`). Without an earlier span record nothing is
+  left to grant.
+* Each reboot crossing is charged an extra 5 s, the UTC disagreement the clock
+  check accepts, so uncertainty never gives back time already spent. A recording
+  can therefore end up to 5 s early per reboot, plus whatever the clocks really
+  differed by. Later legs in the same boot are measured monotonically and are not
+  charged again. The existing age and witness checks are unchanged.
 * At the limit the input ends on that sample, the encoder drains, the intent
   closes with cancellation reason `duration_limit`, and a healthy source
   publishes normally. An encoder or capture fault still gives a failed or
   recovered recording.
-* A continuation with less than 1 s left is not started; the intent closes with
-  `duration_limit`.
+* A continuation with less than 1 s left, before or after staging or at the
+  commit, is not started; the intent closes with `duration_limit` and the unused
+  reservation is removed. If the commit's outcome is unknown, the reservation is
+  kept.
 * If an operator Stop arrives while the limit is closing the input, the
   cancellation records `operator_stop` and the leg result `duration_limit`.
 * A recording accepted before this release has no snapshot and stays unlimited.
 * Free-space and storage checks are independent and unchanged.
 
 ## Deployment
+
+Controlled order, each step under its own authorization:
+
+1. Confirm no recording is active and let pending finalization finish.
+2. Stop the recorder.
+3. Update the application, apply the migration and collect static files.
+4. Restart Gunicorn.
+5. Do not save the Aircheck configuration from old application code meanwhile.
+6. Start the recorder explicitly, and check that `status.duration_limit` reports
+   the configured value.
+
+No engine restart is needed.
 
 * One additive migration: `aircheck.0005_manualaircheckconfig_max_duration_minutes`.
 * One new static file: collectstatic is required.
@@ -153,8 +207,9 @@ shortfall, A is already closed and no combined recording can be made.
   nothing. The Admin page says so.
 * Old recorder with new schema or new Gunicorn: manual commands are unchanged.
 * Old application code with the new schema: it reads and updates the
-  configuration row, but cannot create the first row (the column has no
-  database default).
+  configuration row, but cannot create the first row (the new non-null column has
+  no database default). A station with no row yet must not be configured by old
+  code after the migration.
 * Old recorder with state written by the new one: the extra JSON fields are
   ignored. A recording that ended at its limit but whose database close was
   lost would be treated as recovered.
@@ -211,6 +266,14 @@ protocol.request(protocol.signed_command("start", uuid.uuid4(), None, actor, {
 * The sample clock and wall clock can drift apart by a few seconds over a
   24-hour recording.
 * A Stop for an interrupted, waiting recording only ends the intent.
+* A Start without `at_utc_ns` whose staging takes more than about one capture
+  period is refused `capture_placement_unverified`, as before this release. It now
+  leaves no reservation.
+* A Start refused by the database after its manifest was written, or whose commit
+  outcome is unknown, still leaves its reservation for the orphan inventory.
+* If another process closes the recording between a Stop's check and its commit,
+  the audio is already cut and the cancellation witness may name the refused
+  command. Only an Admin disable can do that.
 
 ## Requirements carried to Release B
 
@@ -233,6 +296,12 @@ Not implemented here.
     combined fallback, deciding before A is closed.
 11. Station-specific boundary calibration (step 4), applied by the caller.
 12. Schedule UI, Aircheck workspace, Monitoring and Remote DJ integration.
+
+13. A precise availability witness for B's instant over the socket. For a
+    sequential split the coordinator must hold it **before** irreversibly closing
+    program A. This release has only the in-process `probe_start()`, and its
+    answer can expire while A drains.
+14. The Start shortfall in the Start reply.
 
 Recorder behaviour a coordinator has to plan for: command IDs must change on
 retry after a refusal; the Start reply does not carry the shortfall (read the

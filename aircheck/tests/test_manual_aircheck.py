@@ -48,6 +48,13 @@ class FixtureStages:
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
         return storage.Stage(fd, extension, self.check)
 
+    def discard(self, recording_id, stage, notes=()):
+        root = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            storage.discard_reservation(root, recording_id, stage, notes)
+        finally:
+            os.close(root)
+
 
 class CollectPCM:
     def __init__(self, plan, stage, session):
@@ -103,6 +110,9 @@ class FixtureAuthority:
                  "acceptance_ns": time.monotonic_ns() - arrival["mono_ns"]}
         self.receipts[command] = reply
         return reply
+
+    def opening_authority(self, target):
+        return "local-service-account" if target == self.active else None
 
     def stop(self, command, target, actor, arrival, evidence, *, action="stop"):
         if target != self.active:

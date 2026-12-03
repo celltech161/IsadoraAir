@@ -5,7 +5,7 @@ import time
 import stat
 import threading
 import fcntl
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from uuid import UUID
 
 GiB = 1024 ** 3
@@ -160,6 +160,32 @@ def write_all(fd, data):
         view = view[count:]
 
 
+def discard_reservation(root_fd, recording_id, stage, notes=()):
+    """Remove a reservation this process made and never committed, closing ``stage``.
+
+    Only the exact directory still holding the empty source this stage created, plus
+    the named notes the caller wrote, is removed. Anything else stays for inventory.
+    """
+    try:
+        directory = _directory_fd(recording_id, parent=root_fd)
+        try:
+            held, found = os.fstat(stage.directory), os.fstat(directory)
+            names = set(os.listdir(directory))
+            if (held.st_dev, held.st_ino) != (found.st_dev, found.st_ino) or not names <= {stage.name, *notes}:
+                raise StorageIdentityError("unused reservation is not as it was made")
+            source = os.stat(stage.name, dir_fd=directory, follow_symlinks=False)
+            if not stat.S_ISREG(source.st_mode) or source.st_ino != os.fstat(stage.fd).st_ino or source.st_size:
+                raise StorageIdentityError("unused reservation holds audio or another file")
+            for name in names:
+                os.unlink(name, dir_fd=directory)
+            os.rmdir(recording_id, dir_fd=root_fd)
+            os.fsync(root_fd)
+        finally:
+            os.close(directory)
+    finally:
+        stage.close()
+
+
 class Staging:
     """One private nonlegacy root on the explicitly selected persistent mount."""
 
@@ -194,15 +220,23 @@ class Staging:
         self.check(growth, starting=True)
         root = self.binding.root_fd
         os.mkdir(recording_id, mode=0o700, dir_fd=root)
-        os.fsync(root)
-        directory = _directory_fd(recording_id, parent=root)
         try:
-            if _identity(directory)[:2] != self.binding.root_identity[:2]:
-                raise StorageIdentityError("recording directory is on a different mount")
-            return Stage(directory, extension, self.check, self.binding.scope())
+            os.fsync(root)
+            directory = _directory_fd(recording_id, parent=root)
+            try:
+                if _identity(directory)[:2] != self.binding.root_identity[:2]:
+                    raise StorageIdentityError("recording directory is on a different mount")
+                return Stage(directory, extension, self.check, self.binding.scope())
+            except BaseException:
+                os.close(directory)
+                raise
         except BaseException:
-            os.close(directory)
+            with suppress(OSError):
+                os.rmdir(recording_id, dir_fd=root)       # ours, and removable only while empty
             raise
+
+    def discard(self, recording_id, stage, notes=()):
+        discard_reservation(self.binding.root_fd, recording_id, stage, notes)
 
     @contextmanager
     def lease(self):

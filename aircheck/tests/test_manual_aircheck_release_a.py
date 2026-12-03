@@ -560,12 +560,13 @@ class SpanAcrossRestartTests(SimpleTestCase):
 
     def test_across_a_reboot_the_downtime_is_added_in_utc(self):
         span = {"offset_ns": 7 * SECOND, "origin": self.witness("a", 100, 100)}
-        # 50 s inside the first boot, even though its wall clock was stepped; then 300 s of UTC.
+        # 50 s inside the first boot, even though its wall clock was stepped; then 300 s of UTC,
+        # which is only known to within the 5 s the clock check accepts.
         elapsed = restart.span_elapsed_ns(span, self.witness("a", 150, 500), self.witness("b", 5, 800))
-        self.assertEqual(elapsed, (7 + 50 + 300) * SECOND)
+        self.assertEqual(elapsed, (7 + 50 + 300 + 5) * SECOND)
         # A clock that appears to run backwards across the reboot never shortens the span.
         elapsed = restart.span_elapsed_ns(span, self.witness("a", 150, 500), self.witness("b", 5, 400))
-        self.assertEqual(elapsed, (7 + 50) * SECOND)
+        self.assertEqual(elapsed, (7 + 50 + 5) * SECOND)
 
 
 class SchedulerCommandTests(PlacedFixture):

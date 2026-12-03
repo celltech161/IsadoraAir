@@ -79,6 +79,11 @@ def span_elapsed_ns(span, witness, now):
     clocks. Within one boot the monotonic clock decides. Across boots, time inside
     the leg's boot is monotonic and the remainder uses ``witness`` and ``now`` UTC,
     which ``timing_refusal`` must already have accepted.
+
+    Accepted UTC is only known to within ``CLOCK_TOLERANCE_NS``, so a crossing
+    measured with it is charged that much extra: uncertainty never returns time
+    already spent. The charge becomes part of the next leg's offset; later legs
+    measured monotonically from there do not pay it again, a further reboot does.
     """
     origin = span["origin"]
     if now["boot_id"] == origin["boot_id"]:
@@ -86,8 +91,21 @@ def span_elapsed_ns(span, witness, now):
     else:
         inside = (witness["mono_ns"] - origin["mono_ns"] if witness["boot_id"] == origin["boot_id"]
                   else witness["utc_ns"] - origin["utc_ns"])
-        elapsed = inside + max(0, now["utc_ns"] - witness["utc_ns"])
+        elapsed = inside + max(0, now["utc_ns"] - witness["utc_ns"]) + CLOCK_TOLERANCE_NS
     return span["offset_ns"] + max(0, elapsed)
+
+
+def consumed_ns(limit_seconds, previous, witness, now):
+    """How much of a limited recording is spent at ``now``; None if it has no limit.
+
+    When the earlier leg's evidence cannot prove it, all of it counts as spent.
+    """
+    if limit_seconds is None:
+        return None
+    try:
+        return span_elapsed_ns(previous, witness, now)
+    except (KeyError, TypeError):
+        return limit_seconds * 10**9
 
 
 def progress_witness(leg, root, stage):
