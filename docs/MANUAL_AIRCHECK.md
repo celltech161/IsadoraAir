@@ -86,6 +86,24 @@ existing linger, or its approved `RemoveIPC=no` setting.
   requires the existing station administration permission. No web role
   is granted OS service authority.
 
+## Maximum recording duration
+
+**Maximum recording duration** in the same Admin page is 240 minutes by default
+and can be set from 30 minutes to 24 hours in half hours. The recorder ends a
+recording that reaches it and publishes it normally. The length includes
+handles, interruption gaps and continuation files. A change applies to the next
+recording, never to one in progress.
+
+The page shows what the running recorder enforces. After an update, a recorder
+that has not been restarted enforces no limit and the page says so; restart it
+with no recording in progress. The storage figure beside the slider is an
+estimate for one recording. FLAC has no fixed size; the uncompressed figure
+shown for it is a reference only. The free-space reserve applies as before.
+
+The recorder now keeps the last 120 seconds of audio in memory (about 21 MB at
+44.1 kHz, 23 MB at 48 kHz). This does not change manual pre-roll or write
+anything to disk. [Engineering contract](AIRCHECK_RECORDER_FOUNDATION.md)
+
 ## Enable or disable
 
 Production activation requires the accepted

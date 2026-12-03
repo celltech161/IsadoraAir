@@ -72,6 +72,24 @@ def timing_refusal(witness, now):
         return "continuation_expired"
 
 
+def span_elapsed_ns(span, witness, now):
+    """The logical recording's age, from a leg's span record to ``now``.
+
+    ``span`` holds the elapsed span at the leg's first sample and that sample's
+    clocks. Within one boot the monotonic clock decides. Across boots, time inside
+    the leg's boot is monotonic and the remainder uses ``witness`` and ``now`` UTC,
+    which ``timing_refusal`` must already have accepted.
+    """
+    origin = span["origin"]
+    if now["boot_id"] == origin["boot_id"]:
+        elapsed = now["mono_ns"] - origin["mono_ns"]
+    else:
+        inside = (witness["mono_ns"] - origin["mono_ns"] if witness["boot_id"] == origin["boot_id"]
+                  else witness["utc_ns"] - origin["utc_ns"])
+        elapsed = inside + max(0, now["utc_ns"] - witness["utc_ns"])
+    return span["offset_ns"] + max(0, elapsed)
+
+
 def progress_witness(leg, root, stage):
     manifest = leg.manifest
     if stage.read("start.json") != manifest:

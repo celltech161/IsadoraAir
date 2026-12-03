@@ -68,7 +68,8 @@ class Handler(socketserver.StreamRequestHandler):
                 if command["action"] == "start" and self.server.reconcile:
                     self.server.reconcile(self.server.recorder)
                 answer = self.server.recorder.command(command["command_id"], command["action"],
-                                                       command["recording_id"], actor=command["actor"])
+                                                       command["recording_id"], actor=command["actor"],
+                                                       placement=command.get("placement"))
         except (ValueError, BadSignature) as exc:
             answer = {"accepted": False, "reason": str(exc)}
         except OSError:

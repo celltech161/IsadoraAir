@@ -89,7 +89,7 @@ class FixtureAuthority:
     def witness_cancellation(self, reason, *, target=None, evidence=None, fallback=None):
         return self.active is not None and target in (None, self.active)
 
-    def lookup(self, command, action, target, actor):
+    def lookup(self, command, action, target, actor, parameters=None):
         return self.receipts.get(command)
 
     def refuse(self, command, action, target, actor, arrival, reason):

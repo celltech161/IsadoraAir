@@ -1,6 +1,9 @@
 from django.core.exceptions import ValidationError
-from django.core.validators import MaxValueValidator
+from django.core.validators import MaxValueValidator, MinValueValidator, StepValueValidator
 from django.db import models
+
+from aircheck.manual.config import (DEFAULT_MAX_DURATION_MINUTES, MAX_DURATION_STEP_MINUTES,
+                                    MAX_MAX_DURATION_MINUTES, MIN_MAX_DURATION_MINUTES)
 
 
 FORMAT_CHOICES = [
@@ -188,6 +191,12 @@ class ManualAircheckConfig(models.Model):
                                                 help_text="Seconds retained immediately before Start. Zero disables pre-roll.")
     post_roll = models.PositiveSmallIntegerField(default=5, validators=[MaxValueValidator(15)],
                                                  help_text="Seconds retained after Stop. Zero disables post-roll.")
+    max_duration_minutes = models.PositiveSmallIntegerField(
+        "maximum recording duration", default=DEFAULT_MAX_DURATION_MINUTES,
+        validators=[MinValueValidator(MIN_MAX_DURATION_MINUTES), MaxValueValidator(MAX_MAX_DURATION_MINUTES),
+                    StepValueValidator(MAX_DURATION_STEP_MINUTES)],
+        help_text="Minutes. The recorder ends a recording that reaches this length, "
+                  "counting handles, interruptions and continuations.")
     staging_directory = models.CharField(max_length=512, default="/srv/isadoraair/aircheck")
     staging_mount = models.CharField(max_length=255, blank=True, help_text="Persistent mount identity. Use UUID= or PARTUUID= when available.")
     destination = models.CharField(max_length=512, default="/srv/isadoraair/aircheck")

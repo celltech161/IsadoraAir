@@ -117,7 +117,7 @@ class MountFormTests(TestCase):
         self.client.force_login(self.admin)
 
     def post_data(self, **changes):
-        data = {"enabled": "on", "preset": "flac", "pre_roll": 5, "post_roll": 5,
+        data = {"enabled": "on", "preset": "flac", "pre_roll": 5, "post_roll": 5, "max_duration_minutes": 240,
                 "staging_directory": "/srv/isadoraair/stage", "staging_mount": "UUID=uuid-media",
                 "destination": "/srv/isadoraair/airchecks", "destination_mount": "", "_save": "Save"}
         data.update(changes)

@@ -271,8 +271,8 @@ class CaptureThread(threading.Thread):
                 if not htstamp or not 0 <= observed_mono - htstamp <= int(self.period_ms * 2_000_000):
                     htstamp = None
                 anchor = {"sample": frames_total + n + st["avail"], "htstamp_ns": htstamp,
-                          "read_return_ns": now, "realtime_ns": read_realtime, "avail": st["avail"],
-                          "delay": st["delay"]}
+                          "read_return_ns": now, "realtime_ns": read_realtime, "realtime_mono_ns": observed_mono,
+                          "avail": st["avail"], "delay": st["delay"]}
             # Verify the producer before offering a read to the recorder. A Stop
             # can close the encoder input as soon as its final chunk is offered.
             snap = self.observe(self.source)

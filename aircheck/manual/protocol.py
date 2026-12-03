@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import re
 import socket
 import time
 import uuid
@@ -9,10 +10,19 @@ import uuid
 from django.conf import settings
 from django.core.signing import TimestampSigner
 
+from aircheck.manual.config import MAX_HANDLE_SECONDS
+
 SOCKET_NAME = "manual-aircheck.sock"
 RUNTIME_DIR = "/run/isadoraair-manual"
 MAX_REQUEST = 1024
 MAX_REPLY = 1024 * 1024
+
+# The scheduler is a separately auditable authority. Only it may carry placement.
+SCHEDULER_PREFIX = "scheduler:"
+PLACEMENT_FIELDS = {"start": {"at_utc_ns", "pre_roll", "post_roll", "hold_back", "name", "generation"},
+                    "stop": {"at_utc_ns", "post_roll", "generation"}}
+# A file name prefix; "-<recording id>" and the finalizer's suffixes follow it.
+RECORDING_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,86}")
 
 
 def signer():
@@ -23,19 +33,62 @@ def actor_for(user):
     return f"user:{user.pk}"
 
 
-def signed_command(action, command_id, target, actor):
-    return {"command": signer().sign_object({"action": action, "command_id": str(command_id),
-                                             "recording_id": target, "actor": actor})}
+def scheduler_actor(occurrence_id):
+    return f"{SCHEDULER_PREFIX}{uuid.UUID(str(occurrence_id))}"
+
+
+def _canonical_uuid(value):
+    try:
+        return isinstance(value, str) and str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def validate_scheduler(action, actor, placement):
+    """The bounded scheduler command shape. Returns the placement, or None if empty."""
+    if not actor.startswith(SCHEDULER_PREFIX) or not _canonical_uuid(actor[len(SCHEDULER_PREFIX):]):
+        raise ValueError("Invalid scheduler recording authority.")
+    if action not in PLACEMENT_FIELDS:
+        raise ValueError("The scheduler may only Start or Stop a recording.")
+    if placement is None:
+        return None
+    if not isinstance(placement, dict) or set(placement) - PLACEMENT_FIELDS[action]:
+        raise ValueError("Invalid recording placement fields.")
+    checks = {
+        "at_utc_ns": lambda v: type(v) is int and 0 < v < 2**63,
+        "pre_roll": lambda v: type(v) is int and 0 <= v <= MAX_HANDLE_SECONDS,
+        "post_roll": lambda v: type(v) is int and 0 <= v <= MAX_HANDLE_SECONDS,
+        "hold_back": lambda v: type(v) is bool,
+        "name": lambda v: isinstance(v, str) and RECORDING_NAME.fullmatch(v) is not None,
+        "generation": _canonical_uuid,
+    }
+    for key, value in placement.items():
+        if not checks[key](value):
+            raise ValueError(f"Invalid recording placement value: {key}.")
+    return dict(placement) or None
+
+
+def signed_command(action, command_id, target, actor, placement=None):
+    payload = {"action": action, "command_id": str(command_id), "recording_id": target, "actor": actor}
+    if placement is not None:
+        payload["placement"] = placement
+    return {"command": signer().sign_object(payload)}
 
 
 def authenticate(envelope):
     if not isinstance(envelope, dict) or set(envelope) != {"command"} or not isinstance(envelope["command"], str):
         raise ValueError("Manual recording commands require an authenticated application request.")
     payload = signer().unsign_object(envelope["command"], max_age=30)
-    if (not isinstance(payload, dict) or set(payload) != {"action", "command_id", "recording_id", "actor"}
-            or not isinstance(payload["actor"], str) or not payload["actor"].startswith("user:")
-            or not isinstance(payload["command_id"], str)
-            or not (payload["recording_id"] is None or isinstance(payload["recording_id"], str))):
+    fields = {"action", "command_id", "recording_id", "actor"}
+    if (not isinstance(payload, dict) or not isinstance(payload.get("actor"), str)
+            or not isinstance(payload.get("command_id"), str)
+            or not (payload.get("recording_id") is None or isinstance(payload["recording_id"], str))):
+        raise ValueError("Invalid authenticated recording request.")
+    if payload["actor"].startswith(SCHEDULER_PREFIX):
+        if set(payload) - {"placement"} != fields:
+            raise ValueError("Invalid authenticated recording request.")
+        validate_scheduler(payload.get("action"), payload["actor"], payload.get("placement"))
+    elif set(payload) != fields or not payload["actor"].startswith("user:"):
         raise ValueError("Invalid authenticated recording request.")
     uuid.UUID(payload["command_id"])
     return payload

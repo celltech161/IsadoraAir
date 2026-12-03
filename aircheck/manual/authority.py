@@ -17,8 +17,12 @@ from aircheck.models import (ManualCommandReceipt as Receipt, ManualOrphanStage,
 LOCK = 0x49534D4149524D32
 RUNTIME_LEASE = LOCK + 1
 RELEASED_OWNER = UUID(int=0)
+DURATION_LIMIT = "duration_limit"
+# Only these ends can publish a healthy source as a normal (not recovered) recording.
+NORMAL_END_REASONS = frozenset({"operator_stop", DURATION_LIMIT})
 TERMINAL_STAGE_REASONS = frozenset({"operator_stop", "operator_cancel", "disabled", "storage_unavailable",
-                                    "authority_uncertain", "shutdown"})
+                                    "authority_uncertain", "shutdown", DURATION_LIMIT})
+MIN_REMAINDER_NS = 10**9
 
 
 class CommandConflict(ValueError):
@@ -39,8 +43,19 @@ def write_authority(*, durable=True):
         yield
 
 
-def same_command(row, action, target, actor):
-    return (row.action, str(row.target) if row.target else None, row.authority) == (action, target, actor)
+def same_command(row, action, target, actor, parameters=None):
+    return ((row.action, str(row.target) if row.target else None, row.authority) == (action, target, actor)
+            and row.requested.get("parameters") == parameters)
+
+
+def normal_completion(result, cancelled, leg_id):
+    """A closed leg is complete only with healthy terminal evidence and a normal, committed end."""
+    return (result.get("state") == "staged" and result.get("encoder_exit") == 0
+            and cancelled.get("reason") in NORMAL_END_REASONS and cancelled.get("leg_id") == str(leg_id))
+
+
+def limit_evidence(result, leg_id):
+    return {"leg_id": str(leg_id), "requested": result.get("ended_clock"), "authority": "recorder"}
 
 
 class Authority:
@@ -125,6 +140,11 @@ class Authority:
         try:
             with self.staging.existing(manifest) as stage:
                 result = stage.read("result.json")
+                if (result and result.get("recording_id") == str(leg.pk) and result.get("reason") == DURATION_LIMIT
+                        and result.get("state") == "staged" and result.get("encoder_exit") == 0
+                        and not result.get("stop_request")):
+                    # The limit ended a healthy source; only its database close is missing.
+                    return DURATION_LIMIT, limit_evidence(result, leg.pk)
                 if (result and result.get("recording_id") == str(leg.pk)
                         and (result.get("reason") in TERMINAL_STAGE_REASONS or result.get("stop_request"))):
                     return "continuation_cancelled_by_witness", {"terminal_reason": result.get("reason")}
@@ -161,10 +181,10 @@ class Authority:
                     root.owner = RELEASED_OWNER
                     root.save(update_fields=["owner", "interruption"])
 
-    def lookup(self, command, action, target, actor):
+    def lookup(self, command, action, target, actor, parameters=None):
         row = Receipt.objects.filter(pk=command).first()
         if row:
-            if not same_command(row, action, target, actor):
+            if not same_command(row, action, target, actor, parameters):
                 raise CommandConflict("command ID already carries a different manual command or authority")
             return row.response
 
@@ -176,12 +196,12 @@ class Authority:
 
     def refuse(self, command, action, target, actor, arrival, reason):
         with write_authority():
-            return self.lookup(command, action, target, actor) or self._respond(
+            return self.lookup(command, action, target, actor, arrival.get("parameters")) or self._respond(
                 command, action, target, actor, arrival, {"accepted": False, "reason": reason})
 
     def start(self, command, actor, arrival, manifest):
         with write_authority():
-            response = self.lookup(command, "start", None, actor)
+            response = self.lookup(command, "start", None, actor, arrival.get("parameters"))
             if response is not None:
                 return response
             problem = self.configuration_guard(continuing=False)
@@ -192,10 +212,13 @@ class Authority:
                                      {"accepted": False, "reason": "manual_recording_busy"})
             recording_id = UUID(manifest["recording_id"])
             when = instant(arrival["utc_ns"])
-            name = when.astimezone(self.zone).strftime("manual-aircheck-%Y%m%d-%H%M%S") + f"-{recording_id.hex}"
+            prefix = manifest.get("name_prefix") or when.astimezone(self.zone).strftime("manual-aircheck-%Y%m%d-%H%M%S")
+            name = f"{prefix}-{recording_id.hex}"
             applied = {"configuration": manifest["configuration"], "station": manifest["source"]["station"],
                        "destination": self.destination, "register_library": self.register_library,
-                       "library_category_id": self.library_category_id, "station_zone": self.zone.key}
+                       "library_category_id": self.library_category_id, "station_zone": self.zone.key,
+                       "max_seconds": manifest["span"]["limit_seconds"],
+                       "hold_back_seconds": manifest["hold_back_seconds"]}
             root = Recording.objects.create(id=recording_id, requested_at=when, current_leg_id=recording_id,
                                             owner=self.owner, name=name, authority=actor, applied=applied)
             self._leg(root, manifest, when)
@@ -227,7 +250,7 @@ class Authority:
 
     def stop(self, command, target, actor, arrival, evidence, *, action="stop"):
         with write_authority():
-            reply = self.lookup(command, action, target, actor)
+            reply = self.lookup(command, action, target, actor, arrival.get("parameters"))
             if reply:
                 return reply
             root = Recording.objects.filter(open=True, owner=self.owner).first()
@@ -255,10 +278,9 @@ class Authority:
                     root.interruption = interruption
                     root.save(update_fields=["state", "interruption"])
                 else:
-                    self._cancel(root, result["reason"], {})
-            normal = (result.get("state") == "staged" and result.get("encoder_exit") == 0
-                      and root.cancelled.get("reason") == "operator_stop"
-                      and root.cancelled.get("leg_id") == str(leg.pk))
+                    self._cancel(root, result["reason"], limit_evidence(result, leg.pk)
+                                 if result["reason"] == DURATION_LIMIT else {})
+            normal = normal_completion(result, root.cancelled, leg.pk)
             leg.result = result
             leg.state = "pending" if normal else "recovery"
             leg.recovered = not normal
@@ -267,13 +289,43 @@ class Authority:
         if not root.open and self.incumbent == (str(root.pk), str(leg.pk)):
             self.incumbent = None
 
+    def opening_authority(self, target):
+        """Who opened the open recording named by ``target``, or None if it is not open here."""
+        root = Recording.objects.filter(open=True, owner=self.owner).first()
+        if root and target in (str(root.pk), str(root.current_leg_id)):
+            return root.authority
+
+    def span_after(self, root, witness, now):
+        """(limit_ns, elapsed_ns) of a limited recording, or None if it was accepted without a limit."""
+        limit = root.applied.get("max_seconds")
+        if limit is None:
+            return None
+        manifest = Leg.objects.filter(pk=root.current_leg_id, recording=root).values_list("manifest", flat=True).first()
+        try:
+            elapsed = restart.span_elapsed_ns(manifest["span"], witness, now)
+        except (KeyError, TypeError):
+            elapsed = limit * 10**9          # the remainder cannot be proven, so none is granted
+        return limit * 10**9, elapsed
+
+    def continuation_span(self, root):
+        """The span record for the next leg of a waiting recording."""
+        span = self.span_after(root, root.interruption, self.clock())
+        if span is None:
+            return {"limit_seconds": None, "offset_ns": None}
+        return {"limit_seconds": root.applied["max_seconds"], "offset_ns": span[1]}
+
     def waiting(self):
         return Recording.objects.filter(open=True, owner=self.owner, state="waiting").first()
 
     def continuation_refusal(self, root, evidence=None):
-        reason = restart.timing_refusal(root.interruption if evidence is None else evidence, self.clock())
+        witness = root.interruption if evidence is None else evidence
+        now = self.clock()
+        reason = restart.timing_refusal(witness, now)
         if reason:
             return reason
+        span = self.span_after(root, witness, now)
+        if span and span[0] - span[1] < MIN_REMAINDER_NS:
+            return DURATION_LIMIT
         window = timezone.now() - timedelta(hours=24)
         if Leg.objects.filter(ordinal__gt=0, started_at__gte=window).count() >= 10:
             return "continuation_limit"

@@ -8,6 +8,7 @@ from django.utils.translation import gettext as _
 from .admin_forms import ManualAircheckConfigForm
 from .manual.configuration import apply_admin_action
 from .manual.protocol import actor_for
+from .manual.protocol import request as request_recorder
 from .models import AircheckConfig, AircheckSession, ManualAircheckConfig, ManualRecordingLeg
 
 
@@ -80,6 +81,31 @@ class AircheckSessionAdmin(_RetiredReadOnlyAdmin):
     ]
 
 
+def recorder_enforcement(saved_minutes):
+    """What the running recorder enforces, which may differ from what is saved."""
+    try:
+        status = request_recorder({"action": "status"}, timeout=.55)
+    except (OSError, ValueError):
+        return "The recorder did not answer, so enforcement of a maximum duration cannot be confirmed."
+    limit = status.get("duration_limit")
+    if not isinstance(limit, dict):
+        return ("The running recorder does not enforce a maximum duration. "
+                "Restart the recorder service to apply this setting.")
+    configured = limit.get("configured_minutes")
+    if saved_minutes is None:
+        text = f"The running recorder applies {configured} minutes to a new recording."
+    elif configured == saved_minutes:
+        text = f"The running recorder applies the saved {configured} minutes to a new recording."
+    else:
+        text = (f"The running recorder still applies {configured} minutes; the saved {saved_minutes} minutes "
+                "has not been applied.")
+    if status.get("recording_id"):
+        active = limit.get("active")
+        text += (f" The recording in progress ends at {active['seconds'] // 60} minutes." if active
+                 else " The recording in progress was accepted without a maximum duration.")
+    return text
+
+
 @admin.register(ManualAircheckConfig)
 class ManualAircheckConfigAdmin(AircheckLabels):
     labels = ("Aircheck configuration", "Aircheck configuration")
@@ -87,13 +113,20 @@ class ManualAircheckConfigAdmin(AircheckLabels):
     fieldsets = [
         ("Enablement", {"fields": ("enabled",),
                         "description": "Disabling ends active or waiting intent and preserves its recorded source."}),
-        ("Recording", {"fields": ("preset", "pre_roll", "post_roll"),
-                       "description": "Preset and handles apply to the next recording. Continuations retain their accepted settings."}),
+        ("Recording", {"fields": ("preset", "pre_roll", "post_roll", "max_duration_minutes", "recorder_limit"),
+                       "description": "Preset, handles and maximum duration apply to the next recording. "
+                                      "A recording in progress and its continuations retain their accepted settings."}),
         ("Storage", {"fields": ("staging_directory", "staging_mount", "destination", "destination_mount"),
                      "description": "Path or mount changes require recorder service reconciliation. Storage reserve is enforced by the service."}),
         ("Library", {"fields": ("register_library", "library_category"),
                      "description": "Optional Library registration applies to the next recording. New Tracks require Ready-to-Air approval."}),
     ]
+
+    readonly_fields = ("recorder_limit",)
+
+    @admin.display(description="Running recorder")
+    def recorder_limit(self, obj):
+        return recorder_enforcement(obj.max_duration_minutes if obj and obj.pk else None)
 
     def has_add_permission(self, request):
         return super().has_add_permission(request) and not ManualAircheckConfig.objects.exists()

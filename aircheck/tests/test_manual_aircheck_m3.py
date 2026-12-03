@@ -71,7 +71,7 @@ class SettingsTests(TestCase):
                                ("/", "/srv/isadoraair"))
         self.enterContext(patch.object(mounts, "discover", return_value=offered))
         response = self.client.post(reverse("admin:aircheck_manualaircheckconfig_add"), {
-            "preset": "flac", "pre_roll": 0, "post_roll": 15,
+            "preset": "flac", "pre_roll": 0, "post_roll": 15, "max_duration_minutes": 240,
             "staging_directory": "/srv/isadoraair/manual-stage", "destination": "/srv/isadoraair/manual",
             "staging_mount": "UUID=material-fixture", "_save": "Save",
         })

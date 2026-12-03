@@ -1,0 +1,240 @@
+# Aircheck recorder foundation (2.1-B, Release A)
+
+Engineering contract for the recorder primitives that program recording will
+use, and for the maximum recording duration. Release A adds no scheduler:
+nothing in it starts a recording by itself. The station runbook is
+[MANUAL_AIRCHECK.md](MANUAL_AIRCHECK.md).
+
+Unchanged: one open recording intent, one capture reader, one active encoder
+session, continuation, staging, publication and Library registration. Playout
+is not touched.
+
+## Scheduler commands
+
+The scheduler is a separate authority, `scheduler:<occurrence UUID>`, stored as
+the recording's authority and in each command receipt. It uses the existing
+signed Unix-socket path (`protocol.signed_command`, 30-second signature age,
+1024-byte request). No HTTP view creates a scheduler command, and only the
+station account with the application's secret key can sign one.
+
+* Start and Stop only. No Cancel.
+* It may stop a recording the scheduler opened, never one a user opened
+  (`scheduler_cannot_stop_manual_recording`).
+* Only the scheduler may send a `placement` object. A user command that carries
+  one is rejected.
+
+| Field | Actions | Value |
+|---|---|---|
+| `at_utc_ns` | Start, Stop | Requested instant, integer UTC nanoseconds. Omitted means "now". |
+| `generation` | Start, Stop | Expected capture generation (UUID). A mismatch is refused. |
+| `pre_roll` | Start | 0 to 15 s, this recording only. |
+| `post_roll` | Start, Stop | 0 to 15 s, this recording or this Stop only. |
+| `hold_back` | Start | `true` holds audio 3 s before encoding. |
+| `name` | Start | File name prefix, `[A-Za-z0-9][A-Za-z0-9._-]{0,86}`; the recording ID is appended. |
+
+The placement is inside the signature and is stored with the receipt. Reusing a
+command ID with any different action, target, actor or field raises a command
+conflict, both from the in-memory cache and from the database after a restart.
+An identical replay returns the stored reply. A refusal is also a stored reply,
+so a retry after a refusal needs a new command ID.
+
+## Placement and its evidence
+
+Every capture read carries an anchor: sample index, hardware monotonic time and
+the wall-minus-monotonic offset at that read. A requested instant is projected
+with the anchors recorded about that stretch of audio, not with the newest
+offset. The recorder applies **no station latency correction**: a caller that
+knows the engine-to-capture delay adds it to `at_utc_ns`.
+
+A command is refused, with the reason in its receipt, when the instant cannot be
+placed. It never falls back to "now".
+
+| Refusal | Meaning |
+|---|---|
+| `capture_generation_changed` | Capture restarted, or the stated generation is not current. |
+| `capture_geometry_unknown`, `capture_timestamp_unavailable` | No period size or no usable timestamps. |
+| `capture_timestamp_stale` | The newest anchor is older than three periods. |
+| `capture_timestamp_gap`, `capture_timestamp_inconsistent` | No anchor close enough, or neighbours disagree by more than one period. |
+| `capture_clock_step_unsettled` | The wall clock moved (over 50 ms) since the newest read. |
+| `capture_clock_stepped_backward` | A backward step inside the ring: one instant could name two pieces of audio. |
+| `capture_clock_step` | The instant falls in a forward-step jump. |
+| `placement_start_in_future` | A Start more than three periods ahead. |
+| `placement_timestamp_out_of_range` | More than 60 s ahead or 25 h old. |
+
+Accepted but not exact is reported, never hidden. The results are in the leg's
+manifest (`start_boundary`, `first_sample_utc_ns`, `span`) and result:
+
+| Field | Meaning |
+|---|---|
+| `start_placement`, `stop_placement` | Method, requested instant and sample, chosen sample, `extrapolated`, clock steps. |
+| `start_outcome` | `placed`, `shortfall`, `unconfirmed`, `clock_stepped`; `null` for a manual Start. |
+| `start_shortfall_frames` | Requested audio older than the ring. |
+| `stop_outcome` | `placed`, `overrun`, `shortfall`, `unconfirmed`, `clock_stepped`; `null` for a manual Stop. |
+| `stop_overrun_frames` | Audio already given to the encoder past the requested end. It cannot be cut. |
+| `stop_shortfall_frames` | Requested audio that never arrived. |
+| `first_sample_utc_ns`, `end_sample_utc_ns` | Capture wall time of the actual ends. |
+
+`extrapolated` means the instant is older than every retained anchor. The
+shortfall is then an estimate, and a clock step before the ring cannot be seen.
+
+A future Stop (up to 60 s) ends the intent when it is accepted and cuts when the
+sample arrives; it cannot be amended afterwards. A Stop before the Start is
+clamped to the Start.
+
+`status` over the socket reports `ring` (generation, retained frames, bytes,
+earliest and latest capture time, anchor residuals), `hold_back`
+(`earliest_exact_stop_utc_ns`), `queued_frames` and `duration_limit`.
+`Recorder.probe_start()` answers "can this instant still be started, and for how
+long?" inside the recorder process; it has no socket command in this release.
+
+## Ring, hold-back and memory
+
+The ring keeps the last 120 s of native PCM in memory: stereo S16_LE, 4 bytes a
+frame. Nothing is encoded to disk while idle. Manual pre-roll still keeps only
+the configured 0 to 15 s.
+
+| | 44.1 kHz | 48 kHz |
+|---|---|---|
+| Ring payload (120 s) | 21,168,000 B | 23,040,000 B |
+| Longest session queue (158 s) | 27,871,200 B | 30,336,000 B |
+| Ceiling, ring plus queue (278 s) | 49,039,200 B | 53,376,000 B |
+
+The queue is: up to 120 s of replayed ring audio, plus 5 s encoder startup
+allowance, 3 s hold-back and a catch-up allowance of a quarter of the replay
+(30 s at most). Beyond that the recording fails with `capture_queue_overflow`.
+Queue and ring share buffers while the audio is in both, so the ceiling is not
+normally reached. A manual recording's bound is unchanged. These are PCM payload
+figures; process memory also includes object overhead and has not been measured
+on a station. The previous ring held only the configured pre-roll (at most
+2,880,000 B).
+
+Hold-back applies only to a Start that asks for it, and its continuations. A
+Stop up to 3 s in the past then cuts exactly. When input ends for any reason,
+held audio is released. It is never encoded past an accepted Stop target or the
+duration limit.
+
+To record two overlapping programs, stop A, wait for its encoder to finish
+(until then Start answers `manual_recording_busy`), then Start B at its earlier
+instant. The shared audio is replayed from the ring into B. If B then reports a
+shortfall, A is already closed and no combined recording can be made.
+
+## Maximum recording duration
+
+`max_duration_minutes`: default 240, 30 to 1440 in steps of 30.
+
+* Snapshotted when a recording is accepted (`applied.max_seconds`). Later
+  changes affect later recordings only.
+* The span starts at the first recorded sample, so it includes handles and
+  replayed audio. It includes interruption gaps and continuation legs; a
+  continuation neither resets nor extends it.
+* Within a leg it is counted in samples. Across a gap it uses the monotonic
+  clock, or verified UTC across a reboot.
+* At the limit the input ends on that sample, the encoder drains, the intent
+  closes with cancellation reason `duration_limit`, and a healthy source
+  publishes normally. An encoder or capture fault still gives a failed or
+  recovered recording.
+* A continuation with less than 1 s left is not started; the intent closes with
+  `duration_limit`.
+* If an operator Stop arrives while the limit is closing the input, the
+  cancellation records `operator_stop` and the leg result `duration_limit`.
+* A recording accepted before this release has no snapshot and stays unlimited.
+* Free-space and storage checks are independent and unchanged.
+
+## Deployment
+
+* One additive migration: `aircheck.0005_manualaircheckconfig_max_duration_minutes`.
+* One new static file: collectstatic is required.
+* Restart Gunicorn. The recorder unit is install-only: an OS operator restarts
+  it, with no recording in progress. No new unit and no protected-policy or
+  generation change.
+* Apply the migration before restarting the recorder. New recorder code does
+  not start without the column.
+* Until the recorder restarts, the old process ignores the setting and enforces
+  nothing. The Admin page says so.
+* Old recorder with new schema or new Gunicorn: manual commands are unchanged.
+* Old application code with the new schema: it reads and updates the
+  configuration row, but cannot create the first row (the column has no
+  database default).
+* Old recorder with state written by the new one: the extra JSON fields are
+  ignored. A recording that ended at its limit but whose database close was
+  lost would be treated as recovered.
+
+## Native qualification plan (needs separate authorization)
+
+Run on an isolated VM first; each station step needs its own approval. Do not
+generate load on a station host. Use the FLAC preset for timing: lossy codecs
+add priming delay to file positions.
+
+1. **Install.** Apply the migration, restart the recorder, check `status` has
+   `ring` and `duration_limit`, and that manual Start/Stop with handles behaves
+   as before.
+2. **Memory.** Record the recorder's resident size before the update, then after
+   150 s idle, then during one replayed 120 s Start with hold-back. Expect about
+   20 to 23 MB more at idle.
+3. **Anchor jitter.** Sample `status.ring.timing` every 5 minutes for 1 hour:
+   residual minimum and maximum frames and UTC offset spread.
+4. **Placement and station delay.** Play a marker element 20 times. For each,
+   take the engine's logged start, Start with `at_utc_ns` a few seconds earlier,
+   Stop, and compute capture time of the marker as `first_sample_utc_ns` plus
+   its offset in the file. Report the median and range of the difference. KOGR
+   (44.1 kHz, post-StereoTool) and WRJE (48 kHz, pre-StereoTool) are measured
+   separately. ±0.1 to 0.2 s is a hypothesis to test, not a result.
+5. **Hold-back and split.** One retroactive Stop at 2 s, one at 10 s (expect an
+   overrun), and one A then B overlap of 60 s; verify the shared audio by
+   comparison of the two files.
+6. **Clock steps (VM only).** Step forward and backward and confirm the refusal
+   reasons above.
+7. **Limit (VM).** One real 30-minute limited recording, and one with a source
+   interruption. No multi-hour run is needed.
+8. **Stop under backlog (VM).** Stop the service just after a replayed 120 s
+   Start and record the outcome.
+
+Commands for steps 4 and 5 are signed in a station-account shell:
+
+```python
+import time, uuid
+from aircheck.manual import protocol
+actor = protocol.scheduler_actor(uuid.uuid4())
+protocol.request(protocol.signed_command("start", uuid.uuid4(), None, actor, {
+    "at_utc_ns": time.time_ns() - 30 * 10**9, "pre_roll": 0, "post_roll": 0,
+    "hold_back": True, "name": "qualification"}), timeout=5)
+```
+
+## Known limitations
+
+* Placement accuracy and station delay are uncalibrated until step 4.
+* A recorder crash loses up to 3 s more audio with hold-back.
+* A service stop while a long replay is still encoding can exceed the 8 s
+  encoder shutdown limit; the recording is then recovered, not normal.
+* Admin's Stop column and the console elapsed time are based on command time,
+  not the placed instants. Use the leg result for actual boundaries.
+* The sample clock and wall clock can drift apart by a few seconds over a
+  24-hour recording.
+* A Stop for an interrupted, waiting recording only ends the intent.
+
+## Requirements carried to Release B
+
+Not implemented here.
+
+1. A stable occurrence identity that does not depend on mutable end times.
+2. Durable suppression that survives occurrence edits and restarts.
+3. Coverage linking one occurrence to more than one recording root.
+4. Scheduler lookback long enough for 24-hour windows. The assessment's
+   6-hour lookback is not.
+5. Safe handling of logs built before segment provenance exists.
+6. Specific-date exclusions preserved when contiguous runs are grouped.
+7. The dedication end-evidence gap and other program boundaries that cannot be
+   verified.
+8. Clock Stop scheduling in advance, with safe amendment when coverage extends.
+   A committed recorder Stop cannot be amended and may lead by at most 60 s, so
+   the schedule must be held by the coordinator until it is due.
+9. A manual Stop and a scheduled association made transactionally safe.
+10. The adjacent-program coordinator: split within a 90 s budget, otherwise
+    combined fallback, deciding before A is closed.
+11. Station-specific boundary calibration (step 4), applied by the caller.
+12. Schedule UI, Aircheck workspace, Monitoring and Remote DJ integration.
+
+Recorder behaviour a coordinator has to plan for: command IDs must change on
+retry after a refusal; the Start reply does not carry the shortfall (read the
+leg manifest, or check `status.ring` first); and B cannot Start until A's
+session has finished.

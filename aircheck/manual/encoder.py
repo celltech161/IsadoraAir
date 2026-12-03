@@ -8,7 +8,7 @@ import select
 import subprocess
 import time
 
-from aircheck.manual.config import FRAME_BYTES, Preset
+from aircheck.manual.config import FRAME_BYTES, PRESET_BITRATES, Preset
 from aircheck.manual import units
 
 TRANSPORT_TIMEOUT = 2
@@ -93,7 +93,8 @@ def prepare(config):
         if path is None:
             raise EncoderError("stock fdkaac is required for the selected AAC preset")
         exe = inspect_executable(path, ["--help"], "fdkaac ", check_exit=False)
-        aot, bitrate = (29, 64000) if config.preset == Preset.HE_AAC_V2_64 else (2, 256000)
+        aot = 29 if config.preset == Preset.HE_AAC_V2_64 else 2
+        bitrate = PRESET_BITRATES[config.preset]
         args = ("-S", "-R", "--raw-channels", "2", "--raw-rate", str(config.rate), "--raw-format", "S16L",
                 "-p", str(aot), "-b", str(bitrate), "-m", "0", "-a", "1", "-f", "2",
                 "--header-period", "1", "--no-timestamp")
@@ -115,10 +116,11 @@ def prepare(config):
             "-analyzeduration", "1", "-f", "s16le", "-ar", str(config.rate), "-ac", "2", "-i", "pipe:0",
             "-map", "0:a:0", "-c:a", codec, "-threads", "1")
     if is_mp3:
-        args += ("-b:a", "320k", "-write_xing", "0", "-id3v2_version", "0", "-write_id3v1", "0")
+        args += ("-b:a", f"{PRESET_BITRATES[config.preset] // 1000}k",
+                 "-write_xing", "0", "-id3v2_version", "0", "-write_id3v1", "0")
     extension = "mp3" if is_mp3 else "flac"
     return Plan(config.preset, config.rate, ffmpeg, args + ("-f", extension, "pipe:1"),
-                extension, codec, 320000 if is_mp3 else None)
+                extension, codec, PRESET_BITRATES.get(config.preset))
 
 
 class Output:
@@ -298,6 +300,9 @@ class Pump:
                     if len(block) % FRAME_BYTES:
                         raise EncoderError("partial stereo PCM input frame")
                     pending = memoryview(block)
+                    if not self.input_bytes:
+                        # Hold-back or a future boundary can delay the first input; time output from it.
+                        last_output = time.monotonic()
                     transport_deadline = time.monotonic() + TRANSPORT_TIMEOUT
                 elif done:
                     child.stdin.close()

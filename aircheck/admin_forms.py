@@ -1,11 +1,23 @@
-"""The Aircheck configuration form's filesystem selections."""
+"""The Aircheck configuration form's filesystem selections and duration slider."""
+
+import json
 
 from django import forms
 
-from .manual import mounts
+from .manual import estimate, mounts
+from .manual.config import (MAX_DURATION_STEP_MINUTES, MAX_MAX_DURATION_MINUTES, MIN_MAX_DURATION_MINUTES,
+                            PRESET_BITRATES)
+from .manual.configuration import native_rate
 from .models import ManualAircheckConfig
 
 SAME_AS_STAGING = "Same filesystem as staging"
+
+
+class DurationSlider(forms.NumberInput):
+    input_type = "range"
+
+    class Media:
+        js = ("aircheck/admin_max_duration.js",)
 
 
 class ManualAircheckConfigForm(forms.ModelForm):
@@ -18,6 +30,7 @@ class ManualAircheckConfigForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.offer_duration()
         if not {"staging_directory", "staging_mount", "destination", "destination_mount"} <= set(self.fields):
             return  # a view-only page renders the stored values
         table = mounts.discover()
@@ -38,6 +51,20 @@ class ManualAircheckConfigForm(forms.ModelForm):
             self.fields["destination_mount"].help_text += (
                 " It is not on the staging directory's filesystem, so select it rather than "
                 f"“{SAME_AS_STAGING}”.")
+
+    def offer_duration(self):
+        field = self.fields.get("max_duration_minutes")
+        if field is None:
+            return
+        rate = native_rate()
+        minutes, preset = self.current("max_duration_minutes"), self.current("preset")
+        field.widget = DurationSlider(attrs={
+            "min": MIN_MAX_DURATION_MINUTES, "max": MAX_MAX_DURATION_MINUTES, "step": MAX_DURATION_STEP_MINUTES,
+            "data-bitrates": json.dumps({key.value: value for key, value in PRESET_BITRATES.items()}),
+            "data-rate": rate or "",
+        })
+        # Readable without JavaScript; the script then keeps it current.
+        field.help_text = estimate.describe(minutes, preset, rate)
 
     def current(self, name):
         if self.is_bound:

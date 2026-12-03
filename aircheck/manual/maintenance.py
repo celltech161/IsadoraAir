@@ -11,7 +11,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from aircheck.manual import finalize, storage
-from aircheck.manual.authority import write_authority
+from aircheck.manual.authority import normal_completion, write_authority
 from aircheck.models import ManualOrphanStage, ManualRecordingLeg as Leg
 
 logger = logging.getLogger(__name__)
@@ -133,8 +133,7 @@ class Worker:
             evidence = stage.read("result.json") or {}
         root = job.recording
         matched = evidence.get("recording_id") == str(job.pk)
-        normal = (matched and evidence.get("state") == "staged" and evidence.get("encoder_exit") == 0
-                  and root.cancelled.get("leg_id") == str(job.pk) and root.cancelled.get("reason") == "operator_stop")
+        normal = matched and normal_completion(evidence, root.cancelled, job.pk)
         self.update(job, state="pending" if normal else "recovery", recovered=not normal,
                     result=evidence if matched else {}, due=timezone.now(),
                     problem="" if normal else "source interrupted or terminal evidence incomplete")

@@ -55,7 +55,8 @@ def storage_settings(config):
 
 
 def recording_settings(config, rate):
-    return Config(rate, Preset(config.preset), config.pre_roll, config.post_roll, enabled=config.enabled)
+    return Config(rate, Preset(config.preset), config.pre_roll, config.post_roll, enabled=config.enabled,
+                  max_duration_minutes=config.max_duration_minutes)
 
 
 class LiveConfiguration:
