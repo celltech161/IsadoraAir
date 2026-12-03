@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "release_id": "r0153",
+  "previous_release_id": "r0152",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Roadmap 2.1-A retires the Liquidsoap-hosted Legacy Aircheck recorder; the independent recorder becomes the only Aircheck. Encoder configuration format 6. No migration. SPECIAL PROCEDURE: disable and stop the encoders and verify termination BEFORE the trusted update (docs/LEGACY_AIRCHECK_RETIREMENT.md). Install only from r0152. Streams are interrupted; do not run an ordinary unattended update.",
+  "migrations_required": [],
+  "migration_compatibility": null,
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [
+    "isadoraair-aircheck-buffer.timer",
+    "isadoraair-aircheck-buffer.service",
+    "isadoraair-aircheck-recovery.timer",
+    "isadoraair-aircheck-recovery.service"
+  ],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-monitoring",
+    "isadoraair-encoders"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0152",
+  "protected_runtime": null
+}
