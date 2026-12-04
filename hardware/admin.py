@@ -13,6 +13,7 @@ from .devices import (
     list_mixer_controls,
     list_output_devices,
 )
+from . import rates
 from .models import AudioInput, AudioOutput, AudioPipeline, DuckingConfig, RemoteDJAudioInput
 from monitoring.models import emit_event
 from library.services import engine_restart_safety
@@ -447,6 +448,11 @@ def _apply_mixer_form_changes_for_effective_target(request, obj, form, direction
     )
 
 
+def retired_rate_warning(rate):
+    return (f"This station is configured for {rates.label(rate)}, which IsadoraAir no longer "
+            "supports. It stays in use until an administrator selects 44.1 kHz or 48 kHz.")
+
+
 class AudioPipelineForm(forms.ModelForm):
     """Combined form: edits AudioPipeline's own fields plus DuckingConfig
     and RemoteDJAudioInput on one page. Those two are tiny singletons
@@ -521,11 +527,30 @@ class AudioPipelineForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        # A row may hold a rate retired in r0155. Offer it, labelled, so the page
+        # shows the real current rate and an unrelated save keeps it; any change
+        # must be to a supported rate (the field's choices refuse anything else).
+        stored = self.instance.sample_rate if self.instance.pk else None
+        self.retired_sample_rate = None if stored is None or rates.is_supported(stored) else stored
+        if self.retired_sample_rate is not None:
+            field = self.fields["sample_rate"]
+            field.choices = [(stored, f"{rates.label(stored)} (unsupported, select 44.1 or 48 kHz)"),
+                             *rates.SAMPLE_RATE_CHOICES]
+            field.help_text = f"{retired_rate_warning(stored)} {rates.SAMPLE_RATE_HELP}"
         ducking = DuckingConfig.load()
         self.fields["ducking_enabled"].initial = ducking.enabled
         self.fields["duck_level_db"].initial = ducking.duck_level_db
         self.fields["ptt_auto_manual_enabled"].initial = ducking.ptt_auto_manual_enabled
         self.fields["remote_dj_gain_db"].initial = RemoteDJAudioInput.load().gain_db
+
+    def _get_validation_exclusions(self):
+        exclude = super()._get_validation_exclusions()
+        # The model's choices no longer include a retired rate; keeping it
+        # unchanged is allowed, choosing it is not (see __init__).
+        if (self.retired_sample_rate is not None
+                and self.cleaned_data.get("sample_rate") == self.retired_sample_rate):
+            exclude.add("sample_rate")
+        return exclude
 
     def clean(self):
         cleaned = super().clean()
@@ -555,6 +580,7 @@ class AudioPipelineAdmin(admin.ModelAdmin):
         ("Pipeline", {
             "fields": ("sample_rate", "program_gain_db", "vu_meter_min_db"),
             "description": (
+                "IsadoraAir supports station rates of 44.1 and 48 kHz. "
                 "sample_rate and program_gain_db are baked into the pipeline at "
                 "build time -- changing either triggers an engine restart on "
                 "save (brief on-air silence). vu_meter_min_db is client-side "
@@ -603,6 +629,14 @@ class AudioPipelineAdmin(admin.ModelAdmin):
         # Bind the acting request so clean() can apply the restart safeguard
         # (and the superuser-only override) before anything is saved.
         return type(form_class.__name__, (form_class,), {"request": request})
+
+    def render_change_form(self, request, context, *args, **kwargs):
+        # The form knows the stored rate; a refused POST has already applied the
+        # submitted value to the instance.
+        retired = getattr(getattr(context.get("adminform"), "form", None), "retired_sample_rate", None)
+        if retired is not None:
+            messages.warning(request, retired_rate_warning(retired))
+        return super().render_change_form(request, context, *args, **kwargs)
 
     def has_add_permission(self, request):
         return not AudioPipeline.objects.exists()

@@ -1,5 +1,7 @@
 from django.db import models
 
+from hardware import rates
+
 
 class AudioPipeline(models.Model):
     """Singleton — pipeline-wide GStreamer engine settings that don't
@@ -19,18 +21,12 @@ class AudioPipeline(models.Model):
     The topology fields require an engine restart to change. The diagnostic
     feature gate is also startup-bound, but intentionally requires an operator-
     coordinated Engine + encoder restart rather than restarting on save."""
-    SAMPLE_RATE_CHOICES = [
-        (32000, "32 kHz"),
-        (44100, "44.1 kHz"),
-        (48000, "48 kHz"),
-        (88200, "88.2 kHz"),
-        (96000, "96 kHz"),
-    ]
+    SAMPLE_RATE_CHOICES = rates.SAMPLE_RATE_CHOICES
+    # A row may still hold a retired rate (32, 88.2 or 96 kHz) from an older
+    # release. It is never rewritten; see hardware/admin.py AudioPipelineForm.
     sample_rate = models.PositiveIntegerField(
-        choices=SAMPLE_RATE_CHOICES, default=48000,
-        help_text="Not all audio hardware natively supports every rate — "
-                   "if in doubt, 44.1kHz matches most of the library and "
-                   "48kHz is the safest general-purpose default.",
+        choices=SAMPLE_RATE_CHOICES, default=rates.DEFAULT_SAMPLE_RATE,
+        help_text=rates.SAMPLE_RATE_HELP,
     )
     program_gain_db = models.FloatField(
         default=-6.0,
