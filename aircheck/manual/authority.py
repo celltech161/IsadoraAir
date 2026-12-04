@@ -354,13 +354,40 @@ class Authority:
         """What the next leg needs to charge the span at its own first sample.
 
         The offset is not computed here: staging still has to be prepared, and the
-        time that takes belongs to the recording.
+        time that takes belongs to the recording. ``established`` is the charge
+        already known before staging; the leg is charged at least that, carried
+        forward monotonically, so a clock correction during staging cannot add time.
         """
-        return {"limit_seconds": root.applied.get("max_seconds"), "previous": self.previous_span(root),
-                "witness": root.interruption}
+        limit = root.applied.get("max_seconds")
+        span = {"limit_seconds": limit, "previous": self.previous_span(root), "witness": root.interruption}
+        if limit is not None:
+            now = self.clock()
+            span["established"] = {"mono_ns": now["mono_ns"],
+                                   "offset_ns": restart.consumed_ns(limit, span["previous"], root.interruption, now)}
+        return span
+
+    def admitted(self, root, manifest):
+        """The manifest as admitted: its first sample also dated by the clock at this commit.
+
+        A clock corrected since the reservation, such as time synchronization stepping
+        the RTC forward, can only add to the charge, never remove it. The persisted
+        span and the running sample limit then both carry the later dating.
+        """
+        span, limit = manifest["span"], root.applied.get("max_seconds")
+        origin, now = span["origin"], self.clock()
+        if limit is None or origin["boot_id"] != now["boot_id"]:
+            return manifest
+        dated = dict(origin, utc_ns=max(origin["utc_ns"], origin["mono_ns"] + now["utc_ns"] - now["mono_ns"]))
+        offset = restart.consumed_ns(limit, self.previous_span(root), root.interruption, dated)
+        if offset <= span["offset_ns"]:
+            return manifest
+        return dict(manifest, span=dict(span, offset_ns=offset, origin=dated))
 
     def span_refusal(self, root, span):
-        """The offset a continuation manifest persists must be the proven one, with time left."""
+        """The offset a continuation manifest persists must be at least the proven one, with time left.
+
+        It can be more: the leg also carries forward the charge established before staging.
+        """
         limit = root.applied.get("max_seconds")
         if limit is None:
             return None if span.get("limit_seconds") is None else "continuation_duration_unproven"
@@ -368,9 +395,10 @@ class Authority:
         if not restart.valid_clock(origin):
             return "continuation_duration_unproven"
         proven = restart.consumed_ns(limit, self.previous_span(root), root.interruption, origin)
-        if span.get("limit_seconds") != limit or span.get("offset_ns") != proven:
+        offset = span.get("offset_ns")
+        if span.get("limit_seconds") != limit or type(offset) is not int or offset < proven:
             return "continuation_duration_unproven"
-        if limit * 10**9 - proven < MIN_REMAINDER_NS:
+        if limit * 10**9 - offset < MIN_REMAINDER_NS:
             return DURATION_LIMIT
 
     def waiting(self):
@@ -417,12 +445,13 @@ class Authority:
             if marker or reason:
                 self._cancel(root, "continuation_cancelled_by_witness" if marker else reason, {"witness": marker})
                 return False
+            manifest = self.admitted(root, manifest)
             self._leg(root, manifest, timezone.now())
             root.current_leg_id = manifest["recording_id"]
             root.state = "active"
             root.save(update_fields=["current_leg_id", "state"])
         self.incumbent = str(root.pk), str(root.current_leg_id)
-        return True
+        return manifest
 
     def status(self, focus_root=None):
         root = Recording.objects.filter(open=True).first()

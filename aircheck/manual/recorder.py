@@ -155,9 +155,18 @@ class Session:
             origin["utc_ns"] = max(utc for utc in datings if utc is not None)
         offset = (restart.consumed_ns(limit, span["previous"], span["witness"], origin) if continuing
                   else span["offset_ns"]) or 0
-        self.span = {"limit_seconds": limit, "offset_ns": offset, "origin": origin}
-        self.limit_sample = (None if limit is None else
-                             self.first_sample + max(0, limit * NS_PER_SECOND - offset) * rate // NS_PER_SECOND)
+        established = span.get("established") if continuing and limit is not None else None
+        if established:
+            # Never less than was already charged before staging, carried forward monotonically.
+            offset = max(offset, established["offset_ns"] + mono_ns - established["mono_ns"])
+        self.use_span({"limit_seconds": limit, "offset_ns": offset, "origin": origin})
+
+    def use_span(self, span):
+        """Set the span and the sample limit it gives this leg."""
+        limit = span["limit_seconds"]
+        self.span = span
+        self.limit_sample = (None if limit is None else self.first_sample
+                             + max(0, limit * NS_PER_SECOND - span["offset_ns"]) * self.config.rate // NS_PER_SECOND)
 
     def utc_at(self, sample):
         return utc_at(self.anchors, sample, self.config.rate, self.period, capture.STALL_PERIODS)
@@ -684,6 +693,15 @@ class Recorder:
         except OSError as exc:
             logger.warning("Unused manual recording reservation %s was left in place: %s", recording_id, exc)
 
+    def adopt_admitted(self, session, manifest):
+        """Run under the span the commit admitted; staging records the same manifest first."""
+        session.stage.note("start.json", manifest, replace=True)
+        with self.lock:
+            session.use_span(manifest["span"])
+            if session.next_sample >= session.limit_sample:
+                session.truncate(session.limit_sample)
+                session.enforce_limit()
+
     def release_unstarted(self, session):
         session.stage.close()
         with self.lock:
@@ -867,6 +885,14 @@ class Recorder:
                     self.release_unstarted(session)
                     raise
                 if accepted:
+                    if accepted["span"] != manifest["span"]:
+                        try:
+                            self.adopt_admitted(session, accepted)
+                        except OSError as exc:
+                            self.release_unstarted(session)
+                            self.authority.source_closed(session.recording_id, {
+                                "state": "failed", "reason": "storage_unavailable", "error": str(exc)}, None)
+                            return
                     self.launch(session)
                 else:
                     # The database refused it without creating a leg: nothing owns this reservation.

@@ -180,9 +180,22 @@ shortfall, A is already closed and no combined recording can be made.
   clock, or the wall clock across a reboot (see recovery after a reboot, below).
 * A continuation is charged up to its own first accepted sample, so the time spent
   preparing staging counts. That one offset sets its sample limit and is the one
-  persisted; the commit recomputes it and refuses a manifest that differs
+  persisted; the commit recomputes it and refuses a manifest that charges less
   (`continuation_duration_unproven`). Without an earlier span record nothing is
   left to grant.
+* A clock correction while a continuation is admitted never adds time:
+  * The charge already known before staging is carried forward monotonically,
+    and the leg is charged at least that. A backward step during staging cannot
+    return time.
+  * The commit also dates the first sample by its own clock, and the larger charge
+    is admitted. A forward step between reservation and commit is charged.
+  * When the commit raises the charge, the leg row persists the corrected span,
+    and the recorder rewrites `start.json` to match and sets the running sample
+    limit from it before the encoder starts. The running limit, the database and
+    staging therefore agree.
+  * A recorder exit between that commit and the rewrite leaves the two manifests
+    different. That recording is then not continued
+    (`continuation_progress_unavailable`); its earlier audio is kept.
 * Each reboot crossing is charged an extra 5 s, the UTC disagreement the clock
   check accepts, so uncertainty never gives back time already spent. A recording
   can therefore end early by that 5 s plus whatever the clocks really differed by,

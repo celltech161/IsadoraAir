@@ -304,3 +304,87 @@ class ClockSyncContinuationTests(remediation.Durable):
         self.assertIsNotNone(self.tick())
         self.assertEqual(len(self.legs(root)), 2)
         self.stop(root)
+
+
+class AdmissionCorrectionTests(ClockSyncContinuationTests):
+    """A correction while a continuation is admitted: the admitted budget is the corrected one.
+
+    Codex review of c565b31: a forward correction between the reservation and the
+    commit was seen by the commit's checks, but the leg kept the RTC-dated budget
+    (20 minutes too much). The first three cases are Codex's admission probes.
+    """
+
+    def thirty_minute_recording(self, downtime, error):
+        self.enterContext(patch.object(remediation.manual_config, "SECONDS_PER_MINUTE", 60))
+        self.boot()
+        root = self.interrupted()
+        self.reboot_unsynchronized(downtime, error=error)
+        self.assert_waiting(root)
+        return root
+
+    def correction_at_commit(self, correction):
+        original = self.authority.continue_recording
+
+        def corrected(manifest):
+            self.synchronize(step=correction)
+            return original(manifest)
+
+        with patch.object(self.authority, "continue_recording", side_effect=corrected):
+            return self.tick()
+
+    def check_budget(self, root, session, charged):
+        """The running limit, the database and staging all carry the same, corrected span."""
+        self.assertIsNotNone(session)
+        self.assertEqual(session.span["offset_ns"], charged)
+        limit = session.span["limit_seconds"] * SECOND
+        self.assertEqual(session.limit_sample - session.first_sample,
+                         (limit - charged) * session.config.rate // SECOND)
+        leg = Leg.objects.get(pk=session.recording_id)
+        self.assertEqual(leg.manifest["span"], session.span)
+        with self.staging.existing(leg.manifest) as stage:
+            self.assertEqual(stage.read("start.json"), leg.manifest)
+        self.assertIsNone(self.authority.span_refusal(self.root(root), leg.manifest["span"]))
+        self.stop(root)
+
+    # Codex's three admission probes
+    def test_forward_correction_before_reservation_charges_corrected_time(self):
+        root = self.thirty_minute_recording(1500, -1200)
+        self.synchronize(step=1200)
+        session = self.tick()
+        self.check_budget(root, session, self.actual(1500) + restart.CLOCK_TOLERANCE_NS)
+
+    def test_forward_correction_after_reservation_charges_corrected_time(self):
+        root = self.thirty_minute_recording(1500, -1200)
+        session = self.correction_at_commit(1200)
+        self.check_budget(root, session, self.actual(1500) + restart.CLOCK_TOLERANCE_NS)
+
+    def test_forward_correction_that_exhausts_budget_at_commit_refuses(self):
+        root = self.thirty_minute_recording(1790, -1200)
+        self.assertIsNone(self.correction_at_commit(1200))
+        self.closed(root, "duration_limit")
+        self.assertEqual(len(self.legs(root)), 1)
+
+    # The allowance established before staging is never increased
+    def test_backward_correction_during_staging_keeps_the_established_charge(self):
+        root = self.thirty_minute_recording(1500, 120)     # the RTC is 2 minutes ahead
+        original = self.staging.open_recording
+
+        def corrected(*args):
+            self.synchronize(step=-120)                     # corrected while staging
+            self.play(1)                                    # capture now dated by the corrected clock
+            return original(*args)
+
+        with patch.object(self.staging, "open_recording", side_effect=corrected):
+            session = self.tick()
+        # The 2 minutes charged before staging stay charged.
+        self.check_budget(root, session, self.actual(1500) + 120 * SECOND + restart.CLOCK_TOLERANCE_NS)
+
+    def test_backward_correction_at_commit_keeps_the_reserved_charge(self):
+        root = self.thirty_minute_recording(1500, 120)
+        session = self.correction_at_commit(-120)
+        self.check_budget(root, session, self.actual(1500) + 120 * SECOND + restart.CLOCK_TOLERANCE_NS)
+
+
+for _name in [n for n in dir(ClockSyncContinuationTests) if n.startswith("test_")]:
+    if _name not in AdmissionCorrectionTests.__dict__:
+        setattr(AdmissionCorrectionTests, _name, None)
