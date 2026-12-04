@@ -146,7 +146,9 @@ class Worker:
         self.staging.binding.verify()
         self.require_claim(job)
         self.finalizer.publish(job)
-        library = ("review" if job.recovered else "pending") if job.recording.applied["register_library"] else "disabled"
+        from aircheck.scheduling.publication import register_library
+
+        library = ("review" if job.recovered else "pending") if register_library(job.recording) else "disabled"
         self.update(job, state="published", due=timezone.now(), problem="", library_state=library, attempts=0)
 
     def require_claim(self, job):

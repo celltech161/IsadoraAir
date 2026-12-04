@@ -526,3 +526,48 @@ Recorder behaviour a coordinator has to plan for: command IDs must change on
 retry after a refusal; the Start reply does not carry the shortfall (read the
 leg manifest, or check `status.ring` first); and B cannot Start until A's
 session has finished.
+
+## Release B status
+
+Release B (`docs/SCHEDULED_RECORDING.md`) builds on this foundation and
+changes it in one place: **the continuation gate**.
+
+* `Recorder.continuation_gate` is a hook. In `try_continuation`, after the
+  existing expiry, RTC, count and restart checks, a scheduler-opened root is
+  continued only if the gate allows it.
+  * The gate answers `None` (continue), `"wait"`, or a refusal reason.
+  * A refusal ends the waiting intent through the new
+    `Authority.decline(root, reason)`. That is a `_cancel` with
+    `declined_by: scheduler`.
+  * With no gate installed the recorder answers `"wait"`, so a scheduled
+    recording is never continued without the coordinator's decision. Its own
+    continuation window still bounds the wait.
+* **Unchanged.** Manual roots, and every command and evidence path, are
+  unchanged.
+* **Other foundation code touched.**
+  * `Recorder.coordinator` and `status()["scheduler"]`, for diagnostics.
+  * `runtime.run(coordinator=...)`, which starts the coordinator thread.
+  * `protocol.request(address=...)`, so the coordinator can use the same
+    authenticated socket.
+  * `maintenance.deliver`, which asks `register_library()` for the Library
+    decision.
+
+How the requirements carried to Release B (numbers above) are met:
+
+| # | Resolution |
+| --- | --- |
+| 1 | The occurrence key is the content and UTC start of a program run, or the clock window; the ID is uuid5 of the key. |
+| 2 | `RecordingOccurrence.state = cancelled` is durable. The coordinator never revives a cancelled or concluded occurrence. |
+| 3 | `RecordingCoverage`: one row per occurrence per recording root, with roles `opened`, `associated` and `manual`. |
+| 4 | 26 h lookback. |
+| 5 | A log without `segment_plan` gives a clock-mode occurrence with the note `provenance_unavailable`. Identity is never invented. |
+| 6 | Exceptions are rules (`date`, `occurrence`, `weekly` skips). Run grouping does not erase them. |
+| 7 | An end that is never observed concludes after a 30-minute grace, with the note `end_not_observed`. |
+| 8 | The coordinator holds the schedule and sends Stop only when it is due. A refused placement is retried with a new ID. |
+| 9 | Console Stop on a scheduled recording needs confirmation and cancels the occurrence(s) before the Stop is sent. |
+| 10 | Split within 90 s with a 15 s ring margin, decided before A closes; otherwise combined. |
+| 11 | `AIRCHECK_SCHEDULE_END_MARGIN_MS` (Δ, default 500 ms). Calibrated in native qualification. |
+| 12 | `/recording/` workspace, Schedule cassette, Console caption and confirmation, Monitoring summary. Remote DJ is unchanged. |
+| 13 | Not added to the socket. The split decision uses the in-process `probe_start()` with a 15 s margin, and falls back to combined. The coordinator runs inside the recorder process, so the probe is local. |
+| 14 | Not needed from the Start reply. Captured coverage is computed at finalization from each leg result's `first_sample_utc_ns` and `end_sample_utc_ns`, which already reflect any clamped Start. |
+| 15 | Who ended a recording, and why, is taken from the recording's `cancelled` record (`reason`, `authority`), never from a leg result. |

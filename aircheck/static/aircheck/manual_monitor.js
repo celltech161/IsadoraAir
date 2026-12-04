@@ -51,7 +51,34 @@
     return '';
   }
 
+  // Release B: scheduled-recording health. One summary line, no repeated alarm.
+  function scheduledText(data) {
+    const attention = data.scheduled_attention;
+    if (!attention) return {detail: data.scheduled_attention === null ? 'Unavailable' : '—', notice: ''};
+    const parts = [];
+    if (attention.in_progress) parts.push(`${attention.in_progress} in progress`);
+    for (const state of ['missed', 'partial', 'failed']) if (attention[state]) parts.push(`${attention[state]} ${state}`);
+    const latest = attention.latest;
+    const detail = (parts.join(' · ') || 'No problems') + (latest ? ` · Latest: ${latest.label} (${latest.state})` : '');
+    const problems = (attention.missed || 0) + (attention.partial || 0) + (attention.failed || 0);
+    return {detail, notice: problems ? `Scheduled recordings need review (${problems})` : ''};
+  }
+
+  function schedulerText(data) {
+    const scheduler = data.scheduler;
+    if (!data.available) return {detail: '—', notice: ''};
+    if (!scheduler) return {detail: 'Not reported', notice: ''};
+    if (scheduler.fault) return {detail: `Fault · ${scheduler.fault}`, notice: 'Scheduled recording coordinator fault'};
+    if (scheduler.tick_age_seconds > 30) return {detail: `Stalled · ${Math.round(scheduler.tick_age_seconds)} s`, notice: 'Scheduled recording coordinator stalled'};
+    if (scheduler.recorder_unreachable_since) return {detail: 'Recorder unreachable', notice: 'Scheduled recording cannot reach the recorder'};
+    return {detail: 'Running', notice: ''};
+  }
+
   function show(data) {
+    const scheduled = scheduledText(data);
+    const scheduler = schedulerText(data);
+    field('Scheduled', scheduled.detail);
+    field('Scheduler', scheduler.detail);
     const configured = names[data.requested?.preset];
     const disabled = data.enabled === false;
     const available = !disabled && data.available;
@@ -60,7 +87,7 @@
       setPill(message, disabled ? 'unknown' : 'warning');
       field('Summary', configured || '');
       field('Health', '');
-      field('Notice', '');
+      field('Notice', scheduled.notice);
       for (const name of ['Capture', 'Encoder', 'Storage', 'Intent', 'Continuation', 'Finalize', 'Published', 'Library']) {
         field(name);
       }
@@ -69,7 +96,7 @@
       return;
     }
 
-    const issue = warning(data);
+    const issue = warning(data) || scheduler.notice || scheduled.notice;
     const state = data.authority_uncertain ? 'Authority unconfirmed' :
       data.ready && data.state === 'staged' ? 'Ready' : status[data.state] || 'Service available';
     const warnState = ['failed', 'interrupted', 'awaiting_continuation', 'unavailable'].includes(data.state);

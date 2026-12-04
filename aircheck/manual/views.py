@@ -1,10 +1,12 @@
 """Authenticated application API for the independent recorder."""
 
 import json
+from datetime import timedelta
 from uuid import UUID
 
 from django.db import DatabaseError
 from django.http import JsonResponse
+from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_GET, require_POST
@@ -45,14 +47,15 @@ def status_snapshot(*, diagnostics=False):
         config = ManualAircheckConfig.objects.filter(pk=1).values("enabled", "preset", "pre_roll", "post_roll").first()
     except DatabaseError:
         return {"state": "unavailable", "available": False, "enabled": None, "authority_uncertain": True}
+    attention = {"scheduled_attention": scheduled_attention()} if diagnostics else {}
     if not config or not config["enabled"]:
-        return {"state": "disabled", "available": False, "enabled": False, "requested": config}
+        return {"state": "disabled", "available": False, "enabled": False, "requested": config, **attention}
     try:
         data = protocol.request({"action": "status"}, timeout=.55)
     except (OSError, ValueError):
-        return {"state": "unavailable", "available": False, "enabled": True, "requested": config}
+        return {"state": "unavailable", "available": False, "enabled": True, "requested": config, **attention}
     if data.get("namespace") != "manual-aircheck":
-        return {"state": "unavailable", "available": False, "enabled": True, "requested": config}
+        return {"state": "unavailable", "available": False, "enabled": True, "requested": config, **attention}
     durable = data.get("durable") or {}
     current = {key: data.get(key) for key in ("state", "ready", "recording_id", "leg_id", "intent_active",
                                               "preset", "first_output_mono_ns", "authority_uncertain")}
@@ -62,12 +65,35 @@ def status_snapshot(*, diagnostics=False):
                    latest=summary(durable["recent_legs"][0]) if durable.get("recent_legs") else None,
                    last_published=summary(durable["last_published"]) if durable.get("last_published") else None)
     if diagnostics:
+        current.update(attention)
         current.update({key: data.get(key) for key in ("capture_ready", "capture_state", "geometry", "source_generation",
                                                        "storage_issue", "reserve_ok", "encoder_issue",
                                                        "configuration_issue", "unavailable", "cancellation_witness_issue")})
         jobs = durable.get("recent_legs", [])
         current["latest_issue"] = next((job["problem"] for job in jobs if job.get("problem")), None)
     return current
+
+
+def scheduled_attention():
+    """Release B: scheduled recordings an engineer should look at (last 24 hours).
+
+    A summary, not an alarm: each missed or partial occurrence also raises one
+    deduplicated Monitoring event when it concludes."""
+    from aircheck.models import RecordingOccurrence
+
+    try:
+        since = timezone.now() - timedelta(hours=24)
+        rows = list(RecordingOccurrence.objects.filter(state__in=("missed", "partial", "failed"), nominal_end__gte=since)
+                    .order_by("-nominal_end").values("label", "state", "nominal_start", "outcome")[:20])
+        upcoming = RecordingOccurrence.objects.filter(state__in=("waiting", "active", "ending")).count()
+    except DatabaseError:
+        return None
+    counts = {state: sum(1 for r in rows if r["state"] == state) for state in ("missed", "partial", "failed")}
+    latest = rows[0] if rows else None
+    return {**counts, "in_progress": upcoming,
+            "latest": {"label": latest["label"], "state": latest["state"],
+                       "start": latest["nominal_start"].isoformat(),
+                       "reason": (latest["outcome"] or {}).get("reason")} if latest else None}
 
 
 def scheduled_snapshot():

@@ -238,7 +238,7 @@ class ProgramRecordingTests(Harness):
         for _ in range(3):
             self.worker.tick()
         leg.refresh_from_db()
-        self.assertEqual(leg.state, "published")   # the rule's Library preference arrives with publication
+        self.assertEqual((leg.state, leg.library_state), ("published", "disabled"))   # the rule said "off"
         self.assertTrue((Path(self.destination.binding.output) / leg.publication["name"]).is_file())
 
     def test_adjacent_programs_split_into_two_complete_recordings(self):

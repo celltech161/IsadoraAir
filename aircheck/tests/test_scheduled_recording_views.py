@@ -1,5 +1,5 @@
 """2.1-B Release B: the Recordings workspace, rule API, cancellation, Console
-confirmation, Schedule marks and file playback.
+confirmation, Schedule marks, Monitoring summary and file playback.
 
 Authority is the existing vocabulary: ``aircheck.control`` reads the workspace
 and cancels; rule changes need ``schedule.edit`` as well. Remote DJ gains nothing.
@@ -19,6 +19,7 @@ from django.utils import timezone
 from aircheck.manual import protocol
 from aircheck.models import (ManualAircheckConfig, ManualRecording, ManualRecordingLeg, RecordingCoverage,
                              RecordingOccurrence, RecordingRule)
+from aircheck.scheduling import publication
 from aircheck.scheduling.resolve import occurrence_id
 from aircheck.scheduling.timeline import station_zone
 from aircheck.scheduling.views import CANCEL_CONFIRMATION
@@ -306,7 +307,22 @@ class ConsoleConfirmationTests(Fixture, TestCase):
         self.assertEqual(data["scheduler"]["ticks"], 4)
 
 
-class ScheduleMarksTests(Fixture, TestCase):
+class MonitoringAndMarksTests(Fixture, TestCase):
+    def test_monitoring_summarises_recent_problems_once(self):
+        self.occurrence(state="missed", label="Overnight", start=timezone.now() - timedelta(hours=3),
+                        outcome={"reason": "not_recorded"})
+        self.occurrence(state="partial", label="Morning Show", start=timezone.now() - timedelta(hours=2))
+        self.occurrence(state="missed", label="Old", start=timezone.now() - timedelta(days=3))
+        self.occurrence(state="completed", label="Fine", start=timezone.now() - timedelta(hours=1))
+        self.client.force_login(self.viewer)
+        with patch("aircheck.manual.protocol.request", side_effect=OSError):
+            data = self.client.get(reverse("monitoring:manual-aircheck-status")).json()
+        attention = data["scheduled_attention"]
+        self.assertEqual((attention["missed"], attention["partial"], attention["failed"]), (1, 1, 0))
+        self.assertEqual(attention["latest"]["label"], "Morning Show")
+        with patch("aircheck.manual.protocol.request", side_effect=OSError):
+            self.assertNotIn("scheduled_attention", self.client.get(reverse("aircheck:manual-status")).json())
+
     def test_schedule_marks_follow_aircheck_control(self):
         self.rule("weekly", weekday=0, start_minute=360)
         self.rule("clock", mode="clock", clock_start=time(1), clock_end=time(2), weekdays=[1])
@@ -354,3 +370,17 @@ class PublicationTests(Fixture, TestCase):
             self.assertEqual(self.client.get(url).status_code, 404)
             ManualRecordingLeg.objects.filter(pk=leg.pk).update(publication={"name": "../escape.m4a"})
             self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_rule_library_preference_overrides_the_station_setting(self):
+        occurrence = self.occurrence(state="completed")
+        root, _ = self.recording(protocol.scheduler_actor(occurrence.pk))
+        ManualRecording.objects.filter(pk=root.pk).update(applied={"register_library": True})
+        root.refresh_from_db()
+        self.assertTrue(publication.register_library(root))          # no coverage: the station setting
+        self.cover(occurrence, root)
+        for preference, expected in (("inherit", True), ("off", False), ("on", True)):
+            RecordingOccurrence.objects.filter(pk=occurrence.pk).update(library=preference)
+            self.assertIs(publication.register_library(root), expected)
+        ManualRecording.objects.filter(pk=root.pk).update(applied={"register_library": False})
+        root.refresh_from_db()
+        self.assertTrue(publication.register_library(root))
