@@ -272,6 +272,7 @@ class Pump:
                     pass
                 raise
             self.output.finish()
+            self.stage.settle()
             return self.output.verify(self.input_bytes // FRAME_BYTES)
         finally:
             try:
@@ -291,7 +292,7 @@ class Pump:
         transport_deadline = None
         last_output = time.monotonic()
         while outputs or child.poll() is None:
-            self.session.progress = time.monotonic()
+            self.session.progress = self.stage.progress_time()
             if self.session.aborted:
                 raise EncoderError(self.session.aborted)
             if not pending and drain_deadline is None:

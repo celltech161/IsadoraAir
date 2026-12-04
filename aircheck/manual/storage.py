@@ -331,6 +331,7 @@ class Stage:
         self.fd = os.open(self.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                           0o600, dir_fd=directory)
         self.next_sync = 0
+        self.syncer = self.sync_started = self.sync_error = None
         self.scope = scope
 
     def identity(self):
@@ -357,20 +358,59 @@ class Stage:
         write_all(self.fd, data)
 
     def checkpoint(self, evidence):
+        """Start making the written prefix durable, without holding up the caller.
+
+        The evidence is sampled here, between the caller's writes. The syncs run on
+        their own thread, one checkpoint at a time; none is queued behind a slow one.
+        A failure is raised by a later call here or by ``settle``, and stays raised:
+        a later successful sync does not show that the failed one's data arrived.
+        """
+        if self.sync_error:
+            raise self.sync_error
         now = time.monotonic()
-        if now >= self.next_sync:
-            witness = evidence()
+        if now >= self.next_sync and not (self.syncer and self.syncer.is_alive()):
+            syncer = threading.Thread(target=self._synchronize, args=(evidence(),), name="manual-checkpoint",
+                                      daemon=True)
+            self.next_sync = now + CHECKPOINT_PERIOD
+            self.sync_started = now
+            syncer.start()
+            self.syncer = syncer
+
+    def _synchronize(self, witness):
+        try:
             os.fsync(self.fd)
             self.note("checkpoint.json", dict(witness, synchronized_utc_ns=time.time_ns()), replace=True)
             self.check()
-            self.next_sync = now + CHECKPOINT_PERIOD
+        except Exception as exc:
+            self.sync_error = exc
+        finally:
+            self.sync_started = None
+
+    def progress_time(self):
+        """For the stall watchdog: an unfinished checkpoint dates its owner from the start of it."""
+        return self.sync_started or time.monotonic()
+
+    def _wait(self):
+        if self.syncer:
+            self.syncer.join()
+
+    def settle(self):
+        """Wait for any checkpoint in progress and raise a checkpoint failure."""
+        self._wait()
+        if self.sync_error:
+            raise self.sync_error
 
     def finish(self, result):
+        self._wait()
+        # A result already marked failed is still worth writing.
+        if self.sync_error and result.get("state") != "failed":
+            raise self.sync_error
         os.fsync(self.fd)
         self.check()
         self.note("result.json", dict(result, file_bytes=os.fstat(self.fd).st_size))
 
     def close(self):
+        self._wait()                       # never close a descriptor under a running sync
         os.close(self.fd)
         os.close(self.directory)
 

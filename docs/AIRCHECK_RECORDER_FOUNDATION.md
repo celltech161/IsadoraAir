@@ -208,6 +208,28 @@ shortfall, A is already closed and no combined recording can be made.
 * A recording accepted before this release has no snapshot and stays unlimited.
 * Free-space and storage checks are independent and unchanged.
 
+## Staging checkpoints and slow storage
+
+About once a second the recorder makes the encoded prefix durable and writes
+`checkpoint.json`. The syncs run on their own thread, so a slow sync does not
+stop audio reaching the encoder.
+
+* One checkpoint runs at a time and none is queued, so memory does not grow. While
+  storage is slow, checkpoints are further apart and a crash loses more audio.
+* A failed checkpoint fails the recording, even if later syncs succeed. A
+  recording is not reported `staged` until its last checkpoint and its final sync
+  have succeeded.
+* A single checkpoint still unfinished after the 7 s worker stall limit stops the
+  recorder, as before.
+* Staging at Start and continuation, and the final sync, are still synchronous.
+
+Verification still needed on an isolated VM (needs separate authorization; not
+done): repeat the delayed-filesystem pilots at 10 to 300 ms per write, with FLAC
+and one lossy preset, an ordinary and a retained-instant Start, and a manual Stop.
+Confirm that no audio is lost, how long `checkpoint.json` falls behind, that
+encoder writes themselves do not block while a sync is running, that Stop ends
+within the stall limit, and that a service stop under delay behaves as before.
+
 ## Deployment
 
 Controlled order, each step under its own authorization:

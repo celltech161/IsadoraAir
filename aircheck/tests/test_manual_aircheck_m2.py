@@ -569,6 +569,7 @@ class M2Tests(TransactionTestCase):
 
                         def checkpoint_and_pause(witness):
                             checkpoint(witness)
+                            stage.settle()
                             pause(leg_id)
 
                         stage.checkpoint = checkpoint_and_pause
