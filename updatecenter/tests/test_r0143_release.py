@@ -376,7 +376,9 @@ class R0143MigrationTests(TestCase):
         release = _release_commit() or ENGINEERING
         self.assertEqual(_changed(R0142_RELEASE, release, "--", "*/migrations/*"), set())
         loader = MigrationLoader(None, ignore_no_migrations=True)
-        self.assertEqual(loader.graph.leaf_nodes("library"), [LIBRARY_LEAF])
+        # The release's leaf must stay on the app's single linear chain; later releases extend it.
+        (library_leaf,) = loader.graph.leaf_nodes("library")
+        self.assertIn(LIBRARY_LEAF, loader.graph.forwards_plan(library_leaf))
         executor = MigrationExecutor(connection)
         self.assertEqual(executor.migration_plan(executor.loader.graph.leaf_nodes()), [])
 

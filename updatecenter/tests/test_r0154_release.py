@@ -173,7 +173,9 @@ class R0154ReleaseContractTests(SimpleTestCase):
     def test_updater_classifier_proves_the_migration_additive(self):
         loader = MigrationLoader(None)
         app, name = MIGRATION.split(".")
-        self.assertEqual(loader.graph.leaf_nodes(app), [(app, name)])
+        # The release's leaf must stay on the app's single linear chain; later releases extend it.
+        (leaf,) = loader.graph.leaf_nodes(app)
+        self.assertIn((app, name), loader.graph.forwards_plan(leaf))
         migration = loader.get_migration(app, name)
         [operation] = migration.operations
         classified = updatecenter_probe._classify_migration_operation(migration, operation)

@@ -1114,6 +1114,12 @@ class PlaylistLog(models.Model):
     # authorized again, whatever later happens to those occurrences. NULL on
     # every other log. See library.services.dst_fallback.
     dst_replay_hour_start = models.DateTimeField(null=True, blank=True, editable=False)
+    # 2.1-B Release B: the programming sources this log was built from, in
+    # order -- [{"minute", "kind" ("rotation"/"playlist"), "id", "name",
+    # "block_id", "origin"}]. Written once by _persist_log. NULL means the
+    # log predates program provenance (or was written by another path):
+    # scheduled recording then never infers which program an item belonged to.
+    segment_plan = models.JSONField(null=True, blank=True, editable=False)
 
     class Meta:
         ordering = ["-date", "hour"]
@@ -1178,6 +1184,11 @@ class LogItem(models.Model):
         (ORIGIN_DST_REPLAY, "DST fall-back replay (1.21)"),
     ]
     origin = models.CharField(max_length=24, choices=ORIGIN_CHOICES, null=True, blank=True, editable=False)
+    # 2.1-B Release B: the start minute of the PlaylistLog.segment_plan entry
+    # whose build produced this row. NULL for rows no build segment produced
+    # (live fill, inserts, legacy rows); scheduled recording attributes those
+    # to the surrounding segment only when the log carries a segment plan.
+    segment_minute = models.PositiveSmallIntegerField(null=True, blank=True, editable=False)
 
     class Meta:
         ordering = ["playlist_log", "position"]

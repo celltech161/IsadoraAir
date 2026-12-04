@@ -2040,6 +2040,9 @@ def _plan_hour(target_date, hour, plans, target_duration_seconds, observer=None)
         ctx.resync_from_picks()
         record["actual_end_seconds"] = ctx.accumulated_seconds
         record["items"] = len(ctx.picks) - before
+        # 2.1-B Release B provenance: which segment produced each pick.
+        for pick in ctx.picks[before:]:
+            pick.setdefault("segment_minute", plan.start_minute)
     return ctx, records, None
 
 
@@ -2099,7 +2102,18 @@ def _build_hour_from_plans(target_date, hour, plans, target_duration_seconds, sc
         ])
     if ctx.rotation_walked:
         _emit_selection_diagnostics(ctx, records)
-    return _persist_log(target_date, hour, ctx.picks, schedule_profile=schedule_profile, origin=origin)
+    return _persist_log(target_date, hour, ctx.picks, schedule_profile=schedule_profile, origin=origin,
+                        segment_plan=segment_plan_for(plans))
+
+
+def segment_plan_for(plans):
+    """The persisted program provenance of one hour build (2.1-B Release B).
+
+    Only the sources actually selected for the hour are recorded, as built;
+    nothing is re-derived later from the (editable) schedule."""
+    return [{"minute": plan.start_minute, "kind": plan.kind, "id": plan.source.pk, "name": plan.name,
+             "block_id": plan.block_id, "origin": plan.origin, "elapsed": bool(plan.elapsed)}
+            for plan in plans]
 
 
 def _build_from_rotation(target_date, hour, rotation, target_duration_seconds=NOMINAL_HOUR_SECONDS,
@@ -2116,7 +2130,7 @@ def _build_from_playlist(target_date, hour, playlist, target_duration_seconds=NO
     )
 
 
-def _persist_log(target_date, hour, picks, schedule_profile=None, origin=None):
+def _persist_log(target_date, hour, picks, schedule_profile=None, origin=None, segment_plan=None):
     """Delete-then-recreate is only safe as one atomic unit -- an
     exception (or a concurrent process crash) between the delete and the
     bulk_create used to be able to leave an hour with NO PlaylistLog row
@@ -2128,7 +2142,11 @@ def _persist_log(target_date, hour, picks, schedule_profile=None, origin=None):
     `schedule_profile` is the profile this build actually resolved under
     (captured once by build_hour_log); it is recorded as the log's
     provenance. None (a build not driven by schedule resolution, e.g. "play
-    this playlist now") records NULL -- never a guess at the active profile."""
+    this playlist now") records NULL -- never a guess at the active profile.
+
+    `segment_plan` (2.1-B Release B) is the hour's program provenance; each
+    pick's "segment_minute" names the entry that produced it. A caller without
+    one records NULL, which scheduled recording treats as unattributed."""
     with transaction.atomic():
         PlaylistLog.objects.filter(date=target_date, hour=hour).delete()
 
@@ -2137,6 +2155,7 @@ def _persist_log(target_date, hour, picks, schedule_profile=None, origin=None):
             hour=hour,
             status="draft",
             schedule_profile=schedule_profile,
+            segment_plan=segment_plan,
         )
 
         log_items = [
@@ -2149,6 +2168,7 @@ def _persist_log(target_date, hour, picks, schedule_profile=None, origin=None):
                 track_artist=pick["track"].artist.name if pick["track"].artist_id else "",
                 category=pick["category"],
                 origin=pick.get("origin", origin),
+                segment_minute=pick.get("segment_minute") if segment_plan is not None else None,
             )
             for pick in picks
         ]

@@ -90,8 +90,10 @@ class HistoricalDataTests(TestCase):
         out = StringIO()
         call_command("makemigrations", "aircheck", "--check", "--dry-run", stdout=out)
         migrations = sorted(p.name for p in (BASE / "aircheck/migrations").glob("0*.py"))
-        # Retirement added none; the only later one extends the independent recorder's settings.
-        self.assertEqual(migrations[4:], ["0005_manualaircheckconfig_max_duration_minutes.py"])
+        # Retirement added none; the later ones extend the independent recorder's settings
+        # and (2.1-B Release B) add scheduled recording's own tables.
+        self.assertEqual(migrations[4:], ["0005_manualaircheckconfig_max_duration_minutes.py",
+                                          "0006_scheduled_recording.py"])
         self.assertEqual(migrations[0], "0001_initial.py")
 
     def test_historical_rows_are_preserved_and_readable(self):

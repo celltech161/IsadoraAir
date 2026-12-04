@@ -231,3 +231,164 @@ class ManualAircheckConfig(models.Model):
                 ManualRecording.objects.filter(open=True).update(
                     open=False, state="ended", cancelled={"reason": "disabled", "authority": actor,
                                                            "committed_utc": timezone.now().isoformat()})
+
+
+# ---------------------------------------------------------------------------
+# 2.1-B Release B: automated program recording.
+#
+# The coordinator (aircheck.scheduling) decides; the recorder above captures
+# and publishes. Rules say what to record; occurrences are the concrete,
+# durable program airings (or clock windows) the rules resolved to; coverage
+# rows link each occurrence to the recordings that actually captured it.
+# ---------------------------------------------------------------------------
+
+class RecordingRule(models.Model):
+    """One operator instruction to record (or not record) program occurrences.
+
+    Scope (``kind``):
+
+    * ``occurrence`` -- the program airing at one date and local start minute;
+    * ``weekly``     -- the program airing at a weekday and local start minute;
+    * ``rotation``   -- every airing of one Rotation;
+    * ``playlist``   -- every airing of one Playlist;
+    * ``clock``      -- a standalone clock window, on one ``date`` or on
+      ``weekdays``, independent of programming;
+    * ``date``       -- exclusions only: a whole local date.
+
+    Precedence at one occurrence: occurrence (3) > weekly and clock-weekly (2)
+    > rotation/playlist (1). A ``skip`` suppresses records at its own level and
+    below; a skip with a ``parent`` suppresses only that rule, which is how a
+    single date or position is excepted from a recurring rule.
+    """
+
+    KIND_OCCURRENCE = "occurrence"
+    KIND_WEEKLY = "weekly"
+    KIND_ROTATION = "rotation"
+    KIND_PLAYLIST = "playlist"
+    KIND_CLOCK = "clock"
+    KIND_DATE = "date"
+    KINDS = [(KIND_OCCURRENCE, "Specific occurrence"), (KIND_WEEKLY, "Weekly position"),
+             (KIND_ROTATION, "Every airing of a Rotation"), (KIND_PLAYLIST, "Every airing of a Playlist"),
+             (KIND_CLOCK, "Clock window"), (KIND_DATE, "Whole date (exclusion)")]
+    ACTIONS = [("record", "Record"), ("skip", "Do not record")]
+    MODE_PROGRAM = "program"
+    MODE_CLOCK = "clock"
+    MODES = [(MODE_PROGRAM, "Follow program (actual air)"), (MODE_CLOCK, "Follow clock")]
+    LIBRARY = [("inherit", "Use station setting"), ("on", "Add to Library"), ("off", "Do not add to Library")]
+
+    uuid = models.UUIDField(unique=True, editable=False)
+    kind = models.CharField(max_length=12, choices=KINDS)
+    action = models.CharField(max_length=8, choices=ACTIONS, default="record")
+    mode = models.CharField(max_length=8, choices=MODES, default=MODE_PROGRAM)
+    parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.CASCADE, related_name="exceptions")
+    date = models.DateField(null=True, blank=True)
+    weekday = models.PositiveSmallIntegerField(null=True, blank=True, validators=[MaxValueValidator(6)])
+    start_minute = models.PositiveSmallIntegerField(null=True, blank=True, validators=[MaxValueValidator(1439)],
+                                                    help_text="Local minute of the day of the program position.")
+    rotation = models.ForeignKey("library.Rotation", null=True, blank=True, on_delete=models.PROTECT,
+                                 related_name="recording_rules")
+    playlist = models.ForeignKey("library.Playlist", null=True, blank=True, on_delete=models.PROTECT,
+                                 related_name="recording_rules")
+    clock_start = models.TimeField(null=True, blank=True)
+    clock_end = models.TimeField(null=True, blank=True)
+    weekdays = models.JSONField(default=list, blank=True)
+    label = models.CharField(max_length=60, blank=True)
+    library = models.CharField(max_length=8, choices=LIBRARY, default="inherit")
+    enabled = models.BooleanField(default=True)
+    created_by = models.ForeignKey("auth.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["kind", "date", "weekday", "start_minute", "id"]
+        constraints = [
+            models.CheckConstraint(condition=~models.Q(rotation__isnull=False, playlist__isnull=False),
+                                   name="aircheck_rule_one_content"),
+        ]
+
+    def __str__(self):
+        from aircheck.scheduling.describe import describe_rule
+
+        return describe_rule(self)
+
+    def clean(self):
+        from aircheck.scheduling.rules import validate_rule
+
+        validate_rule(self)
+
+
+class RecordingOccurrence(models.Model):
+    """One concrete program airing or clock window that rules asked to record.
+
+    ``key`` is the stable identity: ``run|<kind>:<id>|<nominal start UTC>`` for
+    a program, ``clock|<start>|<end>`` for a standalone window. It never names a
+    log item, a title or an hour. Rows are created shortly before they are due
+    (the Upcoming view resolves further ahead without persisting) and are never
+    deleted; ``state`` is the disposition and ``outcome`` the evidence.
+    """
+
+    ACTIVE_STATES = ("scheduled", "waiting", "active", "ending")
+    STATES = [("scheduled", "Scheduled"), ("waiting", "Waiting for air"), ("active", "Recording"),
+              ("ending", "Ending"), ("completed", "Completed"), ("partial", "Partial"), ("missed", "Missed"),
+              ("cancelled", "Cancelled"), ("failed", "Failed"), ("superseded", "Schedule changed")]
+
+    id = models.UUIDField(primary_key=True, editable=False)
+    key = models.CharField(max_length=160, unique=True)
+    mode = models.CharField(max_length=8, choices=RecordingRule.MODES)
+    content_kind = models.CharField(max_length=8, blank=True)
+    content_id = models.BigIntegerField(null=True)
+    label = models.CharField(max_length=160)
+    provenance = models.CharField(max_length=16, default="log")
+    nominal_start = models.DateTimeField(db_index=True)
+    nominal_end = models.DateTimeField()
+    pre_roll = models.PositiveSmallIntegerField(default=0)
+    post_roll = models.PositiveSmallIntegerField(default=0)
+    rule = models.ForeignKey(RecordingRule, null=True, on_delete=models.SET_NULL, related_name="+")
+    rule_ids = models.JSONField(default=list)
+    library = models.CharField(max_length=8, default="inherit")
+    state = models.CharField(max_length=12, choices=STATES, default="scheduled", db_index=True)
+    actual_start = models.DateTimeField(null=True)
+    actual_end = models.DateTimeField(null=True)
+    evidence = models.JSONField(default=dict)
+    outcome = models.JSONField(default=dict)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    retry_after = models.DateTimeField(null=True)
+    cancelled_by = models.ForeignKey("auth.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    cancelled_at = models.DateTimeField(null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["nominal_start", "key"]
+
+
+class RecordingCoverage(models.Model):
+    """One recording's capture of one occurrence.
+
+    ``opened``: the scheduler started this recording for the occurrence;
+    ``associated``: the occurrence rode on a recording opened for another one
+    (a combined recording); ``manual``: an operator's manual recording covered
+    it. An occurrence may have several rows (a manual recording that stopped
+    early, then a scheduled remainder; a restart after an interruption).
+    ``recording`` is NULL only while a Start is in flight; ``start_command`` is
+    then the durable, idempotent command ID that will be re-sent.
+    """
+
+    ROLES = [("opened", "Opened"), ("associated", "Combined"), ("manual", "Manual recording")]
+
+    occurrence = models.ForeignKey(RecordingOccurrence, on_delete=models.PROTECT, related_name="coverage")
+    recording = models.ForeignKey(ManualRecording, null=True, on_delete=models.PROTECT, related_name="coverage")
+    role = models.CharField(max_length=12, choices=ROLES)
+    start_command = models.UUIDField(null=True, unique=True)
+    stop_command = models.UUIDField(null=True, unique=True)
+    requested = models.JSONField(default=dict)
+    begun_at = models.DateTimeField()
+    ended_at = models.DateTimeField(null=True)
+    end_reason = models.CharField(max_length=64, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["begun_at", "id"]
+        constraints = [models.UniqueConstraint(fields=["occurrence", "recording"],
+                                               condition=models.Q(recording__isnull=False),
+                                               name="aircheck_coverage_once_per_recording")]

@@ -441,7 +441,9 @@ class R0140MigrationTests(SimpleTestCase):
         model_field = RemoteDJConfig._meta.get_field("auto_reconnect_enabled")
         self.assertEqual((model_field.default, model_field.null, model_field.verbose_name, model_field.help_text),
                          (field.default, field.null, field.verbose_name, field.help_text))
-        self.assertEqual(loader.graph.leaf_nodes("library"), [("library", "0103_remotedjconfig_auto_reconnect_enabled")])
+        # The release's leaf must stay on the app's single linear chain; later releases extend it.
+        (library_leaf,) = loader.graph.leaf_nodes("library")
+        self.assertIn(("library", "0103_remotedjconfig_auto_reconnect_enabled"), loader.graph.forwards_plan(library_leaf))
         plan = _exact_plan()
         self.assertEqual([item["ref"] for item in plan], [MIGRATION])
         self.assertEqual(plan[0]["migration_file_sha256"], MIGRATION_SHA256)
