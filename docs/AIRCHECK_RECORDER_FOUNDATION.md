@@ -219,16 +219,64 @@ stop audio reaching the encoder.
 * A failed checkpoint fails the recording, even if later syncs succeed. A
   recording is not reported `staged` until its last checkpoint and its final sync
   have succeeded.
-* A single checkpoint still unfinished after the 7 s worker stall limit stops the
-  recorder, as before.
+* The 7 s worker stall limit applies to one durable step (one sync), not to the
+  several steps of a checkpoint or a close. A step that does not complete in time
+  stops the recorder.
 * Staging at Start and continuation, and the final sync, are still synchronous.
+  Staging and commands run on the control thread, whose own 7 s limit is
+  unchanged and covers the whole operation.
+* A recording is continued after an unclean recorder exit at most once in ten
+  minutes of one boot. A second such exit ends the intent
+  (`continuation_repeated_restart`) and leaves the preserved audio for recovery.
+  A service restart that releases the recording, or a reboot, does not count.
+  This keeps a failing continuation inside the unit's start limit of three
+  starts in ten minutes, which is unchanged.
+* At the next start the recorder removes the reservations that an interrupted
+  continuation of that recording never committed: an empty directory, or an empty
+  source with its continuation `start.json`. Anything else stays for inventory.
 
-Verification still needed on an isolated VM (needs separate authorization; not
-done): repeat the delayed-filesystem pilots at 10 to 300 ms per write, with FLAC
-and one lossy preset, an ordinary and a retained-instant Start, and a manual Stop.
-Confirm that no audio is lost, how long `checkpoint.json` falls behind, that
-encoder writes themselves do not block while a sync is running, that Stop ends
-within the stall limit, and that a service stop under delay behaves as before.
+### Native qualification (2026-12-03)
+
+Offline QEMU guest. Staging was ext4 on `dm-delay` backed by guest memory; the
+delay applies to writes only. Figures are milliseconds per write. Most cases are
+single trials. The 10 to 300 ms matrix ran on `31278dd` (checkpoints off the
+encoder thread); the rest ran on `b87303f`, which adds the stall measurement and
+the continuation bound. FLAC was checked frame by frame; lossy files by duration
+and marker spacing.
+
+| Write delay | Result |
+|---|---|
+| 10 to 300 ms | Recordings ended by Stop or service stop lost no audio. `31278dd` at 48 kHz: FLAC retained and ordinary Starts, HE-AACv2. `b87303f`: FLAC at 60 and 300 ms (48 kHz); MP3, AAC-LC and FLAC at 300 ms (44.1 kHz). The earlier code kept 0.4 s of 36.8 s at 200 ms. |
+| 500 ms | No recorder exit. Manual Stop (3 trials at 48 kHz, MP3 at 44.1 kHz) closed in 13 to 15 s with all audio kept. Encoder failure (2 trials, and 1 at 44.1 kHz) was reported `failed`, short by the encoder's unwritten tail (about 2 s, as at 300 ms). A service stop took 9.8 s (unit limit 15 s) with all accepted audio kept. |
+| 1000 ms | A running recording continued for 17 minutes and ended `staged` with no breaks. A new Start was refused (`capture_placement_unverified`). A continuation did not fit the control thread's 7 s limit. |
+| 3000 ms | The recording tripped the stall limit; 13 s of audio was kept for recovery. |
+
+* Continuation under severe delay (recorder killed at 1000 ms; stall at 3000 ms):
+  two exits, then `continuation_repeated_restart`. The unit stayed running, no
+  reservation was left, and an ordinary recording made once storage was normal
+  ended `staged`.
+* Continuation on normal storage: the first kill was continued; a second within
+  ten minutes was not. Both legs were published with no breaks.
+* Cause of the earlier 500 ms exits, confirmed from thread stacks and per-sync
+  timings: each sync took about 2 s, but the 7 s limit ran across all of them. At
+  Stop, the cancellation witness written by the command thread slowed the
+  checkpoint's last sync past the limit. At close, the running checkpoint and the
+  final syncs added up.
+
+### Limits
+
+* From about 60 ms a manual Stop often cannot be placed. The recording is then
+  published as recovered for Library review (`capture_placement_unverified`), with
+  its audio. A plain Start is refused the same way from about 300 ms.
+* `checkpoint.json` trails the audio by about 6 s at 300 ms, 10 s at 500 ms and
+  14 to 16 s at 1000 ms and above. A crash can lose that much.
+* A Start while writes take 3000 ms stops the recorder: the operator gets an
+  error, the unit restarts, and one empty staging directory remains for
+  inventory. Repeated Starts in that state can use up the unit's start limit,
+  which then needs `systemctl reset-failed`. Only continuation is bounded.
+* A sync that never returns was not tested in the guest.
+* Not covered: delayed reads, jittery latency, real hardware, and the storage
+  latency of any station.
 
 ## Deployment
 

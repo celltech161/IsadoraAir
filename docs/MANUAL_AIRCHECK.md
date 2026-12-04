@@ -164,10 +164,13 @@ Before rotating, stop any recording in Studio, let publication settle, and run
 completes, start the unit again if it was running.
 
 Recovery from an unexpected interruption can produce a separate linked
-`-contN` file, with a recorded gap. A committed Stop ends the intent even
-when source finalization is still pending. The qualified limits are 30 minutes
-and ten continuations per rolling 24 hours. Source completeness can remain
-uncertain after a failure. Preserve the stage and evidence in that case.
+`-contN` file, with a recorded gap. If the recorder exits uncleanly a
+second time within ten minutes, the recording is not continued again.
+Check staging storage and review the recovered files in the Library. A
+committed Stop ends the intent even when source finalization is still
+pending. The qualified limits are 30 minutes and ten continuations per
+rolling 24 hours. Source completeness can remain uncertain after a
+failure. Preserve the stage and evidence in that case.
 
 For a missing or quarantined recording, Admin's **Retry finalization** resumes
 from the stage that failed. A source left by an interrupted recorder is checked
