@@ -166,7 +166,9 @@ completes, start the unit again if it was running.
 Recovery from an unexpected interruption can produce a separate linked
 `-contN` file, with a recorded gap. If the recorder exits uncleanly a
 second time within ten minutes, the recording is not continued again.
-Check staging storage and review the recovered files in the Library. A
+Check staging storage and review the recovered files in the Library. An
+interrupted attempt can leave an empty staging directory. It is listed as an
+orphan and is not removed automatically. A
 committed Stop ends the intent even when source finalization is still
 pending. The qualified limits are 30 minutes and ten continuations per
 rolling 24 hours. Source completeness can remain uncertain after a

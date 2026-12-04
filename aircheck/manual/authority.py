@@ -2,7 +2,6 @@
 
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone as utc
-import logging
 import time
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -15,7 +14,6 @@ from aircheck.manual import restart
 from aircheck.models import (ManualCommandReceipt as Receipt, ManualOrphanStage, ManualRecording as Recording,
                             ManualRecordingLeg as Leg)
 
-logger = logging.getLogger(__name__)
 LOCK = 0x49534D4149524D32
 RUNTIME_LEASE = LOCK + 1
 RELEASED_OWNER = UUID(int=0)
@@ -95,7 +93,6 @@ class Authority:
         if old is None:
             return
         reason, evidence = self.restart_disposition(old)
-        self.discard_abandoned(old.pk)
         with write_authority():
             root = Recording.objects.filter(pk=old.pk, open=True, owner=old.owner,
                                            current_leg_id=old.current_leg_id, state=old.state).first()
@@ -129,14 +126,6 @@ class Authority:
         if (prior and prior["boot_id"] == now["boot_id"]
                 and now["mono_ns"] - prior["mono_ns"] < RECOVERY_SPACING_NS):
             return REPEATED_RESTART
-
-    def discard_abandoned(self, root_id):
-        """Remove continuation reservations a dead recorder made and never committed."""
-        try:
-            for name in self.staging.abandoned(str(root_id), lambda leg: Leg.objects.filter(pk=leg).exists()):
-                ManualOrphanStage.objects.filter(pk=name).delete()
-        except OSError as exc:
-            logger.warning("Unused manual continuation reservations were left in place: %s", exc)
 
     def restart_disposition(self, root):
         leg = Leg.objects.filter(pk=root.current_leg_id, recording=root).first()

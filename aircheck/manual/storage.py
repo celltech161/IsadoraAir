@@ -186,34 +186,6 @@ def discard_reservation(root_fd, recording_id, stage, notes=()):
         stage.close()
 
 
-def remove_abandoned(root_fd, name, root_id):
-    """Remove one never-used continuation reservation; False if it is anything else."""
-    directory = _directory_fd(name, parent=root_fd)
-    try:
-        names = set(os.listdir(directory))
-        if names:
-            sources = names & {"source.adts", "source.mp3", "source.flac"}
-            notes = names & {"start.json", "start.json.pending"}
-            if len(sources) != 1 or not notes or names != sources | notes:
-                return False
-            source = os.stat(sources.pop(), dir_fd=directory, follow_symlinks=False)
-            if not stat.S_ISREG(source.st_mode) or source.st_size:
-                return False
-            fd = os.open(min(notes), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-            with os.fdopen(fd, "rb") as file:
-                manifest = json.loads(file.read(METADATA_LIMIT))
-            if not (isinstance(manifest, dict) and manifest.get("root_id") == root_id
-                    and manifest.get("recording_id") == name and manifest.get("continuation_index")):
-                return False
-            for entry in names:
-                os.unlink(entry, dir_fd=directory)
-        os.rmdir(name, dir_fd=root_fd)
-        os.fsync(root_fd)
-        return True
-    finally:
-        os.close(directory)
-
-
 class Staging:
     """One private nonlegacy root on the explicitly selected persistent mount."""
 
@@ -265,22 +237,6 @@ class Staging:
 
     def discard(self, recording_id, stage, notes=()):
         discard_reservation(self.binding.root_fd, recording_id, stage, notes)
-
-    def abandoned(self, root_id, committed):
-        """Remove and name the reservations an interrupted continuation of ``root_id`` left behind.
-
-        Only for startup, under the service leases. A directory goes only if it is
-        empty, or if it has no leg, its source is empty and its manifest names a
-        continuation of this recording. Anything else stays for inventory.
-        """
-        for name in list(self.directories()):
-            try:
-                if str(UUID(name)) != name or committed(name):
-                    continue
-                if remove_abandoned(self.binding.root_fd, name, root_id):
-                    yield name
-            except (OSError, ValueError):
-                continue
 
     @contextmanager
     def lease(self):

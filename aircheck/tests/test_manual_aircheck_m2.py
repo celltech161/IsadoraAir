@@ -1035,13 +1035,19 @@ class M2Tests(TransactionTestCase):
         self.recover()                                      # the first unclean restart is continued
         self.assertIsNotNone(self.authority.waiting())
         self.die_while_staging_a_continuation()
-        self.assertEqual(len(self.stages() - {root_id}), 1, "the attempt left its reservation")
+        reservation, = self.stages() - {root_id}
+        path = Path(self.staging.binding.root) / reservation
+        kept = sorted(entry.name for entry in path.iterdir())
 
-        self.recover()
+        # Startup decides the intent without changing anything in staging.
+        with patch.object(os, "unlink", side_effect=AssertionError("startup removed a file")), \
+                patch.object(os, "rmdir", side_effect=AssertionError("startup removed a directory")):
+            self.recover()
         root = Recording.objects.get(pk=root_id)
         self.assertEqual((root.open, root.cancelled["reason"]), (False, "continuation_repeated_restart"))
-        self.assertEqual(self.stages(), {root_id})          # nothing unused is left, the audio is
-        self.assertFalse(ManualOrphanStage.objects.exists())
+        self.assertEqual(sorted(entry.name for entry in path.iterdir()), kept)
+        self.worker.inventory()                             # the unused reservation is listed, not removed
+        self.assertEqual(list(ManualOrphanStage.objects.values_list("id", flat=True)), [reservation])
         self.worker.tick()
         leg = Leg.objects.get(pk=root_id)
         self.assertEqual((leg.state, leg.recovered), ("published", True), leg.problem)
@@ -1068,7 +1074,6 @@ class M2Tests(TransactionTestCase):
         self.die_while_staging_a_continuation()
         self.recover(boot=stamp["boot_id"], clock=later(11))
         self.assertIsNotNone(self.authority.waiting(), "an exit after the spacing is a new fault")
-        self.assertEqual(self.stages(), {root_id})
         r = self.recorder()
         r.admission_fenced = True
         r.finish_orderly_shutdown()

@@ -231,9 +231,9 @@ stop audio reaching the encoder.
   A service restart that releases the recording, or a reboot, does not count.
   This keeps a failing continuation inside the unit's start limit of three
   starts in ten minutes, which is unchanged.
-* At the next start the recorder removes the reservations that an interrupted
-  continuation of that recording never committed: an empty directory, or an empty
-  source with its continuation `start.json`. Anything else stays for inventory.
+* Startup removes nothing from staging. A recorder that exits while staging a
+  continuation leaves that reservation: an empty directory, or an empty source
+  with `start.json` or `start.json.pending`. The orphan inventory lists it.
 
 ### Native qualification (2026-12-03)
 
@@ -252,9 +252,12 @@ and marker spacing.
 | 3000 ms | The recording tripped the stall limit; 13 s of audio was kept for recovery. |
 
 * Continuation under severe delay (recorder killed at 1000 ms; stall at 3000 ms):
-  two exits, then `continuation_repeated_restart`. The unit stayed running, no
-  reservation was left, and an ordinary recording made once storage was normal
-  ended `staged`.
+  two exits, then `continuation_repeated_restart`. The unit stayed running, and
+  an ordinary recording made once storage was normal ended `staged`. `b87303f`
+  also removed the unused continuation reservations at startup. That removal was
+  taken out after these runs (it could delete the reservation of a leg still
+  being committed, and could stall startup before supervision began), so such
+  reservations are now kept. The guest runs were not repeated without it.
 * Continuation on normal storage: the first kill was continued; a second within
   ten minutes was not. Both legs were published with no breaks.
 * Cause of the earlier 500 ms exits, confirmed from thread stacks and per-sync
@@ -274,6 +277,12 @@ and marker spacing.
   error, the unit restarts, and one empty staging directory remains for
   inventory. Repeated Starts in that state can use up the unit's start limit,
   which then needs `systemctl reset-failed`. Only continuation is bounded.
+* Housekeeping: nothing removes an unused reservation left by a recorder exit.
+  Each start lists directories without a recorded leg in the orphan inventory
+  (recorder status shows the eight most recently found IDs), and nothing alerts
+  on them. They hold no audio but accumulate until an OS operator inspects and
+  removes them. Do not remove a directory that holds audio or a result, or that
+  has a recorded leg.
 * A sync that never returns was not tested in the guest.
 * Not covered: delayed reads, jittery latency, real hardware, and the storage
   latency of any station.
