@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone as utc
+import logging
 import time
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -14,6 +15,7 @@ from aircheck.manual import restart
 from aircheck.models import (ManualCommandReceipt as Receipt, ManualOrphanStage, ManualRecording as Recording,
                             ManualRecordingLeg as Leg)
 
+logger = logging.getLogger(__name__)
 LOCK = 0x49534D4149524D32
 RUNTIME_LEASE = LOCK + 1
 RELEASED_OWNER = UUID(int=0)
@@ -23,6 +25,10 @@ NORMAL_END_REASONS = frozenset({"operator_stop", DURATION_LIMIT})
 TERMINAL_STAGE_REASONS = frozenset({"operator_stop", "operator_cancel", "disabled", "storage_unavailable",
                                     "authority_uncertain", "shutdown", DURATION_LIMIT})
 MIN_REMAINDER_NS = 10**9
+# The unit's start limit allows three starts in ten minutes. A recording whose
+# continuation keeps ending the recorder must give up before that is used up.
+RECOVERY_SPACING_NS = 10 * 60 * 10**9
+REPEATED_RESTART = "continuation_repeated_restart"
 
 
 class CommandConflict(ValueError):
@@ -89,6 +95,7 @@ class Authority:
         if old is None:
             return
         reason, evidence = self.restart_disposition(old)
+        self.discard_abandoned(old.pk)
         with write_authority():
             root = Recording.objects.filter(pk=old.pk, open=True, owner=old.owner,
                                            current_leg_id=old.current_leg_id, state=old.state).first()
@@ -100,14 +107,36 @@ class Authority:
             if reason:
                 self._cancel(root, reason, evidence)
             else:
-                reason = self.continuation_refusal(root, evidence)
+                clean = (root.state == "waiting" and root.owner == RELEASED_OWNER
+                         and bool(root.interruption.get("clean_release")))
+                now = self.clock()
+                reason = (self.continuation_refusal(root, evidence)
+                          or (None if clean else self.repeated_restart(root, now)))
                 if reason:
                     self._cancel(root, reason, {"interruption": evidence})
                 else:
                     root.owner, root.state, root.interruption = self.owner, "waiting", evidence
-                    root.save(update_fields=["owner", "state", "interruption"])
+                    if not clean:
+                        root.applied = dict(root.applied,
+                                            recovered={key: now[key] for key in ("boot_id", "mono_ns")})
+                    root.save(update_fields=["owner", "state", "interruption", "applied"])
         if not reason:
             self.incumbent = str(root.pk), str(root.current_leg_id)
+
+    def repeated_restart(self, root, now):
+        """Refuse a second continuation after an unclean exit soon after the first."""
+        prior = root.applied.get("recovered")
+        if (prior and prior["boot_id"] == now["boot_id"]
+                and now["mono_ns"] - prior["mono_ns"] < RECOVERY_SPACING_NS):
+            return REPEATED_RESTART
+
+    def discard_abandoned(self, root_id):
+        """Remove continuation reservations a dead recorder made and never committed."""
+        try:
+            for name in self.staging.abandoned(str(root_id), lambda leg: Leg.objects.filter(pk=leg).exists()):
+                ManualOrphanStage.objects.filter(pk=name).delete()
+        except OSError as exc:
+            logger.warning("Unused manual continuation reservations were left in place: %s", exc)
 
     def restart_disposition(self, root):
         leg = Leg.objects.filter(pk=root.current_leg_id, recording=root).first()

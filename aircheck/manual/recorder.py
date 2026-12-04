@@ -1052,7 +1052,8 @@ class Recorder:
             return "manual capture worker stopped or stalled"
         with self.lock:
             session = self.active
-            if session and (now - session.progress > WORKER_STALL or
+            # The limit is on one durable step, not on all the steps of a checkpoint or a close.
+            if session and (now - max(session.progress, session.stage.advanced) > WORKER_STALL or
                             session.thread.ident is not None and not session.thread.is_alive()):
                 return "manual encoder or storage worker stopped or stalled"
 

@@ -9,7 +9,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from django.db import DatabaseError
@@ -314,6 +314,34 @@ class PlacementRevalidationTests(PlacedFixture):
         stage.note("start.json", {})
         self.stages.discard(name, stage, ("start.json",))
         self.assertFalse((Path(self.stages.path) / name).exists())
+
+    def test_only_an_unused_reservation_of_this_continuation_is_abandoned(self):
+        staging = object.__new__(storage.Staging)
+        root = os.open(self.stages.path, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, root)
+        staging.binding = Mock(root_fd=root)
+        staging.directories = lambda: os.listdir(self.stages.path)
+        wanted = str(uuid4())
+
+        def reservation(audio=b"", extra=None, manifest=None, committed=False):
+            name = str(uuid4())
+            stage = self.stages.open_recording(name, "flac", 0)
+            stage.note("start.json", dict({"root_id": wanted, "recording_id": name, "continuation_index": 1},
+                                          **(manifest or {})))
+            stage.append(audio)
+            stage.close()
+            if extra:
+                (Path(self.stages.path) / name / extra).write_text("{}")
+            return name
+
+        unused, committed = reservation(), reservation()
+        empty = str(uuid4())
+        (Path(self.stages.path) / empty).mkdir()
+        kept = {committed, reservation(audio=b"audio"), reservation(extra="result.json"),
+                reservation(manifest={"root_id": str(uuid4())}), reservation(manifest={"continuation_index": 0})}
+        removed = set(staging.abandoned(wanted, lambda name: name == committed))
+        self.assertEqual(removed, {unused, empty})
+        self.assertEqual(set(os.listdir(self.stages.path)), kept)
 
 
 BOOTED = SECOND // 2

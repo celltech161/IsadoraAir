@@ -1000,6 +1000,81 @@ class M2Tests(TransactionTestCase):
         self.assertTrue(r.command(str(uuid4()), "stop", start["recording_id"])["accepted"])
         wait_for(lambda: r.last if r.active is None else None)
 
+    def interrupted_and_parked(self):
+        """A recording waiting for continuation whose recorder then exits without releasing it."""
+        r = self.recorder()
+        start = r.command(str(uuid4()), "start")
+        self.feed(tone(self.rate, self.rate, 730))
+        r.end_capture(capture.GenerationEnd(self.generation, self.position, capture.SOURCE_LOST, {}))
+        wait_for(lambda: r.last if r.active is None else None)
+        return start["recording_id"]
+
+    def die_while_staging_a_continuation(self):
+        """The recorder ends during the first sync of the continuation's start.json."""
+
+        class RecorderGone(BaseException):
+            pass
+
+        native = os.fsync
+
+        def die(fd):
+            if os.readlink(f"/proc/self/fd/{fd}").endswith("start.json.pending"):
+                raise RecorderGone
+            native(fd)
+
+        r = self.recorder()
+        with patch.object(os, "fsync", side_effect=die), self.assertRaises(RecorderGone):
+            r.try_continuation()
+        r.active.stage.close()
+
+    def stages(self):
+        return {path.name for path in Path(self.staging.binding.root).iterdir() if path.is_dir()}
+
+    def test_a_continuation_that_keeps_ending_the_recorder_is_given_up(self):
+        root_id = self.interrupted_and_parked()
+        self.recover()                                      # the first unclean restart is continued
+        self.assertIsNotNone(self.authority.waiting())
+        self.die_while_staging_a_continuation()
+        self.assertEqual(len(self.stages() - {root_id}), 1, "the attempt left its reservation")
+
+        self.recover()
+        root = Recording.objects.get(pk=root_id)
+        self.assertEqual((root.open, root.cancelled["reason"]), (False, "continuation_repeated_restart"))
+        self.assertEqual(self.stages(), {root_id})          # nothing unused is left, the audio is
+        self.assertFalse(ManualOrphanStage.objects.exists())
+        self.worker.tick()
+        leg = Leg.objects.get(pk=root_id)
+        self.assertEqual((leg.state, leg.recovered), ("published", True), leg.problem)
+        r = self.recorder()
+        r.try_continuation()
+        self.assertIsNone(r.active)
+        # Ordinary recording works again.
+        again = r.command(str(uuid4()), "start")
+        self.assertTrue(again["accepted"], again)
+        self.feed(tone(self.rate, self.rate, 880))
+        self.assertTrue(r.command(str(uuid4()), "stop", again["recording_id"])["accepted"])
+        self.assertEqual(wait_for(lambda: r.last if r.active is None else None)["state"], "staged")
+
+    def test_an_orderly_or_later_restart_still_continues(self):
+        root_id = self.interrupted_and_parked()
+        stamp = restart.sample_clock(self.authority.boot_id)
+
+        def later(minutes):
+            return lambda: dict(restart.sample_clock(self.authority.boot_id),
+                                mono_ns=time.monotonic_ns() + minutes * 60 * 10**9,
+                                utc_ns=time.time_ns() + minutes * 60 * 10**9)
+
+        self.recover()
+        self.die_while_staging_a_continuation()
+        self.recover(boot=stamp["boot_id"], clock=later(11))
+        self.assertIsNotNone(self.authority.waiting(), "an exit after the spacing is a new fault")
+        self.assertEqual(self.stages(), {root_id})
+        r = self.recorder()
+        r.admission_fenced = True
+        r.finish_orderly_shutdown()
+        self.recover(boot=stamp["boot_id"], clock=later(12))
+        self.assertIsNotNone(self.authority.waiting(), "a released recording is not an unclean exit")
+
     def test_explicit_cancel_is_durable_without_finishing_a_normal_handle(self):
         r = self.recorder(post=15)
         start = r.command(str(uuid4()), "start")

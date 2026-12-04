@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import threading
 import time
@@ -113,6 +114,44 @@ class SlowStagingSyncTests(RecorderFixture):
                 self.assertIn("injected checkpoint failure", result["error"])
                 self.assertEqual(json.loads((Path(self.tmp) / target / "result.json").read_text())["state"],
                                  "failed")
+
+    def test_closing_on_slow_storage_is_not_a_stalled_worker(self):
+        """Syncs that each finish in time are progress, however many follow one another."""
+        native = os.fsync
+        limit = 1.5
+
+        def slow(fd):
+            time.sleep(SLOW_SYNC)               # each inside the limit; a checkpoint is not
+            native(fd)
+
+        for ending in ("operator_stop", "encoder_failure"):
+            with self.subTest(ending=ending), patch.object(storage.os, "fsync", side_effect=slow), \
+                    patch("aircheck.manual.recorder.WORKER_STALL", limit):
+                target, session = self.begin()
+                faults = []
+                with patch.object(self.recorder, "capture") as capture_thread:
+                    capture_thread.is_alive.return_value = True
+
+                    def watch():
+                        capture_thread.progress_ns = time.monotonic_ns()
+                        if fault := self.recorder.worker_fault():
+                            faults.append(fault)
+
+                    def watched(done):
+                        watch()
+                        return done()
+
+                    self.pace(4)
+                    watch()
+                    if ending == "operator_stop":
+                        self.assertTrue(self.stop(target)["accepted"])
+                    else:
+                        os.kill(session.process.pid, signal.SIGSTOP)
+                    self.pace(until=lambda: watched(self.ended))
+                self.assertEqual(faults, [])
+                expected = "staged" if ending == "operator_stop" else "failed"
+                self.assertEqual(self.recorder.last["state"], expected, self.recorder.last)
+                self.assertEqual(json.loads((Path(self.tmp) / target / "result.json").read_text())["state"], expected)
 
     def test_a_stalled_checkpoint_sync_still_trips_the_worker_stall_limit(self):
         native = os.fsync
