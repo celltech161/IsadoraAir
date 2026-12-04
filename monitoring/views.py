@@ -85,7 +85,7 @@ def api_monitoring_status(request):
     try:
         checkout, version_lookup = get_release_status(monitoring_state=data)
     except Exception:
-        checkout, version_lookup = {"commit": None, "short_commit": None, "dirty": None}, {}
+        checkout, version_lookup = {"commit": None, "short_commit": None, "dirty": None, "release_id": None}, {}
     data["checkout"] = checkout
     for check in data.get("checks", []):
         unit = check.get("systemd_unit")

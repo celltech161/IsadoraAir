@@ -32,9 +32,12 @@ _version_state's own docstring), "stale" (SHA mismatch -- unconditional,
 a dirty checkout doesn't soften this), "unknown" (either side
 unavailable)."""
 import json
+import re
 from pathlib import Path
 
+from isadoraair import version_info
 from isadoraair.version_info import get_checkout_identity, get_web_runtime_commit, short_commit
+from updatecenter import git_adapter
 
 STATE_DIR = Path("/run/isadoraair")
 
@@ -165,12 +168,63 @@ def build_version_lookup(checkout, monitoring_state=None):
     return lookup
 
 
+RELEASES_DIRNAME = "deploy/releases"
+_RELEASE_MANIFEST = re.compile(r"deploy/releases/(r\d{4,})\.json")
+# A commit's release identity never changes, so it is resolved once per commit.
+_release_cache = {"commit": None, "release_id": None}
+
+
+def _resolve_release_id(commit):
+    """The release whose release commit is exactly ``commit``, from local git only.
+
+    Same rule as the Update Center (updatecenter/release_chain.py): a release's
+    commit is the one that first introduced deploy/releases/<id>.json. So the
+    checkout is "on" a release only when its HEAD added exactly one manifest,
+    that manifest was never added or changed before, and it names itself. Any
+    other commit (a development or post-release commit) has no release id.
+    No fetch and no remote ref is consulted, so an available update never shows.
+    """
+    root = version_info.PROJECT_ROOT
+    added = git_adapter.run_git(
+        ["show", "--format=", "--name-only", "--diff-filter=A", commit, "--", RELEASES_DIRNAME], root)
+    if not added.ok:
+        return None
+    manifests = [m for m in map(_RELEASE_MANIFEST.fullmatch, added.stdout.splitlines()) if m]
+    if len(manifests) != 1:
+        return None
+    path, release_id = manifests[0].group(0), manifests[0].group(1)
+    if git_adapter.find_introducing_commit(root, path, commit) != commit:
+        return None
+    data = git_adapter.read_bytes_at_commit(root, commit, path)
+    manifest = json.loads(data) if data else None
+    if not isinstance(manifest, dict) or manifest.get("release_id") != release_id:
+        return None
+    return release_id
+
+
+def installed_release_id(commit):
+    """Release id for the checkout commit, or None when it is not a release commit
+    or cannot be established. Never raises."""
+    if not commit:
+        return None
+    if _release_cache["commit"] != commit:
+        try:
+            release_id = _resolve_release_id(commit)
+        except Exception:
+            release_id = None
+        _release_cache.update(commit=commit, release_id=release_id)
+    return _release_cache["release_id"]
+
+
 def get_release_status(monitoring_state=None):
     """Top-level entry point for monitoring/views.py. Returns
-    (checkout_dict, version_lookup) -- checkout_dict is exactly
-    get_checkout_identity()'s return value (safe to serialize directly:
-    commit/short_commit/dirty, all None-able), version_lookup is
+    (checkout_dict, version_lookup) -- checkout_dict is
+    get_checkout_identity()'s return value plus "release_id" (safe to
+    serialize directly: commit/short_commit/dirty/release_id, all
+    None-able), version_lookup is
     build_version_lookup()'s per-unit dict above."""
     checkout = get_checkout_identity()
     lookup = build_version_lookup(checkout, monitoring_state=monitoring_state)
+    # A copy: get_checkout_identity's dict is shared through its cache.
+    checkout = dict(checkout, release_id=installed_release_id(checkout.get("commit")))
     return checkout, lookup

@@ -571,7 +571,7 @@ const expandedCoreCards = new Set();
 // card -- kept as shared page state rather than duplicated onto every
 // check's own "version" payload from the server, since it's the same
 // single value for the whole page.
-let currentCheckout = { commit: null, short_commit: null, dirty: null };
+let currentCheckout = { commit: null, short_commit: null, dirty: null, release_id: null };
 
 function toggleCores(btn, checkId) {
   const grid = btn.nextElementSibling;
@@ -743,7 +743,7 @@ function renderVersionBadge(check) {
 // checkout-identity indicator, reusing the existing #monStaleBanner
 // region rather than a new "Release Information" card.
 function renderReleaseLine(checkout) {
-  currentCheckout = checkout || { commit: null, short_commit: null, dirty: null };
+  currentCheckout = checkout || { commit: null, short_commit: null, dirty: null, release_id: null };
   const el = document.getElementById("monRelease");
   if (!el) return;
   if (!currentCheckout.short_commit) {
@@ -752,7 +752,10 @@ function renderReleaseLine(checkout) {
     return;
   }
   const dirty = currentCheckout.dirty === true;
-  el.textContent = dirty ? `${currentCheckout.short_commit} · modified` : currentCheckout.short_commit;
+  // r0155: the installed release, when the checkout is exactly a release commit.
+  const identity = currentCheckout.release_id
+    ? `${currentCheckout.short_commit} - ${currentCheckout.release_id}` : currentCheckout.short_commit;
+  el.textContent = dirty ? `${identity} · modified` : identity;
   el.classList.toggle("dirty", dirty);
 }
 
