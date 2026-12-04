@@ -94,20 +94,18 @@ recording that reaches it and publishes it normally. The length includes
 handles, interruption gaps and continuation files. A change applies to the next
 recording, never to one in progress. After a reboot the recorder counts up to a
 few seconds against the limit that it cannot measure exactly, so a continued
-recording is meant to end slightly early rather than late. If the time after a
-reboot cannot be trusted, it does not continue at all; what was already recorded
-is published as recovered. The limit protects disk space and is not an exact
-cut: record the handles you need and trim afterwards.
+recording usually ends slightly early rather than late. If the computer's
+battery-backed clock ran slow while it was off, a continued recording can run
+past the limit by that error, normally seconds. The limit protects disk space
+and is not an exact cut: record the handles you need and trim afterwards.
 
-After an abrupt reboot the recorder may start before the system clock is
-synchronized. It then holds the interrupted recording, without recording, for
-up to 5 minutes after boot, and continues once time synchronization has
-completed. While it waits, the Console shows "Waiting to continue" and its
-button stops the held recording at once; a new recording cannot start until
-then. If the clock is still
-unverified 5 minutes after boot, the recording ends as
-`continuation_clock_uncertain`. The time spent waiting counts against the
-maximum duration.
+After a power outage or abrupt reboot the recorder continues an interrupted
+recording as soon as it can, using the computer's own clock. It does not wait
+for network time synchronization. Times recorded before synchronization are
+marked unverified in the recording's evidence, not shown as verified. If the
+clock is clearly wrong (earlier than the interruption, or so far ahead that more
+than 30 minutes seem to have passed), the recording is not continued, and what
+was already recorded is published as recovered.
 
 The page shows what the running recorder enforces. After an update, a recorder
 that has not been restarted enforces no limit and the page says so. For this
@@ -176,7 +174,7 @@ completes, start the unit again if it was running.
 Recovery from an unexpected interruption can produce a separate linked
 `-contN` file, with a recorded gap. If the recorder exits uncleanly a
 second time within ten minutes of continuing, the recording is not continued
-again. Restarts while it only waits, for example for the clock after a reboot,
+again. Restarts while it only holds the recording, before it starts continuing,
 do not count.
 Check staging storage and review the recovered files in the Library. An
 interrupted attempt can leave an empty staging directory. It is listed as an

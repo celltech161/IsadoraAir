@@ -177,7 +177,7 @@ shortfall, A is already closed and no combined recording can be made.
   continuation neither resets nor extends it. It is wall span, not encoded audio
   length: a gap uses up the limit without adding audio.
 * Within a leg it is counted in samples. Across a gap it uses the monotonic
-  clock, or verified UTC across a reboot.
+  clock, or the wall clock across a reboot (see recovery after a reboot, below).
 * A continuation is charged up to its own first accepted sample, so the time spent
   preparing staging counts. That one offset sets its sample limit and is the one
   persisted; the commit recomputes it and refuses a manifest that differs
@@ -189,24 +189,51 @@ shortfall, A is already closed and no combined recording can be made.
   about 10 s per reboot at the edge of tolerance. Later legs in the same boot are
   measured monotonically and are not charged again. The existing age and witness
   checks are unchanged.
-* After a reboot, the first sample's UTC must be `witnessed` and agree (within
-  50 ms) with the wall clock at admission. Otherwise no continuation starts: the
-  intent closes with `continuation_clock_uncertain`, the unused reservation is
-  removed and the audio already recorded is published as recovered. It is not
-  retried and no clock is reconstructed. A continuation in the same boot is
-  measured monotonically and does not depend on this.
-* r0155: before that check, a reboot continuation whose interruption had a
-  verified UTC waits for this boot's clock instead of being refused
-  (`restart.clock_pending`). The intent stays open in `waiting` and nothing is
-  staged while this boot's clock is unverified, for up to `CLOCK_WAIT_NS` (5
-  minutes) of time since boot (CLOCK_BOOTTIME, independent of the wall clock),
-  and for `CLOCK_SETTLE_NS` (1 s) after the synchronization marker changes, so
-  that capture dated before a synchronization step leaves the ring end first.
-  This applies at startup (`initialize`), on each tick (`expire`), at a clean
-  release and at the continuation commit, which returns without closing
-  anything. Afterwards every check above runs unchanged, including the 50 ms
-  agreement; a witness that was itself unverified is refused at once, as
-  before. The waiting time is charged to the span by the same UTC rule.
+* After a reboot the first sample of a continuation is dated by the later of its
+  capture-witnessed UTC and the wall clock's offset at admission. A clock step
+  between the two, such as time synchronization correcting the RTC while the
+  leg starts, therefore costs remaining time and never returns any. It no longer
+  refuses the leg (before r0155: `continuation_clock_uncertain` beyond 50 ms). If
+  the dating leaves less than 1 s, the intent closes `duration_limit` and the
+  audio already recorded is published as recovered. A continuation in the same
+  boot is measured monotonically and does not depend on this.
+
+### Recovery after a reboot (r0155 recovery policy)
+
+A recording interrupted by a power loss is already imperfect; the aim is to keep
+as much of the remaining programme as practical, not to reconcile clocks
+precisely.
+
+* Network time synchronization is not required. The wall clock the new boot has,
+  from the RTC, is enough to decide a continuation, synchronized or not, and the
+  interruption's own UTC need not have been verified either. The recorder does
+  not wait for synchronization (the r0155 preparatory wait, `CLOCK_WAIT_NS` and
+  `CLOCK_SETTLE_NS`, is removed).
+* Basic protection remains: the clock must be consistent, meaning this boot
+  began, by the wall clock, after the interruption. A clock reset to an earlier
+  time, missing boot time or a malformed witness closes the intent
+  `continuation_clock_uncertain`. A clock far ahead makes the interruption look
+  older than 30 minutes and closes it `continuation_expired`. In both cases the
+  recorded audio is published as recovered.
+* Confidence is reported, never overstated. `utc_verified` is true only when
+  `/run/systemd/timesync/synchronized` proves synchronization. Each continuation
+  manifest keeps the interruption (`interruption_before`) and its own admission
+  clock (`restart_admission_clock`), each with that flag. An RTC timestamp is
+  recorded as unverified.
+* Duration is charged conservatively: each reboot crossing adds the 5 s
+  allowance, and a step while a leg starts is charged (above). An RTC that runs
+  slow is the one case that can under-charge: by at most its own error, since a
+  clock behind the interruption is refused. A recording can then run that much
+  past its limit. The operator policy accepts short, bounded overruns. A later
+  synchronization in the same boot does not re-measure a running leg, which
+  ends at its sample limit.
+* A synchronization step in the same boot, between an interruption and its
+  continuation, larger than 5 s still refuses that continuation
+  (`continuation_clock_uncertain`), as before r0155. Its age is monotonic and is
+  not affected.
+* Unchanged: ownership, Stop and Cancel, the maximum duration, the 30-minute
+  continuation window, the continuation count, the restart limit (below),
+  audio integrity and recovery evidence. Startup never deletes reservations.
 * At the limit the input ends on that sample, the encoder drains, the intent
   closes with cancellation reason `duration_limit`, and a healthy source
   publishes normally. An encoder or capture fault still gives a failed or
@@ -244,9 +271,9 @@ stop audio reaching the encoder.
   when that recovery's first continuation attempt begins, before any staging
   that can block (`Authority.begin_attempt`), not when ownership is taken (r0155
   operator decision). So exits while the recording is only held, for example
-  waiting for the clock after a reboot, do not count, while an exit during
-  staging does. A marker from this boot still inside the ten minutes is never
-  moved or cleared by clock waiting, ownership or a restart. A service restart
+  after a reboot before capture or the encoder check is ready, do not count,
+  while an exit during staging does. A marker from this boot still inside the
+  ten minutes is never moved or cleared by holding, ownership or a restart. A service restart
   that releases the recording, or a reboot, does not count. This keeps a
   failing continuation inside the unit's start limit of three starts in ten
   minutes, which is unchanged.
@@ -374,7 +401,8 @@ add priming delay to file positions.
 10. **Duration across interruption (VM).** With a 30-minute limit, interrupt the
     source, then reboot once. Check each leg's `span.offset_ns` against the
     elapsed time: never less, and no more than about 10 s over per reboot. A
-    normal reboot must be continued, not refused `continuation_clock_uncertain`.
+    normal reboot must be continued, synchronized or not, not refused
+    `continuation_clock_uncertain`.
 11. **Slow staging (VM).** Delay the staging filesystem and Start at a retained
     instant, and continue near the limit. The Start is accepted, the limit holds,
     and no unused staging directory remains. Do not do this on a station.
@@ -451,6 +479,35 @@ Not implemented here.
 14. The Start shortfall in the Start reply.
 15. Take who ended a recording from the recording and its command receipts, not
     from a leg result (see the Admin-disable limitation above).
+
+### Release B recovery contract (r0155 recovery policy)
+
+Requirements for the automated recording coordinator after an unexpected reboot
+or power outage. The aim is to preserve as much intended broadcast audio as
+practical; recovery boundaries need not be sample-exact.
+
+1. Playback recovery is the playback engine's responsibility. The coordinator
+   assumes programming resumes; it does not drive or modify playback recovery.
+2. Program-occurrence eligibility is decided by the coordinator. The low-level
+   recorder does not interpret Rotations, Playlists or program schedules; it
+   only continues, refuses or ends a recording intent it is given, under the
+   rules above (ownership, maximum duration, continuation window and count,
+   restart limit, plausible clock).
+3. A content-based recording resumes when the intended program occurrence
+   resumes airing.
+4. A content-based recording follows actual program playout. It is not ended
+   only because its nominal scheduled end time has passed.
+5. A clock-based recording resumes when the plausible system clock (the RTC
+   before synchronization is acceptable) shows its recording window is still
+   active.
+6. If a later network time synchronization moves the clock outside a clock-based
+   recording's window, the coordinator ends that recording, normally or as
+   recovered, as appropriate.
+7. A durably closed recording is never reopened. A further recording for the
+   same occurrence is a new recording, linked by the coordinator.
+8. Existing audio is preserved, and every interruption is identified truthfully
+   (linked `-contN` legs, recorded gaps, `utc_verified` evidence), so an operator
+   can review, keep or discard the result.
 
 Recorder behaviour a coordinator has to plan for: command IDs must change on
 retry after a refusal; the Start reply does not carry the shortfall (read the

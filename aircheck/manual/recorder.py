@@ -15,11 +15,10 @@ from aircheck.manual.authority import CommandConflict, DURATION_LIMIT, MIN_REMAI
 from aircheck.manual.config import (Config, ContinuationPolicy, FRAME_BYTES, HOLD_BACK_SECONDS, MAX_HANDLE_SECONDS,
                                     MAX_PLACEMENT_AGE_SECONDS, MAX_STOP_LEAD_SECONDS, Preset, RING_SECONDS,
                                     STARTUP_BUFFER_SECONDS, limit_seconds)
-from aircheck.manual.pcm import Anchor, Boundary, CLOCK_STEP_NS, NS_PER_SECOND, PlacementError, Ring, utc_at
+from aircheck.manual.pcm import Anchor, Boundary, NS_PER_SECOND, PlacementError, Ring, utc_at
 
 CAPTURE_CLOSE_WAIT = 0.750
 WORKER_STALL = 7
-CLOCK_UNCERTAIN = "continuation_clock_uncertain"
 logger = logging.getLogger(__name__)
 
 
@@ -131,8 +130,10 @@ class Session:
 
         A continuation (``span`` carries the earlier leg's evidence) is charged up to
         this first sample, including all the time spent preparing it. Across a reboot
-        that charge rests on the sample's UTC; if the evidence cannot establish it,
-        ``span_uncertain`` is set and the leg must not start.
+        that charge rests on the sample's UTC. If the wall clock stepped since the
+        sample was captured (time synchronization correcting the RTC), the later of
+        the two datings is charged: a step costs remaining time, never adds it, and
+        no longer refuses the leg (r0155).
         """
         rate = self.config.rate
         continuing = "previous" in span
@@ -148,15 +149,10 @@ class Session:
         origin = {"boot_id": self.boot_id, "mono_ns": mono_ns, "utc_ns": utc_ns}
         limit = span["limit_seconds"]
         earlier = ((span.get("previous") or {}).get("origin") or {}) if continuing else {}
-        self.span_uncertain = False
         if limit is not None and earlier and earlier.get("boot_id") != self.boot_id:
-            # Witnessed, and by the offset the wall clock still has now.
             now = span["now"]
-            if (self.first_sample_utc_ns is None or abs(
-                    now["utc_ns"] - now["mono_ns"] - self.first_sample_utc["anchor"]["utc_offset_ns"]) > CLOCK_STEP_NS):
-                self.span_uncertain = True
-            else:
-                origin["utc_ns"] = self.first_sample_utc_ns
+            datings = (utc_ns, mono_ns + now["utc_ns"] - now["mono_ns"], self.first_sample_utc_ns)
+            origin["utc_ns"] = max(utc for utc in datings if utc is not None)
         offset = (restart.consumed_ns(limit, span["previous"], span["witness"], origin) if continuing
                   else span["offset_ns"]) or 0
         self.span = {"limit_seconds": limit, "offset_ns": offset, "origin": origin}
@@ -669,9 +665,7 @@ class Recorder:
                 if boundary is not None:
                     session = Session(self, cmd, recording_id, stage, arrival, config, plan, boundary,
                                       continuation=continuation, request=request, span=span)
-                    if continuation and session.span_uncertain:
-                        failure = CLOCK_UNCERTAIN
-                    elif continuation and session.spent():
+                    if continuation and session.spent():
                         failure = DURATION_LIMIT
                     else:
                         session.thread = threading.Thread(target=self.record, args=(session,), name="manual-encoder",
@@ -856,7 +850,7 @@ class Recorder:
                                   hold_back_seconds=root.applied.get("hold_back_seconds", 0))
                 session, failure = self.reserve_session(None, arrival, config, plan, continuation=root, request=request)
                 if not session:
-                    if failure in (DURATION_LIMIT, CLOCK_UNCERTAIN):
+                    if failure == DURATION_LIMIT:
                         self.persist_cancellation(failure)
                     elif self.storage_issue:
                         self.persist_cancellation("storage_unavailable")

@@ -27,19 +27,14 @@ MIN_REMAINDER_NS = 10**9
 # continuation keeps ending the recorder must give up before that is used up.
 # The marker (applied["recovered"]) records a recovery from an unclean exit. It is
 # written when that recovery's first continuation attempt begins, before staging
-# that can block, not when ownership is taken: holding the recording, including
-# while waiting for the clock, is not an attempt (r0155 operator decision).
+# that can block, not when ownership is taken: holding the recording, for example
+# until capture is available again, is not an attempt (r0155 operator decision).
 RECOVERY_SPACING_NS = 10 * 60 * 10**9
 REPEATED_RESTART = "continuation_repeated_restart"
 
 
 class CommandConflict(ValueError):
     pass
-
-
-def settled(reason):
-    """A refusal that closes the intent; waiting for the clock is not one."""
-    return None if reason == restart.CLOCK_PENDING else reason
 
 
 def instant(ns):
@@ -118,12 +113,11 @@ class Authority:
                 clean = (root.state == "waiting" and root.owner == RELEASED_OWNER
                          and bool(root.interruption.get("clean_release")))
                 now = self.clock()
-                reason = (settled(self.continuation_refusal(root, evidence))
+                reason = (self.continuation_refusal(root, evidence)
                           or (None if clean else self.repeated_restart(root, now)))
                 if reason:
                     self._cancel(root, reason, {"interruption": evidence})
                 else:
-                    # Waiting for the clock too: the intent is owned, no leg is staged.
                     # Taking ownership leaves the restart marker as it is; the first
                     # continuation attempt of an unclean recovery writes it.
                     root.owner, root.state, root.interruption = self.owner, "waiting", evidence
@@ -223,7 +217,7 @@ class Authority:
         with write_authority():
             root = self.waiting()
             if root:
-                reason = settled(self.continuation_refusal(root))
+                reason = self.continuation_refusal(root)
                 if reason:
                     self._cancel(root, reason, {})
                 else:
@@ -383,11 +377,8 @@ class Authority:
         return Recording.objects.filter(open=True, owner=self.owner, state="waiting").first()
 
     def continuation_refusal(self, root, evidence=None):
-        """Why ``root`` cannot continue now; ``restart.CLOCK_PENDING`` if that is not known yet."""
         witness = root.interruption if evidence is None else evidence
         now = self.clock()
-        if restart.clock_pending(witness, now):
-            return restart.CLOCK_PENDING
         reason = restart.timing_refusal(witness, now)
         if reason:
             return reason
@@ -399,16 +390,15 @@ class Authority:
             return "continuation_limit"
 
     def expire(self, root_id):
-        """A refusal (the intent is closed), ``restart.CLOCK_PENDING`` (keep waiting) or None."""
         with write_authority():
             root = self.waiting()
             if root and root.pk == root_id:
                 reason = self.continuation_refusal(root)
-                if settled(reason):
+                if reason:
                     self._cancel(root, reason, {})
             else:
                 return None
-        if settled(reason):
+        if reason:
             self.incumbent = None
         return reason
 
@@ -424,8 +414,6 @@ class Authority:
             if self.configuration_guard(continuing=True):
                 return False
             reason = self.continuation_refusal(root) or self.span_refusal(root, manifest.get("span") or {})
-            if reason == restart.CLOCK_PENDING and not marker:
-                return False        # the clock changed since the reservation; nothing is closed
             if marker or reason:
                 self._cancel(root, "continuation_cancelled_by_witness" if marker else reason, {"witness": marker})
                 return False

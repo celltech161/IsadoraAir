@@ -1235,12 +1235,14 @@ class M2Tests(TransactionTestCase):
         self.recover()
         self.assertFalse(Recording.objects.get(pk=root.pk).open)
 
-    def test_cross_boot_continuation_requires_recent_synchronized_utc(self):
-        # r0155: an unsynchronized clock shortly after boot is waited for, then refused.
+    def test_cross_boot_continuation_requires_recent_consistent_utc(self):
+        # r0155 recovery policy: an unsynchronized (RTC) clock continues at once; it
+        # must still be consistent with the interruption and recent enough.
         for case, reason in (("recent", None), ("expired", "continuation_expired"),
-                             ("unsynchronized", restart.CLOCK_PENDING),
+                             ("unsynchronized", None),
                              ("inconsistent_boot", "continuation_clock_uncertain")):
             with self.subTest(case=case):
+                self.capture_clock = None            # an earlier case's synthetic capture clock must not leak
                 def child(pause):
                     old_boot = self.authority.boot_id
 
@@ -1268,13 +1270,6 @@ class M2Tests(TransactionTestCase):
                     self.recover(boot=new_boot, clock=lambda: now)
                     root = Recording.objects.get(pk=root_id)
                     print("M2_R1_BOOT", case, root.state, root.cancelled.get("reason"), flush=True)
-                    if reason == restart.CLOCK_PENDING:
-                        self.assertEqual((root.open, root.state, root.legs.count()), (True, "waiting", 1))
-                        # Still unverified when the wait ends: refused as before r0155.
-                        now.update(mono_ns=restart.CLOCK_WAIT_NS, utc_ns=reboot_time + restart.CLOCK_WAIT_NS)
-                        self.assertEqual(self.authority.expire(root.pk), "continuation_clock_uncertain")
-                        root.refresh_from_db()
-                        reason = "continuation_clock_uncertain"
                     if reason:
                         self.assertFalse(root.open)
                         self.assertEqual(root.cancelled["reason"], reason)

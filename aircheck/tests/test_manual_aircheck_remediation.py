@@ -579,14 +579,24 @@ class RebootDurationTests(Durable):
                 self.r.command(str(uuid4()), "stop", root)
                 self.finished()
 
-    def test_a_step_beyond_tolerance_withholds_the_continuation(self):
+    def test_a_step_before_the_interruption_is_reported_not_refused(self):
+        # r0155 recovery policy: before, an unverified interruption UTC refused the continuation.
         root = self.start()
+        true_start = self.clock.mono
         self.play(2)
         self.clock.offset += 6 * SECOND
         self.play(2)
+        before = self.clock.mono
         self.interrupt()
         self.reboot(5)
-        self.closed(root, "continuation_clock_uncertain")
+        session = self.resume()
+        self.assertIsNotNone(session)
+        manifest = Leg.objects.get(pk=session.recording_id).manifest
+        self.assertIs(manifest["interruption_before"]["utc_verified"], False)
+        actual = (before - true_start) + 5 * SECOND + (self.clock.mono - BOOTED)
+        self.assertEqual(session.span["offset_ns"], actual + restart.CLOCK_TOLERANCE_NS)
+        self.r.command(str(uuid4()), "stop", root)
+        self.finished()
 
     def test_near_the_limit_the_allowance_closes_the_recording(self):
         root, _ = self.interrupted()
@@ -620,13 +630,21 @@ class RebootDurationTests(Durable):
 
 
 class UntrustedRebootTests(Durable):
-    """Across a reboot the span rests on UTC; without it no continuation starts."""
+    """Across a reboot the span rests on UTC. Uncertain capture dating is charged, not refused (r0155).
+
+    Before r0155 the first sample's UTC had to agree with the wall clock within
+    50 ms or no continuation started. Now the later of its datings is charged, so
+    a disagreement costs remaining time and never returns any; a dating that
+    spends the limit preserves the earlier leg instead.
+    """
 
     def interrupted_then_rebooted(self):
         self.new_generation()
         self.r.pump = encoder.Pump                       # a real source, so it can be published
         root = self.start()
+        self.true_start = self.clock.mono
         self.play(3)
+        self.before = self.clock.mono
         self.interrupt()
         self.reboot(10)
         self.assertEqual(Recording.objects.get(pk=root).state, "waiting")
@@ -649,11 +667,23 @@ class UntrustedRebootTests(Durable):
                                             numbered(self.position, PERIOD), raw))
             self.position += PERIOD
 
-    def check_refused_and_preserved(self, root):
+    def check_continued(self, root, overcharge=0, heard_early_ns=0):
+        """Continued, charged the real time to its first sample (as the anchors place it), plus ``overcharge`` s."""
+        self.r.try_continuation()
+        session = self.r.active
+        self.assertIsNotNone(session)
+        heard = self.clock.mono - heard_early_ns
+        actual = (self.before - self.true_start) + 10 * SECOND + (heard - BOOTED)
+        self.assertEqual(session.span["offset_ns"], actual + overcharge * SECOND + restart.CLOCK_TOLERANCE_NS)
+        self.r.command(str(uuid4()), "stop", root)
+        self.finished()
+        self.assertEqual(len(self.legs(root)), 2)
+
+    def check_refused_and_preserved(self, root, reason):
         before = self.directories()
         self.r.try_continuation()
         self.assertIsNone(self.r.active)
-        self.closed(root, "continuation_clock_uncertain")
+        self.closed(root, reason)
         self.assertEqual((len(self.legs(root)), self.directories()), (1, before))
         worker = maintenance.Worker(self.authority, self.staging, self.destination)
         for _ in range(4):
@@ -665,19 +695,25 @@ class UntrustedRebootTests(Durable):
     def test_a_correction_between_the_neighbouring_reads(self):
         root = self.interrupted_then_rebooted()
         self.capture((1.5, -8), (3, 0))
-        self.check_refused_and_preserved(root)
+        # The nearest anchor (1.5 periods, read 0.1 s before now) dates the ring end (2 periods) 50 ms ago.
+        self.check_continued(root, heard_early_ns=PERIOD * SECOND // RATE // 2)
 
     def test_no_wall_clock_evidence_at_all(self):
         root = self.interrupted_then_rebooted()
         self.capture(None, None)
-        self.check_refused_and_preserved(root)
+        self.check_continued(root)                       # dated by the wall clock now
 
     def test_a_correction_since_the_newest_read(self):
-        for correction in (-8, -3600):                   # the anchors agree with each other, not with now
+        for correction in (-8, -3600, 8):                # the anchors agree with each other, not with now
             with self.subTest(correction=correction):
                 root = self.interrupted_then_rebooted()
                 self.capture((1, correction), (2, correction))
-                self.check_refused_and_preserved(root)
+                self.check_continued(root, overcharge=max(correction, 0))
+
+    def test_a_dating_that_spends_the_limit_preserves_the_earlier_leg(self):
+        root = self.interrupted_then_rebooted()
+        self.capture((1, 3600), (2, 3600))               # capture says an hour later than the clock now
+        self.check_refused_and_preserved(root, "duration_limit")
 
     def test_a_same_boot_continuation_does_not_depend_on_utc(self):
         root = self.start()

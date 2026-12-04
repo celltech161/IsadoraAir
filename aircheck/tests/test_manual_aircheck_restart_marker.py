@@ -4,17 +4,19 @@ Operator decision (r0155 preparatory integration): the slow-storage rule is kept
 (one unclean recorder exit is recovered; a second within ten minutes in one boot
 ends the recording), but the marker of a recovery is written when its first
 continuation attempt begins, before staging that can block, instead of when
-ownership is taken. Holding an interrupted recording, including while waiting
-for the clock after a reboot, is not an attempt, so restarts then do not count.
+ownership is taken. Holding an interrupted recording before an attempt begins
+(for example after a reboot, before capture or the encoder check is ready) is not
+an attempt, so restarts then do not count.
 
-Synthetic clocks through the clock-synchronization harness; the real-process
-cases are in test_manual_aircheck_m2 (repeat-restart and admission-deadline tests).
+Synthetic clocks through the reboot harness of test_manual_aircheck_clock_sync;
+the real-process cases are in test_manual_aircheck_m2 (repeat-restart and
+admission-deadline tests).
 """
 
 from unittest.mock import patch
 from uuid import uuid4
 
-from aircheck.manual import maintenance, restart
+from aircheck.manual import maintenance
 from aircheck.manual.authority import RECOVERY_SPACING_NS, REPEATED_RESTART
 from aircheck.tests.test_manual_aircheck_clock_sync import BOOTED, ClockSyncContinuationTests
 from aircheck.tests import test_manual_aircheck_remediation as remediation
@@ -39,45 +41,44 @@ class RestartMarkerTests(ClockSyncContinuationTests):
             with self.assertRaises(RecorderGone):
                 self.tick()
 
-    # ------------------------------------------------------------ clock waiting
-    def test_restarts_while_waiting_for_the_clock_do_not_end_the_recording(self):
+    # ------------------------------------------------------------ held, not attempted
+    def test_restarts_before_an_attempt_do_not_end_the_recording(self):
         root = self.interrupted()
         self.reboot_unsynchronized(2)
-        for _ in range(3):                           # three unclean exits within a minute, all waiting
-            self.new_generation()
-            self.assertIsNone(self.tick())
+        for _ in range(3):                           # three unclean exits within seconds, none attempted
+            self.idle(1)
             self.crash_and_restart()
             self.assert_waiting(root)
-        self.assertIsNone(self.marker(root))         # waiting is not an attempt
-        self.synchronize()
+        self.assertIsNone(self.marker(root))         # holding is not an attempt
         self.play(1)
         self.assertIsNotNone(self.tick())
         self.assertEqual(self.marker(root)["boot_id"], self.clock.boot)
         self.stop(root)
 
-    def test_restarts_do_not_extend_the_clock_deadline(self):
+    def test_restarts_do_not_extend_the_continuation_window(self):
+        self.enterContext(patch.object(remediation.manual_config, "SECONDS_PER_MINUTE", 60))
+        self.boot()                                  # a 30-minute limit, so the window decides
         root = self.interrupted(publishable=True)
         self.reboot_unsynchronized(2)
-        for minutes in (2, 4):
+        for minutes in (10, 20):
             self.clock.mono = BOOTED + minutes * 60 * SECOND
             self.crash_and_restart()
             self.assert_waiting(root)
-        self.clock.mono = restart.CLOCK_WAIT_NS     # the original boot-relative deadline
+        self.clock.mono = BOOTED + 31 * 60 * SECOND   # 30 minutes since the interruption, not since a restart
         self.crash_and_restart()
-        self.closed(root, "continuation_clock_uncertain")
+        self.closed(root, "continuation_expired")
         worker = maintenance.Worker(self.authority, self.staging, self.destination)
         for _ in range(4):
             worker.tick()
         leg = self.legs(root)[0]
         self.assertEqual((leg.state, leg.recovered), ("published", True), leg.problem)
 
-    def test_operator_stop_after_a_restart_while_waiting(self):
+    def test_operator_stop_after_a_restart_before_an_attempt(self):
         root = self.interrupted()
         self.reboot_unsynchronized(2)
         self.crash_and_restart()
         self.assertTrue(self.r.command(str(uuid4()), "stop", root)["accepted"])
         self.closed(root, "operator_stop")
-        self.synchronize()
         self.play(1)
         self.assertIsNone(self.tick())
 
@@ -161,7 +162,6 @@ class RestartMarkerTests(ClockSyncContinuationTests):
         self.die_while_staging()                     # a marker in the old boot
         self.reboot_unsynchronized(2)                # power loss seconds later
         self.assert_waiting(root)
-        self.synchronize()
         self.play(1)
         self.assertIsNotNone(self.tick())
         self.assertEqual(self.marker(root)["boot_id"], self.clock.boot)

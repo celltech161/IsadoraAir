@@ -9,16 +9,10 @@ import time
 
 CONTINUATION_NS = 30 * 60 * 10**9
 CLOCK_TOLERANCE_NS = 5 * 10**9
+# Only reported (``utc_verified``), never required: after a reboot the RTC-derived
+# clock is enough to decide a continuation (r0155 recovery policy).
 UTC_SYNC_MARKER = "/run/systemd/timesync/synchronized"
-# After a reboot the recorder can start before time synchronization. Until this
-# long after boot, an unverified clock is waited for instead of refused.
-CLOCK_WAIT_NS = 5 * 60 * 10**9
-# A step made by the synchronization dates capture already in the ring at the old
-# offset. Wait this long after it, a few capture periods, before relying on it.
-CLOCK_SETTLE_NS = 10**9
-# Not a refusal: the open intent is kept, and nothing is staged, until the clock
-# is verified or CLOCK_WAIT_NS has passed.
-CLOCK_PENDING = "continuation_clock_pending"
+CLOCK_UNCERTAIN = "continuation_clock_uncertain"
 
 
 @lru_cache(maxsize=1)
@@ -50,11 +44,6 @@ def valid_clock(witness):
             and all(type(witness.get(key)) is int and witness[key] > 0 for key in ("mono_ns", "utc_ns")))
 
 
-def verified_utc(witness):
-    boot_utc = witness.get("boot_utc_ns")
-    return (witness.get("utc_verified") is True and type(boot_utc) is int and 0 < boot_utc <= witness["utc_ns"])
-
-
 def consistent_clock_pair(earlier, later):
     if not valid_clock(earlier) or not valid_clock(later) or earlier["boot_id"] != later["boot_id"]:
         return False
@@ -63,35 +52,25 @@ def consistent_clock_pair(earlier, later):
     return min(mono, utc) >= 0 and abs(mono - utc) <= CLOCK_TOLERANCE_NS
 
 
-def clock_pending(witness, now):
-    """Whether a reboot continuation should wait for this boot's clock, not be judged yet.
-
-    Only when the interruption's own UTC was verified. Time since boot is
-    ``utc_ns - boot_utc_ns`` of one sample, which is CLOCK_BOOTTIME and does not
-    move with the wall clock. Once the wait has passed, or the witness cannot
-    be trusted, ``timing_refusal`` decides exactly as before.
-    """
-    if (not valid_clock(witness) or not valid_clock(now) or witness["boot_id"] == now["boot_id"]
-            or not verified_utc(witness) or type(now.get("boot_utc_ns")) is not int):
-        return False
-    if verified_utc(now):
-        synchronized = now.get("sync_utc_ns")
-        return type(synchronized) is int and 0 <= now["utc_ns"] - synchronized < CLOCK_SETTLE_NS
-    return now.get("utc_verified") is not True and 0 <= now["utc_ns"] - now["boot_utc_ns"] < CLOCK_WAIT_NS
-
-
 def timing_refusal(witness, now):
+    """Why an interrupted recording cannot continue at ``now``; None if it can.
+
+    Across a reboot the wall clock decides, synchronized or not: a plausible
+    RTC-derived clock is enough (r0155). It must still be consistent: this boot
+    began after the interruption, so a clock reset to an earlier time is refused.
+    Whether either UTC was verified is reported in the evidence, not required.
+    """
     if not valid_clock(witness) or not valid_clock(now):
-        return "continuation_clock_uncertain"
+        return CLOCK_UNCERTAIN
     utc_age = now["utc_ns"] - witness["utc_ns"]
     if witness["boot_id"] == now["boot_id"]:
         age = now["mono_ns"] - witness["mono_ns"]
         if not consistent_clock_pair(witness, now):
-            return "continuation_clock_uncertain"
+            return CLOCK_UNCERTAIN
     else:
-        if (not verified_utc(now) or not verified_utc(witness)
-                or witness["utc_ns"] > now["boot_utc_ns"]):
-            return "continuation_clock_uncertain"
+        boot_utc = now.get("boot_utc_ns")
+        if type(boot_utc) is not int or not 0 < witness["utc_ns"] <= boot_utc <= now["utc_ns"]:
+            return CLOCK_UNCERTAIN
         # Overestimate by the allowed UTC skew. A borderline age is withheld.
         age = utc_age + CLOCK_TOLERANCE_NS
     if age >= CONTINUATION_NS:
