@@ -314,10 +314,10 @@ class AdmissionCorrectionTests(ClockSyncContinuationTests):
     (20 minutes too much). The first three cases are Codex's admission probes.
     """
 
-    def thirty_minute_recording(self, downtime, error):
+    def thirty_minute_recording(self, downtime, error, *, publishable=False):
         self.enterContext(patch.object(remediation.manual_config, "SECONDS_PER_MINUTE", 60))
         self.boot()
-        root = self.interrupted()
+        root = self.interrupted(publishable=publishable)
         self.reboot_unsynchronized(downtime, error=error)
         self.assert_waiting(root)
         return root
@@ -363,6 +363,27 @@ class AdmissionCorrectionTests(ClockSyncContinuationTests):
         self.assertIsNone(self.correction_at_commit(1200))
         self.closed(root, "duration_limit")
         self.assertEqual(len(self.legs(root)), 1)
+
+    def test_forward_correction_during_commit_cannot_admit_an_exhausted_budget(self):
+        root = self.thirty_minute_recording(1790, -1200, publishable=True)
+        self.r.pump = encoder.Pump
+        before = self.directories()
+        admitted = self.authority.admitted
+
+        def corrected(row, manifest):
+            self.synchronize(step=1200)  # after the refusal checks, before the final budget
+            return admitted(row, manifest)
+
+        with patch.object(self.authority, "admitted", side_effect=corrected), \
+                patch.object(self.r, "launch", wraps=self.r.launch) as launch:
+            self.tick()
+            if launch.called:
+                self.finished()
+        launch.assert_not_called()
+        self.closed(root, "duration_limit")
+        self.assertEqual((len(self.legs(root)), self.directories()), (1, before))
+        self.assert_recovered(root)
+        self.assertGreaterEqual(self.legs(root)[0].publication["frames"], 4 * self.rate)
 
     # The allowance established before staging is never increased
     def test_backward_correction_during_staging_keeps_the_established_charge(self):

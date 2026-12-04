@@ -446,6 +446,11 @@ class Authority:
                 self._cancel(root, "continuation_cancelled_by_witness" if marker else reason, {"witness": marker})
                 return False
             manifest = self.admitted(root, manifest)
+            span = manifest["span"]
+            limit = span["limit_seconds"]
+            if limit is not None and limit * 10**9 - span["offset_ns"] < MIN_REMAINDER_NS:
+                self._cancel(root, DURATION_LIMIT, {})
+                return False
             self._leg(root, manifest, timezone.now())
             root.current_leg_id = manifest["recording_id"]
             root.state = "active"
