@@ -108,7 +108,7 @@ class Control(socketserver.UnixStreamServer):
             self.handle_request()
 
 
-def run(recorder, station_source, runtime_dir, maintenance=None, reconcile=None):
+def run(recorder, station_source, runtime_dir, maintenance=None, reconcile=None, coordinator=None):
     stopped = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stopped.set())
     signal.signal(signal.SIGINT, lambda *_: stopped.set())
@@ -122,6 +122,14 @@ def run(recorder, station_source, runtime_dir, maintenance=None, reconcile=None)
                 control.progress = time.monotonic()
                 worker = threading.Thread(target=control.loop, args=(stopped,), daemon=True, name="manual-control")
                 worker.start()
+                if coordinator is not None:
+                    # Release B: fault-isolated. Its failures are caught and reported in
+                    # its own loop; it is not supervised as a recorder worker, so it can
+                    # never stop capture, manual commands or finalization.
+                    scheduler = coordinator(path)
+                    recorder.coordinator = scheduler
+                    threading.Thread(target=scheduler.loop, args=(stopped,), daemon=True,
+                                     name="manual-scheduler").start()
                 background = None
                 if maintenance is not None:
                     background = threading.Thread(target=maintenance.loop, args=(stopped,), daemon=True,

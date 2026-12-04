@@ -48,7 +48,10 @@ class Command(BaseCommand):
                                             allowed=lambda: not recorder.admission_fenced,
                                             unavailable=recorder.authority_fault)
                 worker.initialize()
-                runtime.run(recorder, station, opts["runtime_dir"], worker, reconcile=live.reconcile)
+                from aircheck.scheduling.coordinator import Coordinator, SocketTransport
+
+                runtime.run(recorder, station, opts["runtime_dir"], worker, reconcile=live.reconcile,
+                            coordinator=lambda path: Coordinator(SocketTransport(path, recorder)))
         except (OSError, ValueError, ValidationError, DatabaseError, source.SourceTopologyError,
                 runtime.ManualServiceError) as exc:
             raise CommandError(str(exc)) from exc

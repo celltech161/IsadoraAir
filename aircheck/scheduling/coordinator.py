@@ -1,0 +1,670 @@
+"""The scheduled-recording coordinator.
+
+One thread inside the recorder service (``manual-scheduler``), with its own
+database connection. Each tick it:
+
+1. materializes the occurrences due soon (every ``REFRESH`` seconds);
+2. settles coverage: links Starts that were accepted, closes coverage whose
+   recording closed, and decides whether an interrupted occurrence may get a
+   new recording;
+3. establishes each occurrence's boundaries -- program evidence for
+   follow-program occurrences, the window for follow-clock ones;
+4. finalizes ended occurrences from the recorder's own capture evidence;
+5. acts through the recorder's existing scheduler commands: at most one open
+   recording ever exists (the recorder enforces it); overlapping occurrences
+   ride on one recording (combined) unless a clean split is possible.
+
+It never calls the playback engine and never blocks playout: the engine
+already writes everything read here. Every command carries a durable ID
+derived from the occurrence (uuid5), stored *before* it is sent, so a resend
+after any interruption is answered from the recorder's receipt instead of
+starting a second recording. A failure in this thread is caught, reported
+and retried with backoff; it cannot stop the recorder or its manual controls.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+import uuid
+from dataclasses import dataclass
+from datetime import timedelta
+
+from django.conf import settings
+from django.db import close_old_connections, transaction
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+
+from aircheck.manual import protocol
+from aircheck.models import (ManualAircheckConfig, ManualCommandReceipt, ManualRecording, ManualRecordingLeg,
+                             RecordingCoverage, RecordingOccurrence)
+from aircheck.scheduling import evidence
+from aircheck.scheduling.resolve import recording_name, resolve
+from aircheck.scheduling.timeline import UTC, program_runs, station_zone
+
+logger = logging.getLogger(__name__)
+
+TICK_SECONDS = 1.0
+REFRESH_SECONDS = 30
+ARM_PROGRAM = timedelta(minutes=30)        # program airings can start early; watch for them this soon
+ARM_CLOCK = timedelta(minutes=2)
+LOOKBACK = timedelta(hours=26)             # a 24 h window plus margin (Release B requirement 4)
+FOLLOWING = timedelta(hours=8)             # how far past the arming horizon "the next program" is resolved
+SPLIT_BUDGET = timedelta(seconds=90)       # within the recorder's 120 s ring, with margin for the drain
+SPLIT_DECISION_MARGIN = timedelta(seconds=15)
+TOLERANCE = timedelta(seconds=2)           # completeness over sample-exactness
+MAX_STARTS = 6                             # Starts per occurrence, including restarts after interruptions
+MAX_UNCERTAIN_SENDS = 20
+RETRY_SECONDS = (5, 10, 20, 40, 60, 120)
+UNREACHABLE_ALERT = timedelta(seconds=30)
+ALERT_SPACING = timedelta(minutes=15)
+
+# Why a recording closed, and whether the occurrence may be recorded again.
+OPERATOR_REASONS = {"operator_stop", "operator_cancel"}
+FINAL_REASONS = {"disabled", "duration_limit", "continuation_limit", "scheduled_occurrence_ended",
+                 "scheduled_occurrence_cancelled", "scheduled_occurrence_unknown"}
+
+
+def end_margin():
+    """Latency compensation added to an actual-air end (calibration constant, Release B requirement 11)."""
+    return timedelta(milliseconds=getattr(settings, "AIRCHECK_SCHEDULE_END_MARGIN_MS", 500))
+
+
+def ns(moment):
+    return int(moment.timestamp() * 1_000_000_000) if moment is not None else None
+
+
+def from_ns(value):
+    from datetime import datetime
+
+    return datetime.fromtimestamp(value / 1_000_000_000, tz=UTC) if isinstance(value, int) else None
+
+
+def command_id(occurrence_id, action, attempt):
+    return uuid.uuid5(uuid.UUID(str(occurrence_id)), f"{action}:{attempt}")
+
+
+class SocketTransport:
+    """Scheduler commands over the recorder's own authenticated socket.
+
+    The command path is exactly the one an operator's command takes (same
+    authentication, receipts, configuration reconcile and admission), so the
+    scheduler gains no private way around the recorder's rules. The read-only
+    ring probe is in-process: it is the availability witness for a split.
+    """
+
+    def __init__(self, address, recorder=None, timeout=5.0):
+        self.address, self.recorder, self.timeout = str(address), recorder, timeout
+
+    def command(self, action, command, target, actor, placement):
+        envelope = protocol.signed_command(action, command, target, actor, placement)
+        return protocol.request(envelope, timeout=self.timeout, address=self.address)
+
+    def probe(self, at_utc_ns):
+        if self.recorder is None:
+            return {"placeable": False, "reason": "probe_unavailable"}
+        return self.recorder.probe_start(at_utc_ns)
+
+
+@dataclass
+class Bound:
+    start: object = None
+    end: object = None
+    airing: bool = False
+    reason: str = ""
+    not_aired: bool = False
+
+    @property
+    def due(self):
+        return self.start is not None
+
+    @property
+    def ended(self):
+        return self.end is not None
+
+
+class Coordinator:
+    def __init__(self, transport, *, zone=None, now=None):
+        self.transport = transport
+        self.zone = zone or station_zone()
+        self.now = now or timezone.now
+        self.next_refresh = 0.0
+        self.progress = time.monotonic()
+        self.fault = None
+        self.ticks = 0
+        self.unreachable_since = None
+        self.last_alert = {}
+        self.lock = threading.Lock()
+
+    # ------------------------------------------------------------------ thread
+    def loop(self, stop):
+        delay = TICK_SECONDS
+        while not stop.wait(delay):
+            try:
+                with self.lock:
+                    self.tick()
+                self.fault, delay = None, TICK_SECONDS
+            except Exception as exc:              # noqa: BLE001 -- isolation: report, back off, retry
+                self.fault = f"{type(exc).__name__}: {exc}"[:500]
+                logger.exception("Scheduled recording coordinator tick failed")
+                delay = min(30.0, delay * 2)
+                self.alert("scheduler-stalled", "Scheduled recording coordinator is retrying after an error",
+                           {"error": self.fault})
+            finally:
+                close_old_connections()
+                self.progress = time.monotonic()
+                self.ticks += 1
+
+    def snapshot(self):
+        return {"tick_age_seconds": round(time.monotonic() - self.progress, 1), "fault": self.fault,
+                "ticks": self.ticks,
+                "recorder_unreachable_since": self.unreachable_since.isoformat() if self.unreachable_since else None}
+
+    def alert(self, kind, title, detail, *, key=None, level="warning"):
+        now = self.now()
+        key = key or f"aircheck|{kind}"
+        last = self.last_alert.get(key)
+        if last and now - last < ALERT_SPACING:
+            return
+        self.last_alert[key] = now
+        try:
+            from monitoring.models import emit_event
+
+            emit_event("aircheck", title, level=level, detail=detail, dedupe_key=key)
+        except Exception:                          # noqa: BLE001 -- never let alerting break recording
+            logger.warning("Could not record scheduled-recording event %s", key)
+
+    # -------------------------------------------------------------- one tick
+    def tick(self):
+        now = self.now()
+        config = ManualAircheckConfig.objects.filter(pk=1).values("enabled", "pre_roll", "post_roll").first() or {}
+        if time.monotonic() >= self.next_refresh:
+            self.refresh(now, config)
+            self.next_refresh = time.monotonic() + REFRESH_SECONDS
+        occurrences = {o.pk: o for o in RecordingOccurrence.objects.filter(
+            state__in=RecordingOccurrence.ACTIVE_STATES).order_by("nominal_start", "key")}
+        self.settle(occurrences, now)
+        occurrences = {o.pk: o for o in RecordingOccurrence.objects.filter(
+            state__in=RecordingOccurrence.ACTIVE_STATES).order_by("nominal_start", "key")}
+        coverage = list(RecordingCoverage.objects.filter(ended_at__isnull=True).select_related("recording"))
+        bounds = {pk: self.bound(occurrence, now) for pk, occurrence in occurrences.items()}
+        recording_open = ManualRecording.objects.filter(open=True).exists()
+        self.finish(occurrences, coverage, bounds, now, enabled=bool(config.get("enabled")),
+                    recording_open=recording_open)
+        if not config.get("enabled"):
+            return
+        live = {c.occurrence_id for c in coverage}
+        # Due and not covered. Ended ones are kept: an open recording may have captured them.
+        uncovered = sorted((o for o in occurrences.values()
+                            if o.state in RecordingOccurrence.ACTIVE_STATES and o.pk not in live
+                            and bounds[o.pk].due and not bounds[o.pk].not_aired
+                            and (o.retry_after is None or o.retry_after <= now) and o.attempts < MAX_STARTS),
+                           key=lambda o: (self.want_start(o, bounds[o.pk]), o.key))
+        root = ManualRecording.objects.filter(open=True).first()
+        if root is None:
+            startable = [o for o in uncovered if not bounds[o.pk].ended]
+            if startable:
+                self.start(startable[0], bounds[startable[0].pk], now)
+        elif root.authority.startswith(protocol.SCHEDULER_PREFIX):
+            self.manage(root, occurrences, coverage, bounds, uncovered, now)
+        else:
+            for occurrence in uncovered:
+                self.cover_manually(occurrence, root, bounds[occurrence.pk], now)
+
+    # ----------------------------------------------------------- materialize
+    def refresh(self, now, config):
+        horizon = now + ARM_PROGRAM
+        runs = program_runs(now - LOOKBACK, horizon + FOLLOWING, zone=self.zone)
+        candidates = [c for c in resolve(now - LOOKBACK, horizon, zone=self.zone, all_runs=runs) if c.recorded]
+        following = {}
+        for index, run in enumerate(runs):
+            later = runs[index + 1] if index + 1 < len(runs) else None
+            following[run.key] = ([later.kind, later.content_id, later.start.isoformat(), later.end.isoformat()]
+                                  if later is not None and later.start == run.end else None)
+        keys = set()
+        existing = {o.key: o for o in RecordingOccurrence.objects.filter(key__in=[c.key for c in candidates])}
+        for candidate in candidates:
+            arm = ARM_PROGRAM if candidate.mode == "program" else ARM_CLOCK
+            if candidate.nominal_start > now + arm or candidate.nominal_end <= candidate.rule.created_at:
+                continue
+            keys.add(candidate.key)
+            clock = candidate.mode == "clock"
+            fields = {"mode": candidate.mode, "content_kind": candidate.content_kind,
+                      "content_id": candidate.content_id, "label": candidate.label[:160],
+                      "provenance": candidate.provenance, "nominal_start": candidate.nominal_start,
+                      "nominal_end": candidate.nominal_end, "rule": candidate.rule, "rule_ids": candidate.rule_ids,
+                      "library": candidate.library,
+                      "pre_roll": config.get("pre_roll", 0) if clock else 0,
+                      "post_roll": config.get("post_roll", 0) if clock else 0}
+            row = existing.get(candidate.key)
+            if row is None:
+                outcome = {"notes": candidate.notes} if candidate.notes else {}
+                if candidate.nominal_start < now - timedelta(minutes=1):
+                    outcome["first_seen_after_start"] = now.isoformat()
+                RecordingOccurrence.objects.get_or_create(
+                    key=candidate.key,
+                    defaults=dict(fields, id=candidate.id, evidence={"next": following.get(candidate.key)},
+                                  outcome=outcome))
+            elif row.state == "scheduled":
+                RecordingOccurrence.objects.filter(pk=row.pk, state="scheduled").update(
+                    **fields, evidence=dict(row.evidence, next=following.get(candidate.key)), updated_at=now)
+            elif row.state in RecordingOccurrence.ACTIVE_STATES:
+                # Once begun, timing and preferences are fixed; the program's
+                # extent and successor can still be learned.
+                RecordingOccurrence.objects.filter(pk=row.pk, state=row.state).update(
+                    nominal_end=candidate.nominal_end, rule_ids=candidate.rule_ids,
+                    evidence=dict(row.evidence, next=following.get(candidate.key)), updated_at=now)
+        stale = RecordingOccurrence.objects.filter(state="scheduled", nominal_start__gt=now - LOOKBACK).exclude(
+            key__in=keys).exclude(nominal_start__gt=now + ARM_PROGRAM)
+        for row in stale:
+            if not RecordingCoverage.objects.filter(occurrence=row).exists():
+                RecordingOccurrence.objects.filter(pk=row.pk, state="scheduled").update(
+                    state="superseded", outcome=dict(row.outcome, reason="schedule_or_rules_changed"), updated_at=now)
+
+    # ------------------------------------------------------------ boundaries
+    def next_run(self, occurrence):
+        value = (occurrence.evidence or {}).get("next")
+        if not value:
+            return None
+        return value[0], value[1], parse_datetime(value[2]), parse_datetime(value[3])
+
+    def bound(self, occurrence, now):
+        if occurrence.mode == "clock":
+            start, end = occurrence.nominal_start, occurrence.nominal_end
+            return Bound(start=start if now >= start else None, end=end if now >= end else None,
+                         airing=start <= now < end, reason="clock")
+        found = evidence.program_boundaries(occurrence, self.next_run(occurrence), now, zone=self.zone)
+        bound = Bound(start=found.start, end=found.end, airing=found.airing, reason=found.reason,
+                      not_aired=found.not_aired)
+        changes = {}
+        if found.start and occurrence.actual_start != found.start:
+            changes["actual_start"] = found.start
+        if found.end and occurrence.actual_end != found.end:
+            changes["actual_end"] = found.end
+            changes["evidence"] = dict(occurrence.evidence, end_reason=found.reason, first_item=found.first_item,
+                                       next_start=found.next_start.isoformat() if found.next_start else None)
+        if occurrence.state == "scheduled" and not found.start and now >= occurrence.nominal_start:
+            changes["state"] = "waiting"
+        if changes:
+            if RecordingOccurrence.objects.filter(pk=occurrence.pk, state=occurrence.state).update(
+                    **changes, updated_at=now):
+                for name, value in changes.items():
+                    setattr(occurrence, name, value)
+        return bound
+
+    def want_start(self, occurrence, bound):
+        """The instant a new recording for this occurrence should begin from."""
+        resume = (occurrence.evidence or {}).get("resume_utc_ns")
+        start = bound.start
+        if isinstance(resume, int) and from_ns(resume) > start:
+            start = from_ns(resume)
+        return start
+
+    def want_end(self, occurrence, bound):
+        if occurrence.mode == "clock":
+            return bound.end
+        return bound.end + end_margin() if bound.end else None
+
+    # -------------------------------------------------------------- settling
+    def settle(self, occurrences, now):
+        for cov in RecordingCoverage.objects.filter(ended_at__isnull=True).select_related("recording", "occurrence"):
+            if cov.recording_id is None:
+                self.resolve_start(cov, now)
+            elif not cov.recording.open and not (cov.role == "opened" and cov.recording.state == "waiting"):
+                self.close_coverage(cov, now)
+
+    def resolve_start(self, cov, now):
+        """A Start whose reply was lost: its durable receipt decides, else it is re-sent unchanged."""
+        response = ManualCommandReceipt.objects.filter(pk=cov.start_command).values_list("response", flat=True).first()
+        if response is None:
+            if cov.requested.get("sends", 0) >= MAX_UNCERTAIN_SENDS:
+                self.end_coverage(cov, now, "start_unconfirmed")
+                self.after_refusal(cov.occurrence, "start_unconfirmed", now)
+                return
+            response = self.send_start(cov)
+        if response is not None:
+            self.apply_start(cov, response, now)
+
+    def close_coverage(self, cov, now):
+        root = cov.recording
+        reason = root.cancelled.get("reason") or "closed"
+        actor = root.cancelled.get("authority") or ""
+        scheduled_stop = cov.stop_command is not None or actor.startswith(protocol.SCHEDULER_PREFIX)
+        ended = (root.cancelled.get("requested") or {}).get("utc_ns")
+        occurrence = cov.occurrence
+        with transaction.atomic():
+            self.end_coverage(cov, now, "scheduled_end" if scheduled_stop and reason in OPERATOR_REASONS else reason)
+            if occurrence.state not in RecordingOccurrence.ACTIVE_STATES:
+                return
+            outcome = dict(occurrence.outcome)
+            if reason in OPERATOR_REASONS and not scheduled_stop and cov.role != "manual":
+                # An operator ended a scheduled recording: only this occurrence (and
+                # any combined with it) is suppressed, never future instances.
+                RecordingOccurrence.objects.filter(pk=occurrence.pk, state=occurrence.state).update(
+                    state="cancelled", cancelled_at=now,
+                    outcome=dict(outcome, reason="operator_stopped_recording", by=actor), updated_at=now)
+                return
+            if cov.role == "manual" or (scheduled_stop and reason in OPERATOR_REASONS):
+                resume = ended if isinstance(ended, int) else ns(now)
+                RecordingOccurrence.objects.filter(pk=occurrence.pk, state=occurrence.state).update(
+                    evidence=dict(occurrence.evidence, resume_utc_ns=resume), updated_at=now)
+                return
+            outcome.setdefault("interruptions", []).append({"reason": reason, "at": now.isoformat(),
+                                                            "recording": str(root.pk)})
+            if reason in FINAL_REASONS:
+                outcome["final_reason"] = reason
+            fields = {"outcome": outcome, "updated_at": now,
+                      "evidence": dict(occurrence.evidence, resume_utc_ns=ns(now))}
+            RecordingOccurrence.objects.filter(pk=occurrence.pk, state=occurrence.state).update(**fields)
+
+    def end_coverage(self, cov, now, reason):
+        RecordingCoverage.objects.filter(pk=cov.pk, ended_at__isnull=True).update(ended_at=now, end_reason=reason[:64])
+        cov.ended_at, cov.end_reason = now, reason
+
+    # ---------------------------------------------------------------- finish
+    def finish(self, occurrences, coverage, bounds, now, *, enabled, recording_open=False):
+        live = {c.occurrence_id for c in coverage}
+        for occurrence in occurrences.values():
+            if occurrence.pk in live:
+                continue
+            if recording_open and enabled and not RecordingCoverage.objects.filter(occurrence=occurrence).exists():
+                continue      # the open recording may hold it; it is associated first, then concluded
+            bound = bounds[occurrence.pk]
+            final = occurrence.outcome.get("final_reason")
+            if not (bound.ended or bound.not_aired or final or occurrence.attempts >= MAX_STARTS):
+                continue
+            if bound.not_aired and not RecordingCoverage.objects.filter(occurrence=occurrence).exists():
+                self.conclude(occurrence, "missed", {"reason": "not_aired"}, now)
+                continue
+            self.finalize(occurrence, bound, now, enabled=enabled)
+
+    def finalize(self, occurrence, bound, now, *, enabled):
+        covers = list(RecordingCoverage.objects.filter(occurrence=occurrence).select_related("recording"))
+        if any(c.recording_id is None and c.ended_at is None for c in covers):
+            return
+        roots = [c.recording_id for c in covers if c.recording_id]
+        if not roots:
+            reason = occurrence.outcome.get("final_reason") or occurrence.outcome.get("last_refusal")
+            if not enabled:
+                reason = "recorder_disabled"
+            self.conclude(occurrence, "missed", {"reason": reason or "not_recorded"}, now)
+            return
+        legs = list(ManualRecordingLeg.objects.filter(recording_id__in=roots).values(
+            "recording_id", "ordinal", "state", "result"))
+        if any(leg["state"] == "writing" and not leg["result"] for leg in legs) or \
+                ManualRecording.objects.filter(pk__in=roots, open=True).exists():
+            if occurrence.state != "ending":
+                RecordingOccurrence.objects.filter(pk=occurrence.pk, state=occurrence.state).update(
+                    state="ending", updated_at=now)
+            return
+        start = self.want_start_bound(occurrence, bound)
+        end = self.want_end(occurrence, bound) if bound.end else None
+        if end is None:
+            end = (occurrence.actual_end or occurrence.nominal_end) + (
+                timedelta(seconds=occurrence.post_roll) if occurrence.mode == "clock" else timedelta())
+        intervals, unverified = [], False
+        for leg in legs:
+            result = leg["result"] or {}
+            first, last = from_ns(result.get("first_sample_utc_ns")), from_ns(result.get("end_sample_utc_ns"))
+            if first is None or last is None:
+                unverified = True
+                continue
+            intervals.append((first, last))
+        report = coverage_report(intervals, start, end)
+        outcome = dict(occurrence.outcome, captured=report, roles=sorted({c.role for c in covers}),
+                       recordings=[str(r) for r in roots])
+        if unverified:
+            outcome["capture_timing_unverified"] = True
+        if (occurrence.evidence or {}).get("end_reason") == "end_not_observed":
+            # Recorded to the grace limit; the program's real end is unknown, so say so.
+            outcome["notes"] = sorted(set(outcome.get("notes") or []) | {"end_not_observed"})
+        if any(leg["ordinal"] > 0 for leg in legs) or \
+                sum(c.role == "opened" and c.recording_id is not None for c in covers) > 1:
+            outcome["recovered"] = True
+        if any(c.role == "associated" for c in covers) or \
+                RecordingCoverage.objects.filter(recording_id__in=roots).exclude(occurrence=occurrence).exists():
+            outcome["combined"] = True
+        if any(r.cancelled.get("reason") == "duration_limit" for r in ManualRecording.objects.filter(pk__in=roots)):
+            outcome["limit_reached"] = True
+        complete = not unverified and report["complete"]
+        if not unverified and not report["covered_seconds"]:
+            self.conclude(occurrence, "missed", dict(outcome, reason="not_captured"), now)
+            return
+        self.conclude(occurrence, "completed" if complete else "partial", outcome, now)
+
+    def want_start_bound(self, occurrence, bound):
+        start = bound.start or occurrence.actual_start or occurrence.nominal_start
+        return start - (timedelta(seconds=occurrence.pre_roll) if occurrence.mode == "clock" else timedelta())
+
+    def conclude(self, occurrence, state, outcome, now):
+        outcome = dict(occurrence.outcome, **outcome)
+        changed = RecordingOccurrence.objects.filter(pk=occurrence.pk, state=occurrence.state).update(
+            state=state, outcome=outcome, updated_at=now)
+        if not changed:
+            return
+        if state in ("missed", "partial"):
+            when = occurrence.nominal_start.astimezone(self.zone).strftime("%a %b %-d %-I:%M %p")
+            reason = outcome.get("reason") or outcome.get("final_reason") or ("interrupted" if outcome.get(
+                "interruptions") else "incomplete")
+            self.alert(f"scheduled-{state}", f"Scheduled recording {state}: {occurrence.label} ({when})",
+                       {"occurrence": str(occurrence.pk), "reason": reason}, key=f"aircheck|scheduled-{state}|{occurrence.pk}")
+
+    # --------------------------------------------------------------- actions
+    def start(self, occurrence, bound, now):
+        at = self.want_start(occurrence, bound)
+        attempt = occurrence.attempts
+        placement = {"hold_back": True, "name": recording_name(occurrence, self.zone),
+                     "pre_roll": occurrence.pre_roll if occurrence.mode == "clock" else 0,
+                     "post_roll": occurrence.post_roll if occurrence.mode == "clock" else 0}
+        if (occurrence.outcome or {}).get("placement_refused") != attempt and now - at < timedelta(hours=24):
+            placement["at_utc_ns"] = ns(at)
+        with transaction.atomic():
+            if not RecordingOccurrence.objects.filter(pk=occurrence.pk, state=occurrence.state).update(
+                    attempts=attempt + 1, state="active", updated_at=now):
+                return
+            occurrence.attempts, occurrence.state = attempt + 1, "active"
+            # One command ID per coverage row: a retry after a refusal is a new command,
+            # while a resend of this one is answered from the recorder's receipt.
+            sequence = RecordingCoverage.objects.filter(occurrence=occurrence).count()
+            cov = RecordingCoverage.objects.create(
+                occurrence=occurrence, role="opened", start_command=command_id(occurrence.pk, "start", sequence),
+                requested={"placement": placement, "sends": 0, "wanted_utc_ns": ns(at)}, begun_at=now)
+        response = self.send_start(cov)
+        if response is not None:
+            self.apply_start(cov, response, now)
+
+    def send_start(self, cov):
+        cov.requested = dict(cov.requested, sends=cov.requested.get("sends", 0) + 1)
+        RecordingCoverage.objects.filter(pk=cov.pk).update(requested=cov.requested)
+        try:
+            reply = self.transport.command("start", str(cov.start_command), None,
+                                           protocol.scheduler_actor(cov.occurrence_id), cov.requested["placement"])
+        except (OSError, ValueError) as exc:
+            self.unreachable(str(exc))
+            return None
+        self.unreachable_since = None
+        if reply.get("uncertain") or type(reply.get("accepted")) is not bool:
+            return None
+        return reply
+
+    def unreachable(self, problem):
+        now = self.now()
+        self.unreachable_since = self.unreachable_since or now
+        if now - self.unreachable_since >= UNREACHABLE_ALERT:
+            self.alert("scheduler-unavailable", "Scheduled recording cannot reach the recorder",
+                       {"problem": problem[:300], "since": self.unreachable_since.isoformat()})
+
+    def apply_start(self, cov, response, now):
+        occurrence = RecordingOccurrence.objects.get(pk=cov.occurrence_id)
+        if response.get("accepted"):
+            root = response.get("recording_id")
+            RecordingCoverage.objects.filter(pk=cov.pk).update(recording_id=root)
+            return
+        reason = str(response.get("reason") or "refused")
+        self.end_coverage(cov, now, reason)
+        if reason == "manual_recording_busy":
+            # Another recording opened first; it will be covered or followed.
+            RecordingOccurrence.objects.filter(pk=occurrence.pk, state=occurrence.state).update(
+                attempts=max(0, occurrence.attempts - 1), updated_at=now)
+            return
+        if reason.startswith(("placement_", "capture_")):
+            # The requested instant could not be placed: the next attempt starts at arrival.
+            RecordingOccurrence.objects.filter(pk=occurrence.pk, state=occurrence.state).update(
+                outcome=dict(occurrence.outcome, placement_refused=occurrence.attempts, last_refusal=reason),
+                updated_at=now)
+            return
+        self.after_refusal(occurrence, reason, now)
+
+    def after_refusal(self, occurrence, reason, now):
+        delay = RETRY_SECONDS[min(occurrence.attempts, len(RETRY_SECONDS)) - 1] if occurrence.attempts else RETRY_SECONDS[0]
+        RecordingOccurrence.objects.filter(pk=occurrence.pk, state=occurrence.state).update(
+            retry_after=now + timedelta(seconds=delay), outcome=dict(occurrence.outcome, last_refusal=reason),
+            updated_at=now)
+        if reason in ("disabled",) or reason.startswith("manual_configuration"):
+            return
+        self.alert("scheduled-refused", f"Scheduled recording could not start: {occurrence.label}",
+                   {"occurrence": str(occurrence.pk), "reason": reason},
+                   key=f"aircheck|scheduled-refused|{occurrence.pk}")
+
+    def stop(self, root, occurrence, at, post_roll, now, *, reason):
+        cov = RecordingCoverage.objects.filter(recording=root, ended_at__isnull=True, role="opened").first()
+        if cov is None:
+            return
+        attempt = cov.requested.get("stop_attempt", 0)
+        command = command_id(cov.occurrence_id, "stop", f"{root.pk}:{attempt}")
+        placement = {"post_roll": post_roll}
+        if at is not None:
+            placement["at_utc_ns"] = ns(at)
+        if cov.stop_command != command:
+            cov.requested = dict(cov.requested, stop_placement=placement, stop_reason=reason)
+            RecordingCoverage.objects.filter(pk=cov.pk).update(stop_command=command, requested=cov.requested)
+        try:
+            reply = self.transport.command("stop", str(command), str(root.pk),
+                                           protocol.scheduler_actor(cov.occurrence_id),
+                                           cov.requested.get("stop_placement", placement))
+        except (OSError, ValueError) as exc:
+            self.unreachable(str(exc))
+            return
+        self.unreachable_since = None
+        if reply.get("accepted") is False and not reply.get("uncertain"):
+            refusal = str(reply.get("reason"))
+            if refusal != "manual_recording_is_not_active":
+                # Placement refused: stop now instead, with a new command ID.
+                RecordingCoverage.objects.filter(pk=cov.pk).update(requested=dict(
+                    cov.requested, stop_attempt=attempt + 1, stop_placement={"post_roll": post_roll},
+                    stop_refused=refusal))
+
+    def manage(self, root, occurrences, coverage, bounds, pending, now):
+        mine = [c for c in coverage if c.recording_id == root.pk]
+        held = [occurrences[c.occurrence_id] for c in mine if c.occurrence_id in occurrences]
+        if held:
+            for candidate in [o for o in pending if bounds[o.pk].ended]:
+                # It began and ended while this recording was open: the recording holds
+                # it (finalization reports exactly how much, from capture evidence).
+                self.combine(candidate, root, held, now, overlap=None, probe=None, reason="within_open_recording")
+            pending = [o for o in pending if not bounds[o.pk].ended]
+        if not mine:
+            owner = root.authority[len(protocol.SCHEDULER_PREFIX):]
+            occurrence = occurrences.get(uuid.UUID(owner)) if owner else None
+            if occurrence is not None and not RecordingCoverage.objects.filter(occurrence=occurrence,
+                                                                             recording=root).exists():
+                # Its Start was accepted after this coordinator stopped waiting for the reply.
+                RecordingCoverage.objects.create(occurrence=occurrence, recording=root, role="opened",
+                                                 begun_at=now, requested={"adopted": True})
+            else:
+                # A scheduled recording no active occurrence wants is never left running.
+                self.stop_orphan(root, now)
+            return
+        if root.state == "waiting":
+            return                                   # the recorder's continuation, gated by eligibility
+        if not held:
+            self.stop(root, None, None, 0, now, reason="occurrences_closed")
+            return
+        ends = [self.want_end(o, bounds[o.pk]) for o in held]
+        known = all(end is not None for end in ends)
+        last = max(ends) if known else None
+        post = max((o.post_roll for o in held if o.mode == "clock"), default=0)
+        if pending:
+            candidate = pending[0]
+            begin = self.want_start(candidate, bounds[candidate.pk]) - timedelta(seconds=candidate.pre_roll)
+            if known and last + timedelta(seconds=post) <= begin:
+                pass                                      # sequential: stop below, then Start it
+            elif known:
+                overlap = last + timedelta(seconds=post) - begin
+                probe = self.transport.probe(ns(begin)) if overlap <= SPLIT_BUDGET else {"placeable": False}
+                if overlap <= SPLIT_BUDGET and probe.get("placeable") and \
+                        probe.get("retention_margin_seconds", 0) >= SPLIT_DECISION_MARGIN.total_seconds():
+                    self.note(candidate, now, split_from=str(root.pk), overlap_seconds=overlap.total_seconds())
+                else:
+                    self.combine(candidate, root, held, now, overlap=overlap, probe=probe)
+                    return
+            elif now - begin >= SPLIT_BUDGET - SPLIT_DECISION_MARGIN:
+                self.combine(candidate, root, held, now, overlap=None, probe=None)
+                return
+            else:
+                return                                    # wait while the split is still possible
+        if known and now >= last:
+            program_end = any(o.mode == "program" for o, e in zip(held, ends) if e == last)
+            self.stop(root, held[0], last, 0 if program_end else post, now, reason="scheduled_end")
+
+    def stop_orphan(self, root, now):
+        command = uuid.uuid5(root.pk, "stop:orphan")
+        try:
+            self.transport.command("stop", str(command), str(root.pk), root.authority, None)
+        except (OSError, ValueError) as exc:
+            self.unreachable(str(exc))
+
+    def combine(self, occurrence, root, held, now, *, overlap, probe, reason=None):
+        reason = reason or ("overlap_beyond_split_budget" if overlap is not None else "previous_program_still_airing")
+        with transaction.atomic():
+            if not RecordingOccurrence.objects.filter(pk=occurrence.pk, state=occurrence.state).update(
+                    state="active", updated_at=now,
+                    outcome=dict(occurrence.outcome, combined_with=[str(o.pk) for o in held],
+                                 combined_reason=reason,
+                                 overlap_seconds=overlap.total_seconds() if overlap is not None else None,
+                                 probe=probe)):
+                return
+            RecordingCoverage.objects.get_or_create(occurrence=occurrence, recording=root,
+                                                    defaults={"role": "associated", "begun_at": now})
+
+    def note(self, occurrence, now, **values):
+        RecordingOccurrence.objects.filter(pk=occurrence.pk, state=occurrence.state).update(
+            outcome=dict(occurrence.outcome, **values), updated_at=now)
+
+    def cover_manually(self, occurrence, root, bound, now):
+        with transaction.atomic():
+            if not RecordingOccurrence.objects.filter(pk=occurrence.pk, state=occurrence.state).update(
+                    state="active", updated_at=now, outcome=dict(occurrence.outcome, manual_coverage=True)):
+                return
+            RecordingCoverage.objects.get_or_create(occurrence=occurrence, recording=root,
+                                                    defaults={"role": "manual", "begun_at": now})
+
+    # ------------------------------------------------------ continuation gate
+
+
+def coverage_report(intervals, start, end):
+    """How much of [start, end] the captured intervals cover, truthfully, within TOLERANCE."""
+    clipped = sorted((max(a, start), min(b, end)) for a, b in intervals if b > start and a < end)
+    gaps, cursor = [], start
+    for a, b in clipped:
+        if a - cursor > TOLERANCE:
+            gaps.append([cursor.isoformat(), a.isoformat()])
+        cursor = max(cursor, b)
+    if end - cursor > TOLERANCE:
+        gaps.append([cursor.isoformat(), end.isoformat()])
+    covered = sum(((b - a).total_seconds() for a, b in _merge(clipped)), 0.0)
+    return {"wanted_start": start.isoformat(), "wanted_end": end.isoformat(),
+            "first_captured": clipped[0][0].isoformat() if clipped else None,
+            "last_captured": max(b for _, b in clipped).isoformat() if clipped else None,
+            "covered_seconds": round(covered, 3), "wanted_seconds": round((end - start).total_seconds(), 3),
+            "gaps": gaps, "complete": bool(clipped) and not gaps}
+
+
+def _merge(intervals):
+    merged = []
+    for a, b in sorted(intervals):
+        if merged and a <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged

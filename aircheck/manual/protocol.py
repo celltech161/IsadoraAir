@@ -94,8 +94,8 @@ def authenticate(envelope):
     return payload
 
 
-def request(payload, timeout):
-    address = getattr(settings, "MANUAL_AIRCHECK_SOCKET", str(Path(RUNTIME_DIR) / SOCKET_NAME))
+def request(payload, timeout, address=None):
+    address = address or getattr(settings, "MANUAL_AIRCHECK_SOCKET", str(Path(RUNTIME_DIR) / SOCKET_NAME))
     deadline = time.monotonic() + timeout
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.settimeout(timeout)

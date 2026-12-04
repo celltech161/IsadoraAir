@@ -392,6 +392,7 @@ class Recorder:
         self.reserve_ok = None
         self.configuration_issue = None
         self.continuation_policy = ContinuationPolicy()
+        self.coordinator = None
         self.configure(config)
 
     def configure(self, config, *, durable_disable=True, resolved=None):
@@ -1054,7 +1055,8 @@ class Recorder:
                     "configuration_issue": self.configuration_issue,
                     "unavailable": (self.authority_issue or self.fault or self.configuration_issue
                                     or self.storage_issue or self.unavailable),
-                    "cancellation_witness_issue": self.witness_issue}
+                    "cancellation_witness_issue": self.witness_issue,
+                    "scheduler": self.coordinator.snapshot() if self.coordinator else None}
 
     def durable_status(self):
         runtime = self.status()
