@@ -430,6 +430,16 @@ class Authority:
             self.incumbent = None
         return reason
 
+    def decline(self, root_id, reason):
+        """End a waiting recording that its scheduler judged ineligible to continue."""
+        with write_authority():
+            root = self.waiting()
+            if root is None or root.pk != root_id:
+                return False
+            self._cancel(root, reason, {"declined_by": "scheduler"})
+        self.incumbent = None
+        return True
+
     def continue_recording(self, manifest):
         marker = self.staging.cancellation(manifest["root_id"])
         with write_authority():

@@ -640,6 +640,43 @@ class Coordinator:
                                                     defaults={"role": "manual", "begun_at": now})
 
     # ------------------------------------------------------ continuation gate
+    def continuation_gate(self, root):
+        """May the recorder continue this interrupted scheduled recording now?
+
+        None: yes. "wait": not yet decidable (the recorder's own window still
+        bounds the wait). Any other string: refuse, with that reason. Only the
+        recording's occurrences decide, never the recorder's own recovery.
+        """
+        try:
+            now = self.now()
+            covers = list(RecordingCoverage.objects.filter(recording=root, ended_at__isnull=True)
+                          .select_related("occurrence"))
+            held = [c.occurrence for c in covers]
+            if not held:
+                owner = root.authority[len(protocol.SCHEDULER_PREFIX):]
+                held = list(RecordingOccurrence.objects.filter(pk=owner))
+            if not held:
+                return "scheduled_occurrence_unknown"
+            verdicts = []
+            for occurrence in held:
+                if occurrence.state == "cancelled":
+                    verdicts.append(False)
+                elif occurrence.state not in RecordingOccurrence.ACTIVE_STATES:
+                    verdicts.append(False)
+                elif occurrence.mode == "clock":
+                    verdicts.append(now < occurrence.nominal_end + timedelta(seconds=occurrence.post_roll))
+                else:
+                    verdicts.append(evidence.airing_now(occurrence, self.next_run(occurrence), now, zone=self.zone))
+            if any(v is True for v in verdicts):
+                return None
+            if any(v is None for v in verdicts):
+                return "wait"
+            if all(o.state == "cancelled" for o in held):
+                return "scheduled_occurrence_cancelled"
+            return "scheduled_occurrence_ended"
+        except Exception:                             # noqa: BLE001 -- undecidable is never a resume
+            logger.exception("Scheduled continuation eligibility could not be decided")
+            return "wait"
 
 
 def coverage_report(intervals, start, end):

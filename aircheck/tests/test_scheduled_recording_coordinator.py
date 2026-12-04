@@ -97,7 +97,7 @@ class Harness(m2.M2Tests):
         self.new_generation()
         self.transport = InProcess(self.r)
         self.coordinator = Coordinator(self.transport, zone=ZONE, now=self.clock.now)
-        self.r.coordinator = self.coordinator
+        self.r.coordinator, self.r.continuation_gate = self.coordinator, self.coordinator.continuation_gate
         self.worker = maintenance.Worker(self.authority, self.staging, self.destination)
         self.addCleanup(self.stop_encoder)
         self.advance(3, tick=False)
@@ -535,9 +535,145 @@ class SocketTransportTests(Harness):
         self.assertEqual(ManualRecording.objects.get().cancelled["authority"], f"scheduler:{occurrence.pk}")
 
 
+class ContinuationGateTests(m2.M2Tests):
+    """Real time and the durable recorder: who may continue an interrupted scheduled recording."""
+
+    def setUp(self):
+        super().setUp()
+        from django.utils import timezone
+
+        self.now = timezone.now()
+        self.coordinator = Coordinator(InProcess(None), zone=ZONE)
+        self.morning = Rotation.objects.create(name="Morning Show")
+        self.talk = Rotation.objects.create(name="Talk Hour")
+
+    def interrupted(self, occurrence, *, gate=True):
+        r = self.recorder(pre=0)
+        if gate:
+            r.continuation_gate = self.coordinator.continuation_gate
+        start = r.command(str(uuid4()), "start", actor=f"scheduler:{occurrence.pk}", placement={"hold_back": True})
+        self.assertTrue(start["accepted"], start)
+        RecordingCoverage.objects.create(occurrence=occurrence, recording_id=start["recording_id"], role="opened",
+                                         begun_at=self.now)
+        self.feed(bytes(RATE * FRAME_BYTES))
+        r.end_capture(capture.GenerationEnd(self.generation, self.position, capture.SOURCE_LOST, {}))
+        wait_for(lambda: r.active is None)
+        root = ManualRecording.objects.get(pk=start["recording_id"])
+        self.assertEqual(root.state, "waiting")
+        self.generation, self.position = str(uuid4()), 0
+        r.capture_event("generation_start", generation=self.generation, granted={"rate": RATE})
+        self.feed(bytes(RATE * FRAME_BYTES))
+        return r, root
+
+    def clock_occurrence(self, start, end, state="active"):
+        return RecordingOccurrence.objects.create(id=uuid4(), key=f"clock|{uuid4()}", mode="clock", label="Window",
+                                                  nominal_start=start, nominal_end=end, state=state)
+
+    def program_occurrence(self):
+        local_now = self.now.astimezone(ZONE)
+        hour_start = local_now.replace(minute=0, second=0, microsecond=0)
+        day, hour = hour_start.date(), hour_start.hour
+        nxt = (hour_start + timedelta(hours=1)).astimezone(ZONE)
+
+        def log(d, h, content):
+            plan = [{"minute": 0, "kind": "rotation", "id": content.pk, "name": content.name}]
+            row = PlaylistLog.objects.create(date=d, hour=h, status="approved", segment_plan=plan)
+            return LogItem.objects.create(playlist_log=row, position=0, scheduled_time=self.now, segment_minute=0)
+        self.member, self.following = log(day, hour, self.morning), log(nxt.date(), nxt.hour, self.talk)
+        start, end = hour_start.astimezone(UTC), (hour_start + timedelta(hours=1)).astimezone(UTC)
+        return RecordingOccurrence.objects.create(
+            id=uuid4(), key=f"run|{uuid4()}", mode="program", label="Morning", content_kind="rotation",
+            content_id=self.morning.pk, nominal_start=start, nominal_end=end, state="active",
+            evidence={"next": ["rotation", self.talk.pk, end.isoformat(), (end + timedelta(hours=1)).isoformat()]})
+
+    def aired(self, item, at, *, ended=None):
+        LogItem.objects.filter(pk=item.pk).update(played_at=at)
+        PlayEvent.objects.create(log_item_id_snapshot=item.pk, started_at=at, ended_at=ended,
+                                 duration_evidence_state="complete" if ended else "active")
+
+    def test_clock_recording_continues_only_inside_its_window(self):
+        occurrence = self.clock_occurrence(self.now - timedelta(minutes=1), self.now + timedelta(minutes=10))
+        r, root = self.interrupted(occurrence)
+        r.try_continuation()
+        self.assertIsNotNone(r.active)
+        self.assertEqual(r.active.root_id, str(root.pk))
+        r.command(str(uuid4()), "stop", str(root.pk), actor=f"scheduler:{occurrence.pk}")
+        wait_for(lambda: r.active is None)
+
+    def test_an_ended_window_is_declined_and_never_resurrected(self):
+        occurrence = self.clock_occurrence(self.now - timedelta(minutes=5), self.now + timedelta(minutes=10))
+        r, root = self.interrupted(occurrence)
+        RecordingOccurrence.objects.filter(pk=occurrence.pk).update(nominal_end=self.now - timedelta(seconds=30))
+        r.try_continuation()
+        self.assertIsNone(r.active)
+        root.refresh_from_db()
+        self.assertEqual((root.open, root.cancelled["reason"]), (False, "scheduled_occurrence_ended"))
+        self.assertEqual(root.legs.count(), 1)
+        r.try_continuation()
+        self.assertEqual(root.legs.count(), 1)
+
+    def test_cancelled_or_unknown_occurrences_are_declined(self):
+        occurrence = self.clock_occurrence(self.now - timedelta(minutes=1), self.now + timedelta(minutes=10))
+        r, root = self.interrupted(occurrence)
+        RecordingOccurrence.objects.filter(pk=occurrence.pk).update(state="cancelled")
+        r.try_continuation()
+        root.refresh_from_db()
+        self.assertEqual(root.cancelled["reason"], "scheduled_occurrence_cancelled")
+        orphan = self.clock_occurrence(self.now, self.now + timedelta(minutes=5))
+        r2, root2 = self.interrupted(orphan)
+        RecordingCoverage.objects.filter(recording=root2).delete()
+        RecordingOccurrence.objects.filter(pk=orphan.pk).delete()
+        r2.try_continuation()
+        root2.refresh_from_db()
+        self.assertEqual(root2.cancelled["reason"], "scheduled_occurrence_unknown")
+
+    def test_without_an_eligibility_decision_a_scheduled_recording_waits(self):
+        occurrence = self.clock_occurrence(self.now - timedelta(minutes=1), self.now + timedelta(minutes=10))
+        r, root = self.interrupted(occurrence, gate=False)
+        r.try_continuation()
+        self.assertIsNone(r.active)
+        root.refresh_from_db()
+        self.assertEqual((root.open, root.state), (True, "waiting"))
+
+    def test_program_recording_resumes_only_while_the_program_is_airing(self):
+        occurrence = self.program_occurrence()
+        r, root = self.interrupted(occurrence)
+        r.try_continuation()                                          # nothing on air: undecided, keeps waiting
+        self.assertIsNone(r.active)
+        self.assertEqual(ManualRecording.objects.get(pk=root.pk).state, "waiting")
+        self.aired(self.member, self.now - timedelta(seconds=40))   # the program is airing again
+        r.try_continuation()
+        self.assertIsNotNone(r.active)
+        r.command(str(uuid4()), "stop", str(root.pk), actor=f"scheduler:{occurrence.pk}")
+        wait_for(lambda: r.active is None)
+
+    def test_program_recording_is_declined_once_the_next_program_has_taken_over(self):
+        occurrence = self.program_occurrence()
+        self.aired(self.member, self.now - timedelta(seconds=90), ended=self.now - timedelta(seconds=30))
+        self.aired(self.following, self.now - timedelta(seconds=35))
+        r, root = self.interrupted(occurrence)
+        r.try_continuation()
+        root.refresh_from_db()
+        self.assertEqual((root.open, root.cancelled["reason"]), (False, "scheduled_occurrence_ended"))
+
+    def test_manual_recordings_continue_exactly_as_before(self):
+        r = self.recorder(pre=0)
+        r.continuation_gate = lambda root: self.fail("a manual recording never consults the scheduler")
+        start = r.command(str(uuid4()), "start", actor="user:4")
+        self.feed(bytes(RATE * FRAME_BYTES))
+        r.end_capture(capture.GenerationEnd(self.generation, self.position, capture.SOURCE_LOST, {}))
+        wait_for(lambda: r.active is None)
+        self.generation, self.position = str(uuid4()), 0
+        r.capture_event("generation_start", generation=self.generation, granted={"rate": RATE})
+        self.feed(bytes(RATE * FRAME_BYTES))
+        r.try_continuation()
+        self.assertEqual(r.active.root_id, start["recording_id"])
+        r.command(str(uuid4()), "stop", start["recording_id"], actor="user:4")
+        wait_for(lambda: r.active is None)
+
 # Reuse the M2 fixtures without running the M2 tests again under a virtual clock.
 for _class in (Harness, ProgramRecordingTests, ManualCoexistenceTests, ClockRecordingTests, DurabilityTests,
-               IsolationTests, SocketTransportTests):
+               IsolationTests, SocketTransportTests, ContinuationGateTests):
     for _name in dir(m2.M2Tests):
         if _name.startswith("test_"):
             setattr(_class, _name, None)

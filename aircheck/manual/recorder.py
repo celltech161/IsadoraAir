@@ -392,6 +392,10 @@ class Recorder:
         self.reserve_ok = None
         self.configuration_issue = None
         self.continuation_policy = ContinuationPolicy()
+        # Release B: decides whether an interrupted scheduled recording may continue
+        # (None: yes; "wait": undecided; else the refusal reason). Without a
+        # coordinator a scheduled recording waits out its continuation window.
+        self.continuation_gate = None
         self.coordinator = None
         self.configure(config)
 
@@ -843,6 +847,16 @@ class Recorder:
                 root = self.authority.waiting()
                 if root is None or self.authority.expire(root.pk):
                     return
+                # Release B: a scheduled recording continues only while its occurrence
+                # is still eligible, as the coordinator judges it; generic recovery
+                # never resumes it on its own. Manual recordings are unaffected.
+                if root.authority.startswith(protocol.SCHEDULER_PREFIX):
+                    verdict = self.continuation_gate(root) if self.continuation_gate else "wait"
+                    if verdict == "wait":
+                        return
+                    if verdict:
+                        self.authority.decline(root.pk, verdict)
+                        return
                 with self.lock:
                     if not self.capture_ready_locked() or self.ring.generation == root.interruption.get("capture_generation"):
                         return

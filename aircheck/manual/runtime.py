@@ -128,6 +128,7 @@ def run(recorder, station_source, runtime_dir, maintenance=None, reconcile=None,
                     # never stop capture, manual commands or finalization.
                     scheduler = coordinator(path)
                     recorder.coordinator = scheduler
+                    recorder.continuation_gate = scheduler.continuation_gate
                     threading.Thread(target=scheduler.loop, args=(stopped,), daemon=True,
                                      name="manual-scheduler").start()
                 background = None
