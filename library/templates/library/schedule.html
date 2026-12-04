@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load static %}
 
 {% block title %}Schedule — IsadoraAir{% endblock %}
 
@@ -1145,6 +1146,8 @@ function renderMobileHours() {
   for (let h = 0; h < 24; h++) {
     const row = document.createElement('div');
     row.className = 'mobile-hour-cell';
+    row.dataset.day = mobileDay;
+    row.dataset.hour = h;
 
     const info = cellRotations[mobileDay][h];
     if (info) {
@@ -1317,6 +1320,10 @@ async function loadDateSchedule() {
       const node = document.createElement('div');
       node.className = `date-hour-row origin-${cell.origin.replace('_', '-')} ${cell.detail_count ? 'has-detail' : ''}`;
       const effective = cell.effective_block;
+      node.dataset.date = ctx.date;
+      node.dataset.hour = cell.hour;
+      if (effective) Object.assign(node.dataset, {contentKind: effective.content_kind, contentId: effective.content_id,
+                                                  contentName: effective.content_name});
       const originLabel = cell.origin === 'date_override' ? 'OVERRIDE' : (cell.origin === 'weekly' ? 'WEEKLY' : 'EMPTY');
 
       const assignButton = document.createElement('button');
@@ -1881,4 +1888,9 @@ function highlightNow() {
   }
 }
 </script>
+{# 2.1-B Release B: recording cassette marks and rule dialog (inert without Aircheck control). #}
+<div id="recordingScheduleConfig" hidden data-marks-url="{% url 'aircheck:recording-schedule-marks' %}"
+     data-rules-url="{% url 'aircheck:recording-rules' %}" data-workspace-url="{% url 'aircheck:recording' %}"></div>
+<link rel="stylesheet" href="{% static 'aircheck/schedule_recording.css' %}">
+<script src="{% static 'aircheck/schedule_recording.js' %}"></script>
 {% endblock %}

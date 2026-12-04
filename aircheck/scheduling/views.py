@@ -1,0 +1,406 @@
+"""Scheduled recording: the /recording/ workspace, its API and the Schedule cassette.
+
+Authority (decision D4, no new capability):
+
+* reading the workspace and cancelling an occurrence: ``aircheck.control``;
+* creating, changing or deleting a rule: ``schedule.edit`` and
+  ``aircheck.control`` together.
+
+Site reachability is unchanged: these paths are new, so a non-staff group
+reaches them only if an administrator adds them to its GroupAccess. Remote DJ
+gains nothing.
+"""
+import json
+import os
+import stat
+import uuid
+from datetime import datetime, time, timedelta
+
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
+from django.db import DatabaseError, transaction
+from django.http import FileResponse, Http404, JsonResponse
+from django.shortcuts import render
+from django.utils import timezone
+from django.views.decorators.cache import never_cache
+from django.views.decorators.csrf import csrf_protect
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
+
+from aircheck.manual.views import operator_denial
+from aircheck.models import (ManualAircheckConfig, ManualRecordingLeg, RecordingCoverage, RecordingOccurrence,
+                             RecordingRule)
+from aircheck.scheduling.describe import describe_rule
+from aircheck.scheduling.resolve import occurrence_id, resolve
+from aircheck.scheduling.timeline import station_zone
+from authz.evaluator import authorize, forbidden_response
+
+UPCOMING_DAYS = 7
+HISTORY_LIMIT = 60
+CANCEL_CONFIRMATION = "A scheduled recording is in progress! Cancel anyway?"
+LEVELS = {"occurrence": "explicit", "weekly": "explicit", "clock": "explicit", "rotation": "recurring",
+          "playlist": "recurring", "date": "explicit"}
+
+
+def _rule_denial(request):
+    if response := operator_denial(request, fresh=True):
+        return response
+    result = authorize(request.user, "schedule.edit", bypass_cache=True)
+    if not result:
+        return forbidden_response(result, user=request.user, capability_slug="schedule.edit")
+
+
+def _can_edit(user):
+    try:
+        return bool(authorize(user, "schedule.edit")) and bool(authorize(user, "aircheck.control"))
+    except (ValueError, DatabaseError):
+        return False
+
+
+def _local(moment, zone):
+    return moment.astimezone(zone).isoformat() if moment else None
+
+
+def rule_dict(rule):
+    return {"id": rule.pk, "uuid": str(rule.uuid), "kind": rule.kind, "action": rule.action, "mode": rule.mode,
+            "parent": rule.parent_id, "date": rule.date.isoformat() if rule.date else None, "weekday": rule.weekday,
+            "start_minute": rule.start_minute, "rotation": rule.rotation_id, "playlist": rule.playlist_id,
+            "clock_start": rule.clock_start.strftime("%H:%M") if rule.clock_start else None,
+            "clock_end": rule.clock_end.strftime("%H:%M") if rule.clock_end else None,
+            "weekdays": rule.weekdays, "label": rule.label, "library": rule.library, "enabled": rule.enabled,
+            "level": LEVELS.get(rule.kind, "explicit"), "description": describe_rule(rule),
+            "created_by": rule.created_by.get_username() if rule.created_by_id else None}
+
+
+def candidate_dict(candidate, zone, persisted=None):
+    rule = candidate.rule
+    data = {"key": candidate.key, "id": str(candidate.id), "label": candidate.label, "mode": candidate.mode,
+            "content_kind": candidate.content_kind, "provenance": candidate.provenance,
+            "start": _local(candidate.nominal_start, zone), "end": _local(candidate.nominal_end, zone),
+            "rule": rule_dict(rule) if rule else None, "rule_ids": candidate.rule_ids,
+            "excluded_by": candidate.excluded_by, "library": candidate.library, "notes": candidate.notes,
+            "state": persisted.state if persisted else ("scheduled" if rule else "excluded")}
+    return data
+
+
+def display_state(occurrence):
+    """The single label an operator sees, from the durable state and evidence."""
+    outcome = occurrence.outcome or {}
+    if occurrence.state in ("scheduled", "waiting", "active", "ending"):
+        return {"scheduled": "upcoming", "waiting": "waiting", "active": "active", "ending": "active"}[occurrence.state]
+    if occurrence.state == "completed" and outcome.get("combined"):
+        return "combined"
+    if occurrence.state == "partial" and (outcome.get("captured") or {}).get("gaps") and outcome.get("interruptions"):
+        return "interrupted"
+    return occurrence.state
+
+
+def occurrence_dict(occurrence, zone, *, legs=None):
+    outcome = occurrence.outcome or {}
+    captured = outcome.get("captured") or {}
+    files = []
+    for leg in legs or []:
+        publication = leg.publication or {}
+        files.append({"id": str(leg.pk), "name": publication.get("name"), "state": leg.state,
+                      "duration_seconds": publication.get("duration_seconds"), "recovered": leg.recovered,
+                      "library_state": leg.library_state, "library_track": leg.library_track_id,
+                      "url": f"/recording/file/{leg.pk}/" if leg.state == "published" else None})
+    return {"id": str(occurrence.pk), "key": occurrence.key, "label": occurrence.label, "mode": occurrence.mode,
+            "state": occurrence.state, "display": display_state(occurrence),
+            "recovered": bool(outcome.get("recovered")), "combined": bool(outcome.get("combined")),
+            "limit_reached": bool(outcome.get("limit_reached")), "manual": bool(outcome.get("manual_coverage")),
+            "nominal_start": _local(occurrence.nominal_start, zone), "nominal_end": _local(occurrence.nominal_end, zone),
+            "actual_start": _local(occurrence.actual_start, zone), "actual_end": _local(occurrence.actual_end, zone),
+            "reason": outcome.get("reason") or outcome.get("final_reason") or outcome.get("last_refusal"),
+            "provenance": occurrence.provenance, "library": occurrence.library,
+            "captured": {k: captured.get(k) for k in ("first_captured", "last_captured", "covered_seconds",
+                                                      "wanted_seconds", "gaps")} if captured else None,
+            "notes": (outcome.get("notes") or []) + (["capture_timing_unverified"] if outcome.get(
+                "capture_timing_unverified") else []),
+            "cancelled_by": occurrence.cancelled_by.get_username() if occurrence.cancelled_by_id else None,
+            "files": files}
+
+
+def _legs_for(occurrences):
+    coverage = RecordingCoverage.objects.filter(occurrence__in=occurrences, recording__isnull=False)
+    roots = {}
+    for row in coverage.values("occurrence_id", "recording_id"):
+        roots.setdefault(row["occurrence_id"], set()).add(row["recording_id"])
+    legs = {}
+    all_roots = {root for values in roots.values() for root in values}
+    by_root = {}
+    for leg in ManualRecordingLeg.objects.filter(recording_id__in=all_roots).order_by("started_at"):
+        by_root.setdefault(leg.recording_id, []).append(leg)
+    for key, values in roots.items():
+        legs[key] = [leg for root in values for leg in by_root.get(root, [])]
+    return legs
+
+
+@require_GET
+@never_cache
+def workspace(request):
+    if response := operator_denial(request):
+        if response.status_code == 401:
+            from django.contrib.auth.views import redirect_to_login
+
+            return redirect_to_login(request.get_full_path())
+        return response
+    from library.models import Playlist, Rotation
+
+    return render(request, "aircheck/recording.html", {
+        "can_edit": _can_edit(request.user), "rotations": Rotation.objects.order_by("name"),
+        "playlists": Playlist.objects.order_by("name"), "confirm_text": CANCEL_CONFIRMATION})
+
+
+@require_GET
+@never_cache
+def overview(request):
+    if response := operator_denial(request):
+        return response
+    zone = station_zone()
+    now = timezone.now()
+    active = list(RecordingOccurrence.objects.filter(state__in=RecordingOccurrence.ACTIVE_STATES)
+                  .exclude(state="scheduled").select_related("cancelled_by").order_by("nominal_start"))
+    history = list(RecordingOccurrence.objects.exclude(state__in=RecordingOccurrence.ACTIVE_STATES)
+                   .exclude(state="superseded").select_related("cancelled_by").order_by("-nominal_start")[:HISTORY_LIMIT])
+    legs = _legs_for(active + history)
+    persisted = {o.key: o for o in RecordingOccurrence.objects.filter(
+        nominal_start__gte=now - timedelta(hours=26), nominal_start__lte=now + timedelta(days=UPCOMING_DAYS))}
+    try:
+        upcoming = [candidate_dict(c, zone, persisted.get(c.key))
+                    for c in resolve(now, now + timedelta(days=UPCOMING_DAYS), zone=zone, include_excluded=True)
+                    if c.nominal_end > now and (c.key not in persisted
+                                                or persisted[c.key].state in ("scheduled", "cancelled"))]
+        problem = None
+    except Exception as exc:                          # noqa: BLE001 -- the page still shows history
+        upcoming, problem = [], f"Upcoming recordings could not be resolved: {exc}"
+    rules = [rule_dict(r) for r in RecordingRule.objects.select_related("rotation", "playlist", "created_by")
+             .order_by("action", "kind", "id")]
+    config = ManualAircheckConfig.objects.filter(pk=1).values("enabled", "pre_roll", "post_roll",
+                                                             "register_library", "max_duration_minutes").first()
+    return JsonResponse({
+        "now": _local(now, zone), "zone": zone.key, "configuration": config, "upcoming": upcoming,
+        "upcoming_problem": problem,
+        "active": [occurrence_dict(o, zone, legs=legs.get(o.pk)) for o in active],
+        "history": [occurrence_dict(o, zone, legs=legs.get(o.pk)) for o in history],
+        "rules": rules, "can_edit": _can_edit(request.user)})
+
+
+def _parse_rule(data, rule):
+    def date_value(name):
+        value = data.get(name)
+        return datetime.strptime(value, "%Y-%m-%d").date() if value else None
+
+    def time_value(name):
+        value = data.get(name)
+        return datetime.strptime(value, "%H:%M").time() if value else None
+
+    def int_value(name):
+        value = data.get(name)
+        if value in (None, ""):
+            return None
+        if type(value) is not int:
+            raise ValueError(name)
+        return value
+
+    from library.models import Playlist, Rotation
+
+    rule.kind = str(data.get("kind", rule.kind or ""))
+    rule.action = str(data.get("action", rule.action or "record"))
+    rule.mode = str(data.get("mode", rule.mode or "program"))
+    rule.date, rule.weekday, rule.start_minute = date_value("date"), int_value("weekday"), int_value("start_minute")
+    rotation, playlist = int_value("rotation"), int_value("playlist")
+    rule.rotation = Rotation.objects.get(pk=rotation) if rotation is not None else None
+    rule.playlist = Playlist.objects.get(pk=playlist) if playlist is not None else None
+    rule.clock_start, rule.clock_end = time_value("clock_start"), time_value("clock_end")
+    weekdays = data.get("weekdays") or []
+    rule.weekdays = weekdays if isinstance(weekdays, list) else None
+    rule.label = str(data.get("label") or "")[:60]
+    rule.library = str(data.get("library") or "inherit")
+    parent = int_value("parent")
+    rule.parent = RecordingRule.objects.get(pk=parent) if parent is not None else None
+    rule.enabled = bool(data.get("enabled", True))
+    return rule
+
+
+def _body(request):
+    if len(request.body) > 4096:
+        raise ValueError("request too large")
+    data = json.loads(request.body or b"{}")
+    if not isinstance(data, dict):
+        raise ValueError("JSON object required")
+    return data
+
+
+@require_http_methods(["GET", "POST"])
+@csrf_protect
+@never_cache
+def rules(request):
+    if request.method == "GET":
+        if response := operator_denial(request):
+            return response
+        return JsonResponse({"rules": [rule_dict(r) for r in RecordingRule.objects.select_related(
+            "rotation", "playlist", "created_by").order_by("action", "kind", "id")], "can_edit": _can_edit(request.user)})
+    if response := _rule_denial(request):
+        return response
+    try:
+        rule = _parse_rule(_body(request), RecordingRule(uuid=uuid.uuid4(), created_by=request.user))
+        rule.full_clean()
+        rule.save()
+    except ValidationError as exc:
+        return JsonResponse({"error": "Invalid recording rule.", "fields": exc.message_dict}, status=400)
+    except (ValueError, TypeError, KeyError, json.JSONDecodeError, ObjectDoesNotExist) as exc:
+        return JsonResponse({"error": f"Invalid recording rule: {exc}"}, status=400)
+    return JsonResponse({"rule": rule_dict(rule)}, status=201)
+
+
+@require_http_methods(["POST", "DELETE"])
+@csrf_protect
+@never_cache
+def rule_detail(request, pk):
+    if response := _rule_denial(request):
+        return response
+    try:
+        rule = RecordingRule.objects.get(pk=pk)
+    except RecordingRule.DoesNotExist:
+        return JsonResponse({"error": "No such rule."}, status=404)
+    if request.method == "DELETE":
+        rule.delete()                         # exceptions go with it; occurrences keep their history (SET_NULL)
+        return JsonResponse({"deleted": pk})
+    try:
+        data = _body(request)
+        for name in ("enabled", "mode", "library", "label"):
+            if name in data:
+                value = data[name]
+                setattr(rule, name, bool(value) if name == "enabled" else str(value)[:60])
+        rule.full_clean()
+        rule.save()
+    except ValidationError as exc:
+        return JsonResponse({"error": "Invalid recording rule.", "fields": exc.message_dict}, status=400)
+    except (ValueError, TypeError, json.JSONDecodeError) as exc:
+        return JsonResponse({"error": f"Invalid request: {exc}"}, status=400)
+    return JsonResponse({"rule": rule_dict(rule)})
+
+
+def scheduled_hold(target):
+    """Active occurrences a scheduler-opened recording (named by root or leg ID) is capturing."""
+    from aircheck.manual import protocol
+    from aircheck.models import ManualRecording
+
+    from django.db.models import Q
+
+    root = ManualRecording.objects.filter(Q(pk=target) | Q(current_leg_id=target), open=True).first()
+    if root is None or not root.authority.startswith(protocol.SCHEDULER_PREFIX):
+        return []
+    return list(RecordingOccurrence.objects.filter(
+        coverage__recording=root, coverage__ended_at__isnull=True,
+        state__in=RecordingOccurrence.ACTIVE_STATES).distinct())
+
+
+def cancel_occurrences(ids, user, reason):
+    """Suppress these occurrences only (never their rules). Returns how many changed."""
+    now = timezone.now()
+    changed = 0
+    with transaction.atomic():
+        for occurrence in RecordingOccurrence.objects.select_for_update().filter(
+                pk__in=ids, state__in=RecordingOccurrence.ACTIVE_STATES):
+            changed += RecordingOccurrence.objects.filter(pk=occurrence.pk, state=occurrence.state).update(
+                state="cancelled", cancelled_by=user, cancelled_at=now,
+                outcome=dict(occurrence.outcome, reason=reason), updated_at=now)
+    return changed
+
+
+@require_POST
+@csrf_protect
+@never_cache
+def cancel(request):
+    """Cancel one upcoming or active occurrence. An active one's recording stops
+    unless it also carries another occurrence (then only this one is dropped)."""
+    if response := operator_denial(request, fresh=True):
+        return response
+    try:
+        data = _body(request)
+        key = str(data["key"])[:160]
+    except (ValueError, KeyError, TypeError, json.JSONDecodeError):
+        return JsonResponse({"error": "Name the occurrence to cancel."}, status=400)
+    now = timezone.now()
+    zone = station_zone()
+    row = RecordingOccurrence.objects.filter(key=key).first()
+    if row is None:
+        found = [c for c in resolve(now - timedelta(hours=1), now + timedelta(days=UPCOMING_DAYS), zone=zone)
+                 if c.key == key]
+        if not found:
+            return JsonResponse({"error": "That recording is not scheduled."}, status=404)
+        c = found[0]
+        row, _ = RecordingOccurrence.objects.get_or_create(key=key, defaults=dict(
+            id=occurrence_id(key), mode=c.mode, content_kind=c.content_kind, content_id=c.content_id,
+            label=c.label[:160], provenance=c.provenance, nominal_start=c.nominal_start, nominal_end=c.nominal_end,
+            rule=c.rule, rule_ids=c.rule_ids, library=c.library, state="scheduled"))
+    if row.state not in RecordingOccurrence.ACTIVE_STATES:
+        return JsonResponse({"error": "That recording has already finished.", "state": row.state}, status=409)
+    live = list(RecordingCoverage.objects.filter(occurrence=row, ended_at__isnull=True, recording__isnull=False)
+                .select_related("recording"))
+    cancel_occurrences([row.pk], request.user, "operator_cancelled")
+    stopped = []
+    for cov in live:
+        root = cov.recording
+        if not root.open or cov.role == "manual":
+            continue                             # never stop an operator's own manual recording
+        others = RecordingCoverage.objects.filter(recording=root, ended_at__isnull=True).exclude(occurrence=row).filter(
+            occurrence__state__in=RecordingOccurrence.ACTIVE_STATES)
+        if others.exists():
+            RecordingCoverage.objects.filter(pk=cov.pk, ended_at__isnull=True).update(
+                ended_at=now, end_reason="operator_cancelled")
+            continue
+        from aircheck.manual import protocol
+
+        try:
+            reply = protocol.request(protocol.signed_command("stop", str(uuid.uuid4()), str(root.pk),
+                                                             protocol.actor_for(request.user)), timeout=2.5)
+            stopped.append({"recording_id": str(root.pk), "accepted": reply.get("accepted"),
+                            "reason": reply.get("reason")})
+        except (OSError, ValueError):
+            # The coordinator stops a recording no active occurrence wants.
+            stopped.append({"recording_id": str(root.pk), "accepted": None, "uncertain": True})
+    return JsonResponse({"cancelled": key, "stopped": stopped})
+
+
+@require_GET
+@never_cache
+def schedule_marks(request):
+    """Rules as the Schedule grid shows them: positions, content-wide rules and exceptions."""
+    if not request.user.is_authenticated:
+        return JsonResponse({}, status=401)
+    try:
+        visible = bool(authorize(request.user, "aircheck.control"))
+    except (ValueError, DatabaseError):
+        visible = False
+    if not visible:
+        return JsonResponse({"visible": False, "rules": [], "can_edit": False})
+    rows = RecordingRule.objects.select_related("rotation", "playlist", "created_by").filter(
+        kind__in=("weekly", "occurrence", "rotation", "playlist", "date"))
+    return JsonResponse({"visible": True, "can_edit": _can_edit(request.user), "rules": [rule_dict(r) for r in rows]})
+
+
+@require_GET
+@never_cache
+def recording_file(request, pk):
+    """Play or download one published recording from the Aircheck destination."""
+    if response := operator_denial(request):
+        return response
+    try:
+        leg = ManualRecordingLeg.objects.get(pk=pk, state="published")
+    except (ManualRecordingLeg.DoesNotExist, ValidationError, ValueError):
+        raise Http404("No such published recording.")
+    destination = leg.recording.applied.get("destination") or {}
+    root = destination.get("path") if isinstance(destination, dict) else None
+    name = (leg.publication or {}).get("name")
+    if not root or not name or "/" in name or name.startswith("."):
+        raise Http404("The published recording's location is unknown.")
+    try:
+        fd = os.open(os.path.join(root, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        raise Http404("The published recording is no longer available.")
+    handle = os.fdopen(fd, "rb")
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        handle.close()
+        raise Http404("The published recording is not a regular file.")
+    return FileResponse(handle, as_attachment=request.GET.get("download") == "1", filename=name)

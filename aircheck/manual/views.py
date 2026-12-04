@@ -56,6 +56,7 @@ def status_snapshot(*, diagnostics=False):
     durable = data.get("durable") or {}
     current = {key: data.get(key) for key in ("state", "ready", "recording_id", "leg_id", "intent_active",
                                               "preset", "first_output_mono_ns", "authority_uncertain")}
+    current.update(scheduled=scheduled_snapshot(), scheduler=data.get("scheduler"))
     current.update(available=True, enabled=True, requested=config, intent=durable.get("intent"),
                    timeline=durable.get("timeline"), pending_finalization=bool(durable.get("pending_finalization")),
                    latest=summary(durable["recent_legs"][0]) if durable.get("recent_legs") else None,
@@ -67,6 +68,20 @@ def status_snapshot(*, diagnostics=False):
         jobs = durable.get("recent_legs", [])
         current["latest_issue"] = next((job["problem"] for job in jobs if job.get("problem")), None)
     return current
+
+
+def scheduled_snapshot():
+    """Release B: the scheduled occurrences being recorded now, for the Console badge."""
+    from aircheck.models import RecordingCoverage
+
+    try:
+        rows = (RecordingCoverage.objects.filter(ended_at__isnull=True, recording__isnull=False,
+                                                 occurrence__state__in=("active", "ending"))
+                .select_related("occurrence").order_by("begun_at"))
+        return [{"label": c.occurrence.label, "role": c.role, "mode": c.occurrence.mode,
+                 "recording_id": str(c.recording_id)} for c in rows[:4]]
+    except DatabaseError:
+        return None
 
 
 @require_GET
@@ -97,15 +112,34 @@ def command(request):
         if len(body) > 2048:
             raise ValueError
         fields = json.loads(body)
-        if not isinstance(fields, dict) or set(fields) - {"action", "command_id", "recording_id"}:
+        if not isinstance(fields, dict) or set(fields) - {"action", "command_id", "recording_id", "cancel_scheduled"}:
             raise ValueError
         action = fields["action"]
         if action not in ("start", "stop") or (action == "stop") != (fields.get("recording_id") is not None):
             raise ValueError
         command_id = str(UUID(fields["command_id"]))
         target = str(UUID(fields["recording_id"])) if action == "stop" else None
+        confirmed = fields.get("cancel_scheduled", False)
+        if type(confirmed) is not bool:
+            raise ValueError
     except (ValueError, TypeError, KeyError, AttributeError):
         return JsonResponse({"accepted": False, "reason": "Use Start or Stop with a valid command and recording UUID."}, status=400)
+    if action == "stop":
+        # Release B: stopping a scheduled recording cancels its occurrence(s), so it
+        # needs an explicit confirmation; the occurrences are suppressed first, so
+        # the scheduler can never restart what the operator stopped.
+        try:
+            from aircheck.scheduling.views import CANCEL_CONFIRMATION, cancel_occurrences, scheduled_hold
+
+            held = scheduled_hold(target)
+            if held and not confirmed:
+                return JsonResponse({"accepted": False, "reason": "scheduled_active", "confirm": CANCEL_CONFIRMATION,
+                                     "occurrences": [o.label for o in held]}, status=409)
+            if held:
+                cancel_occurrences([o.pk for o in held], request.user, "operator_stopped_recording")
+        except DatabaseError:
+            return JsonResponse({"accepted": False, "uncertain": True,
+                                 "reason": "Scheduled recording status is unavailable."}, status=503)
     outcome = {"command_id": command_id, "accepted": False, "uncertain": True}
     try:
         reply = protocol.request(protocol.signed_command(action, command_id, target, protocol.actor_for(request.user)),

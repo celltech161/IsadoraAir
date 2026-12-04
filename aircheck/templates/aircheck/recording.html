@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}Recordings — IsadoraAir{% endblock %}
+
+{% block extra_css %}
+<style>
+  .rec-page { max-width: 1180px; margin: 0 auto; padding: 1rem 16px 3rem; }
+  .rec-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .6rem 1.2rem; margin-bottom: .8rem; }
+  .rec-head h1 { margin: 0; font-size: 1.35rem; }
+  .rec-head .rec-status { color: var(--text-muted); font-size: .85rem; }
+  .rec-tabs { display: flex; gap: .35rem; flex-wrap: wrap; border-bottom: 1px solid var(--border-subtle); margin-bottom: 1rem; }
+  .rec-tabs button { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--text-muted);
+    padding: .5rem .75rem; font: inherit; font-weight: 600; cursor: pointer; }
+  .rec-tabs button[aria-selected="true"] { color: var(--text-main); border-color: var(--accent); }
+  .rec-tabs .count { font-weight: 500; opacity: .75; margin-left: .25rem; }
+  .rec-panel[hidden] { display: none; }
+  .rec-list { display: grid; gap: .55rem; }
+  .rec-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .35rem 1rem; align-items: center;
+    background: var(--panel-bg); border: 1px solid var(--border-subtle); border-radius: 8px; padding: .65rem .8rem; }
+  .rec-row h3 { margin: 0; font-size: .98rem; display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; }
+  .rec-row .when { font-variant-numeric: tabular-nums; color: var(--text-muted); font-size: .84rem; }
+  .rec-row .detail { grid-column: 1 / -1; color: var(--text-muted); font-size: .8rem; display: flex; flex-wrap: wrap; gap: .25rem .9rem; }
+  .rec-row .actions { display: flex; gap: .4rem; flex-wrap: wrap; justify-content: flex-end; }
+  .rec-row.excluded { opacity: .62; border-style: dashed; }
+  .pill { display: inline-block; border-radius: 999px; padding: .08rem .5rem; font-size: .72rem; font-weight: 700;
+    letter-spacing: .02em; border: 1px solid currentColor; text-transform: uppercase; }
+  .pill.s-active, .pill.s-waiting { color: #fb7185; }
+  .pill.s-completed { color: #4ade80; }
+  .pill.s-combined { color: #38bdf8; }
+  .pill.s-partial, .pill.s-interrupted { color: #f59e0b; }
+  .pill.s-missed, .pill.s-failed { color: #f87171; }
+  .pill.s-cancelled, .pill.s-excluded { color: var(--text-muted); }
+  .pill.s-upcoming, .pill.s-scheduled { color: #a5b4fc; }
+  .pill.s-recovered { color: #c4b5fd; }
+  .tag { font-size: .72rem; color: var(--text-muted); border: 1px solid var(--border-subtle); border-radius: 4px; padding: 0 .35rem; }
+  .tag.explicit { color: #e2e8f0; border-color: #94a3b8; }
+  .tag.recurring { border-style: dashed; }
+  .btn-small { font: inherit; font-size: .8rem; padding: .3rem .6rem; border-radius: 6px; cursor: pointer;
+    border: 1px solid var(--border-subtle); background: var(--bg-darker); color: var(--text-main); }
+  .btn-small.danger { border-color: var(--danger); color: var(--danger); }
+  .btn-small:focus-visible, .rec-tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .rec-empty { color: var(--text-muted); padding: 1rem 0; }
+  .rec-problem { color: var(--danger); margin: .5rem 0; }
+  .rec-form { display: grid; gap: .6rem; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    background: var(--panel-bg); border: 1px solid var(--border-subtle); border-radius: 8px; padding: .8rem; margin-bottom: 1rem; }
+  .rec-form label { display: grid; gap: .2rem; font-size: .8rem; color: var(--text-muted); }
+  .rec-form input, .rec-form select { font: inherit; padding: .35rem .45rem; border-radius: 6px; border: 1px solid var(--border-subtle);
+    background: var(--bg-darker); color: var(--text-main); min-width: 0; }
+  .rec-form .days { display: flex; flex-wrap: wrap; gap: .3rem; }
+  .rec-form .days label { display: inline-flex; gap: .2rem; align-items: center; color: var(--text-main); }
+  .rec-form .full { grid-column: 1 / -1; display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
+  audio { width: min(100%, 320px); height: 32px; }
+  @media (max-width: 640px) { .rec-row { grid-template-columns: 1fr; } .rec-row .actions { justify-content: flex-start; } }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="rec-page" id="recordingRoot" data-overview-url="{% url 'aircheck:recording-overview' %}"
+     data-rules-url="{% url 'aircheck:recording-rules' %}" data-cancel-url="{% url 'aircheck:recording-cancel' %}"
+     data-can-edit="{{ can_edit|yesno:'true,false' }}" data-confirm="{{ confirm_text }}">
+  <div class="rec-head">
+    <h1>Recordings</h1>
+    <span class="rec-status" id="recStatus" aria-live="polite">Loading…</span>
+    <a class="btn-small" href="{% url 'library:schedule' %}">Open Schedule</a>
+  </div>
+  <div class="rec-tabs" role="tablist" aria-label="Recording views">
+    <button role="tab" id="tab-now" aria-controls="panel-now" aria-selected="true">Now<span class="count" id="count-now"></span></button>
+    <button role="tab" id="tab-upcoming" aria-controls="panel-upcoming" aria-selected="false">Upcoming (7 days)<span class="count" id="count-upcoming"></span></button>
+    <button role="tab" id="tab-history" aria-controls="panel-history" aria-selected="false">History<span class="count" id="count-history"></span></button>
+    <button role="tab" id="tab-rules" aria-controls="panel-rules" aria-selected="false">Rules<span class="count" id="count-rules"></span></button>
+  </div>
+  <p class="rec-problem" id="recProblem" hidden></p>
+  <section class="rec-panel" id="panel-now" role="tabpanel" aria-labelledby="tab-now"><div class="rec-list" id="list-now"></div></section>
+  <section class="rec-panel" id="panel-upcoming" role="tabpanel" aria-labelledby="tab-upcoming" hidden><div class="rec-list" id="list-upcoming"></div></section>
+  <section class="rec-panel" id="panel-history" role="tabpanel" aria-labelledby="tab-history" hidden><div class="rec-list" id="list-history"></div></section>
+  <section class="rec-panel" id="panel-rules" role="tabpanel" aria-labelledby="tab-rules" hidden>
+    {% if can_edit %}
+    <form class="rec-form" id="ruleForm">
+      <label>Record
+        <select name="kind">
+          <option value="rotation">Every airing of a Rotation</option>
+          <option value="playlist">Every airing of a Playlist</option>
+          <option value="clock">A clock window</option>
+        </select>
+      </label>
+      <label data-for="rotation">Rotation
+        <select name="rotation">{% for r in rotations %}<option value="{{ r.pk }}">{{ r.name }}</option>{% endfor %}</select>
+      </label>
+      <label data-for="playlist" hidden>Playlist
+        <select name="playlist">{% for p in playlists %}<option value="{{ p.pk }}">{{ p.name }}</option>{% endfor %}</select>
+      </label>
+      <label data-for="clock" hidden>From <input type="time" name="clock_start" step="60"></label>
+      <label data-for="clock" hidden>To <input type="time" name="clock_end" step="60"></label>
+      <label data-for="clock" hidden>On date (or choose days) <input type="date" name="date"></label>
+      <div data-for="clock" class="days" hidden role="group" aria-label="Days">
+        {% for d in "MTWTFSS" %}<label><input type="checkbox" name="weekdays" value="{{ forloop.counter0 }}">{{ d }}</label>{% endfor %}
+      </div>
+      <label data-for="program">Timing
+        <select name="mode"><option value="program">Follow program (actual air)</option><option value="clock">Follow clock</option></select>
+      </label>
+      <label>Library
+        <select name="library"><option value="inherit">Station setting</option><option value="on">Add to Library</option><option value="off">Don’t add</option></select>
+      </label>
+      <label>Name (optional) <input name="label" maxlength="60" placeholder="Program name for files"></label>
+      <div class="full"><button class="btn-small" type="submit">Add rule</button><span id="ruleFormStatus" aria-live="polite"></span></div>
+    </form>
+    {% else %}
+    <p class="rec-empty">You can view recording rules. Changing them requires schedule editing and Aircheck control.</p>
+    {% endif %}
+    <div class="rec-list" id="list-rules"></div>
+  </section>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{% static 'aircheck/recording.js' %}"></script>
+{% endblock %}

@@ -102,7 +102,10 @@
     const live = timeline?.running && expected?.action !== 'stop' && snapshot?.available &&
                  !snapshot.authority_uncertain && now - snapshotAt <= STALE_MS;
     setText(time, clock(timeline ? timeline.elapsed_seconds + (live ? (now - snapshotAt) / 1000 : 0) : NaN));
-    setText(caption, `Aircheck · ${message}`);
+    const scheduled = (snapshot?.available && Array.isArray(snapshot.scheduled)) ? snapshot.scheduled : [];
+    const scheduledText = scheduled.length ? ` · Scheduled: ${scheduled.map(item => item.label).join(' + ')}` : '';
+    setText(caption, `Aircheck · ${message}${phase === 'recording' ? scheduledText : ''}`);
+    button.dataset.scheduled = String(phase === 'recording' && scheduled.some(item => item.role !== 'manual'));
     caption.dataset.warning = String(['uncertain', 'unavailable', 'waiting'].includes(phase));
     const newest = snapshot?.latest;
     const latest = snapshot?.available && !snapshot.authority_uncertain
@@ -204,6 +207,31 @@
         body: JSON.stringify(pending), signal: controller.signal,
       });
       if (response.ok) acceptReceipt(await response.json());
+      else if (response.status === 409 && pending?.action === 'stop' && !pending.cancel_scheduled) {
+        // Release B: stopping a scheduled recording cancels that occurrence only.
+        const reply = await response.json().catch(() => ({}));
+        if (window.confirm(reply.confirm || 'A scheduled recording is in progress! Cancel anyway?')) {
+          savePending({...pending, cancel_scheduled: true});
+          const confirmed = new AbortController();
+          const confirmTimer = setTimeout(() => confirmed.abort(), 4000);
+          try {
+            const again = await fetch(button.dataset.commandUrl, {
+              method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRFToken': decodeURIComponent(csrf)},
+              body: JSON.stringify(pending), signal: confirmed.signal,
+            });
+            if (again.ok) acceptReceipt(await again.json());
+            else if ([400, 401, 403, 409].includes(again.status)) {
+              rejection = 'Stop refused';
+              savePending(null);
+            }
+          } finally {
+            clearTimeout(confirmTimer);
+          }
+        } else {
+          rejection = 'Scheduled recording continues';
+          savePending(null);
+        }
+      }
       else if ([400, 401, 403].includes(response.status)) {
         // A refusal on a retry does not settle a previously uncertain write.
         rejection = retry ? 'Command access refused · Receipt remains unconfirmed' : 'Command access refused';

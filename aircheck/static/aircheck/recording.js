@@ -1,0 +1,230 @@
+/* 2.1-B Release B: the Recordings workspace (/recording/). Text only through textContent. */
+(() => {
+  const root = document.getElementById('recordingRoot');
+  if (!root) return;
+  const canEdit = root.dataset.canEdit === 'true';
+  const CONFIRM = root.dataset.confirm;
+  const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const LABELS = {
+    active: 'Recording', waiting: 'Waiting for air', upcoming: 'Scheduled', scheduled: 'Scheduled',
+    completed: 'Completed', combined: 'Combined', partial: 'Partial', interrupted: 'Interrupted',
+    missed: 'Missed', cancelled: 'Cancelled', failed: 'Failed', excluded: 'Excluded',
+  };
+  const REASONS = {
+    not_aired: 'the program did not air', recorder_disabled: 'Aircheck was disabled',
+    not_recorded: 'nothing recorded it', not_captured: 'no audio was captured for it',
+    operator_cancelled: 'cancelled by an operator', operator_stopped_recording: 'stopped by an operator',
+    duration_limit: 'the maximum recording duration was reached', disabled: 'Aircheck was disabled',
+    schedule_or_rules_changed: 'the schedule or rules changed',
+  };
+  let data = null;
+
+  const el = (tag, attrs = {}, ...children) => {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(attrs)) {
+      if (value === undefined || value === null || value === false) continue;
+      if (key === 'class') node.className = value;
+      else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+      else node.setAttribute(key, value === true ? '' : value);
+    }
+    for (const child of children.flat()) {
+      if (child === null || child === undefined || child === false) continue;
+      node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+    }
+    return node;
+  };
+  const csrf = () => decodeURIComponent((document.cookie.split('; ').find(c => c.startsWith('csrftoken=')) || '').slice(10));
+  const when = iso => iso ? new Date(iso).toLocaleString([], {weekday: 'short', month: 'short', day: 'numeric',
+                                                            hour: 'numeric', minute: '2-digit'}) : '—';
+  const time = iso => iso ? new Date(iso).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit', second: '2-digit'}) : '—';
+  const hhmm = iso => iso ? new Date(iso).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}) : '—';
+  const minutes = seconds => seconds == null ? '' : `${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, '0')}`;
+  const pill = (state, text) => el('span', {class: `pill s-${state}`}, text || LABELS[state] || state);
+  const modeText = mode => mode === 'clock' ? 'Follows clock' : 'Follows program';
+
+  async function send(url, method, body) {
+    const response = await fetch(url, {method, headers: {'Content-Type': 'application/json', 'X-CSRFToken': csrf()},
+                                       body: body === undefined ? undefined : JSON.stringify(body)});
+    const reply = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(reply.error || reply.reason || `Request failed (${response.status})`);
+    return reply;
+  }
+
+  function problem(text) {
+    const node = document.getElementById('recProblem');
+    node.hidden = !text;
+    node.textContent = text || '';
+  }
+
+  async function cancelOccurrence(key, active) {
+    if (!window.confirm(active ? CONFIRM : 'Skip this scheduled recording? Later airings are not affected.')) return;
+    try { await send(root.dataset.cancelUrl, 'POST', {key}); problem(''); } catch (e) { problem(e.message); }
+    load();
+  }
+
+  function occurrenceRow(item, {upcoming = false} = {}) {
+    const state = upcoming ? item.state === 'excluded' ? 'excluded' : (item.state === 'cancelled' ? 'cancelled' : 'upcoming') : item.display;
+    const badges = [pill(state)];
+    if (item.recovered) badges.push(pill('recovered', 'Recovered'));
+    if (item.combined && state !== 'combined') badges.push(pill('combined', 'Combined'));
+    if (item.manual) badges.push(el('span', {class: 'tag'}, 'Manual recording covered part'));
+    const rule = item.rule;
+    const details = [];
+    if (upcoming) {
+      details.push(`${when(item.start)} – ${hhmm(item.end)}`, modeText(item.mode));
+      if (rule) details.push(el('span', {class: `tag ${rule.level}`}, rule.level === 'explicit' ? 'Explicit rule' : 'Recurring rule'), rule.description);
+      if (item.rule_ids.length > 1) details.push(`${item.rule_ids.length} rules select this airing (recorded once)`);
+      if (item.excluded_by.length) details.push(`Excluded by rule #${item.excluded_by.join(', #')}`);
+      if (item.notes.includes('provenance_unavailable')) details.push('Built before program tracking: recorded by the schedule clock');
+      if (item.library !== 'inherit') details.push(item.library === 'on' ? 'Adds to Library' : 'Not added to Library');
+    } else {
+      details.push(`Scheduled ${when(item.nominal_start)} – ${hhmm(item.nominal_end)}`, modeText(item.mode));
+      if (item.actual_start) details.push(`On air ${time(item.actual_start)}${item.actual_end ? ` – ${time(item.actual_end)}` : ''}`);
+      if (item.captured) {
+        details.push(`Captured ${minutes(item.captured.covered_seconds)} of ${minutes(item.captured.wanted_seconds)}`);
+        if (item.captured.gaps?.length) details.push(`${item.captured.gaps.length} gap${item.captured.gaps.length > 1 ? 's' : ''}`);
+      }
+      if (item.reason) details.push(REASONS[item.reason] || item.reason.replaceAll('_', ' '));
+      if (item.limit_reached) details.push('Stopped at the maximum duration');
+      if (item.cancelled_by) details.push(`by ${item.cancelled_by}`);
+      if (item.notes.includes('capture_timing_unverified')) details.push('Capture timing unverified');
+      if (item.notes.includes('end_not_observed')) details.push('Program end not observed: recorded to 30 min past the scheduled end');
+    }
+    const actions = [];
+    if (upcoming && item.state === 'scheduled' && item.rule) {
+      actions.push(el('button', {class: 'btn-small', type: 'button', onclick: () => cancelOccurrence(item.key, false)}, 'Skip this one'));
+    }
+    if (!upcoming && ['active', 'waiting'].includes(item.display)) {
+      actions.push(el('button', {class: 'btn-small danger', type: 'button', onclick: () => cancelOccurrence(item.key, item.display === 'active')}, 'Cancel'));
+    }
+    for (const file of item.files || []) {
+      if (!file.url) {
+        details.push(`File ${file.state}`);
+        continue;
+      }
+      details.push(`File ${file.name}${file.duration_seconds ? ` (${minutes(file.duration_seconds)})` : ''}${file.recovered ? ' · recovered' : ''}`);
+      actions.push(el('audio', {controls: true, preload: 'none', src: file.url, 'aria-label': `Play ${file.name}`}));
+      actions.push(el('a', {class: 'btn-small', href: `${file.url}?download=1`}, 'Download'));
+      if (file.library_track) actions.push(el('a', {class: 'btn-small', href: `/track/${file.library_track}/`}, 'In Library'));
+      else if (file.library_state && file.library_state !== 'disabled') details.push(`Library: ${file.library_state}`);
+    }
+    return el('article', {class: `rec-row${state === 'excluded' ? ' excluded' : ''}`},
+      el('div', {}, el('h3', {}, item.label, ...badges)), el('div', {class: 'actions'}, ...actions),
+      el('div', {class: 'detail'}, ...details.map(d => d instanceof Node ? d : el('span', {}, d))));
+  }
+
+  function ruleRow(rule) {
+    const actions = [];
+    if (canEdit) {
+      actions.push(el('button', {class: 'btn-small', type: 'button', onclick: async () => {
+        try { await send(`${root.dataset.rulesUrl}${rule.id}/`, 'POST', {enabled: !rule.enabled}); } catch (e) { problem(e.message); }
+        load();
+      }}, rule.enabled ? 'Pause' : 'Resume'));
+      if (rule.action === 'record' && ['rotation', 'playlist', 'weekly', 'clock'].includes(rule.kind) && !(rule.kind === 'clock' && rule.date)) {
+        actions.push(el('button', {class: 'btn-small', type: 'button', onclick: async () => {
+          const day = window.prompt('Do not record on which date? (YYYY-MM-DD)');
+          if (!day) return;
+          try { await send(root.dataset.rulesUrl, 'POST', {kind: 'date', action: 'skip', date: day, parent: rule.id}); problem(''); }
+          catch (e) { problem(e.message); }
+          load();
+        }}, 'Add exception'));
+      }
+      actions.push(el('button', {class: 'btn-small danger', type: 'button', onclick: async () => {
+        if (!window.confirm(`Delete this rule?\n${rule.description}`)) return;
+        try { await send(`${root.dataset.rulesUrl}${rule.id}/`, 'DELETE'); } catch (e) { problem(e.message); }
+        load();
+      }}, 'Delete'));
+    }
+    const details = [el('span', {class: `tag ${rule.level}`}, rule.action === 'skip' ? 'Exception' : rule.level === 'explicit' ? 'Explicit' : 'Recurring')];
+    if (rule.action === 'record') {
+      details.push(modeText(rule.mode));
+      details.push(rule.library === 'inherit' ? 'Library: station setting' : rule.library === 'on' ? 'Adds to Library' : 'Not added to Library');
+    }
+    if (rule.created_by) details.push(`Created by ${rule.created_by}`);
+    return el('article', {class: 'rec-row'}, el('div', {}, el('h3', {}, rule.description, rule.enabled ? null : pill('cancelled', 'Paused'))),
+      el('div', {class: 'actions'}, ...actions), el('div', {class: 'detail'}, ...details.map(d => d instanceof Node ? d : el('span', {}, d))));
+  }
+
+  function fill(id, rows, empty) {
+    const list = document.getElementById(`list-${id}`);
+    list.replaceChildren(...(rows.length ? rows : [el('p', {class: 'rec-empty'}, empty)]));
+    document.getElementById(`count-${id}`).textContent = rows.length ? `(${rows.length})` : '';
+  }
+
+  function render() {
+    const config = data.configuration || {};
+    document.getElementById('recStatus').textContent = config.enabled
+      ? `Aircheck enabled · clock recordings keep ${config.pre_roll} s before and ${config.post_roll} s after · limit ${config.max_duration_minutes} min`
+      : 'Aircheck is disabled: scheduled recordings will be missed';
+    fill('now', data.active.map(o => occurrenceRow(o)), 'Nothing scheduled is being recorded now.');
+    fill('upcoming', data.upcoming.map(o => occurrenceRow(o, {upcoming: true})), 'No scheduled recordings in the next 7 days.');
+    fill('history', data.history.map(o => occurrenceRow(o)), 'No scheduled recordings yet.');
+    fill('rules', data.rules.map(ruleRow), 'No recording rules. Use the cassette on the Schedule, or add one here.');
+    problem(data.upcoming_problem);
+  }
+
+  async function load() {
+    try {
+      const response = await fetch(root.dataset.overviewUrl, {cache: 'no-store'});
+      if (!response.ok) throw new Error(`Recordings are unavailable (${response.status})`);
+      data = await response.json();
+      render();
+    } catch (e) {
+      problem(e.message);
+    }
+  }
+
+  for (const tab of root.querySelectorAll('[role="tab"]')) {
+    tab.addEventListener('click', () => {
+      for (const other of root.querySelectorAll('[role="tab"]')) {
+        const selected = other === tab;
+        other.setAttribute('aria-selected', String(selected));
+        document.getElementById(other.getAttribute('aria-controls')).hidden = !selected;
+      }
+      try { sessionStorage.setItem('recording.tab', tab.id); } catch (_) { /* optional */ }
+    });
+  }
+  try {
+    const saved = sessionStorage.getItem('recording.tab');
+    if (saved && document.getElementById(saved)) document.getElementById(saved).click();
+  } catch (_) { /* optional */ }
+
+  const form = document.getElementById('ruleForm');
+  if (form) {
+    const sync = () => {
+      const kind = form.kind.value;
+      for (const node of form.querySelectorAll('[data-for]')) {
+        const target = node.dataset.for;
+        node.hidden = !(target === kind || (target === 'program' && kind !== 'clock'));
+      }
+    };
+    form.kind.addEventListener('change', sync);
+    sync();
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const kind = form.kind.value;
+      const body = {kind, action: 'record', library: form.library.value, label: form.label.value,
+                    mode: kind === 'clock' ? 'clock' : form.mode.value};
+      if (kind === 'rotation') body.rotation = Number(form.rotation.value);
+      if (kind === 'playlist') body.playlist = Number(form.playlist.value);
+      if (kind === 'clock') {
+        Object.assign(body, {clock_start: form.clock_start.value, clock_end: form.clock_end.value,
+                             date: form.date.value || null,
+                             weekdays: [...form.querySelectorAll('input[name="weekdays"]:checked')].map(i => Number(i.value))});
+      }
+      const status = document.getElementById('ruleFormStatus');
+      try {
+        await send(root.dataset.rulesUrl, 'POST', body);
+        status.textContent = 'Rule added.';
+        form.reset();
+        sync();
+      } catch (e) {
+        status.textContent = e.message;
+      }
+      load();
+    });
+  }
+
+  load();
+  setInterval(() => { if (!document.hidden) load(); }, 10000);
+})();
