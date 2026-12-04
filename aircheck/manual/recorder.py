@@ -848,6 +848,9 @@ class Recorder:
                 if problem:
                     self.persist_cancellation("continuation_encoder_unavailable")
                     return
+                # The restart limit counts from here, before staging that can block.
+                if not self.authority.begin_attempt(root.pk):
+                    return
                 arrival = {"mono_ns": time.monotonic_ns(), "utc_ns": time.time_ns()}
                 request = Request(opened_by=root.authority,
                                   hold_back_seconds=root.applied.get("hold_back_seconds", 0))

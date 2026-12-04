@@ -25,6 +25,10 @@ TERMINAL_STAGE_REASONS = frozenset({"operator_stop", "operator_cancel", "disable
 MIN_REMAINDER_NS = 10**9
 # The unit's start limit allows three starts in ten minutes. A recording whose
 # continuation keeps ending the recorder must give up before that is used up.
+# The marker (applied["recovered"]) records a recovery from an unclean exit. It is
+# written when that recovery's first continuation attempt begins, before staging
+# that can block, not when ownership is taken: holding the recording, including
+# while waiting for the clock, is not an attempt (r0155 operator decision).
 RECOVERY_SPACING_NS = 10 * 60 * 10**9
 REPEATED_RESTART = "continuation_repeated_restart"
 
@@ -80,6 +84,8 @@ class Authority:
         self.register_library = register_library
         self.library_category_id = library_category_id
         self.configuration_guard = configuration_guard or (lambda *, continuing: None)
+        # The root this process took over after an unclean exit, until its marker is written.
+        self.unclean_takeover = None
 
     @contextmanager
     def lease(self):
@@ -118,20 +124,40 @@ class Authority:
                     self._cancel(root, reason, {"interruption": evidence})
                 else:
                     # Waiting for the clock too: the intent is owned, no leg is staged.
+                    # Taking ownership leaves the restart marker as it is; the first
+                    # continuation attempt of an unclean recovery writes it.
                     root.owner, root.state, root.interruption = self.owner, "waiting", evidence
+                    root.save(update_fields=["owner", "state", "interruption"])
                     if not clean:
-                        root.applied = dict(root.applied,
-                                            recovered={key: now[key] for key in ("boot_id", "mono_ns")})
-                    root.save(update_fields=["owner", "state", "interruption", "applied"])
+                        self.unclean_takeover = root.pk
         if not reason:
             self.incumbent = str(root.pk), str(root.current_leg_id)
 
     def repeated_restart(self, root, now):
-        """Refuse a second continuation after an unclean exit soon after the first."""
+        """Refuse a second unclean exit within ten minutes of the first recovery's attempt, in one boot."""
         prior = root.applied.get("recovered")
         if (prior and prior["boot_id"] == now["boot_id"]
                 and now["mono_ns"] - prior["mono_ns"] < RECOVERY_SPACING_NS):
             return REPEATED_RESTART
+
+    def begin_attempt(self, root_id):
+        """Before staging a continuation: write the marker of an unclean recovery, durably.
+
+        Only the first attempt after an unclean takeover writes it, and a marker
+        from this boot still inside the spacing is kept. Clean takeovers and later
+        attempts change nothing. False if the intent is no longer ours.
+        """
+        with write_authority():
+            root = self.waiting()
+            if root is None or root.pk != root_id:
+                return False
+            if self.unclean_takeover == root.pk:
+                now = self.clock()
+                if not self.repeated_restart(root, now):
+                    root.applied = dict(root.applied, recovered={key: now[key] for key in ("boot_id", "mono_ns")})
+                    root.save(update_fields=["applied"])
+        self.unclean_takeover = None
+        return True
 
     def restart_disposition(self, root):
         leg = Leg.objects.filter(pk=root.current_leg_id, recording=root).first()

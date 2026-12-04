@@ -240,9 +240,16 @@ stop audio reaching the encoder.
 * A recording is continued after an unclean recorder exit at most once in ten
   minutes of one boot. A second such exit ends the intent
   (`continuation_repeated_restart`) and leaves the preserved audio for recovery.
-  A service restart that releases the recording, or a reboot, does not count.
-  This keeps a failing continuation inside the unit's start limit of three
-  starts in ten minutes, which is unchanged.
+  The marker (`applied["recovered"]`) of the first recovery is written durably
+  when that recovery's first continuation attempt begins, before any staging
+  that can block (`Authority.begin_attempt`), not when ownership is taken (r0155
+  operator decision). So exits while the recording is only held, for example
+  waiting for the clock after a reboot, do not count, while an exit during
+  staging does. A marker from this boot still inside the ten minutes is never
+  moved or cleared by clock waiting, ownership or a restart. A service restart
+  that releases the recording, or a reboot, does not count. This keeps a
+  failing continuation inside the unit's start limit of three starts in ten
+  minutes, which is unchanged.
 * Startup removes nothing from staging. A recorder that exits while staging a
   continuation leaves that reservation: an empty directory, or an empty source
   with `start.json` or `start.json.pending`. The orphan inventory lists it.

@@ -175,7 +175,9 @@ completes, start the unit again if it was running.
 
 Recovery from an unexpected interruption can produce a separate linked
 `-contN` file, with a recorded gap. If the recorder exits uncleanly a
-second time within ten minutes, the recording is not continued again.
+second time within ten minutes of continuing, the recording is not continued
+again. Restarts while it only waits, for example for the clock after a reboot,
+do not count.
 Check staging storage and review the recovered files in the Library. An
 interrupted attempt can leave an empty staging directory. It is listed as an
 orphan and is not removed automatically. A
