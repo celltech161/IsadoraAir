@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "release_id": "r0154",
+  "previous_release_id": "r0153",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Roadmap 2.1-B Release A: Aircheck recorder foundation and a maximum recording duration (default 240 minutes). Additive aircheck.0005, collectstatic, Gunicorn restart. SPECIAL PROCEDURE: the update does not restart the recorder; with no recording active, stop isadoraair-manual-aircheck before installing and start it afterwards. No engine or encoder restart. No automated program recording. Install from r0153 only.",
+  "migrations_required": [
+    "aircheck.0005_manualaircheckconfig_max_duration_minutes"
+  ],
+  "migration_compatibility": "additive",
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": true,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0153",
+  "protected_runtime": null
+}
