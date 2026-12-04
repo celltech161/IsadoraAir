@@ -195,6 +195,18 @@ shortfall, A is already closed and no combined recording can be made.
   removed and the audio already recorded is published as recovered. It is not
   retried and no clock is reconstructed. A continuation in the same boot is
   measured monotonically and does not depend on this.
+* r0155: before that check, a reboot continuation whose interruption had a
+  verified UTC waits for this boot's clock instead of being refused
+  (`restart.clock_pending`). The intent stays open in `waiting` and nothing is
+  staged while this boot's clock is unverified, for up to `CLOCK_WAIT_NS` (5
+  minutes) of time since boot (CLOCK_BOOTTIME, independent of the wall clock),
+  and for `CLOCK_SETTLE_NS` (1 s) after the synchronization marker changes, so
+  that capture dated before a synchronization step leaves the ring end first.
+  This applies at startup (`initialize`), on each tick (`expire`), at a clean
+  release and at the continuation commit, which returns without closing
+  anything. Afterwards every check above runs unchanged, including the 50 ms
+  agreement; a witness that was itself unverified is refused at once, as
+  before. The waiting time is charged to the span by the same UTC rule.
 * At the limit the input ends on that sample, the encoder drains, the intent
   closes with cancellation reason `duration_limit`, and a healthy source
   publishes normally. An encoder or capture fault still gives a failed or

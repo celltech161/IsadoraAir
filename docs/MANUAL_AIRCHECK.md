@@ -99,6 +99,16 @@ reboot cannot be trusted, it does not continue at all; what was already recorded
 is published as recovered. The limit protects disk space and is not an exact
 cut: record the handles you need and trim afterwards.
 
+After an abrupt reboot the recorder may start before the system clock is
+synchronized. It then holds the interrupted recording, without recording, for
+up to 5 minutes after boot, and continues once time synchronization has
+completed. While it waits, the Console shows "Waiting to continue" and its
+button stops the held recording at once; a new recording cannot start until
+then. If the clock is still
+unverified 5 minutes after boot, the recording ends as
+`continuation_clock_uncertain`. The time spent waiting counts against the
+maximum duration.
+
 The page shows what the running recorder enforces. After an update, a recorder
 that has not been restarted enforces no limit and the page says so. For this
 update, follow the order in the

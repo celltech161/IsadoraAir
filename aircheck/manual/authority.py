@@ -33,6 +33,11 @@ class CommandConflict(ValueError):
     pass
 
 
+def settled(reason):
+    """A refusal that closes the intent; waiting for the clock is not one."""
+    return None if reason == restart.CLOCK_PENDING else reason
+
+
 def instant(ns):
     return datetime.fromtimestamp(ns / 10**9, utc.utc)
 
@@ -107,11 +112,12 @@ class Authority:
                 clean = (root.state == "waiting" and root.owner == RELEASED_OWNER
                          and bool(root.interruption.get("clean_release")))
                 now = self.clock()
-                reason = (self.continuation_refusal(root, evidence)
+                reason = (settled(self.continuation_refusal(root, evidence))
                           or (None if clean else self.repeated_restart(root, now)))
                 if reason:
                     self._cancel(root, reason, {"interruption": evidence})
                 else:
+                    # Waiting for the clock too: the intent is owned, no leg is staged.
                     root.owner, root.state, root.interruption = self.owner, "waiting", evidence
                     if not clean:
                         root.applied = dict(root.applied,
@@ -191,7 +197,7 @@ class Authority:
         with write_authority():
             root = self.waiting()
             if root:
-                reason = self.continuation_refusal(root)
+                reason = settled(self.continuation_refusal(root))
                 if reason:
                     self._cancel(root, reason, {})
                 else:
@@ -351,8 +357,11 @@ class Authority:
         return Recording.objects.filter(open=True, owner=self.owner, state="waiting").first()
 
     def continuation_refusal(self, root, evidence=None):
+        """Why ``root`` cannot continue now; ``restart.CLOCK_PENDING`` if that is not known yet."""
         witness = root.interruption if evidence is None else evidence
         now = self.clock()
+        if restart.clock_pending(witness, now):
+            return restart.CLOCK_PENDING
         reason = restart.timing_refusal(witness, now)
         if reason:
             return reason
@@ -364,15 +373,16 @@ class Authority:
             return "continuation_limit"
 
     def expire(self, root_id):
+        """A refusal (the intent is closed), ``restart.CLOCK_PENDING`` (keep waiting) or None."""
         with write_authority():
             root = self.waiting()
             if root and root.pk == root_id:
                 reason = self.continuation_refusal(root)
-                if reason:
+                if settled(reason):
                     self._cancel(root, reason, {})
             else:
                 return None
-        if reason:
+        if settled(reason):
             self.incumbent = None
         return reason
 
@@ -388,6 +398,8 @@ class Authority:
             if self.configuration_guard(continuing=True):
                 return False
             reason = self.continuation_refusal(root) or self.span_refusal(root, manifest.get("span") or {})
+            if reason == restart.CLOCK_PENDING and not marker:
+                return False        # the clock changed since the reservation; nothing is closed
             if marker or reason:
                 self._cancel(root, "continuation_cancelled_by_witness" if marker else reason, {"witness": marker})
                 return False
