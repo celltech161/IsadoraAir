@@ -400,9 +400,12 @@ class MigrationRegressionTests(TransactionTestCase):
             pending = [f"{migration.app_label}.{migration.name}" for migration, backwards in executor.migration_plan(leaves)
                        if not backwards]
             self.assertEqual(set(pending), set(after))
-            for step in updatecenter_probe._serialize_exact_plan(loader, pending):
-                self.assertEqual([op["operation"] for op in step["operations"]], after[step["ref"]])
-                self.assertTrue(all(op["classification"] == "additive" for op in step["operations"]))
+            # Use fresh migration definitions for classification, as Update
+            # Center does. The earlier loader has rendered historical models.
+            for step in updatecenter_probe._serialize_exact_plan(MigrationLoader(None), pending):
+                operations = step["operations"]
+                self.assertEqual([op["operation"] for op in operations], after[step["ref"]])
+                self.assertEqual([op["classification"] for op in operations], ["additive"] * len(operations), step)
             executor.migrate(leaves)
             loader = MigrationLoader(connection)
             loader.check_consistent_history(connection)
