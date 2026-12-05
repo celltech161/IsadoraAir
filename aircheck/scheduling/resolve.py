@@ -46,6 +46,7 @@ class Candidate:
     excluded_by: list = field(default_factory=list)
     truncated: bool = False
     notes: list = field(default_factory=list)
+    schedule_key: str | None = None
 
     @property
     def id(self):
@@ -146,6 +147,42 @@ def recording_name(candidate, zone=None):
     return f"{_slug(candidate.label)}-{when}"
 
 
+def _reuse_occurrences(candidates):
+    """Keep a persisted identity for an unambiguous edit to the same airing."""
+    from aircheck.models import RecordingOccurrence
+
+    if not candidates:
+        return
+    keys = {candidate.key for candidate in candidates}
+    rows = list(RecordingOccurrence.objects.filter(
+        nominal_start__lt=max(candidate.nominal_end for candidate in candidates),
+        nominal_end__gt=min(candidate.nominal_start for candidate in candidates)))
+    existing_keys = {row.key for row in rows} & keys
+    unmatched = [(row, set(row.rule_ids)) for row in rows if row.key not in keys]
+    matches = {}
+    counts = {}
+    for candidate in candidates:
+        if candidate.key in existing_keys:
+            continue
+        for row, rule_ids in unmatched:
+            if row.nominal_end <= candidate.nominal_start or row.nominal_start >= candidate.nominal_end:
+                continue
+            if not rule_ids.intersection(candidate.rule_ids):
+                continue
+            if (row.content_kind, row.content_id) != (candidate.content_kind, candidate.content_id):
+                same_position = (candidate.rule.kind in ("occurrence", "weekly")
+                                 and candidate.nominal_start == row.nominal_start
+                                 and row.state in ("scheduled", "superseded", "cancelled"))
+                if not same_position:
+                    continue
+            matches.setdefault(candidate.key, []).append(row)
+            counts[row.pk] = counts.get(row.pk, 0) + 1
+    for candidate in candidates:
+        prior = matches.get(candidate.key, [])
+        if candidate.key not in existing_keys and len(prior) == 1 and counts[prior[0].pk] == 1:
+            candidate.schedule_key, candidate.key = candidate.key, prior[0].key
+
+
 def resolve(start, end, *, rules=None, zone=None, include_excluded=False, all_runs=None):
     """Occurrences overlapping [start, end) that the enabled rules select.
 
@@ -211,5 +248,6 @@ def resolve(start, end, *, rules=None, zone=None, include_excluded=False, all_ru
                                provenance="clock", nominal_start=window[0], nominal_end=window[1], rule=winner,
                                rule_ids=contributing, library=winner.library if winner else "inherit",
                                excluded_by=excluded))
+    _reuse_occurrences([candidate for candidate in found if candidate.recorded])
     found.sort(key=lambda c: (c.nominal_start, c.key))
     return found

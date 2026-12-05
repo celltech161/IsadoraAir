@@ -243,17 +243,23 @@ class Coordinator:
                     outcome["first_seen_after_start"] = now.isoformat()
                 RecordingOccurrence.objects.get_or_create(
                     key=candidate.key,
-                    defaults=dict(fields, id=candidate.id, evidence={"next": following.get(candidate.key)},
+                    defaults=dict(fields, id=candidate.id, evidence={"next": following.get(candidate.schedule_key or candidate.key)},
                                   outcome=outcome))
-            elif row.state == "scheduled":
-                RecordingOccurrence.objects.filter(pk=row.pk, state="scheduled").update(
-                    **fields, evidence=dict(row.evidence, next=following.get(candidate.key)), updated_at=now)
+            elif row.state in ("scheduled", "superseded"):
+                outcome = dict(row.outcome)
+                if row.state == "superseded":
+                    if now >= candidate.nominal_end:
+                        continue
+                    outcome.pop("reason", None)
+                RecordingOccurrence.objects.filter(pk=row.pk, state=row.state).update(
+                    **fields, state="scheduled", outcome=outcome, updated_at=now,
+                    evidence=dict(row.evidence, next=following.get(candidate.schedule_key or candidate.key)))
             elif row.state in RecordingOccurrence.ACTIVE_STATES:
                 # Once begun, timing and preferences are fixed; the program's
                 # extent and successor can still be learned.
                 RecordingOccurrence.objects.filter(pk=row.pk, state=row.state).update(
                     nominal_end=candidate.nominal_end, rule_ids=candidate.rule_ids,
-                    evidence=dict(row.evidence, next=following.get(candidate.key)), updated_at=now)
+                    evidence=dict(row.evidence, next=following.get(candidate.schedule_key or candidate.key)), updated_at=now)
         stale = RecordingOccurrence.objects.filter(state="scheduled", nominal_start__gt=now - LOOKBACK).exclude(
             key__in=keys).exclude(nominal_start__gt=now + ARM_PROGRAM)
         for row in stale:

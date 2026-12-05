@@ -80,6 +80,7 @@ class Segment:
     name: str
     source: str
     log_id: int | None = None
+    origin: str = ""
 
     @property
     def content(self):
@@ -113,7 +114,8 @@ class Run:
 
     @property
     def key(self):
-        return f"run|{self.kind}:{self.content_id}|{self.start.astimezone(UTC).isoformat()}"
+        anchor = "continuous" if self.truncated else self.start.astimezone(UTC).isoformat()
+        return f"run|{self.kind}:{self.content_id}|{anchor}"
 
 
 def _schedule_index(profile, dates):
@@ -149,7 +151,7 @@ def _schedule_segments(hour_start, day, hour, index, source):
         result.append(Segment(start=hour_start + timedelta(minutes=item.start_minute), hour_start=hour_start,
                               local_date=day, local_hour=hour, minute=item.start_minute,
                               kind=block.content_kind, content_id=content.pk if content else None,
-                              name=content.name if content else "", source=source))
+                              name=content.name if content else "", source=source, origin=item.origin))
     return result
 
 
@@ -164,7 +166,8 @@ def _log_segments(hour_start, day, hour, log):
             continue
         result.append(Segment(start=hour_start + timedelta(minutes=minute), hour_start=hour_start, local_date=day,
                               local_hour=hour, minute=minute, kind=kind, content_id=entry.get("id"),
-                              name=str(entry.get("name") or ""), source="log", log_id=log.pk))
+                              name=str(entry.get("name") or ""), source="log", log_id=log.pk,
+                              origin=entry.get("origin", "")))
     result.sort(key=lambda s: s.minute)
     return result
 
@@ -202,7 +205,7 @@ def segments(start, end, *, zone=None, profile=None, use_schedule=True):
     return result
 
 
-def runs(items, *, range_start=None):
+def runs(items, *, range_start=None, positions=frozenset(), zone=None):
     """Group segments into maximal same-source runs with nominal ends.
 
     A segment lasts until the next segment starts, provided that one begins in
@@ -211,6 +214,7 @@ def runs(items, *, range_start=None):
     with no segments at all ends the previous run at that hour's start.
     """
     result = []
+    positioned = False
     for index, segment in enumerate(items):
         following = items[index + 1] if index + 1 < len(items) else None
         hour_end = segment.hour_start + HOUR
@@ -219,11 +223,25 @@ def runs(items, *, range_start=None):
         else:
             end = hour_end
         current = result[-1] if result else None
+        day = segment.local_date
+        minute = segment.local_hour * 60 + segment.minute
+        selected = ((day, minute) in positions or (day.weekday(), minute) in positions)
+        if selected:
+            selected = segment.start == to_utc(day, minute, zone or station_zone())
+        # Exact position selectors can distinguish same-source programs.
+        # A position inside a segment still selects its containing run.
+        explicit = selected and positioned
+        if current is not None:
+            previous = current.segments[-1]
+            explicit |= (segment.minute != 0 and previous.hour_start == segment.hour_start)
+            explicit |= (segment.origin == "date_override") != (previous.origin == "date_override")
         if (current is not None and segment.content is not None and segment.content == current.content
-                and current.end == segment.start):
+                and current.end == segment.start and not explicit):
             current.end = end
             current.segments.append(segment)
+            positioned |= selected
             continue
+        positioned = selected
         result.append(Run(kind=segment.kind, content_id=segment.content_id, name=segment.name, start=segment.start,
                           end=end, segments=[segment],
                           truncated=range_start is not None and segment.hour_start <= range_start))
@@ -232,7 +250,18 @@ def runs(items, *, range_start=None):
 
 def program_runs(start, end, *, zone=None, lookback=timedelta(hours=26)):
     """Runs overlapping [start, end), resolved with enough history to find their true starts."""
+    from aircheck.models import RecordingRule
+
     zone = zone or station_zone()
+    positions = {(day if day is not None else weekday, minute)
+                 for day, weekday, minute in RecordingRule.objects.filter(
+                     action="record", kind__in=("occurrence", "weekly")).values_list("date", "weekday", "start_minute")}
     first = start - lookback
-    found = runs(segments(first, end, zone=zone), range_start=first)
+    found = runs(segments(first, end, zone=zone), range_start=first, positions=positions, zone=zone)
+    if found and found[0].truncated and found[0].end > start:
+        # A full weekly cycle (plus DST margin) distinguishes a long program
+        # from a source with no observed start. The latter has a stable key
+        # independent of where discovery happened to begin.
+        first = start - max(lookback, timedelta(days=8))
+        found = runs(segments(first, end, zone=zone), range_start=first, positions=positions, zone=zone)
     return [run for run in found if run.end > start and run.start < end]
