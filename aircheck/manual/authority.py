@@ -262,6 +262,12 @@ class Authority:
                                    or occurrence.outcome.get("final_reason")):
                     return self._respond(command, "start", None, actor, arrival,
                                          {"accepted": False, "reason": "scheduled_occurrence_cancelled"})
+                if occurrence and occurrence.evidence.get("duration_deadline_utc_ns") is not None:
+                    rollover = {"cut_utc_ns": occurrence.evidence.get("resume_utc_ns"),
+                                "deadline_utc_ns": occurrence.evidence["duration_deadline_utc_ns"]}
+                    if (arrival.get("parameters") or {}).get("rollover") != rollover:
+                        return self._respond(command, "start", None, actor, arrival,
+                                             {"accepted": False, "reason": "scheduled_duration_budget_changed"})
             recording_id = UUID(manifest["recording_id"])
             when = instant(arrival["utc_ns"])
             prefix = manifest.get("name_prefix") or when.astimezone(self.zone).strftime("manual-aircheck-%Y%m%d-%H%M%S")

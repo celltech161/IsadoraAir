@@ -36,6 +36,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from aircheck.manual import protocol
+from aircheck.manual.config import RING_SECONDS
 from aircheck.models import (ManualAircheckConfig, ManualCommandReceipt, ManualRecording, ManualRecordingLeg,
                              RecordingCoverage, RecordingOccurrence)
 from aircheck.scheduling import evidence
@@ -193,12 +194,13 @@ class Coordinator:
         uncovered = sorted((o for o in occurrences.values()
                             if o.state in RecordingOccurrence.ACTIVE_STATES and o.pk not in live
                             and not o.outcome.get("final_reason") and bounds[o.pk].due and not bounds[o.pk].not_aired
+                            and self.rollover_eligible(o, bounds[o.pk], now)
                             and (o.retry_after is None or o.retry_after <= now) and o.attempts < MAX_STARTS),
                            key=lambda o: (self.want_start(o, bounds[o.pk]), o.key))
         root = ManualRecording.objects.filter(open=True).first()
         if root is None:
-            startable = [o for o in uncovered if not bounds[o.pk].ended
-                         and (o.mode != "clock" or now >= o.nominal_start)]
+            startable = [o for o in uncovered if o.evidence.get("duration_deadline_utc_ns") is not None
+                         or (not bounds[o.pk].ended and (o.mode != "clock" or now >= o.nominal_start))]
             if startable:
                 self.start(startable[0], bounds[startable[0].pk], now)
         elif root.authority.startswith(protocol.SCHEDULER_PREFIX):
@@ -277,7 +279,7 @@ class Coordinator:
             return Bound(start=start if in_window or now >= start else None, end=end if now >= end else None,
                          airing=in_window, reason="clock")
         found = evidence.program_boundaries(occurrence, self.next_run(occurrence), now, zone=self.zone)
-        bound = Bound(start=found.start, end=found.end, airing=found.airing, reason=found.reason,
+        bound = Bound(start=found.start, end=found.end, airing=found.member_airing, reason=found.reason,
                       not_aired=found.not_aired)
         changes = {}
         if found.start and occurrence.actual_start != found.start:
@@ -298,7 +300,8 @@ class Coordinator:
     def want_start(self, occurrence, bound):
         """The instant a new recording for this occurrence should begin from."""
         resume = (occurrence.evidence or {}).get("resume_utc_ns")
-        start = bound.start
+        start = (self.want_start_bound(occurrence, bound) if occurrence.evidence.get("duration_deadline_utc_ns")
+                 else bound.start)
         if isinstance(resume, int) and from_ns(resume) > start:
             start = from_ns(resume)
         return start
@@ -307,6 +310,15 @@ class Coordinator:
         if occurrence.mode == "clock":
             return bound.end
         return bound.end + end_margin() if bound.end else None
+
+    def rollover_eligible(self, occurrence, bound, now):
+        deadline = occurrence.evidence.get("duration_deadline_utc_ns")
+        if deadline is None:
+            return True
+        # Drain can finish after the allowance's last sample is captured.
+        # While the program is still eligible, a placed Start can save that
+        # historical remainder. The recorder refuses if none of it remains.
+        return bound.airing and occurrence.evidence["resume_utc_ns"] <= ns(now) < deadline + RING_SECONDS * 10**9
 
     # -------------------------------------------------------------- settling
     def settle(self, now):
@@ -323,6 +335,13 @@ class Coordinator:
             if cov.occurrence.state == "cancelled":
                 self.end_coverage(cov, now, "operator_cancelled")
                 return
+            deadline = cov.occurrence.evidence.get("duration_deadline_utc_ns")
+            if deadline is not None:
+                bound = self.bound(cov.occurrence, now)
+                if not self.rollover_eligible(cov.occurrence, bound, now):
+                    if bound.ended or bound.not_aired or ns(now) >= deadline:
+                        self.end_coverage(cov, now, "rollover_no_longer_eligible")
+                    return
             if cov.requested.get("sends", 0) >= MAX_UNCERTAIN_SENDS:
                 self.end_coverage(cov, now, "start_unconfirmed")
                 self.after_refusal(cov.occurrence, "start_unconfirmed", now)
@@ -354,16 +373,39 @@ class Coordinator:
                 return
             if cov.role == "manual" or (scheduled_stop and reason in OPERATOR_REASONS):
                 resume = ended if isinstance(ended, int) else ns(now)
+                if occurrence.evidence.get("duration_deadline_utc_ns") is not None:
+                    resume = max(resume, occurrence.evidence["resume_utc_ns"])
                 RecordingOccurrence.objects.filter(pk=occurrence.pk, state=occurrence.state).update(
                     evidence=dict(occurrence.evidence, resume_utc_ns=resume), updated_at=now)
                 return
             outcome.setdefault("interruptions", []).append({"reason": reason, "at": now.isoformat(),
                                                             "recording": str(root.pk)})
-            if reason in FINAL_REASONS:
+            next_evidence = dict(occurrence.evidence, resume_utc_ns=max(ns(now), occurrence.evidence.get("resume_utc_ns", 0)))
+            rollover = self.rollover_after_limit(cov, ended or ns(now)) if reason == "duration_limit" else None
+            if rollover is not None:
+                next_evidence.update(rollover)
+            elif reason in FINAL_REASONS:
                 outcome["final_reason"] = reason
-            fields = {"outcome": outcome, "updated_at": now,
-                      "evidence": dict(occurrence.evidence, resume_utc_ns=ns(now))}
+            fields = {"outcome": outcome, "updated_at": now, "evidence": next_evidence}
             RecordingOccurrence.objects.filter(pk=occurrence.pk, state=occurrence.state).update(**fields)
+
+    def rollover_after_limit(self, cov, fallback_utc_ns):
+        """Carry forward the later occurrence's original allowance and the actual PCM cut."""
+        if cov.role != "associated":
+            return None
+        occurrence, root = cov.occurrence, cov.recording
+        limit = root.applied.get("max_seconds")
+        if limit is None:
+            return None
+        deadline = occurrence.evidence.get("duration_deadline_utc_ns")
+        if deadline is None:
+            opened_at = self.want_start_bound(occurrence, Bound())
+            deadline = ns(opened_at) + limit * 10**9
+        result = root.legs.filter(pk=root.current_leg_id).values_list("result", flat=True).first() or {}
+        cut = result.get("end_sample_utc_ns") or fallback_utc_ns
+        if occurrence.evidence.get("resume_utc_ns", 0) < cut < deadline:
+            return {"resume_utc_ns": cut, "duration_deadline_utc_ns": deadline}
+        return None
 
     def end_coverage(self, cov, now, reason):
         RecordingCoverage.objects.filter(pk=cov.pk, ended_at__isnull=True).update(ended_at=now, end_reason=reason[:64])
@@ -379,8 +421,13 @@ class Coordinator:
                 continue      # the open recording may hold it; it is associated first, then concluded
             bound = bounds[occurrence.pk]
             final = occurrence.outcome.get("final_reason")
-            if not (bound.ended or bound.not_aired or final or occurrence.attempts >= MAX_STARTS):
+            deadline = occurrence.evidence.get("duration_deadline_utc_ns")
+            expired = deadline is not None and ns(now) >= deadline and not self.rollover_eligible(occurrence, bound, now)
+            ended = bound.ended and not (deadline is not None and bound.airing)
+            if not (ended or bound.not_aired or final or expired or occurrence.attempts >= MAX_STARTS):
                 continue
+            if expired and not (ended or final):
+                occurrence.outcome = dict(occurrence.outcome, final_reason="duration_limit")
             if bound.not_aired and not RecordingCoverage.objects.filter(occurrence=occurrence).exists():
                 self.conclude(occurrence, "missed", {"reason": "not_aired"}, now)
                 continue
@@ -408,8 +455,9 @@ class Coordinator:
         start = self.want_start_bound(occurrence, bound)
         end = self.want_end(occurrence, bound) if bound.end else None
         if end is None:
-            end = (occurrence.actual_end or occurrence.nominal_end) + (
-                timedelta(seconds=occurrence.post_roll) if occurrence.mode == "clock" else timedelta())
+            end = occurrence.actual_end or occurrence.nominal_end
+        if occurrence.mode == "clock" and (not bound.end or occurrence.evidence.get("duration_deadline_utc_ns")):
+            end += timedelta(seconds=occurrence.post_roll)
         intervals, unverified = [], False
         for leg in legs:
             result = leg["result"] or {}
@@ -464,6 +512,11 @@ class Coordinator:
         placement = {"hold_back": True, "name": recording_name(occurrence, self.zone),
                      "pre_roll": occurrence.pre_roll if occurrence.mode == "clock" else 0,
                      "post_roll": occurrence.post_roll if occurrence.mode == "clock" else 0}
+        deadline = occurrence.evidence.get("duration_deadline_utc_ns")
+        if deadline is not None:
+            placement["pre_roll"] = 0
+            placement["rollover"] = {"cut_utc_ns": occurrence.evidence["resume_utc_ns"],
+                                     "deadline_utc_ns": deadline}
         if (occurrence.outcome or {}).get("placement_refused") != attempt and now - at < timedelta(hours=24):
             placement["at_utc_ns"] = ns(at)
         with transaction.atomic():
@@ -510,6 +563,10 @@ class Coordinator:
             return
         reason = str(response.get("reason") or "refused")
         self.end_coverage(cov, now, reason)
+        if reason == "duration_limit" and occurrence.evidence.get("duration_deadline_utc_ns"):
+            RecordingOccurrence.objects.filter(pk=occurrence.pk, state=occurrence.state).update(
+                outcome=dict(occurrence.outcome, final_reason=reason), updated_at=now)
+            return
         if reason == "manual_recording_busy":
             # Another recording opened first; it will be covered or followed.
             RecordingOccurrence.objects.filter(pk=occurrence.pk, state=occurrence.state).update(
@@ -615,17 +672,23 @@ class Coordinator:
         if not held:
             self.stop(root, None, 0, now, reason="clock_before_window")
             return
-        ends = [self.want_end(o, bounds[o.pk]) for o in held]
-        if all(end is not None for end in ends):
-            post_rolls = [o.post_roll if o.mode == "clock" else 0 for o in held]
-            trailing = max(zip(held, ends, post_rolls), key=lambda entry: entry[1] + timedelta(seconds=entry[2]))
-            occurrence, end, post_roll = trailing
+        stops = [(o, *self.stop_boundary(o, bounds[o.pk])) for o in held]
+        if all(end is not None for _, end, _, _ in stops):
+            occurrence, end, post_roll, reason = max(stops, key=lambda entry: entry[1] + timedelta(seconds=entry[2]))
             if now < end + timedelta(seconds=post_roll):
                 return
-            if bounds[occurrence.pk].reason == "end_not_observed":
-                self.stop(root, None, 0, now, reason="end_not_observed")
-            else:
-                self.stop(root, end, post_roll, now, reason="scheduled_end")
+            if reason == "duration_limit" and root.authority == protocol.scheduler_actor(occurrence.pk):
+                return  # the opening occurrence's allowance is enforced by the recorder's sample limit
+            self.stop(root, None if reason == "end_not_observed" else end, post_roll, now, reason=reason)
+
+    def stop_boundary(self, occurrence, bound):
+        end = self.want_end(occurrence, bound)
+        post_roll = occurrence.post_roll if occurrence.mode == "clock" else 0
+        deadline = from_ns(occurrence.evidence.get("duration_deadline_utc_ns"))
+        if deadline is not None and (end is None or deadline < end + timedelta(seconds=post_roll)):
+            return deadline, 0, "duration_limit"
+        reason = "end_not_observed" if bound.reason == "end_not_observed" else "scheduled_end"
+        return end, post_roll, reason
 
     def stop_orphan(self, root, now):
         command = uuid.uuid5(root.pk, "stop:orphan")
@@ -674,7 +737,8 @@ class Coordinator:
             for occurrence in held:
                 if occurrence.state == "cancelled":
                     verdicts.append(False)
-                elif occurrence.state not in RecordingOccurrence.ACTIVE_STATES or occurrence.outcome.get("final_reason"):
+                elif (occurrence.state not in RecordingOccurrence.ACTIVE_STATES or occurrence.outcome.get("final_reason")
+                      or ns(now) >= occurrence.evidence.get("duration_deadline_utc_ns", 2**63)):
                     verdicts.append(False)
                 elif occurrence.mode == "clock":
                     verdicts.append(inside_clock_window(occurrence, now))

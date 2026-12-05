@@ -19,7 +19,7 @@ MAX_REPLY = 1024 * 1024
 
 # The scheduler is a separately auditable authority. Only it may carry placement.
 SCHEDULER_PREFIX = "scheduler:"
-PLACEMENT_FIELDS = {"start": {"at_utc_ns", "pre_roll", "post_roll", "hold_back", "name", "generation"},
+PLACEMENT_FIELDS = {"start": {"at_utc_ns", "pre_roll", "post_roll", "hold_back", "name", "generation", "rollover"},
                     "stop": {"at_utc_ns", "post_roll", "generation"}}
 # A file name prefix; "-<recording id>" and the finalizer's suffixes follow it.
 RECORDING_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,86}")
@@ -44,6 +44,16 @@ def _canonical_uuid(value):
         return False
 
 
+def _utc_ns(value):
+    return type(value) is int and 0 < value < 2**63
+
+
+def _rollover(value):
+    return (isinstance(value, dict) and set(value) == {"cut_utc_ns", "deadline_utc_ns"}
+            and all(_utc_ns(boundary) for boundary in value.values())
+            and value["cut_utc_ns"] < value["deadline_utc_ns"])
+
+
 def validate_scheduler(action, actor, placement):
     """The bounded scheduler command shape. Returns the placement, or None if empty."""
     if not actor.startswith(SCHEDULER_PREFIX) or not _canonical_uuid(actor[len(SCHEDULER_PREFIX):]):
@@ -55,7 +65,8 @@ def validate_scheduler(action, actor, placement):
     if not isinstance(placement, dict) or set(placement) - PLACEMENT_FIELDS[action]:
         raise ValueError("Invalid recording placement fields.")
     checks = {
-        "at_utc_ns": lambda v: type(v) is int and 0 < v < 2**63,
+        "at_utc_ns": _utc_ns,
+        "rollover": _rollover,
         "pre_roll": lambda v: type(v) is int and 0 <= v <= MAX_HANDLE_SECONDS,
         "post_roll": lambda v: type(v) is int and 0 <= v <= MAX_HANDLE_SECONDS,
         "hold_back": lambda v: type(v) is bool,

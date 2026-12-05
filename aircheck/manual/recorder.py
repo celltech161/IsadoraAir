@@ -159,6 +159,13 @@ class Session:
         if established:
             # Never less than was already charged before staging, carried forward monotonically.
             offset = max(offset, established["offset_ns"] + mono_ns - established["mono_ns"])
+        rollover = (arrival.get("parameters") or {}).get("rollover")
+        if rollover is not None and limit is not None and not continuing:
+            # Charge the remaining occurrence window to this root's existing
+            # sample limit. A clamped or later Start can only reduce that window.
+            start_utc_ns = max(rollover["cut_utc_ns"], utc_ns, self.first_sample_utc_ns or utc_ns)
+            remaining = max(0, rollover["deadline_utc_ns"] - start_utc_ns)
+            offset = max(offset, limit * NS_PER_SECOND - remaining)
         self.use_span({"limit_seconds": limit, "offset_ns": offset, "origin": origin})
 
     def use_span(self, span):
@@ -680,6 +687,9 @@ class Recorder:
                     session = Session(self, cmd, recording_id, stage, arrival, config, plan, boundary,
                                       continuation=continuation, request=request, span=span)
                     if continuation and session.spent():
+                        failure = DURATION_LIMIT
+                    elif (arrival.get("parameters") or {}).get("rollover") and (
+                            session.limit_sample is None or session.limit_sample <= session.first_sample):
                         failure = DURATION_LIMIT
                     else:
                         session.thread = threading.Thread(target=self.record, args=(session,), name="manual-encoder",

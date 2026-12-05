@@ -573,6 +573,15 @@ How the requirements carried to Release B (numbers above) are met:
 | 15 | Who ended a recording, and why, is taken from the recording's `cancelled` record (`reason`, `authority`), never from a leg result. |
 
 
+### Duration limits for combined recordings
+
+The recorder enforces its configured physical limit. When a combined file
+reaches that limit, an eligible joined occurrence can open a linked recording
+from the preceding file's last captured sample. The new recording is bounded by
+the time remaining in the joined occurrence's original allowance, measured
+from its effective opening. If drain finishes late, retained audio before that
+cutoff can still be saved. Audio lost from the ring appears as a coverage gap.
+
 ### Library registration
 
 An automated recording uses its opening occurrence's Library preference for every
@@ -591,7 +600,9 @@ Run on the authorized native staging system before release qualification.
 2. Exercise delayed scheduler observation and slow encoder drain or staging
    across short overlap, long overlap, and sequential handoffs. Confirm
    both programs' intended audio survives in combined coverage where available.
-   Use a genuine idle gap for a separate-file case. Compare capture evidence
+   Include adjacent programming that crosses more than one physical duration
+   limit. Check the remaining allowance and compare the linked sample edges.
+   Use a genuine idle gap for an independently started file. Compare capture evidence
    to the output and verify partial or missed reporting for any actual loss.
 3. Verify the quiet-idle end and the bounded `end_not_observed` outcome with
    stale active evidence, including after a successor starts. Confirm fresh
