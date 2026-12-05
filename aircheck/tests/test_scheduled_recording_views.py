@@ -10,6 +10,7 @@ from datetime import time, timedelta
 from unittest.mock import patch
 from uuid import uuid4
 
+from django.db import DatabaseError
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.test import TestCase, override_settings
@@ -294,6 +295,39 @@ class ConsoleConfirmationTests(Fixture, TestCase):
                                  {"action": "stop", "command_id": command_id, "recording_id": str(root.pk)})
         self.assertEqual(response.status_code, 200)
 
+    def test_manual_stop_still_reaches_recorder_when_lookup_fails(self):
+        root, _ = self.recording("user:7")
+        self.client.force_login(self.viewer)
+        command_id = str(uuid4())
+        with patch("aircheck.scheduling.views.scheduled_hold", side_effect=DatabaseError("isolated lookup failure")), \
+                patch("aircheck.manual.protocol.request", return_value={"command_id": command_id, "accepted": True}) as send:
+            response = self.post(reverse("aircheck:manual-command"),
+                                 {"action": "stop", "command_id": command_id, "recording_id": str(root.pk)})
+        self.assertEqual((response.status_code, send.call_count), (200, 1))
+
+    def test_scheduler_lookup_failure_does_not_bypass_scheduled_stop_confirmation(self):
+        occurrence = self.occurrence()
+        root, _ = self.recording(protocol.scheduler_actor(occurrence.pk))
+        self.client.force_login(self.viewer)
+        with patch("aircheck.scheduling.views.scheduled_hold", side_effect=DatabaseError), \
+                patch("aircheck.manual.protocol.request") as send:
+            response = self.post(reverse("aircheck:manual-command"),
+                                 {"action": "stop", "command_id": str(uuid4()), "recording_id": str(root.pk)})
+        self.assertEqual(response.status_code, 503)
+        send.assert_not_called()
+        occurrence.refresh_from_db()
+        self.assertEqual(occurrence.state, "active")
+
+    def test_unlinked_scheduled_start_still_needs_stop_confirmation(self):
+        occurrence = self.occurrence()
+        root, _ = self.recording(protocol.scheduler_actor(occurrence.pk))
+        self.client.force_login(self.viewer)
+        with patch("aircheck.manual.protocol.request") as send:
+            response = self.post(reverse("aircheck:manual-command"),
+                                 {"action": "stop", "command_id": str(uuid4()), "recording_id": str(root.pk)})
+        self.assertEqual(response.status_code, 409)
+        send.assert_not_called()
+
     def test_status_names_the_scheduled_occurrences_being_recorded(self):
         occurrence = self.occurrence()
         root, _ = self.recording(protocol.scheduler_actor(occurrence.pk))
@@ -371,12 +405,21 @@ class PublicationTests(Fixture, TestCase):
             ManualRecordingLeg.objects.filter(pk=leg.pk).update(publication={"name": "../escape.m4a"})
             self.assertEqual(self.client.get(url).status_code, 404)
 
+    def test_manual_association_keeps_the_root_library_preference(self):
+        occurrence = self.occurrence(state="completed")
+        RecordingOccurrence.objects.filter(pk=occurrence.pk).update(library="off")
+        root, _ = self.recording("user:7")
+        self.cover(occurrence, root, role="manual")
+        ManualRecording.objects.filter(pk=root.pk).update(applied={"register_library": True})
+        root.refresh_from_db()
+        self.assertTrue(publication.register_library(root))
+
     def test_rule_library_preference_overrides_the_station_setting(self):
         occurrence = self.occurrence(state="completed")
         root, _ = self.recording(protocol.scheduler_actor(occurrence.pk))
         ManualRecording.objects.filter(pk=root.pk).update(applied={"register_library": True})
         root.refresh_from_db()
-        self.assertTrue(publication.register_library(root))          # no coverage: the station setting
+        self.assertTrue(publication.register_library(root))          # inherit before coverage is linked
         self.cover(occurrence, root)
         for preference, expected in (("inherit", True), ("off", False), ("on", True)):
             RecordingOccurrence.objects.filter(pk=occurrence.pk).update(library=preference)

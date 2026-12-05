@@ -26,7 +26,7 @@ from aircheck.scheduling.coordinator import Coordinator, coverage_report
 from aircheck.tests import test_manual_aircheck_m2 as m2
 from aircheck.tests.test_manual_aircheck import wait_for
 from aircheck.tests.scheduled_recording_support import MONDAY, ZONE, local
-from library.models import LogItem, PlayEvent, PlaylistLog, Rotation
+from library.models import LogItem, PlayEvent, PlayEventSegment, PlaylistLog, Rotation
 from monitoring.models import SystemEvent
 
 UTC = dt_timezone.utc
@@ -241,29 +241,31 @@ class ProgramRecordingTests(Harness):
         self.assertEqual((leg.state, leg.library_state), ("published", "disabled"))   # the rule said "off"
         self.assertTrue((Path(self.destination.binding.output) / leg.publication["name"]).is_file())
 
-    def test_adjacent_programs_split_into_two_complete_recordings(self):
+    def test_short_overlap_combines_with_both_openings_and_fades_intact(self):
         a, b, c = self.log(6, self.morning), self.log(7, self.talk), self.log(8, self.music)
         self.rule("rotation", rotation=self.morning)
         self.rule("rotation", rotation=self.talk, library="on")
         self.start_recorder()
         self.airs(a[0], self.at(20), 90)                  # A ends 06:59:50
         self.airs(b[0], self.at(80), 60)                  # B starts 06:59:20: 30 s inside A's tail
-        self.airs(c[0], self.at(160), 30)
+        self.airs(c[0], self.at(141), 30)
         self.until(self.concluded(self.talk))
         self.settle()
         first, second = self.occurrence(self.morning), self.occurrence(self.talk)
         self.assertEqual((first.state, second.state), ("completed", "completed"), (first.outcome, second.outcome))
-        self.assertEqual(ManualRecording.objects.count(), 2)
-        [(a_first, a_end)] = self.captured(first)
-        [(b_first, b_end)] = self.captured(second)
-        self.assert_near(a_first, self.at(20))
-        self.assert_near(a_end, self.at(110) + coordination.end_margin())          # A keeps its tail
-        self.assert_near(b_first, self.at(80))                                     # B keeps its beginning
-        self.assertLess(b_first, a_end)                                            # the overlap is in both
-        self.assertEqual(second.outcome.get("split_from"), str(first.coverage.get().recording_id))
-        self.assertFalse(second.outcome.get("combined"))
+        self.assertEqual(ManualRecording.objects.count(), 1)
+        [(first_sample, last_sample)] = self.captured(first)
+        self.assertEqual(self.captured(second), [(first_sample, last_sample)])
+        self.assert_near(first_sample, self.at(20))
+        self.assertTrue(first.outcome["combined"] and second.outcome["combined"])
+        self.assertEqual(second.actual_start, self.at(80))
+        self.assertEqual(first.actual_end, self.at(110))
+        self.assert_near(last_sample, second.actual_end + coordination.end_margin())
+        from aircheck.scheduling.publication import register_library
 
-    def test_overlap_beyond_the_split_budget_is_one_truthful_combined_recording(self):
+        self.assertFalse(register_library(ManualRecording.objects.get()))
+
+    def test_long_overlap_is_one_truthful_combined_recording(self):
         a, b, c = self.log(6, self.morning), self.log(7, self.talk), self.log(8, self.music)
         self.rule("rotation", rotation=self.morning)
         self.rule("rotation", rotation=self.talk)
@@ -277,13 +279,13 @@ class ProgramRecordingTests(Harness):
         self.assertEqual(ManualRecording.objects.count(), 1)
         self.assertEqual((first.state, second.state), ("completed", "completed"), (first.outcome, second.outcome))
         self.assertTrue(first.outcome["combined"] and second.outcome["combined"])
-        self.assertEqual(second.outcome["combined_reason"], "previous_program_still_airing")
+        self.assertEqual(second.outcome["combined_reason"], "handoff_opening_priority")
         self.assertEqual(sorted(RecordingCoverage.objects.values_list("role", flat=True)), ["associated", "opened"])
         [(start, end)] = self.captured(first)
         self.assert_near(start, self.at(10))
         self.assert_near(end, self.at(180) + coordination.end_margin())            # through B's end
 
-    def test_sequential_programs_without_overlap(self):
+    def test_sequential_handoff_keeps_the_successor_opening_in_combined_coverage(self):
         a, b, c = self.log(6, self.morning), self.log(7, self.talk), self.log(8, self.music)
         self.rule("rotation", rotation=self.morning)
         self.rule("rotation", rotation=self.talk)
@@ -295,7 +297,26 @@ class ProgramRecordingTests(Harness):
         self.settle()
         self.assertEqual([o.state for o in RecordingOccurrence.objects.order_by("nominal_start")],
                          ["completed", "completed"])
+        self.assertEqual(ManualRecording.objects.count(), 1)
+
+    def test_a_program_that_starts_after_the_prior_recording_closes_gets_a_separate_file(self):
+        a, b, c = self.log(6, self.morning), self.log(7, self.talk), self.log(8, self.music)
+        self.rule("rotation", rotation=self.morning)
+        self.rule("rotation", rotation=self.talk)
+        self.start_recorder()
+        self.airs(a[0], self.at(10), 105)
+        self.airs(b[0], self.at(155), 30)
+        self.airs(c[0], self.at(190), 30)
+        self.until(self.concluded(self.talk))
+        self.settle()
         self.assertEqual(ManualRecording.objects.count(), 2)
+        first, second = self.occurrence(self.morning), self.occurrence(self.talk)
+        self.assertEqual((first.state, second.state), ("completed", "completed"))
+        self.assertEqual(first.actual_end, self.at(115))
+        first_end = self.captured(first)[0][1]
+        self.assertGreaterEqual(first_end, self.at(115) + coordination.end_margin())
+        self.assertLess(first_end, self.at(155))
+        self.assert_near(self.captured(second)[0][0], self.at(155))
 
     def test_late_start_is_truthfully_partial(self):
         a, b = self.log(6, self.morning), self.log(7, self.talk)
@@ -526,7 +547,7 @@ class SocketTransportTests(Harness):
         server = threading.Thread(target=serve, daemon=True)
         server.start()
         self.addCleanup(lambda: (stop.set(), server.join(2)))
-        self.coordinator.transport = coordination.SocketTransport(path, self.r)
+        self.coordinator.transport = coordination.SocketTransport(path)
         self.until(self.concluded(mode="clock"))
         occurrence = self.occurrence(mode="clock")
         self.assertEqual(occurrence.state, "completed", occurrence.outcome)
@@ -588,8 +609,10 @@ class ContinuationGateTests(m2.M2Tests):
 
     def aired(self, item, at, *, ended=None):
         LogItem.objects.filter(pk=item.pk).update(played_at=at)
-        PlayEvent.objects.create(log_item_id_snapshot=item.pk, started_at=at, ended_at=ended,
-                                 duration_evidence_state="complete" if ended else "active")
+        event = PlayEvent.objects.create(log_item_id_snapshot=item.pk, started_at=at, ended_at=ended,
+                                         duration_evidence_state="complete" if ended else "active")
+        if ended is None:
+            PlayEventSegment.objects.create(play_event=event, started_at=at, last_confirmed_at=self.now)
 
     def test_clock_recording_continues_only_inside_its_window(self):
         occurrence = self.clock_occurrence(self.now - timedelta(minutes=1), self.now + timedelta(minutes=10))

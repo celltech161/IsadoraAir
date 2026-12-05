@@ -8,7 +8,7 @@ from django.test import TestCase
 
 from aircheck.scheduling import evidence, resolve as resolver
 from aircheck.tests.scheduled_recording_support import MONDAY, ZONE, ProgramFixture, local
-from library.models import LogItem, PlayEvent
+from library.models import LogItem, PlayEvent, PlayEventSegment
 
 
 class EvidenceTests(ProgramFixture, TestCase):
@@ -36,6 +36,8 @@ class EvidenceTests(ProgramFixture, TestCase):
         self.air(self.a[1], local(MONDAY, 6, 20), 20 * self.minute)
         last = self.air(self.a[2], local(MONDAY, 6, 40), None)          # runs long past 7:00
         self.assertIsNone(self.bounds(local(MONDAY, 7, 1)).end)        # still airing: never cut at nominal end
+        PlayEventSegment.objects.create(play_event=last, started_at=last.started_at,
+                                        last_confirmed_at=local(MONDAY, 7, 2, 10))
         self.air(self.b[0], local(MONDAY, 7, 2, 10), 4 * self.minute)   # next program starts during the fade
         found = self.bounds(local(MONDAY, 7, 2, 12))
         self.assertTrue(found.airing)

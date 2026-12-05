@@ -556,18 +556,56 @@ How the requirements carried to Release B (numbers above) are met:
 
 | # | Resolution |
 | --- | --- |
-| 1 | The occurrence key is the content and UTC start of a program run, or the clock window; the ID is uuid5 of the key. |
-| 2 | `RecordingOccurrence.state = cancelled` is durable. The coordinator never revives a cancelled or concluded occurrence. |
+| 1 | Program keys use the content and UTC start, with a stable key for continuous programming when no start is observable. Explicit position boundaries can distinguish adjacent uses of the same source. An unambiguous edit can retain a persisted occurrence key. |
+| 2 | `RecordingOccurrence.state = cancelled` is durable. Start admission checks occurrence state in the transaction that accepts Start. Pausing a rule can disarm an upcoming occurrence, which can be rearmed before it expires. |
 | 3 | `RecordingCoverage`: one row per occurrence per recording root, with roles `opened`, `associated` and `manual`. |
-| 4 | 26 h lookback. |
+| 4 | A 26-hour lookback expands to eight days for a potentially truncated run so ordinary long programs keep their original start. |
 | 5 | A log without `segment_plan` gives a clock-mode occurrence with the note `provenance_unavailable`. Identity is never invented. |
 | 6 | Exceptions are rules (`date`, `occurrence`, `weekly` skips). Run grouping does not erase them. |
-| 7 | An end that is never observed concludes after a 30-minute grace, with the note `end_not_observed`. |
-| 8 | The coordinator holds the schedule and sends Stop only when it is due. A refused placement is retried with a new ID. |
+| 7 | Recent engine segment starts and advancing checkpoints preserve ongoing audio, including resumed segments and closing fades. When end evidence stays unresolved at the 30-minute grace boundary, an immediate Stop records the `end_not_observed` outcome. |
+| 8 | The coordinator reevaluates both effective clock boundaries and holds Stop until all eligible combined coverage has ended. A conclusively refused historical placement gets one immediate fallback with a new command ID. |
 | 9 | Console Stop on a scheduled recording needs confirmation and cancels the occurrence(s) before the Stop is sent. |
-| 10 | Split within 90 s with a 15 s ring margin, decided before A closes; otherwise combined. |
+| 10 | When a successor is due while the preceding automated recording is open, combine the coverage. Separate files remain possible when the first recording ends independently before the successor is due. |
 | 11 | `AIRCHECK_SCHEDULE_END_MARGIN_MS` (Δ, default 500 ms). Calibrated in native qualification. |
 | 12 | `/recording/` workspace, Schedule cassette, Console caption and confirmation, Monitoring summary. Remote DJ is unchanged. |
-| 13 | Not added to the socket. The split decision uses the in-process `probe_start()` with a 15 s margin, and falls back to combined. The coordinator runs inside the recorder process, so the probe is local. |
+| 13 | A ring probe describes current availability. The single recorder pipeline cannot guarantee retention through encoder drain and staging, so the coordinator keeps the existing recording open for a due successor. |
 | 14 | Not needed from the Start reply. Captured coverage is computed at finalization from each leg result's `first_sample_utc_ns` and `end_sample_utc_ns`, which already reflect any clamped Start. |
 | 15 | Who ended a recording, and why, is taken from the recording's `cancelled` record (`reason`, `authority`), never from a leg result. |
+
+
+### Library registration
+
+An automated recording uses its opening occurrence's Library preference for every
+leg and associated occurrence. The recorder saves the preference in the accepted
+Start transaction. Inherit uses the station setting captured at Start. Enable
+and disable override it. A manual recording uses its existing station preference
+even when it covers scheduled occurrences.
+
+### Native qualification after Release B remediation
+
+Run on the authorized native staging system before release qualification.
+
+1. Record a multi-hour program with a legal ID, a late closing fade and no
+   recording rule for the successor. Resume a previously interrupted playout
+   segment into an overlap and check that it stays in the file until it ends.
+2. Exercise delayed scheduler observation and slow encoder drain or staging
+   across short overlap, long overlap, and sequential handoffs. Confirm
+   both programs' intended audio survives in combined coverage where available.
+   Use a genuine idle gap for a separate-file case. Compare capture evidence
+   to the output and verify partial or missed reporting for any actual loss.
+3. Verify the quiet-idle end and the bounded `end_not_observed` outcome with
+   stale active evidence, including after a successor starts. Confirm fresh
+   checkpoints keep actual playout open and the maximum duration still applies.
+4. Cancel a scheduled occurrence while Start is pending and while it is the
+   opener of a combined recording. Verify a known manual Stop with unavailable
+   scheduler status and verify scheduled Console Stop confirmation.
+5. Exercise backward and forward wall-clock corrections at effective window
+   edges, including combined coverage and refusal of a historical Stop.
+   Reboot inside and outside eligible program and clock windows with a
+   plausible RTC. Include an unrelated legacy successor log and a genuine
+   legacy-origin clock window.
+6. Verify pausing and re-enabling before airtime, distinct positions using
+   one source, schedule edits to an ongoing run, and stable multi-hour grouping.
+7. Publish with each Library preference, including after a lost Start reply
+   and with different preferences for combined occurrences. Verify the
+   unchanged manual registration decision and Monitoring outcomes.
