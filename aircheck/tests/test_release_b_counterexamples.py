@@ -112,6 +112,24 @@ class CoordinatorRegressionTests(Harness):
         same = RecordingCoverage.objects.filter(occurrence=second, recording_id=first.root_id).exists()
         self.assertTrue(same)
 
+    def test_delayed_clock_handoff_preserves_the_successors_remaining_post_roll(self):
+        self.rule("clock", mode="clock", clock_start=time(6, 58), clock_end=time(6, 59), date=MONDAY)
+        successor = self.rule("clock", mode="clock", clock_start=time(6, 59), clock_end=time(7), date=MONDAY)
+        self.start_recorder()
+        self.until(lambda: ManualRecording.objects.filter(open=True).exists(), limit=10)
+        root = ManualRecording.objects.get(open=True)
+        self.advance((self.at(121) - self.clock.now()).total_seconds(), tick=False)
+        self.coordinator.tick()
+        self.assertTrue(RecordingCoverage.objects.filter(occurrence__rule=successor, recording=root).exists())
+        self.assertEqual([action for action, *_ in self.transport.sent], ["start"])
+        self.advance(4)
+        root.refresh_from_db()
+        self.assertFalse(root.open)
+        self.settle()
+        occurrence = RecordingOccurrence.objects.get(rule=successor)
+        self.assertEqual(occurrence.state, "completed", occurrence.outcome)
+        self.assert_near(self.captured(occurrence)[0][1], self.at(123))
+
     def clock_open(self):
         self.rule("clock", mode="clock", clock_start=time(6, 59), clock_end=time(7, 4), date=MONDAY)
         self.start_recorder()

@@ -607,8 +607,10 @@ class Coordinator:
         # staging. Keep recording when another eligible occurrence has begun,
         # for both sequential and overlapping handoffs.
         for candidate in pending:
-            reason = "within_open_recording" if bounds[candidate.pk].ended else "handoff_opening_priority"
-            if self.combine(candidate, root, held, now, reason=reason) and not bounds[candidate.pk].ended:
+            bound = bounds[candidate.pk]
+            still_due = not bound.ended or (candidate.mode == "clock" and bound.airing)
+            reason = "handoff_opening_priority" if still_due else "within_open_recording"
+            if self.combine(candidate, root, held, now, reason=reason) and still_due:
                 held.append(candidate)
         if not held:
             self.stop(root, None, 0, now, reason="clock_before_window")
