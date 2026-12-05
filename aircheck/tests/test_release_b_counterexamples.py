@@ -2,6 +2,9 @@
 
 Run with the guarded validation service and a disposable database.
 """
+import json
+import subprocess
+import sys
 import threading
 from datetime import time, timedelta
 from types import SimpleNamespace
@@ -26,7 +29,6 @@ from aircheck.tests.test_manual_aircheck import wait_for
 from aircheck.tests.test_scheduled_recording_coordinator import Harness, SECOND
 from authz.models import Capability
 from library.models import PlayEventSegment, PlaylistLog
-from updatecenter.management.commands import updatecenter_probe
 
 
 class CoordinatorRegressionTests(Harness):
@@ -400,9 +402,21 @@ class MigrationRegressionTests(TransactionTestCase):
             pending = [f"{migration.app_label}.{migration.name}" for migration, backwards in executor.migration_plan(leaves)
                        if not backwards]
             self.assertEqual(set(pending), set(after))
-            # Use fresh migration definitions for classification, as Update
-            # Center does. The earlier loader has rendered historical models.
-            for step in updatecenter_probe._serialize_exact_plan(MigrationLoader(None), pending):
+            # Update Center runs the classifier in a fresh process. Reuse
+            # that boundary so previous tests cannot mutate its model state.
+            output = subprocess.check_output([sys.executable, "-c", """
+import json
+import sys
+
+import django
+from django.db.migrations.loader import MigrationLoader
+
+django.setup()
+from updatecenter.management.commands.updatecenter_probe import _serialize_exact_plan
+
+print(json.dumps(_serialize_exact_plan(MigrationLoader(None), sys.argv[1:])))
+""", *pending], timeout=30, text=True)
+            for step in json.loads(output.splitlines()[-1]):
                 operations = step["operations"]
                 self.assertEqual([op["operation"] for op in operations], after[step["ref"]])
                 self.assertEqual([op["classification"] for op in operations], ["additive"] * len(operations), step)
