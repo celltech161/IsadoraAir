@@ -51,7 +51,7 @@ class Command(BaseCommand):
                 from aircheck.scheduling.coordinator import Coordinator, SocketTransport
 
                 runtime.run(recorder, station, opts["runtime_dir"], worker, reconcile=live.reconcile,
-                            coordinator=lambda path: Coordinator(SocketTransport(path, recorder)))
+                            coordinator=lambda path: Coordinator(SocketTransport(path)))
         except (OSError, ValueError, ValidationError, DatabaseError, source.SourceTopologyError,
                 runtime.ManualServiceError) as exc:
             raise CommandError(str(exc)) from exc

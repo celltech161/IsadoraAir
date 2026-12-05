@@ -290,9 +290,9 @@ def scheduled_hold(target):
     root = ManualRecording.objects.filter(Q(pk=target) | Q(current_leg_id=target), open=True).first()
     if root is None or not root.authority.startswith(protocol.SCHEDULER_PREFIX):
         return []
-    return list(RecordingOccurrence.objects.filter(
-        coverage__recording=root, coverage__ended_at__isnull=True,
-        state__in=RecordingOccurrence.ACTIVE_STATES).distinct())
+    owner = root.authority[len(protocol.SCHEDULER_PREFIX):]
+    return list(RecordingOccurrence.objects.filter(state__in=RecordingOccurrence.ACTIVE_STATES).filter(
+        Q(pk=owner) | Q(coverage__recording=root, coverage__ended_at__isnull=True)).distinct())
 
 
 def cancel_occurrences(ids, user, reason):

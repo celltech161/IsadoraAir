@@ -23,15 +23,18 @@ Read-only: nothing here calls or waits for the playback engine.
 """
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import timedelta
 
-from django.db.models import Max
+from django.db.models import Q
 
 from aircheck.scheduling.timeline import UTC, local_hours, station_zone, to_utc
 
 END_GRACE = timedelta(minutes=30)
 IDLE_AFTER_END = timedelta(seconds=20)
+# The engine checkpoints every five seconds. Allow several missed checkpoints.
+ACTIVE_EVIDENCE_AGE = timedelta(seconds=20)
 
 
 @dataclass
@@ -43,6 +46,7 @@ class Boundaries:
     first_item: int | None = None
     next_start: object = None
     not_aired: bool = False
+    member_airing: bool = False
 
 
 def _hour_starts(log_date, log_hour, zone):
@@ -97,37 +101,50 @@ def member_items(kind, content_id, start, end, *, zone=None):
     return found
 
 
-def _element_end(event, segments):
-    if event.ended_at is not None:
-        return event.ended_at, False
-    if event.duration_evidence_state == "active":
-        return None, True
-    confirmed = segments.get(event.pk)
-    if confirmed is not None:
-        return confirmed, False
-    if event.duration_played_seconds is not None:
-        return event.started_at + timedelta(seconds=event.duration_played_seconds), False
-    return event.started_at, False
+def _element_evidence(event, segments, now):
+    """Return the latest known end, whether it is airing, and whether its end is unknown."""
+    if event.ended_at is not None and event.ended_at <= now:
+        return event.ended_at, False, False
+    if not segments:
+        end = event.started_at + timedelta(seconds=event.duration_played_seconds or 0)
+        active = event.duration_evidence_state == "active" or event.ended_at is not None
+        return end, active and now - event.started_at <= ACTIVE_EVIDENCE_AGE, active
+
+    end = event.started_at
+    airing = unresolved = False
+    for segment in segments:
+        confirmed = segment.started_at + timedelta(seconds=segment.confirmed_duration_seconds)
+        if segment.ended_at is not None and segment.ended_at <= now:
+            end = max(end, segment.ended_at)
+        elif segment.evidence_state == "active" or segment.ended_at is not None:
+            unresolved = True
+            # The engine checkpoints an active deck only when its confirmed
+            # audio advances. A fresh generation is also evidence at its start.
+            checkpoint = segment.last_confirmed_at
+            if checkpoint is None or checkpoint > now:
+                checkpoint = segment.started_at
+            airing |= now - checkpoint <= ACTIVE_EVIDENCE_AGE
+            end = max(end, min(confirmed, now))
+        elif segment.last_confirmed_at is not None and segment.last_confirmed_at <= now:
+            end = max(end, confirmed if segment.confirmed_duration_seconds else segment.last_confirmed_at)
+    return end, airing, unresolved
 
 
-def elements(after, before=None):
-    """[(started_at, end or None, active)] of every element that went to air in [after, before)."""
+def elements(after, before, now, member_ids):
+    """Evidence for pre-handoff contributions and any late program members."""
     from library.models import PlayEvent, PlayEventSegment
 
-    events = PlayEvent.objects.filter(started_at__gte=after)
-    if before is not None:
-        events = events.filter(started_at__lt=before)
-    events = list(events.only("id", "started_at", "ended_at", "duration_evidence_state", "duration_played_seconds")
-                  .order_by("started_at")[:2000])
-    confirmed = dict(PlayEventSegment.objects.filter(play_event_id__in=[e.pk for e in events])
-                     .values("play_event_id").annotate(last=Max("last_confirmed_at")).values_list("play_event_id", "last")
-                     ) if events else {}
-    confirmed = {key: value for key, value in confirmed.items() if value is not None}
-    result = []
-    for event in events:
-        end, active = _element_end(event, confirmed)
-        result.append((event.started_at, end, active))
-    return result
+    events = list(PlayEvent.objects.filter(started_at__gte=after, started_at__lte=now)
+                  .filter(Q(started_at__lt=before) | Q(log_item_id_snapshot__in=member_ids))
+                  .only("id", "log_item_id_snapshot", "started_at", "ended_at",
+                        "duration_evidence_state", "duration_played_seconds").order_by("-started_at")[:2000])
+    segments = defaultdict(list)
+    for segment in PlayEventSegment.objects.filter(play_event_id__in=[event.pk for event in events],
+                                                   started_at__lte=now).only(
+            "play_event_id", "started_at", "ended_at", "last_confirmed_at", "confirmed_duration_seconds",
+            "evidence_state"):
+        segments[segment.play_event_id].append(segment)
+    return [(event.log_item_id_snapshot, *_element_evidence(event, segments[event.pk], now)) for event in events]
 
 
 def program_boundaries(occurrence, next_run, now, *, zone=None):
@@ -138,12 +155,13 @@ def program_boundaries(occurrence, next_run, now, *, zone=None):
     """
     zone = zone or station_zone()
     result = Boundaries()
-    members = member_items(occurrence.content_kind, occurrence.content_id, occurrence.nominal_start,
-                           occurrence.nominal_end, zone=zone)
+    members = [item for item in member_items(occurrence.content_kind, occurrence.content_id,
+                                             occurrence.nominal_start, occurrence.nominal_end, zone=zone)
+               if item[0] <= now]
     next_start = None
     if next_run is not None and next_run[0]:
         following = member_items(next_run[0], next_run[1], next_run[2], next_run[3], zone=zone)
-        next_start = following[0][0] if following else None
+        next_start = following[0][0] if following and following[0][0] <= now else None
     if not members:
         if (next_start is not None and next_start >= occurrence.nominal_start) or now > occurrence.nominal_end + END_GRACE:
             result.not_aired = True
@@ -152,21 +170,22 @@ def program_boundaries(occurrence, next_run, now, *, zone=None):
     if next_start is not None and next_start <= result.start:
         next_start = None                      # the next program cannot have started before this one
     result.next_start = next_start
-    aired = elements(result.start, next_start)
-    active = [item for item in aired if item[2]]
-    ends = [item[1] for item in aired if item[1] is not None]
-    last_end = max(ends) if ends else result.start
-    result.airing = bool(active)
-    if next_start is not None:
-        if not active:
-            result.end, result.reason = max(last_end, result.start), "next_program_started"
+    member_ids = {item[1] for item in members}
+    cutoff = next_start or occurrence.nominal_end
+    aired = elements(result.start, cutoff, now, member_ids)
+    result.airing = any(airing for _, _, airing, _ in aired)
+    result.member_airing = any(airing and item in member_ids for item, _, airing, _ in aired)
+    unresolved = any(unknown for _, _, _, unknown in aired)
+    last_end = max((end for _, end, _, _ in aired), default=result.start)
+    deadline = occurrence.nominal_end + END_GRACE
+    if result.airing:
         return result
-    if now <= occurrence.nominal_end:
-        return result
-    if not active and now - last_end >= IDLE_AFTER_END:
+    if not unresolved and next_start is not None:
+        result.end, result.reason = last_end, "next_program_started"
+    elif not unresolved and now > occurrence.nominal_end and now - last_end >= IDLE_AFTER_END:
         result.end, result.reason = last_end, "next_program_not_observed"
-    elif now > occurrence.nominal_end + END_GRACE:
-        result.end, result.reason, result.airing = now, "end_not_observed", False
+    elif now >= deadline:
+        result.end, result.reason = max(deadline, last_end), "end_not_observed"
     return result
 
 
@@ -177,4 +196,4 @@ def airing_now(occurrence, next_run, now, *, zone=None):
         return False
     if boundaries.start is None:
         return None
-    return True if boundaries.airing else None
+    return True if boundaries.member_airing else None

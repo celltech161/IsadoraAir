@@ -10,9 +10,9 @@ from django.db import connection, transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from aircheck.manual import restart
+from aircheck.manual import protocol, restart
 from aircheck.models import (ManualCommandReceipt as Receipt, ManualOrphanStage, ManualRecording as Recording,
-                            ManualRecordingLeg as Leg)
+                            ManualRecordingLeg as Leg, RecordingOccurrence)
 
 LOCK = 0x49534D4149524D32
 RUNTIME_LEASE = LOCK + 1
@@ -254,6 +254,14 @@ class Authority:
             if Recording.objects.filter(open=True).exists():
                 return self._respond(command, "start", None, actor, arrival,
                                      {"accepted": False, "reason": "manual_recording_busy"})
+            occurrence = None
+            if actor.startswith(protocol.SCHEDULER_PREFIX):
+                occurrence = RecordingOccurrence.objects.select_for_update().filter(
+                    pk=actor[len(protocol.SCHEDULER_PREFIX):]).first()
+                if occurrence and (occurrence.state not in RecordingOccurrence.ACTIVE_STATES
+                                   or occurrence.outcome.get("final_reason")):
+                    return self._respond(command, "start", None, actor, arrival,
+                                         {"accepted": False, "reason": "scheduled_occurrence_cancelled"})
             recording_id = UUID(manifest["recording_id"])
             when = instant(arrival["utc_ns"])
             prefix = manifest.get("name_prefix") or when.astimezone(self.zone).strftime("manual-aircheck-%Y%m%d-%H%M%S")
@@ -263,6 +271,8 @@ class Authority:
                        "library_category_id": self.library_category_id, "station_zone": self.zone.key,
                        "max_seconds": manifest["span"]["limit_seconds"],
                        "hold_back_seconds": manifest["hold_back_seconds"]}
+            if occurrence:
+                applied["scheduled_library"] = occurrence.library
             root = Recording.objects.create(id=recording_id, requested_at=when, current_leg_id=recording_id,
                                             owner=self.owner, name=name, authority=actor, applied=applied)
             self._leg(root, manifest, when)

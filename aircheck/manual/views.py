@@ -5,6 +5,7 @@ from datetime import timedelta
 from uuid import UUID
 
 from django.db import DatabaseError
+from django.db.models import Q
 from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
@@ -12,7 +13,7 @@ from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_GET, require_POST
 
 from aircheck.manual import protocol
-from aircheck.models import ManualAircheckConfig, ManualCommandReceipt
+from aircheck.models import ManualAircheckConfig, ManualCommandReceipt, ManualRecording
 from authz.evaluator import authorize, forbidden_response
 
 CAPABILITY = "aircheck.control"
@@ -164,8 +165,14 @@ def command(request):
             if held:
                 cancel_occurrences([o.pk for o in held], request.user, "operator_stopped_recording")
         except DatabaseError:
-            return JsonResponse({"accepted": False, "uncertain": True,
-                                 "reason": "Scheduled recording status is unavailable."}, status=503)
+            try:
+                authority = (ManualRecording.objects.filter(Q(pk=target) | Q(current_leg_id=target), open=True)
+                             .values_list("authority", flat=True).first())
+            except DatabaseError:
+                authority = None
+            if not authority or authority.startswith(protocol.SCHEDULER_PREFIX):
+                return JsonResponse({"accepted": False, "uncertain": True,
+                                     "reason": "Scheduled recording status is unavailable."}, status=503)
     outcome = {"command_id": command_id, "accepted": False, "uncertain": True}
     try:
         reply = protocol.request(protocol.signed_command(action, command_id, target, protocol.actor_for(request.user)),

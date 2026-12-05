@@ -8,11 +8,18 @@ Start, "inherit" keeps it. Manual recordings always keep the station setting.
 
 
 def register_library(recording):
-    from aircheck.models import RecordingCoverage
+    from aircheck.manual.protocol import SCHEDULER_PREFIX
+    from aircheck.models import RecordingOccurrence
 
     station = bool(recording.applied.get("register_library"))
-    preference = (RecordingCoverage.objects.filter(recording=recording, role="opened")
-                  .order_by("begun_at").values_list("occurrence__library", flat=True).first())
+    if not recording.authority.startswith(SCHEDULER_PREFIX):
+        return station
+    preference = recording.applied.get("scheduled_library")
+    if preference is None:
+        # Roots accepted by the earlier Release B code still carry the owner
+        # occurrence in their authenticated authority, even without coverage.
+        owner = recording.authority[len(SCHEDULER_PREFIX):]
+        preference = RecordingOccurrence.objects.filter(pk=owner).values_list("library", flat=True).first()
     if preference == "on":
         return True
     if preference == "off":
