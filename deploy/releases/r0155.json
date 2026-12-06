@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "release_id": "r0155",
+  "previous_release_id": "r0154",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Roadmap 2.1-B Release B adds automatic program recording, combined recordings with duration-limited rollover, and scheduled recovery on a plausible station clock. Includes slow-storage resilience, 44.1 and 48 kHz station rates, and installed release identity in Monitoring. Three additive migrations, collectstatic, and Gunicorn and engine restarts. Stop the idle Aircheck recorder before installation and start it afterwards. Install from r0154 only.",
+  "migrations_required": [
+    "hardware.0013_audiopipeline_supported_sample_rates",
+    "library.0104_program_provenance",
+    "aircheck.0006_scheduled_recording"
+  ],
+  "migration_compatibility": "additive",
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": true,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-engine"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0154",
+  "protected_runtime": null
+}
