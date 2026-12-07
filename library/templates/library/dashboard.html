@@ -1632,23 +1632,28 @@
   /* #remoteDjConnectBtn.active (an existing, still-disconnectable
      session) is deliberately NOT matched by any rule above -- stays
      fully visible/usable through a stale period. */
+  /* 2.1-B Release D (D2): a larger bare cassette whose colour is the recorder
+     state -- gray ready/inactive, red recording (wins), yellow finalizing --
+     and the elapsed time. The state is also in the accessible name and the
+     caption below, never in colour alone. */
   #manualAircheckBtn {
     flex: 0 0 9.25rem;
     display: inline-grid;
-    grid-template-columns: 1.45em 3ch 1fr;
+    grid-template-columns: 2.1em 1fr;
     align-content: center;
+    align-items: center;
     justify-items: center;
-    gap: 0.36em;
+    gap: 0.3em;
     padding: 0 0.45rem;
   }
-  #manualAircheckBtn .ops-icon-chip svg { width: 1.13em; height: 1.13em; }
+  #manualAircheckBtn .manual-aircheck-icon { display: inline-flex; color: #9ca3af; line-height: 0; }
+  #manualAircheckBtn .manual-aircheck-icon svg { width: 1.95em; height: 1.95em; }
+  #manualAircheckBtn[data-aircheck="finalizing"] .manual-aircheck-icon { color: #facc15; }
+  #manualAircheckBtn[data-aircheck="recording"] .manual-aircheck-icon { color: #ef4444; }
+  #manualAircheckBtn[data-aircheck="recording"] { border-color: #ef4444; }
   #manualAircheckBtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  #manualAircheckBtn[data-recording="true"] { background: #a51d31; border-color: #fb7185; color: #fff; }
-  #manualAircheckBtn[data-recording="true"] .ops-icon-chip { background: #7f1523; }
-  #manualAircheckBtn[data-recording="true"]:hover { background: #8f1728; color: #fff; border-color: #fda4af; }
   #manualAircheckBtn[data-state="uncertain"] { border-style: dashed; }
   #manualAircheckBtn:disabled { opacity: 0.65; }
-  #manualAircheckLabel { font-size: 0.87em; }
   .manual-aircheck-time { font: 600 0.83em ui-monospace, monospace; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .manual-aircheck-caption {
     display: flex;
@@ -1664,8 +1669,8 @@
   @media (max-width: 640px) {
     .playnow-bar.with-manual-aircheck { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .playnow-bar.with-manual-aircheck > .ops-btn { width: 100%; }
-    #manualAircheckBtn { gap: 0.18em; padding: 0 0.21rem; grid-template-columns: 1.33em 3ch 1fr; }
-    #manualAircheckBtn .ops-icon-chip { width: 1.33em; height: 1.33em; }
+    #manualAircheckBtn { gap: 0.18em; padding: 0 0.21rem; grid-template-columns: 1.8em 1fr; }
+    #manualAircheckBtn .manual-aircheck-icon svg { width: 1.7em; height: 1.7em; }
     .manual-aircheck-caption { justify-content: flex-start; }
   }
 </style>
@@ -1731,9 +1736,8 @@
   <button type="button" class="playnow-btn ops-btn" id="manualAircheckBtn" disabled
           data-status-url="{% url 'aircheck:manual-status' %}" data-command-url="{% url 'aircheck:manual-command' %}"
           data-operator="{{ request.user.pk }}" aria-describedby="manualAircheckState manualAircheckTime"
-          aria-label="Aircheck unavailable" title="Aircheck unavailable">
-    <span class="ops-icon-chip"><svg aria-hidden="true" focusable="false"><use href="#icon-audio-cassette"></use></svg></span>
-    <span id="manualAircheckLabel" aria-hidden="true">OFF</span>
+          data-aircheck="idle" aria-label="Toggle Aircheck recording. Aircheck unavailable" title="Toggle Aircheck recording.">
+    <span class="manual-aircheck-icon" aria-hidden="true"><svg aria-hidden="true" focusable="false"><use href="#icon-audio-cassette"></use></svg></span>
     <span class="manual-aircheck-time" id="manualAircheckTime" role="timer" aria-label="Elapsed recording intent">--:--:--</span>
   </button>
   {% endif %}
@@ -1754,7 +1758,7 @@
   </button>
   {% endif %}
   <button class="playnow-btn ops-btn" id="manualModeBtn" onclick="toggleManualMode()"
-          title="Manual holds the next track until you flip back to Auto -- for talking over a song's outro. Auto-switches while any mic is live.">Auto</button>
+          title="Manual stops automatic playlist advancement.">Auto</button>
   <button type="button" class="playnow-btn ops-btn ops-icon-btn" id="remoteDjGateBtn" onclick="toggleRemoteDjGate()" disabled
           data-mic-state="unavailable" aria-label="Remote Mic: —"
           title="Opens/closes the currently-connected remote DJ's mic into the on-air mix. Disabled when no remote DJ is connected.">
@@ -4034,6 +4038,7 @@ function renderRemoteDjConnect(data) {
   rdjSyncNavigationGuard();
 }
 
+const RDJ_CALIBRATE_TITLE = 'Click to calibrate your mic level before connecting.';
 const RDJ_GATE_TITLE = 'Opens/closes the currently-connected remote DJ\'s mic into the on-air mix. Disabled when no remote DJ is connected.';
 
 function renderRemoteDjGate(data) {
@@ -4105,7 +4110,9 @@ function renderRemoteDjGate(data) {
   } else {
     // Calibration mode -- always clickable so the operator can (re)cal
     // even before connecting. Show the currently-persisted gain if any.
+    // 2.1-B Release D (D2): exact hover wording for a disconnected Remote Mic.
     btn.disabled = false;
+    btn.title = RDJ_CALIBRATE_TITLE;
     const saved = rdjGetSavedGainDb();
     const calText = saved !== null
       ? (saved >= 0 ? '+' : '') + saved.toFixed(1) + ' dB'
@@ -4115,8 +4122,8 @@ function renderRemoteDjGate(data) {
       'calibrate',
       calText !== null ? 'Cal ' + calText : 'Calibrate',
       calText !== null
-        ? 'Remote Mic: not connected. Calibrated gain ' + calText + '. Press to recalibrate this browser\'s mic.'
-        : 'Remote Mic: not connected. Press to calibrate this browser\'s mic.',
+        ? 'Remote Mic: not connected. Calibrated gain ' + calText + '. ' + RDJ_CALIBRATE_TITLE
+        : 'Remote Mic: not connected. ' + RDJ_CALIBRATE_TITLE,
     );
   }
 }
@@ -4323,9 +4330,10 @@ function renderManualMode(data) {
   // disabled it. data.ptt_auto_manual_enabled defaults truthy if the
   // key is ever missing (older engine_state.json before a restart),
   // matching the feature's own default-enabled behavior.
-  btn.title = (data.ptt_auto_manual_enabled !== false)
-    ? "Manual holds the next track until you flip back to Auto -- for talking over a song's outro. Auto-switches while any mic is live."
-    : "Manual holds the next track until you flip back to Auto -- for talking over a song's outro. PTT does not change Auto/Manual on this station; select Manual explicitly.";
+  // 2.1-B Release D (D2): one exact sentence. It promises nothing about
+  // PTT-driven Manual, so it stays truthful whether or not the station lets
+  // PTT change Auto/Manual (r0083). The visible text carries the mode.
+  btn.title = 'Manual stops automatic playlist advancement.';
 }
 
 // [P1] 1.7 -- browser-side stale-connection guardrail (Fix B). Uses

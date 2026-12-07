@@ -367,3 +367,21 @@ def delete_tracks(queryset, *, remove_sources: bool, on_source_error=None, sourc
                     grace=source_grace,
                 )
     return results
+
+
+def remove_unregistered_source(path, *, using: str = DEFAULT_DB_ALIAS, source_grace: bool = True) -> SourceCleanup:
+    """Remove a media file that no Track owns, with exactly the safeguards of Track deletion.
+
+    2.1-B Release D (D5): an unregistered Aircheck recording file is deleted
+    through this, never by a bare unlink. The removal runs after the caller's
+    transaction commits, under the path's registration lock: a Track that
+    registered the path meanwhile keeps it (``retained_live_owner``), a file
+    replaced or changed since this call is kept (``retained_replaced``), a
+    recently changed one is kept (``retained_recent``), and a non-canonical or
+    symlinked path is refused (``retained_invalid_path``). The returned
+    result's ``status`` is final once the transaction has committed.
+    """
+    source = Path(path)
+    result = SourceCleanup(source)
+    _schedule_source_cleanup(source, result, using, track_id="-", grace=source_grace)
+    return result

@@ -76,12 +76,18 @@ class InProcess:
 
 
 class Harness(m2.M2Tests):
+    # Station pre-roll/post-roll. Release D applies them to Follow Program too;
+    # scenarios written for Release B's program boundaries pin them at zero,
+    # where Release D keeps the Release B behaviour exactly.
+    HANDLES = (2, 3)
+
     def setUp(self):
         super().setUp()
         self.clock = VirtualClock(BASE)
         self.enterContext(patch("aircheck.manual.recorder.time", self.clock))
+        pre_roll, post_roll = self.HANDLES
         ManualAircheckConfig.objects.bulk_create([ManualAircheckConfig(pk=1, enabled=True, preset="flac",
-                                                                       pre_roll=2, post_roll=3)])
+                                                                       pre_roll=pre_roll, post_roll=post_roll)])
         self.morning = Rotation.objects.create(name="Morning Show")
         self.talk = Rotation.objects.create(name="Talk Hour")
         self.music = Rotation.objects.create(name="Music")
@@ -214,6 +220,8 @@ class Harness(m2.M2Tests):
 
 
 class ProgramRecordingTests(Harness):
+    HANDLES = (0, 0)              # Release B program boundaries; Release D handles: test_release_d_handles
+
     def test_follow_program_records_from_first_element_through_its_fade_and_publishes(self):
         a, b = self.log(6, self.morning), self.log(7, self.talk)
         self.rule("rotation", rotation=self.morning, library="off")

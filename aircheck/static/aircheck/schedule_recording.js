@@ -118,9 +118,9 @@
     const excluded = found.some(f => f.rule.action === 'skip' && f.rule.enabled)
       || records.some(f => f.exceptions.some(e => e.enabled && (e.kind !== 'date' || ctx.date)));
     const live = records.filter(f => !f.exceptions.some(e => e.enabled && (e.kind !== 'date' || ctx.date)));
-    if (live.some(f => f.rule.level === 'explicit')) return {mark: 'explicit', text: 'Recorded by an explicit rule'};
-    if (live.length) return {mark: 'recurring', text: `Recorded by a ${live[0].rule.kind} rule`};
-    if (excluded) return {mark: 'excluded', text: 'A recording rule is excepted here'};
+    if (live.some(f => f.rule.level === 'explicit')) return {mark: 'explicit', text: 'Scheduled: recorded by a rule for this position'};
+    if (live.length) return {mark: 'recurring', text: `Inherited: recorded by a ${live[0].rule.kind} rule`};
+    if (excluded) return {mark: 'excluded', text: 'Excluded: a recording rule is excepted here'};
     return {mark: found.length ? 'paused' : 'none', text: 'Recording rules'};
   }
 
@@ -204,26 +204,60 @@
       if (content && (content.kind === 'rotation' || content.kind === 'playlist')) {
         scopes.push(radio('scope', content.kind, `Every airing of ${content.kind === 'rotation' ? 'Rotation' : 'Playlist'} “${content.contentName}”`, false));
       }
+      // Release D (D4): the Program Name defaults to "<Rotation or Playlist> - YYYY-MM-DD".
+      // An untouched default is sent as no label at all, so the server keeps it
+      // generated and names every airing of a recurring rule by its own date;
+      // only a name the operator typed is stored as a custom name.
+      const programName = content && content.contentName ? content.contentName : '';
+      const nameInput = el('input', {name: 'label', class: 'rec-name', maxlength: '60', 'aria-describedby': 'recNameHelp',
+                                     placeholder: programName ? '' : 'Program name (optional)'});
+      const nameHelp = el('p', {class: 'rec-dialog-help', id: 'recNameHelp'});
+      let generatedName = true;
+      const defaultName = () => {
+        if (!programName) return '';
+        const scope = form.scope ? form.scope.value : (ctx.date ? 'occurrence' : 'weekly');
+        const date = scope === 'occurrence' ? occurrenceDate.value : (ctx.date || nextDateFor(ctx.day));
+        return date ? `${programName} - ${date}` : programName;
+      };
+      const refreshName = (keepText = false) => {
+        const recurring = form.scope && form.scope.value !== 'occurrence';
+        if (generatedName && !keepText) nameInput.value = defaultName();
+        nameHelp.textContent = !programName ? 'Leave blank to name files after the program that airs.'
+          : generatedName ? (recurring ? 'Default name — each airing is named with its own date.' : 'Default name.')
+          : 'Custom name — kept exactly as typed.';
+      };
+      nameInput.addEventListener('input', () => {
+        const typed = nameInput.value.trim();
+        generatedName = !typed || typed === defaultName();
+        refreshName(true);
+      });
+      form.addEventListener('change', event => {
+        if (event.target === nameInput) return;
+        refreshName();
+      });
       form.append(
         el('h3', {}, 'Add a recording'),
         el('fieldset', {}, el('legend', {}, 'Record'), ...scopes),
         el('label', {class: 'rec-inline'}, 'Program starts at ', el('span', {}, String(ctx.hour % 12 || 12)), minute,
           el('span', {}, ctx.hour < 12 ? 'AM' : 'PM')),
         el('fieldset', {}, el('legend', {}, 'Timing'),
-          radio('mode', 'program', 'Follow program — from its first audio to its last, however long it actually airs', true),
+          radio('mode', 'program', 'Follow program — from its first audio to its last, however long it actually airs, with the station pre-roll and post-roll', true),
           radio('mode', 'clock', 'Follow clock — the scheduled window, with the station pre-roll and post-roll', false)),
         el('label', {class: 'rec-inline'}, 'Add to Library ',
           el('select', {name: 'library'}, el('option', {value: 'inherit'}, 'Station setting'),
              el('option', {value: 'on'}, 'Yes'), el('option', {value: 'off'}, 'No'))),
-        el('label', {class: 'rec-inline'}, 'Name ', el('input', {name: 'label', maxlength: '60', placeholder: 'Program name (optional)'})),
+        el('label', {class: 'rec-inline'}, 'Program Name ', nameInput),
+        nameHelp,
         el('div', {class: 'rec-dialog-actions'},
           el('button', {type: 'submit', class: 'primary'}, 'Add recording'),
           el('button', {type: 'button', onclick: () => box.close()}, 'Close')));
+      refreshName();
       form.addEventListener('submit', async event => {
         event.preventDefault();
         const scope = form.scope.value;
         const start = ctx.hour * 60 + Number(form.minute.value);
-        const payload = {kind: scope, action: 'record', mode: form.mode.value, library: form.library.value, label: form.label.value};
+        const label = generatedName ? '' : nameInput.value.trim();
+        const payload = {kind: scope, action: 'record', mode: form.mode.value, library: form.library.value, label};
         if (scope === 'weekly') Object.assign(payload, {weekday: ctx.day, start_minute: start});
         if (scope === 'occurrence') Object.assign(payload, {date: occurrenceDate.value, start_minute: start});
         if (scope === 'rotation' || scope === 'playlist') payload[scope] = Number(content.contentId);
@@ -248,7 +282,9 @@
   }
 
   function ruleBlock(rule, exceptions, ctx, status) {
-    const tag = rule.action === 'skip' ? 'Exception' : rule.level === 'explicit' ? 'Explicit' : 'Recurring';
+    // Release D (D3): visible scope only; rule.level and precedence are unchanged.
+    const scope = rule.action === 'skip' ? 'excluded' : rule.level === 'explicit' ? 'scheduled' : 'inherited';
+    const tag = {scheduled: 'Scheduled', inherited: 'Inherited', excluded: 'Excluded'}[scope];
     const actions = [];
     const refresh = async () => { await loadMarks(); openDialog(ctx); };
     if (state.can_edit) {
@@ -273,14 +309,15 @@
         try { await send(`${RULES_URL}${rule.id}/`, 'DELETE'); await refresh(); } catch (e) { status.textContent = e.message; }
       }}, 'Delete rule'));
     }
-    const exceptionRows = exceptions.map(e => el('li', {}, e.description, state.can_edit ? el('button', {type: 'button', class: 'link', onclick: async () => {
+    const exceptionRows = exceptions.map(e => el('li', {}, el('span', {class: 'rec-tag rec-tag-excluded'}, 'Excluded'), ' ',
+                                                 e.description, state.can_edit ? el('button', {type: 'button', class: 'link', onclick: async () => {
       try { await send(`${RULES_URL}${e.id}/`, 'DELETE'); await refresh(); } catch (err) { status.textContent = err.message; }
     }}, 'Remove exception') : null));
     return el('div', {class: `rec-dialog-rule level-${rule.level}${rule.enabled ? '' : ' paused'}`},
-      el('div', {}, el('span', {class: 'rec-tag'}, tag), ' ', rule.description, rule.enabled ? '' : ' (paused)'),
+      el('div', {}, el('span', {class: `rec-tag rec-tag-${scope}`}, tag), ' ', rule.description, rule.enabled ? '' : ' (paused)'),
       el('div', {class: 'rec-dialog-help'}, rule.action === 'record'
         ? `${rule.mode === 'clock' ? 'Follows clock' : 'Follows program'} · Library: ${{inherit: 'station setting', on: 'yes', off: 'no'}[rule.library]}`
-        : 'Exception'),
+        : 'Excluded — no recording here'),
       exceptionRows.length ? el('ul', {class: 'rec-dialog-exceptions'}, ...exceptionRows) : null,
       actions.length ? el('div', {class: 'rec-dialog-actions'}, ...actions) : null);
   }

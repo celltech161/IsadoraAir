@@ -32,6 +32,147 @@
 
 {{ block.super }}
 
+{# 2.1-B Release D (D6): Browse Server -- a read-only picker over the permitted  #}
+{# media folders. Choosing a file only fills Filepath; nothing is copied, moved #}
+{# or changed, and the server re-validates the path on Save. Without script the #}
+{# button never appears and the field stays a plain text input.                 #}
+<div id="fxBrowsePanel" hidden role="dialog" aria-modal="false" aria-labelledby="fxBrowseTitle"
+     data-browse-url="{% url 'admin:library_fxcart_browse' %}"
+     style="margin:0.5rem 0 1rem; padding:0.75rem; border:1px solid #6b7280; border-radius:8px;
+            background:#111827; color:#e5e7eb; font-size:0.9rem; max-width:720px;">
+  <div style="display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center; margin-bottom:0.5rem;">
+    <strong id="fxBrowseTitle">Browse Server</strong>
+    <label>Folder <select id="fxBrowseRoot"></select></label>
+    <label>Filter <input id="fxBrowseFilter" type="search" placeholder="Name contains…" maxlength="200"></label>
+    <button type="button" id="fxBrowseClose" class="button">Close</button>
+  </div>
+  <div id="fxBrowsePath" style="font-family:monospace; margin-bottom:0.35rem; word-break:break-all;"></div>
+  <div id="fxBrowseNotice" role="status" style="color:#fbbf24; margin-bottom:0.35rem;"></div>
+  <ul id="fxBrowseList" style="list-style:none; margin:0; padding:0; max-height:320px; overflow:auto;
+                               border-top:1px solid #374151;"></ul>
+  <div id="fxBrowseHelp" style="opacity:0.75; font-size:0.85em; margin-top:0.35rem;"></div>
+</div>
+
+<script>
+(function () {
+  const input = document.getElementById('id_filepath');
+  const panel = document.getElementById('fxBrowsePanel');
+  if (!input || !panel || !window.fetch) return;
+  const url = panel.dataset.browseUrl;
+  const rootSelect = document.getElementById('fxBrowseRoot');
+  const filter = document.getElementById('fxBrowseFilter');
+  const list = document.getElementById('fxBrowseList');
+  const pathLine = document.getElementById('fxBrowsePath');
+  const notice = document.getElementById('fxBrowseNotice');
+  const help = document.getElementById('fxBrowseHelp');
+  let current = null;
+  let filterTimer = null;
+
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.id = 'fxBrowseBtn';
+  button.className = 'button';
+  button.textContent = 'Browse Server';
+  button.setAttribute('aria-controls', 'fxBrowsePanel');
+  button.setAttribute('aria-expanded', 'false');
+  button.style.marginLeft = '0.5rem';
+  input.insertAdjacentElement('afterend', button);
+  input.closest('.form-row, .fieldBox, div')?.insertAdjacentElement('afterend', panel);
+
+  function item(text, onClick, title) {
+    const li = document.createElement('li');
+    const choose = document.createElement('button');
+    choose.type = 'button';
+    choose.textContent = text;
+    choose.title = title || text;
+    choose.style.cssText = 'display:block; width:100%; text-align:left; background:none; border:0; color:inherit; ' +
+                           'padding:0.3rem 0.4rem; cursor:pointer; font:inherit;';
+    choose.addEventListener('click', onClick);
+    li.appendChild(choose);
+    li.style.borderBottom = '1px solid #1f2937';
+    return li;
+  }
+
+  function size(n) {
+    return n < 1024 * 1024 ? (n / 1024).toFixed(1) + ' KB' : (n / (1024 * 1024)).toFixed(2) + ' MB';
+  }
+
+  function show(data) {
+    current = data;
+    if (rootSelect.options.length !== (data.roots || []).length) {
+      rootSelect.replaceChildren(...(data.roots || []).map(root => new Option(root.label, root.key)));
+    }
+    rootSelect.value = data.root;
+    pathLine.textContent = data.absolute;
+    notice.textContent = data.notice || (data.truncated ? 'Showing the first 1000 entries; type a filter to narrow them.' : '');
+    const rows = [];
+    if (data.parent !== null && data.parent !== undefined) {
+      rows.push(item('\u2191 Up one folder', () => load({root: data.root, path: data.parent}), 'Parent folder'));
+    }
+    for (const name of data.dirs) {
+      const next = data.path ? data.path + '/' + name : name;
+      rows.push(item('\u{1F4C1} ' + name, () => load({root: data.root, path: next}), 'Open folder ' + name));
+    }
+    for (const file of data.files) {
+      rows.push(item('\u266A ' + file.name + ' \u2014 ' + size(file.size), () => {
+        input.value = file.path;
+        input.dispatchEvent(new Event('change', {bubbles: true}));
+        notice.textContent = 'Selected ' + file.name + '. Click Save to keep it.';
+        close();
+        input.focus();
+      }, 'Use ' + file.path));
+    }
+    if (!data.dirs.length && !data.files.length) {
+      const li = document.createElement('li');
+      li.textContent = filter.value ? 'Nothing here matches the filter.' : 'No folders or supported audio files here.';
+      li.style.padding = '0.3rem 0.4rem';
+      rows.push(li);
+    }
+    list.replaceChildren(...rows);
+    help.textContent = 'Supported: ' + data.extensions.map(ext => ext.replace('.', '')).join(', ') +
+                       '. Selecting a file only fills Filepath; nothing is copied or changed.';
+  }
+
+  async function load(params) {
+    const query = new URLSearchParams(params);
+    if (filter.value.trim()) query.set('q', filter.value.trim());
+    notice.textContent = 'Loading…';
+    try {
+      const response = await fetch(url + '?' + query.toString(), {credentials: 'same-origin', cache: 'no-store'});
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        notice.textContent = data.error || ('Browse failed (HTTP ' + response.status + ').');
+        return;
+      }
+      show(data);
+    } catch (error) {
+      notice.textContent = 'The server could not be reached. You can still type a path.';
+    }
+  }
+
+  function open() {
+    panel.hidden = false;
+    button.setAttribute('aria-expanded', 'true');
+    load({current: input.value});
+    rootSelect.focus();
+  }
+
+  function close() {
+    panel.hidden = true;
+    button.setAttribute('aria-expanded', 'false');
+  }
+
+  button.addEventListener('click', () => (panel.hidden ? open() : close()));
+  document.getElementById('fxBrowseClose').addEventListener('click', () => { close(); button.focus(); });
+  panel.addEventListener('keydown', event => { if (event.key === 'Escape') { close(); button.focus(); } });
+  rootSelect.addEventListener('change', () => load({root: rootSelect.value, path: ''}));
+  filter.addEventListener('input', () => {
+    clearTimeout(filterTimer);
+    filterTimer = setTimeout(() => current && load({root: current.root, path: current.path}), 250);
+  });
+})();
+</script>
+
 <script>
 (function () {
   function getCookie(name) {

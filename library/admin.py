@@ -1998,6 +1998,27 @@ class RoyaltyReportAdmin(admin.ModelAdmin):
         return True
 
 
+class FXCartAdminForm(forms.ModelForm):
+    """2.1-B Release D (D6): a new or changed Filepath must be a supported audio
+    file inside a permitted media folder (the same boundary the Browse Server
+    picker enforces). An unchanged stored path is left exactly as it was."""
+
+    class Meta:
+        model = FXCart
+        fields = "__all__"
+
+    def clean_filepath(self):
+        from library.services.fx_cart_browser import BrowseError, validate_cart_path
+
+        value = self.cleaned_data.get("filepath", "")
+        if self.instance.pk and value == self.initial.get("filepath"):
+            return value
+        try:
+            return validate_cart_path(value)
+        except BrowseError as exc:
+            raise forms.ValidationError(str(exc)) from exc
+
+
 @admin.register(FXCart)
 class FXCartAdmin(admin.ModelAdmin):
     """One-shot cart definitions. Each row becomes a button on both the
@@ -2013,6 +2034,34 @@ class FXCartAdmin(admin.ModelAdmin):
     input methods coexist and neither is destructive to the other."""
 
     change_form_template = "admin/library/fxcart/change_form.html"
+    form = FXCartAdminForm
+
+    def get_urls(self):
+        browse = path("browse/", self.admin_site.admin_view(self.browse_view), name="library_fxcart_browse")
+        return [browse] + super().get_urls()
+
+    def browse_view(self, request):
+        """Read-only directory listing for the Browse Server picker (JSON). Never writes a file."""
+        from django.http import JsonResponse
+        from library.services import fx_cart_browser as browser
+
+        if request.method != "GET":
+            return JsonResponse({"error": "Use GET."}, status=405)
+        if not (self.has_change_permission(request) or self.has_add_permission(request)):
+            return JsonResponse({"error": "You do not have permission to choose FX Cart files."}, status=403)
+        try:
+            if "root" in request.GET:
+                result = browser.listing(request.GET.get("root"), request.GET.get("path", ""), request.GET.get("q", ""))
+            else:
+                result = browser.start_listing(request.GET.get("current", ""), request.GET.get("q", ""))
+        except browser.BrowseError as exc:
+            return JsonResponse({"error": str(exc)}, status=400)
+        except (FileNotFoundError, NotADirectoryError):
+            return JsonResponse({"error": "That folder does not exist or is not readable."}, status=404)
+        except PermissionError:
+            return JsonResponse({"error": "That folder cannot be read by the server."}, status=404)
+        result["roots"] = [{"key": key, "label": label} for key, label, _path in browser.roots()]
+        return JsonResponse(result)
 
     list_display = ["_badge", "name", "sort_order", "keyboard_shortcut",
                     "retrigger_mode", "gain_db", "enabled"]

@@ -11,6 +11,8 @@ urlpatterns = [
     # 2.1-B Release B: scheduled recording.
     path("recording/", scheduling.workspace, name="recording"),
     path("recording/file/<uuid:pk>/", scheduling.recording_file, name="recording-file"),
+    path("api/recording/file/<uuid:pk>/library/", scheduling.file_library, name="recording-file-library"),
+    path("api/recording/file/<uuid:pk>/delete/", scheduling.file_delete, name="recording-file-delete"),
     path("api/recording/overview/", scheduling.overview, name="recording-overview"),
     path("api/recording/rules/", scheduling.rules, name="recording-rules"),
     path("api/recording/rules/<int:pk>/", scheduling.rule_detail, name="recording-rule"),

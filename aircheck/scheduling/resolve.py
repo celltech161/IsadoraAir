@@ -47,10 +47,21 @@ class Candidate:
     truncated: bool = False
     notes: list = field(default_factory=list)
     schedule_key: str | None = None
+    # Release D (D4): what the label is made of. ``program`` is the Rotation or
+    # Playlist that airs ("Clock recording" for a standalone window);
+    # ``generated`` is True when no rule supplied a custom Program Name, so the
+    # label is "<program> - <station-local date of this occurrence>".
+    program: str = ""
+    generated: bool = False
 
     @property
     def id(self):
         return occurrence_id(self.key)
+
+    @property
+    def identity(self):
+        """The durable naming identity stored with an occurrence (``evidence["name"]``)."""
+        return {"program": self.program[:160], "generated": self.generated}
 
     @property
     def recorded(self):
@@ -140,11 +151,43 @@ def _slug(text):
     return cleaned[:48] or "Program"
 
 
+CLOCK_PROGRAM = "Clock recording"
+
+
+def default_name(program, nominal_start, zone=None):
+    """Release D (D4): the generated Program Name, "<Rotation or Playlist> - YYYY-MM-DD".
+
+    The date is the station-local date of this occurrence's nominal start, so a
+    recurring rule names each airing by its own day (DST and midnight included).
+    """
+    zone = zone or station_zone()
+    return f"{program} - {nominal_start.astimezone(zone).date().isoformat()}"
+
+
+def naming_identity(row):
+    """(program, generated) for a Candidate or a persisted occurrence.
+
+    Occurrences created before Release D carry no identity: their label is used
+    unchanged, exactly as before.
+    """
+    if isinstance(row, Candidate):
+        return row.program, row.generated
+    identity = (getattr(row, "evidence", None) or {}).get("name") or {}
+    if identity.get("generated") is True and identity.get("program"):
+        return str(identity["program"]), True
+    return None, False
+
+
 def recording_name(candidate, zone=None):
-    """A safe file-name prefix: program and local start. The recorder appends the recording ID."""
+    """A safe file-name prefix: program and local start. The recorder appends the recording ID.
+
+    A generated name already ends in the date, so the file name is built from
+    the program itself and carries the local date and time exactly once.
+    """
     zone = zone or station_zone()
     when = candidate.nominal_start.astimezone(zone).strftime("%Y%m%d-%H%M")
-    return f"{_slug(candidate.label)}-{when}"
+    program, generated = naming_identity(candidate)
+    return f"{_slug(program if generated else candidate.label)}-{when}"
 
 
 def _reuse_occurrences(candidates):
@@ -226,9 +269,12 @@ def resolve(start, end, *, rules=None, zone=None, include_excluded=False, all_ru
                 # to this program, so the schedule's nominal window is recorded instead.
                 mode = "clock"
                 notes.append("provenance_unavailable")
-            label = (winner.label if winner and winner.label else run.name) or "Program"
+            program = run.name or "Program"
+            custom = winner.label if winner and winner.label else ""
+            label = custom or default_name(program, run.start, zone)
             found.append(Candidate(key=key, mode=mode, content_kind=run.kind or "", content_id=run.content_id,
-                                   label=label, provenance=run.start_provenance, nominal_start=run.start,
+                                   label=label, program=program, generated=not custom,
+                                   provenance=run.start_provenance, nominal_start=run.start,
                                    nominal_end=run.end, rule=winner, rule_ids=contributing,
                                    library=winner.library if winner else "inherit", excluded_by=excluded,
                                    truncated=run.truncated, notes=notes))
@@ -243,8 +289,10 @@ def resolve(start, end, *, rules=None, zone=None, include_excluded=False, all_ru
         winner, contributing, excluded = _decide(matched, skips, window=window, zone=zone)
         if winner is None and not include_excluded:
             continue
-        label = (winner.label if winner and winner.label else None) or "Clock recording"
+        custom = winner.label if winner and winner.label else ""
+        label = custom or default_name(CLOCK_PROGRAM, window[0], zone)
         found.append(Candidate(key=key, mode="clock", content_kind="", content_id=None, label=label,
+                               program=CLOCK_PROGRAM, generated=not custom,
                                provenance="clock", nominal_start=window[0], nominal_end=window[1], rule=winner,
                                rule_ids=contributing, library=winner.library if winner else "inherit",
                                excluded_by=excluded))

@@ -18,6 +18,8 @@ from library.models import Rotation
 
 
 class DurationRolloverTests(Harness):
+    HANDLES = (0, 0)              # Release B limit arithmetic; padded rollovers: test_release_d_handles
+
     def pair(self, second_length, *, seconds_per_minute=1):
         self.enterContext(patch.object(manual_config, "SECONDS_PER_MINUTE", seconds_per_minute))
         first, second, following = self.log(6, self.morning), self.log(7, self.talk), self.log(8, self.music)

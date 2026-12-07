@@ -9,10 +9,12 @@
 .rec-cassette.rec-date { min-width: 34px; min-height: 34px; background: var(--bg-dark); border-color: var(--border-subtle); color: var(--text-muted); }
 .rec-cassette.mark-none.rec-mobile, .rec-cassette.mark-paused.rec-mobile { opacity: .55; }
 .rec-cassette.mark-explicit, .rec-cassette.mark-recurring, .rec-cassette.mark-excluded { opacity: 1 !important; }
-.rec-cassette.mark-explicit { background: #be123c; border-color: #fecdd3; color: #fff; }
-.rec-cassette.mark-recurring { background: rgba(0, 0, 0, .55); border: 1px dashed #fda4af; color: #fda4af; }
-.rec-cassette.mark-excluded { background: rgba(0, 0, 0, .55); border-color: #94a3b8; color: #94a3b8;
-  background-image: linear-gradient(135deg, transparent 45%, #94a3b8 45%, #94a3b8 55%, transparent 55%); }
+/* Release D (D3): SCHEDULED blue, INHERITED neutral gray, EXCLUDED amber. Red is reserved for
+   active recording, errors and destructive actions. Shape (solid, dashed, struck) repeats the scope. */
+.rec-cassette.mark-explicit { background: #1d4ed8; border-color: #bfdbfe; color: #fff; }
+.rec-cassette.mark-recurring { background: rgba(0, 0, 0, .55); border: 1px dashed #94a3b8; color: #cbd5e1; }
+.rec-cassette.mark-excluded { background: rgba(0, 0, 0, .55); border-color: #d97706; color: #fbbf24;
+  background-image: linear-gradient(135deg, transparent 45%, #d97706 45%, #d97706 55%, transparent 55%); }
 .rec-cassette:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 .rec-dialog { margin: auto; inset: 0; height: fit-content; width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; padding: 1rem 1.1rem;
@@ -37,7 +39,10 @@
 .rec-dialog-exceptions { margin: .3rem 0; padding-left: 1.1rem; font-size: .78rem; }
 .rec-dialog-exceptions li { margin: .15rem 0; }
 .rec-tag { font-size: .68rem; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; border: 1px solid currentColor;
-  border-radius: 4px; padding: 0 .3rem; color: #fda4af; }
+  border-radius: 4px; padding: 0 .3rem; color: #cbd5e1; }
+.rec-tag.rec-tag-scheduled { color: #93c5fd; border-color: #3b82f6; background: rgba(59, 130, 246, .14); }
+.rec-tag.rec-tag-inherited { color: #cbd5e1; border-color: #64748b; border-style: dashed; }
+.rec-tag.rec-tag-excluded { color: #fbbf24; border-color: #d97706; background: rgba(217, 119, 6, .12); }
 .rec-dialog-actions { display: flex; gap: .45rem; flex-wrap: wrap; align-items: center; margin-top: .45rem; }
 .rec-dialog button { font: inherit; font-size: .8rem; padding: .3rem .65rem; border-radius: 6px; cursor: pointer;
   border: 1px solid var(--border-subtle, #334155); background: var(--bg-dark, #0f172a); color: inherit; min-height: 32px; }
@@ -45,3 +50,4 @@
 .rec-dialog button.danger { border-color: var(--danger, #f87171); color: var(--danger, #f87171); }
 .rec-dialog button.link { border: 0; background: none; color: var(--accent, #818cf8); text-decoration: underline; padding: 0 .3rem; min-height: 0; }
 .rec-dialog a { color: var(--accent, #818cf8); }
+.rec-dialog input.rec-name { flex: 1 1 16rem; min-width: 0; max-width: 100%; }

@@ -33,6 +33,15 @@
     }
     return node;
   };
+
+  // Release D (D3): operator-facing rule scope. Internal levels are unchanged:
+  // explicit -> SCHEDULED (blue), recurring -> INHERITED (gray), skip -> EXCLUDED (amber).
+  const RULE_BADGES = {scheduled: 'Scheduled', inherited: 'Inherited', excluded: 'Excluded'};
+  const ruleScope = rule => rule.action === 'skip' ? 'excluded' : rule.level === 'explicit' ? 'scheduled' : 'inherited';
+  const ruleBadge = rule => {
+    const scope = ruleScope(rule);
+    return el('span', {class: `tag rule-${scope}`, title: `${RULE_BADGES[scope]} recording rule`}, RULE_BADGES[scope]);
+  };
   const csrf = () => decodeURIComponent((document.cookie.split('; ').find(c => c.startsWith('csrftoken=')) || '').slice(10));
   const when = iso => iso ? new Date(iso).toLocaleString([], {weekday: 'short', month: 'short', day: 'numeric',
                                                             hour: 'numeric', minute: '2-digit'}) : '—';
@@ -72,7 +81,7 @@
     const details = [];
     if (upcoming) {
       details.push(`${when(item.start)} – ${hhmm(item.end)}`, modeText(item.mode));
-      if (rule) details.push(el('span', {class: `tag ${rule.level}`}, rule.level === 'explicit' ? 'Explicit rule' : 'Recurring rule'), rule.description);
+      if (rule) details.push(ruleBadge(rule), rule.description);
       if (item.rule_ids.length > 1) details.push(`${item.rule_ids.length} rules select this airing (recorded once)`);
       if (item.excluded_by.length) details.push(`Excluded by rule #${item.excluded_by.join(', #')}`);
       if (item.notes.includes('provenance_unavailable')) details.push('Built before program tracking: recorded by the schedule clock');
@@ -97,20 +106,88 @@
     if (!upcoming && ['active', 'waiting'].includes(item.display)) {
       actions.push(el('button', {class: 'btn-small danger', type: 'button', onclick: () => cancelOccurrence(item.key, item.display === 'active')}, 'Cancel'));
     }
-    for (const file of item.files || []) {
-      if (!file.url) {
-        details.push(`File ${file.state}`);
-        continue;
-      }
-      details.push(`File ${file.name}${file.duration_seconds ? ` (${minutes(file.duration_seconds)})` : ''}${file.recovered ? ' · recovered' : ''}`);
-      actions.push(el('audio', {controls: true, preload: 'none', src: file.url, 'aria-label': `Play ${file.name}`}));
-      actions.push(el('a', {class: 'btn-small', href: `${file.url}?download=1`}, 'Download'));
-      if (file.library_track) actions.push(el('a', {class: 'btn-small', href: `/track/${file.library_track}/`}, 'In Library'));
-      else if (file.library_state && file.library_state !== 'disabled') details.push(`Library: ${file.library_state}`);
-    }
+    const files = (item.files || []).map(file => fileRow(file, item));
     return el('article', {class: `rec-row${state === 'excluded' ? ' excluded' : ''}`},
       el('div', {}, el('h3', {}, item.label, ...badges)), el('div', {class: 'actions'}, ...actions),
-      el('div', {class: 'detail'}, ...details.map(d => d instanceof Node ? d : el('span', {}, d))));
+      el('div', {class: 'detail'}, ...details.map(d => d instanceof Node ? d : el('span', {}, d))),
+      files.length ? el('ul', {class: 'rec-files', 'aria-label': `Recorded files for ${item.label}`}, ...files) : null);
+  }
+
+  // Release D (D5): one entry per published file (continuation and recovered legs are separate files).
+  // Buttons are offered from the server's own action flags; the server re-checks every request.
+  const AVAILABILITY = {
+    available: null, missing: 'File missing', replaced: 'File replaced by another file',
+    deleted: 'File deleted', unknown: 'File location unknown',
+  };
+  const LIBRARY = {
+    registered: 'In Library', pending: 'Adding to Library…', review: 'Recovered: needs review before the Library',
+    failed: 'Library registration failed', disabled: 'Not in Library', skipped: 'Not in Library',
+    removed: 'Library entry removed', deleted_with_file: 'Library entry deleted', stale: 'Library entry points elsewhere',
+  };
+
+  async function addToLibrary(file) {
+    let reviewed = false;
+    if (file.actions.review_required) {
+      reviewed = window.confirm(`${file.name} was recovered after an interruption and may be incomplete.\n\n` +
+                                'Add it to the Library anyway? Confirm only after listening to it.');
+      if (!reviewed) return;
+    }
+    try { await send(`${root.dataset.filesUrl}${file.id}/library/`, 'POST', {name: file.name, reviewed}); problem(''); }
+    catch (e) { problem(e.message); }
+    load();
+  }
+
+  async function deleteFile(file) {
+    const lines = [`Delete ${file.name}?`, ''];
+    lines.push(file.library === 'registered'
+      ? 'Its Library entry is deleted too, using the Library\'s own deletion checks (it is refused while the entry is used by a rotation, playlist or log).'
+      : 'It is not in the Library, so no Library entry changes.');
+    if (file.covers.length > 1) lines.push('', `This one file holds ${file.covers.length} programs: ${file.covers.join(', ')}. All of them lose it.`);
+    lines.push('', 'The recording history stays: these airings remain recorded, not missed. This cannot be undone.');
+    if (!window.confirm(lines.join('\n'))) return;
+    try {
+      const reply = await send(`${root.dataset.filesUrl}${file.id}/delete/`, 'POST',
+                               {confirm: 'delete', name: file.name, library_track: file.library_track});
+      problem(reply.message && reply.file !== 'removed' ? reply.message : '');
+      const status = document.getElementById('recNotice');
+      if (status) status.textContent = reply.message || '';
+    } catch (e) { problem(e.message); }
+    load();
+  }
+
+  function fileRow(file, item) {
+    const flags = [];
+    if (file.continuation) flags.push(el('span', {class: 'tag'}, `Part ${file.ordinal + 1}`));
+    if (file.recovered) flags.push(pill('recovered', 'Recovered'));
+    if (file.covers.length > 1) flags.push(el('span', {class: 'tag', title: file.covers.join(', ')}, `Holds ${file.covers.length} programs`));
+    const facts = [];
+    if (file.state !== 'published') facts.push(`Not published (${file.state})`);
+    if (file.duration_seconds) facts.push(minutes(file.duration_seconds));
+    const availability = AVAILABILITY[file.availability];
+    if (file.state === 'published' && availability) facts.push(el('span', {class: `file-state f-${file.availability}`}, availability));
+    if (file.state === 'published') {
+      facts.push(el('span', {class: `file-state l-${file.library}`}, LIBRARY[file.library] || `Library: ${file.library}`));
+    }
+    if (file.deleted?.by) facts.push(`Deleted by ${file.deleted.by}`);
+    if (file.problem) facts.push(el('span', {class: 'file-problem'}, file.problem));
+    const actions = [];
+    if (file.url) {
+      actions.push(el('audio', {controls: true, preload: 'none', src: file.url, 'aria-label': `Play ${file.name}`}));
+      actions.push(el('a', {class: 'btn-small', href: `${file.url}?download=1`}, 'Download'));
+    }
+    if (file.track_url) actions.push(el('a', {class: 'btn-small', href: file.track_url}, 'Open in Library'));
+    if (file.actions.add_to_library) {
+      actions.push(el('button', {class: 'btn-small', type: 'button', onclick: () => addToLibrary(file)},
+                      file.actions.review_required ? 'Review and add to Library' : 'Add to Library'));
+    }
+    if (file.actions.delete) {
+      actions.push(el('button', {class: 'btn-small danger', type: 'button', 'aria-label': `Delete ${file.name}`,
+                                 onclick: () => deleteFile(file)}, 'Delete'));
+    }
+    return el('li', {class: 'rec-file', 'data-file': file.id},
+      el('div', {class: 'file-name'}, el('span', {}, file.name || `File ${file.ordinal + 1}`), ...flags),
+      el('div', {class: 'detail'}, ...facts.map(f => f instanceof Node ? f : el('span', {}, f))),
+      actions.length ? el('div', {class: 'actions'}, ...actions) : null);
   }
 
   function ruleRow(rule) {
@@ -135,7 +212,7 @@
         load();
       }}, 'Delete'));
     }
-    const details = [el('span', {class: `tag ${rule.level}`}, rule.action === 'skip' ? 'Exception' : rule.level === 'explicit' ? 'Explicit' : 'Recurring')];
+    const details = [ruleBadge(rule)];
     if (rule.action === 'record') {
       details.push(modeText(rule.mode));
       details.push(rule.library === 'inherit' ? 'Library: station setting' : rule.library === 'on' ? 'Adds to Library' : 'Not added to Library');
@@ -154,7 +231,7 @@
   function render() {
     const config = data.configuration || {};
     document.getElementById('recStatus').textContent = config.enabled
-      ? `Aircheck enabled · clock recordings keep ${config.pre_roll} s before and ${config.post_roll} s after · limit ${config.max_duration_minutes} min`
+      ? `Aircheck enabled · recordings keep ${config.pre_roll} s before and ${config.post_roll} s after the program · limit ${config.max_duration_minutes} min`
       : 'Aircheck is disabled: scheduled recordings will be missed';
     fill('now', data.active.map(o => occurrenceRow(o)), 'Nothing scheduled is being recorded now.');
     fill('upcoming', data.upcoming.map(o => occurrenceRow(o, {upcoming: true})), 'No scheduled recordings in the next 7 days.');

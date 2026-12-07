@@ -193,7 +193,8 @@ class OverviewAndCancelTests(Fixture, TestCase):
         self.client.force_login(self.viewer)
         data = self.client.get(reverse("aircheck:recording-overview")).json()
         self.assertIsNone(data["upcoming_problem"])
-        morning = [u for u in data["upcoming"] if u["label"] == "Morning Show"]
+        # Release D (D4): generated names carry each airing's date.
+        morning = [u for u in data["upcoming"] if u["label"].startswith("Morning Show - ")]
         self.assertGreaterEqual(len(morning), 6)
         excluded = [u for u in morning if u["state"] == "excluded"]
         self.assertEqual(len(excluded), 1)

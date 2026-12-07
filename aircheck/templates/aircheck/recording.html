@@ -33,8 +33,11 @@
   .pill.s-upcoming, .pill.s-scheduled { color: #a5b4fc; }
   .pill.s-recovered { color: #c4b5fd; }
   .tag { font-size: .72rem; color: var(--text-muted); border: 1px solid var(--border-subtle); border-radius: 4px; padding: 0 .35rem; }
-  .tag.explicit { color: #e2e8f0; border-color: #94a3b8; }
-  .tag.recurring { border-style: dashed; }
+  /* Release D (D3): rule scope badges. Red stays reserved for recording, errors and destructive actions. */
+  .tag.rule-scheduled, .tag.rule-inherited, .tag.rule-excluded { font-weight: 700; text-transform: uppercase; letter-spacing: .03em; }
+  .tag.rule-scheduled { color: #93c5fd; border-color: #3b82f6; background: rgba(59, 130, 246, .14); }
+  .tag.rule-inherited { color: #cbd5e1; border-color: #64748b; border-style: dashed; }
+  .tag.rule-excluded { color: #fbbf24; border-color: #d97706; background: rgba(217, 119, 6, .12); }
   .btn-small { font: inherit; font-size: .8rem; padding: .3rem .6rem; border-radius: 6px; cursor: pointer;
     border: 1px solid var(--border-subtle); background: var(--bg-darker); color: var(--text-main); }
   .btn-small.danger { border-color: var(--danger); color: var(--danger); }
@@ -50,6 +53,25 @@
   .rec-form .days label { display: inline-flex; gap: .2rem; align-items: center; color: var(--text-main); }
   .rec-form .full { grid-column: 1 / -1; display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
   audio { width: min(100%, 320px); height: 32px; }
+  .rec-notice { margin: 0; color: var(--text-muted); font-size: .84rem; min-height: 0; }
+  .rec-notice:empty { display: none; }
+  /* Release D (D5): one entry per recorded file. */
+  .rec-files { grid-column: 1 / -1; list-style: none; margin: .2rem 0 0; padding: 0; display: grid; gap: .4rem; }
+  .rec-file { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .25rem 1rem; align-items: center;
+              border-top: 1px solid var(--border-subtle); padding-top: .4rem; }
+  .rec-file .file-name { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; font-size: .86rem;
+                         overflow-wrap: anywhere; }
+  .rec-file .detail { grid-column: 1; grid-row: 2; color: var(--text-muted); font-size: .78rem; display: flex;
+                      flex-wrap: wrap; gap: .2rem .8rem; }
+  .rec-file .actions { grid-column: 2; grid-row: 1 / span 2; display: flex; gap: .4rem; flex-wrap: wrap;
+                       justify-content: flex-end; align-items: center; }
+  .rec-file audio { height: 2rem; max-width: 16rem; }
+  .file-state.f-missing, .file-state.f-replaced, .file-state.l-failed, .file-state.l-stale, .file-problem { color: #f59e0b; }
+  .file-state.f-deleted, .file-state.l-deleted_with_file, .file-state.l-removed { font-style: italic; }
+  .file-state.l-registered { color: #4ade80; }
+  .file-state.l-review { color: #c4b5fd; }
+  @media (max-width: 640px) { .rec-file { grid-template-columns: 1fr; }
+    .rec-file .detail, .rec-file .actions { grid-column: 1; grid-row: auto; justify-content: flex-start; } }
   @media (max-width: 640px) { .rec-row { grid-template-columns: 1fr; } .rec-row .actions { justify-content: flex-start; } }
 </style>
 {% endblock %}
@@ -57,7 +79,8 @@
 {% block content %}
 <div class="rec-page" id="recordingRoot" data-overview-url="{% url 'aircheck:recording-overview' %}"
      data-rules-url="{% url 'aircheck:recording-rules' %}" data-cancel-url="{% url 'aircheck:recording-cancel' %}"
-     data-can-edit="{{ can_edit|yesno:'true,false' }}" data-confirm="{{ confirm_text }}">
+     data-can-edit="{{ can_edit|yesno:'true,false' }}" data-confirm="{{ confirm_text }}"
+     data-files-url="{{ files_url }}">
   <div class="rec-head">
     <h1>Recordings</h1>
     <span class="rec-status" id="recStatus" aria-live="polite">Loading…</span>
@@ -70,6 +93,7 @@
     <button role="tab" id="tab-rules" aria-controls="panel-rules" aria-selected="false">Rules<span class="count" id="count-rules"></span></button>
   </div>
   <p class="rec-problem" id="recProblem" hidden></p>
+  <p class="rec-notice" id="recNotice" role="status" aria-live="polite"></p>
   <section class="rec-panel" id="panel-now" role="tabpanel" aria-labelledby="tab-now"><div class="rec-list" id="list-now"></div></section>
   <section class="rec-panel" id="panel-upcoming" role="tabpanel" aria-labelledby="tab-upcoming" hidden><div class="rec-list" id="list-upcoming"></div></section>
   <section class="rec-panel" id="panel-history" role="tabpanel" aria-labelledby="tab-history" hidden><div class="rec-list" id="list-history"></div></section>
@@ -101,7 +125,7 @@
       <label>Library
         <select name="library"><option value="inherit">Station setting</option><option value="on">Add to Library</option><option value="off">Don’t add</option></select>
       </label>
-      <label>Name (optional) <input name="label" maxlength="60" placeholder="Program name for files"></label>
+      <label>Program Name <input name="label" maxlength="60" placeholder="Default: Rotation or Playlist name - date"></label>
       <div class="full"><button class="btn-small" type="submit">Add rule</button><span id="ruleFormStatus" aria-live="polite"></span></div>
     </form>
     {% else %}

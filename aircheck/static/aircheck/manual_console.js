@@ -4,10 +4,17 @@
   const caption = document.getElementById('manualAircheckState');
   const background = document.getElementById('manualAircheckBackground');
   const time = document.getElementById('manualAircheckTime');
-  const label = document.getElementById('manualAircheckLabel');
   const storageKey = `manual-aircheck.command.${button.dataset.operator}`;
   const POLL_MS = 2500;
   const STALE_MS = 6500;
+  // 2.1-B Release D (D2): exact hover text; the accessible name adds the state.
+  const TOOLTIP = 'Toggle Aircheck recording.';
+  // Ready, saved, cancelled and started notices clear after about four seconds.
+  // A notice's clock starts when its text (or the recording it is about) first
+  // appears, so repeated identical polls never restart it; a different notice
+  // is shown in full. Elapsed time, finalizing, waiting and errors persist.
+  const TRANSIENT_MS = 4000;
+  const notices = new Map();
   let pending = readPending();
   let sending = false;
   let snapshot = null;
@@ -53,6 +60,18 @@
     if (node.textContent !== value) node.textContent = value;
   }
 
+  function notice(node, text, transient, key = text) {
+    const now = performance.now();
+    let entry = notices.get(node);
+    if (!entry || entry.key !== key) {
+      entry = {key, since: now};
+      notices.set(node, entry);
+    }
+    const expired = transient && Boolean(text) && now - entry.since >= TRANSIENT_MS;
+    setText(node, expired ? '' : text);
+    node.dataset.transient = String(transient && !expired && Boolean(text));
+  }
+
   function currentPhase(now) {
     if (pending) {
       const operation = pending.action === 'stop' ? 'Stop' : 'Start';
@@ -87,15 +106,20 @@
 
   function render() {
     const now = performance.now();
-    const [phase, message, name, mark, locked] = currentPhase(now);
+    const [phase, message, name, , locked] = currentPhase(now);
     button.disabled = locked;
     button.dataset.state = phase;
     const recordingUnconfirmedStop = pending?.action === 'stop' && snapshot?.state === 'recording' &&
       snapshot.available && !snapshot.authority_uncertain && now - snapshotAt <= STALE_MS;
     button.dataset.recording = String(phase === 'recording' || Boolean(recordingUnconfirmedStop));
-    button.setAttribute('aria-label', name);
-    button.title = name;
-    setText(label, mark);
+    // Red (recording) wins over yellow (finalizing); gray is ready or inactive.
+    const finalizing = ['post_roll', 'draining'].includes(phase) ||
+      Boolean(snapshot?.available && !snapshot.authority_uncertain && snapshot.pending_finalization);
+    button.dataset.aircheck = button.dataset.recording === 'true' ? 'recording' : finalizing ? 'finalizing' : 'idle';
+    const spoken = `${TOOLTIP} ${name}${button.dataset.aircheck === 'finalizing' && !/finish|drain|post-roll/i.test(name)
+      ? ' · Finalizing a recording' : ''}`;
+    if (button.getAttribute('aria-label') !== spoken) button.setAttribute('aria-label', spoken);
+    if (button.title !== TOOLTIP) button.title = TOOLTIP;
     // Interpolate only an authoritative running timeline. Unconfirmed Stop
     // leaves that timeline intact. A confirmed Stop freezes it immediately.
     const timeline = snapshot?.timeline;
@@ -104,7 +128,8 @@
     setText(time, clock(timeline ? timeline.elapsed_seconds + (live ? (now - snapshotAt) / 1000 : 0) : NaN));
     const scheduled = (snapshot?.available && Array.isArray(snapshot.scheduled)) ? snapshot.scheduled : [];
     const scheduledText = scheduled.length ? ` · Scheduled: ${scheduled.map(item => item.label).join(' + ')}` : '';
-    setText(caption, `Aircheck · ${message}${phase === 'recording' ? scheduledText : ''}`);
+    notice(caption, `Aircheck · ${message}${phase === 'recording' ? scheduledText : ''}`,
+           ['ready', 'starting'].includes(phase) && !pending, `${phase}|${message}`);
     button.dataset.scheduled = String(phase === 'recording' && scheduled.some(item => item.role !== 'manual'));
     caption.dataset.warning = String(['uncertain', 'unavailable', 'waiting'].includes(phase));
     const newest = snapshot?.latest;
@@ -126,7 +151,10 @@
         !['recovery', 'missing', 'quarantined'].includes(latest?.state)) {
       detail = detail ? `${detail} · Background finalization pending` : 'Finalizing a recording in the background';
     }
-    setText(background, detail);
+    const transientDetail = !rejection
+      ? ['Recording saved', 'Earlier recording saved'].includes(detail)
+      : rejection === 'Scheduled recording continues';
+    notice(background, detail, transientDetail, `${detail}|${latest?.recording_id || ''}`);
   }
 
   function acceptReceipt(receipt) {

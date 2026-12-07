@@ -14,6 +14,13 @@ database connection. Each tick it:
    recording ever exists (the recorder enforces it); overlapping occurrences
    ride on one recording (combined) when a successor is due before Stop.
 
+Both timing modes apply the station's pre-roll and post-roll handles. Follow
+Program anchors them to actual air: the opening Start (never a resumed
+remainder or a rollover) reaches back by the pre-roll, and Stop lands at the
+actual end plus the greater of the post-roll and the closing safety margin.
+The wanted coverage window stays the program itself; ``outcome["handles"]``
+reports how much of each handle was actually captured.
+
 It never calls the playback engine and never blocks playout: the engine
 already writes everything read here. Every command carries a durable ID
 derived from the occurrence (uuid5), stored *before* it is sent, so a resend
@@ -226,14 +233,13 @@ class Coordinator:
             if candidate.nominal_start > now + arm or candidate.nominal_end <= candidate.rule.created_at:
                 continue
             keys.add(candidate.key)
-            clock = candidate.mode == "clock"
             fields = {"mode": candidate.mode, "content_kind": candidate.content_kind,
                       "content_id": candidate.content_id, "label": candidate.label[:160],
                       "provenance": candidate.provenance, "nominal_start": candidate.nominal_start,
                       "nominal_end": candidate.nominal_end, "rule": candidate.rule, "rule_ids": candidate.rule_ids,
                       "library": candidate.library,
-                      "pre_roll": config.get("pre_roll", 0) if clock else 0,
-                      "post_roll": config.get("post_roll", 0) if clock else 0}
+                      # Release D: both timing modes carry the station's handles.
+                      "pre_roll": config.get("pre_roll", 0), "post_roll": config.get("post_roll", 0)}
             row = existing.get(candidate.key)
             if row is None:
                 outcome = {"notes": candidate.notes} if candidate.notes else {}
@@ -241,7 +247,8 @@ class Coordinator:
                     outcome["first_seen_after_start"] = now.isoformat()
                 RecordingOccurrence.objects.get_or_create(
                     key=candidate.key,
-                    defaults=dict(fields, id=candidate.id, evidence={"next": following.get(candidate.schedule_key or candidate.key)},
+                    defaults=dict(fields, id=candidate.id, evidence={"next": following.get(candidate.schedule_key or candidate.key),
+                                                                     "name": candidate.identity},
                                   outcome=outcome))
             elif row.state in ("scheduled", "superseded"):
                 outcome = dict(row.outcome)
@@ -251,7 +258,8 @@ class Coordinator:
                     outcome.pop("reason", None)
                 RecordingOccurrence.objects.filter(pk=row.pk, state=row.state).update(
                     **fields, state="scheduled", outcome=outcome, updated_at=now,
-                    evidence=dict(row.evidence, next=following.get(candidate.schedule_key or candidate.key)))
+                    evidence=dict(row.evidence, next=following.get(candidate.schedule_key or candidate.key),
+                                  name=candidate.identity))
             elif row.state in RecordingOccurrence.ACTIVE_STATES:
                 # Once begun, timing and preferences are fixed; the program's
                 # extent and successor can still be learned.
@@ -310,6 +318,29 @@ class Coordinator:
         if occurrence.mode == "clock":
             return bound.end
         return bound.end + end_margin() if bound.end else None
+
+    def program_close(self, occurrence, bound):
+        """(anchor, post-roll seconds) closing a Follow Program recording.
+
+        Release D: the actual-air end plus the greater of the configured
+        post-roll and the closing safety margin. A post-roll of at least the
+        margin is sent as the Stop's handle; a shorter one (zero included)
+        keeps the Release B behaviour of the margin added to the anchor.
+        """
+        if bound.end is None:
+            return None, 0
+        if timedelta(seconds=occurrence.post_roll) >= end_margin():
+            return bound.end, occurrence.post_roll
+        return bound.end + end_margin(), 0
+
+    def opening_pre_roll(self, occurrence):
+        """Pre-roll for a Start: once per occurrence, never for a resumed remainder or a rollover."""
+        if occurrence.mode == "clock":
+            return occurrence.pre_roll if occurrence.evidence.get("duration_deadline_utc_ns") is None else 0
+        evidence = occurrence.evidence or {}
+        if evidence.get("resume_utc_ns") is not None or evidence.get("duration_deadline_utc_ns") is not None:
+            return 0
+        return occurrence.pre_roll
 
     def rollover_eligible(self, occurrence, bound, now):
         deadline = occurrence.evidence.get("duration_deadline_utc_ns")
@@ -469,6 +500,8 @@ class Coordinator:
         report = coverage_report(intervals, start, end)
         outcome = dict(occurrence.outcome, captured=report, roles=sorted({c.role for c in covers}),
                        recordings=[str(r) for r in roots])
+        if occurrence.mode == "program" and not unverified:
+            outcome["handles"] = handle_report(occurrence, start, bound.end or occurrence.actual_end, intervals)
         if unverified:
             outcome["capture_timing_unverified"] = True
         if (occurrence.evidence or {}).get("end_reason") == "end_not_observed":
@@ -510,8 +543,7 @@ class Coordinator:
         at = self.want_start(occurrence, bound)
         attempt = occurrence.attempts
         placement = {"hold_back": True, "name": recording_name(occurrence, self.zone),
-                     "pre_roll": occurrence.pre_roll if occurrence.mode == "clock" else 0,
-                     "post_roll": occurrence.post_roll if occurrence.mode == "clock" else 0}
+                     "pre_roll": self.opening_pre_roll(occurrence), "post_roll": occurrence.post_roll}
         deadline = occurrence.evidence.get("duration_deadline_utc_ns")
         if deadline is not None:
             placement["pre_roll"] = 0
@@ -682,8 +714,10 @@ class Coordinator:
             self.stop(root, None if reason == "end_not_observed" else end, post_roll, now, reason=reason)
 
     def stop_boundary(self, occurrence, bound):
-        end = self.want_end(occurrence, bound)
-        post_roll = occurrence.post_roll if occurrence.mode == "clock" else 0
+        if occurrence.mode == "clock":
+            end, post_roll = self.want_end(occurrence, bound), occurrence.post_roll
+        else:
+            end, post_roll = self.program_close(occurrence, bound)
         deadline = from_ns(occurrence.evidence.get("duration_deadline_utc_ns"))
         if deadline is not None and (end is None or deadline < end + timedelta(seconds=post_roll)):
             return deadline, 0, "duration_limit"
@@ -772,6 +806,27 @@ def coverage_report(intervals, start, end):
             "last_captured": max(b for _, b in clipped).isoformat() if clipped else None,
             "covered_seconds": round(covered, 3), "wanted_seconds": round((end - start).total_seconds(), 3),
             "gaps": gaps, "complete": bool(clipped) and not gaps}
+
+
+def handle_report(occurrence, start, end, intervals):
+    """Release D: requested and actually captured Follow Program handles, in seconds.
+
+    The program's own wanted window (and so completed/partial) is unchanged;
+    this only says how much of each handle the finalized legs hold.
+    """
+    merged = _merge(intervals)
+
+    def held(a, b):
+        return round(sum(max(0.0, (min(b, y) - max(a, x)).total_seconds()) for x, y in merged), 3)
+
+    pre = timedelta(seconds=occurrence.pre_roll)
+    report = {"requested_pre_seconds": float(occurrence.pre_roll),
+              "captured_pre_seconds": held(start - pre, start)}
+    if end is not None:
+        post = max(timedelta(seconds=occurrence.post_roll), end_margin())
+        report.update(requested_post_seconds=round(post.total_seconds(), 3),
+                      captured_post_seconds=held(end, end + post))
+    return report
 
 
 def _merge(intervals):

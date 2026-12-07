@@ -193,8 +193,11 @@ class Worker:
                         relative = path.resolve().relative_to(Path(settings.LIBRARY_ROOT).resolve())
                         if len(relative.parts) < 2 or not Category.objects.filter(pk=category_id, code=relative.parts[0]).exists():
                             raise ValueError("The publication path no longer matches the accepted Library category.")
-                    track, _ = sync_track_file(str(path), ready2air=False,
-                                               immutable_path=True)
+                    from aircheck.scheduling.publication import library_metadata
+
+                    artist, title = library_metadata(job)
+                    track, _ = sync_track_file(str(path), ready2air=False, immutable_path=True,
+                                               metadata={"artist": artist, "title": title})
                 except DatabaseError:
                     raise
                 except Exception as exc:

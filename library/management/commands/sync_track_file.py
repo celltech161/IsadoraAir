@@ -13,7 +13,7 @@ from library.services import audio_identity, source_paths
 from library.services.related_artists import resolve_fallback_metadata
 
 
-def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=False):
+def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=False, metadata=None):
     """Sync exactly one file into the library and force fresh analysis.
     Built for ingestion pipelines (e.g. syndicated show fetchers) that write or replace a file
     at a known path under LIBRARY_ROOT and need the Track row's tags AND
@@ -48,6 +48,11 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
 
     immutable_path: use the existing Track without replacing its metadata on
     retry. The caller must own a verified, no-overwrite publication identity.
+
+    metadata: optional {"artist": ..., "title": ...} from a caller that knows
+    the file's authoritative identity (an Aircheck recording, 2.1-B Release
+    D). Both values replace tag/file-name derived ones; None (every other
+    caller) keeps the unchanged tag and file-name fallback.
 
     Raises CommandError (a plain exception outside management-command
     context -- callers that aren't a Command themselves should just
@@ -104,6 +109,8 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
     title, artist_name = resolve_fallback_metadata(
         filepath.stem, clean(tags.get("title")), clean(tags.get("artist")),
     )
+    if metadata and clean(metadata.get("title")) and clean(metadata.get("artist")):
+        title, artist_name = clean(metadata["title"]), clean(metadata["artist"])
     album_title = clean(tags.get("album")) or ""
     album_artist_name = clean(tags.get("album_artist")) or ""
     genre_name = clean(tags.get("genre")) or ""
