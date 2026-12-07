@@ -86,6 +86,34 @@ existing linger, or its approved `RemoveIPC=no` setting.
   requires the existing station administration permission. No web role
   is granted OS service authority.
 
+## Studio cassette control (Release D)
+
+The Console's Aircheck control is a single cassette icon with the elapsed
+time beside it. The icon's colour shows the state, and the same state is
+always available as text to assistive technology (the button's accessible
+name) and in the caption below the controls:
+
+| Icon | State |
+| --- | --- |
+| Gray | Ready: no recording is open |
+| Red | Recording (red wins whenever a recording is open, even while an earlier file is still finalizing) |
+| Yellow | Finalizing: post-roll, draining or publication of the last recording is still in progress |
+
+* The tooltip is "Toggle Aircheck recording.". The Auto/Manual button's
+  tooltip is "Manual stops automatic playlist advancement.". On the Remote DJ
+  page, a disconnected Remote Mic button says "Click to calibrate your mic
+  level before connecting.".
+* Short confirmations (ready, started, saved, cancelled, "scheduled
+  recording continues") clear after about 4 seconds. The elapsed time,
+  finalizing, waiting and error messages stay until the state changes.
+  Status polling does not restart the 4-second timer for a message that has
+  not changed.
+* The Remote DJ page has no Aircheck control. Internal state names and the
+  status/command APIs are unchanged.
+* Pre-roll and post-roll ("handles") apply to manual, Follow Clock and,
+  since Release D, Follow Program recordings. See
+  [scheduled recording](SCHEDULED_RECORDING.md#follow-program-actual-air).
+
 ## Maximum recording duration
 
 **Maximum recording duration** in the same Admin page is 240 minutes by default

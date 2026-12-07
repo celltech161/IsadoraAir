@@ -44,7 +44,7 @@ IsadoraAir is developed around, and runs, a working radio station. It is publish
 - Dual-deck view with click-to-seek waveform, a program-level meter and live listener statistics; the idle deck previews what is coming up
 - Full-hour **Coming Up** queue with drag-to-reorder, insert-by-search, per-row **NEXT** placement and in-place **Swap** with a planned airtime preview ([`docs/QUEUE_SWAP.md`](docs/QUEUE_SWAP.md)), an Intro column, and an optional played-items display
 - **Start Next** transitions, a manual playlist override (Play Now), and live studio-mic push-to-talk with optional smooth program ducking
-- **FX Carts**: one-shot drops, stingers and effects with keyboard shortcuts and per-cart gain, retrigger mode and color; low-latency, polyphonic, isolated from deck playout, and synchronized across every open console
+- **FX Carts**: one-shot drops, stingers and effects with keyboard shortcuts and per-cart gain, retrigger mode and color; low-latency, polyphonic, isolated from deck playout, and synchronized across every open console; a cart's audio file is chosen by upload, by typing its path, or with the Admin's Browse Server picker ([`docs/FX_CARTS.md`](docs/FX_CARTS.md))
 - **Aircheck** start/stop and elapsed time from the Console (see Aircheck below)
 
 **Remote DJ over WebRTC** *(off by default)*
@@ -81,9 +81,14 @@ IsadoraAir is developed around, and runs, a working radio station. It is publish
 - Live now-playing metadata to every stream; silence detection surfaced to Monitoring; shared-capture admission so the encoders and the Aircheck recorder open the program-audio capture device consistently ([`docs/ENCODER_SOURCE_ADMISSION.md`](docs/ENCODER_SOURCE_ADMISSION.md))
 
 **Aircheck recording** *(independent recorder; disabled until configured)*
-- Start and stop from the Studio Console. A dedicated service (`isadoraair-manual-aircheck.service`) records the actual on-air signal from the shared capture, with no re-decode of a library file
+- Start and stop from the Studio Console's cassette control (gray ready, red recording, yellow finalizing, with elapsed time). A dedicated service (`isadoraair-manual-aircheck.service`) records the actual on-air signal from the shared capture, with no re-decode of a library file
+- Scheduled program recording: rules set from the Schedule's cassette marks record a position, every airing of a Rotation or Playlist, or a clock window, following the program's actual air with the station pre-roll and post-roll. Programs are named "Rotation or Playlist Name - YYYY-MM-DD" by default, and the Recordings workspace lists every recorded file with preview, download, Add to Library, Open in Library and Delete ([`docs/SCHEDULED_RECORDING.md`](docs/SCHEDULED_RECORDING.md))
 - Selectable encoder presets (HE-AACv2 64 kbps is the default; AAC-LC, MP3 and FLAC are available), staging and destination storage checks, recovery of interrupted recordings, and optional publication to the Library for review
 - It needs station-specific configuration and readiness checks before activation ([`docs/MANUAL_AIRCHECK.md`](docs/MANUAL_AIRCHECK.md))
+
+![The Schedule's recording dialog for a Thursday noon position, showing Scheduled, Inherited and Excluded rule badges and the default Program Name "Talk Hour" with the airing's date](docs/screenshots/schedule-recording.png)
+
+*The Schedule recording dialog: the real application interface rendered with invented demonstration data.*
 
 **Weather, severe weather and alerts**
 - Native NWS ingestion of current conditions and forecasts, spoken weather products, and weather data fed to RadioText
@@ -311,7 +316,8 @@ These are direction, not shipped features. In particular, the following are **no
 | Backup and disaster recovery | [`docs/DISASTER_RECOVERY.md`](docs/DISASTER_RECOVERY.md), [`docs/DISASTER_RECOVERY_STATUS.md`](docs/DISASTER_RECOVERY_STATUS.md) |
 | Scheduling | [`docs/SCHEDULE_PROFILES.md`](docs/SCHEDULE_PROFILES.md) |
 | Library integrity and cue markers | [`docs/LIBRARY_RECONCILIATION.md`](docs/LIBRARY_RECONCILIATION.md), [`docs/CUE_MARKERS.md`](docs/CUE_MARKERS.md) |
-| Aircheck | [`docs/MANUAL_AIRCHECK.md`](docs/MANUAL_AIRCHECK.md) |
+| Aircheck | [`docs/MANUAL_AIRCHECK.md`](docs/MANUAL_AIRCHECK.md), [`docs/SCHEDULED_RECORDING.md`](docs/SCHEDULED_RECORDING.md) |
+| FX Carts | [`docs/FX_CARTS.md`](docs/FX_CARTS.md) |
 | Streaming | [`docs/ENCODER_SOURCE_ADMISSION.md`](docs/ENCODER_SOURCE_ADMISSION.md), [`docs/HE_AAC_FDKAAC_PROVENANCE.md`](docs/HE_AAC_FDKAAC_PROVENANCE.md) |
 | Weather and alerts | [`docs/WEATHER_ALERT_COMBINED.md`](docs/WEATHER_ALERT_COMBINED.md), [`docs/WEATHER_INGEST_MONOREPO.md`](docs/WEATHER_INGEST_MONOREPO.md) |
 | Permissions | [`docs/AUTHORIZATION.md`](docs/AUTHORIZATION.md) |

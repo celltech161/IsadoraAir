@@ -1,4 +1,4 @@
-# Scheduled program recording (2.1-B, Release B)
+# Scheduled program recording (2.1-B, Releases B and D)
 
 Release B records programs automatically, using the recorder from Release A
 (see `docs/AIRCHECK_RECORDER_FOUNDATION.md`). Nothing about manual recording
@@ -8,6 +8,12 @@ recordings whose authority is `scheduler:<occurrence UUID>`. They use the same
 command authentication and ownership, the same durable idempotent receipts,
 linked legs, asynchronous finalization and publication, formats, destination,
 maximum duration, slow-storage handling and interruption recovery.
+
+Release D adds pre-roll and post-roll handles to Follow Program recordings,
+the "Rotation or Playlist Name - YYYY-MM-DD" Program Name default and
+identity-based Library artist and title, per-file actions in Recording
+History, the operator badge vocabulary (Scheduled, Inherited, Excluded) and
+the shared cassette control. See "Release D" notes in each section below.
 
 ## Pieces
 
@@ -88,8 +94,26 @@ hour.
   is not observed, it ends at the last attributed element's confirmed end
   (`ended_at`, or `PlayEventSegment.last_confirmed_at`) plus the calibration
   margin Δ.
-* **No clock margins.** A follow-program recording gets no clock pre-roll or
-  post-roll.
+* **Handles (Release D).** The Admin pre-roll and post-roll (0–15 s, the same
+  values Follow Clock uses) also apply to Follow Program recordings:
+  * opening = actual on-air start − pre-roll;
+  * closing = actual on-air end + max(post-roll, Δ). Δ is the end margin
+    below, so a post-roll shorter than Δ changes nothing.
+  * With both set to 0 a Follow Program recording is exactly what Release B
+    recorded.
+  * Handles are applied once per recording. A continuation leg, a rollover
+    leg after the maximum duration, and a restart after an operator's manual
+    recording never add pre-roll again. Pre-roll is taken from the 120 s ring;
+    when the ring no longer holds it, the shortfall is reported, never
+    invented.
+  * Two adjacent programs whose handles overlap share one file (the
+    "Adjacent programs" rules apply to the padded windows). A cancelled
+    occurrence stops at the cancellation, not at its post-roll.
+  * The occurrence's outcome reports `handles`: requested and actually
+    captured pre/post seconds. Captured coverage of the program itself is
+    unchanged by handles.
+  * Handles are not latency or StereoTool compensation. They add station
+    audio around the program; they do not shift it.
 * **The nominal end does not stop it.** While the program is still on air the
   recording continues. A program that is never observed to end is concluded
   30 minutes past its nominal end. Its outcome carries the note
@@ -208,17 +232,52 @@ No part of either program is given up. There is never a second pipeline.
   (completed, partial, interrupted, recovered, missed, cancelled, combined,
   with captured coverage, gaps and reasons) and Rules. Files play in the page
   and download through `/recording/file/<leg>/`, which opens the file with
-  `O_NOFOLLOW` inside the published destination only. Library links appear
-  when a file is registered.
-* **Schedule cassette.** Each hour shows a mark: a **solid** cassette for an
-  explicit weekly or single-date rule, a **dashed** one for a Rotation or
-  Playlist rule, and a **struck** one for an exception. The dialog lists the
-  rules that apply there and their exceptions. It can add a weekly, single-date
-  or every-airing rule with mode, Library preference and name, skip a date,
-  except a position, or delete a rule. The same cassette appears in Date
-  Override rows and on phone rows.
+  `O_NOFOLLOW` inside the published destination only.
+* **Recording History per file (Release D).** Every published file is its own
+  entry under its occurrence. Continuation legs ("Part 2") and recovered legs
+  are separate entries, and a combined file is listed under every program it
+  holds ("Holds 2 programs"). Each entry shows preview, Download, duration,
+  publication and recovery status, Library status and whether the file is
+  still available (available, missing, replaced by a different file, deleted).
+  The actions are:
+  * **Open in Library.** Only when the file's Library entry still exists and
+    still points at this file. A removed or re-pointed entry is shown as such,
+    never linked.
+  * **Add to Library.** For a settled, available file that is not registered
+    (registration off, failed, or a recovered file awaiting review) and lies in
+    a Library category folder. It queues the recorder's own registration path
+    (`sync_track_file`, one Track per path, the same metadata as automatic
+    registration). A recovered file asks the operator to confirm they reviewed
+    it. A second or concurrent request is refused while one is pending.
+  * **Delete.** After an explicit confirmation that states the Library effect
+    (and, for a combined file, every program that loses it). A registered
+    file is deleted through the Library's Track deletion authority, which
+    refuses while a Rotation, Playlist or log still uses the entry. An
+    unregistered file goes through the same source-cleanup safeguards
+    (`remove_unregistered_source`). A file changed in the last minute, now
+    owned by another Library entry, or replaced is kept, and the page says
+    why.
+  * Deleting a file never erases or alters the occurrence, its captured
+    coverage, or its state: the airing stays recorded (not missed or failed),
+    and the entry shows "File deleted" with who deleted it.
+  * Every action re-checks on the server: the file name the page showed, the
+    Library entry it showed, that the recorder is not still working on the
+    file, and the file's published identity (inode and size).
+* **Schedule cassette.** Each hour shows a mark: a **solid blue** cassette
+  where a weekly or single-date rule records that position, a **dashed gray**
+  one for a Rotation or Playlist rule, and a **struck amber** one for an
+  exception. The dialog lists the rules that apply there with a badge:
+  **SCHEDULED** (blue) for a rule on this position, **INHERITED** (gray) for a
+  Rotation or Playlist rule, and **EXCLUDED** (amber) for an exception. Red is
+  reserved for recording and errors. The same badges appear in the
+  workspace. They are presentation only: rule levels (`explicit`,
+  `recurring`, `skip`) and resolution are unchanged. The dialog can add a
+  weekly, single-date or every-airing rule with mode, Library preference and
+  Program Name, skip a date, except a position, or delete a rule. The same
+  cassette appears in Date Override rows and on phone rows.
 * **Console.** The caption reads "Recording · Scheduled: <program>", and Stop
-  asks for confirmation as described above. Nothing else changes.
+  asks for confirmation as described above. The cassette control itself is
+  described in `docs/MANUAL_AIRCHECK.md` (Release D).
 * **Monitoring.** The Aircheck card shows scheduler health (running, stalled,
   fault or recorder unreachable), and the missed, partial and failed
   occurrences of the last 24 hours, with a link to the workspace. Each problem
@@ -232,10 +291,50 @@ No part of either program is given up. There is never a second pipeline.
 
 ## Naming and publication
 
-The file name is `<program label>-<local date>-<HHMM>` in recorder-safe
-characters. The recorder appends the recording ID, so names never collide
-or overwrite. Publication, retention and Library registration are Release A's.
-Only the Library decision consults the occurrence's preference.
+### Program Name (Release D)
+
+* **Default.** A rule's Program Name defaults to
+  "Rotation or Playlist Name - YYYY-MM-DD", for example
+  "Morning Show - 2027-01-11". A Follow Clock rule uses "Clock recording".
+  The dialog fills the field in as a preview and the operator may change it.
+* **Generated or custom.** A rule saved with the default keeps an empty
+  label, which means "generated". Its date is the station-local date of each
+  occurrence's nominal start, resolved when the occurrence is created, so a
+  weekly or every-airing rule names each airing with its own date, including
+  across midnight and DST changes. Typing a name makes it custom; a custom
+  name is used as typed. No migration was needed: existing rules with a label
+  keep it as their custom name, and rules without one become generated.
+* **File name.** `<program>-<YYYYMMDD>-<HHMM>` in recorder-safe characters,
+  built from the program name when the name is generated (so the date is not
+  repeated) or from the custom name otherwise. The recorder appends the
+  recording ID, so names never collide or overwrite. Existing files are never
+  renamed.
+* **Occurrences** store the resolved identity (`evidence.name`:
+  program, generated). Occurrences created before Release D keep their
+  labels and file names.
+
+### Library metadata (Release D)
+
+Registration takes artist and title from the recording's own identity, never
+from the file name:
+
+| Recording | Artist | Title |
+| --- | --- | --- |
+| Scheduled, one program | Rotation or Playlist name (identity; legacy rows: the content's current name) | The occurrence label, e.g. "Morning Show - 2027-01-11" |
+| Scheduled, combined | Opening program's artist | Labels of the programs it holds, in order, joined with " + " |
+| Follow Clock | "Clock recording" or the custom name | The occurrence label |
+| Manual | "Aircheck" | "Manual Aircheck - YYYY-MM-DD HH:MM" (station-local start) |
+| Continuation leg | as above | as above + " (part N)" |
+| Recovered file | as above | as above + " (recovered)" |
+
+Titles are limited to 255 characters (truncated with "…"). Registration
+preferences, the per-rule Library opt-out, the review requirement for
+recovered files and one-Track-per-path duplicate protection are unchanged.
+
+### Publication
+
+Publication, retention and Library registration are Release A's. Only the
+Library decision consults the occurrence's preference.
 
 ## Permissions
 
@@ -243,11 +342,16 @@ Only the Library decision consults the occurrence's preference.
   cancel, and to see Schedule marks.
 * **`aircheck.control` and `schedule.edit`.** Both are required to create,
   change or delete a rule.
+* **`aircheck.control` and `library.manage_tracks` (Release D).** Both are
+  required, server-side, for Add to Library and Delete on a recorded file.
+  The page hides the buttons otherwise, but the buttons are not the
+  boundary. Preview and download need `aircheck.control` only.
 * **Staff and superusers.** Keep full access, as everywhere.
 * **Groups.** The new paths (`/recording/`, `/api/recording/`) are not in any
   group's GroupAccess. A non-staff group reaches them only after an
   administrator adds them.
-* **Remote DJ.** Gains nothing.
+* **Remote DJ.** Gains nothing. Release D changes only the Manual and
+  Remote Mic tooltips on the Remote DJ page; it has no recorder control.
 
 ## Migrations
 
@@ -281,3 +385,10 @@ Only the Library decision consults the occurrence's preference.
   applied to a minute-level transition inside an hour is shown in the dialog
   and workspace, but not as a mark on that hour.
 * **Navigation.** The navigation link is not added automatically (see above).
+* **Handles and the ring (Release D).** Pre-roll comes from the 120 s ring.
+  An occurrence that starts more than about 105 s before its Start reaches
+  the recorder gets less pre-roll, reported in `handles`.
+* **File deletion (Release D).** A file deleted outside the workspace (for
+  example from a shell) shows as "File missing". Its occurrence stays
+  recorded. A file changed within the last minute is kept by the Library's
+  freshness safeguard; delete it again later.
