@@ -18,6 +18,13 @@
     schedule_or_rules_changed: 'the schedule or rules changed',
   };
   let data = null;
+  // Corrections D5.5: History polls every 10 s. Unchanged rows stay the same DOM nodes, and a preview player
+  // is kept (moved, never recreated) while its recording's publication is unchanged, so playback position,
+  // play/pause state and focus survive a poll. A player whose publication disappears or changes is revoked.
+  const rowCache = new Map();          // key -> {json, node}; rebuilt each render from what was used
+  const players = new Map();           // occurrence|leg|publication -> <audio>
+  let usedRows = new Map();
+  let usedPlayers = new Map();
 
   const el = (tag, attrs = {}, ...children) => {
     const node = document.createElement(tag);
@@ -117,7 +124,13 @@
   // Buttons are offered from the server's own action flags; the server re-checks every request.
   const AVAILABILITY = {
     available: null, missing: 'File missing', replaced: 'File replaced by another file',
-    deleted: 'File deleted', unknown: 'File location unknown',
+    deleted: 'File deleted', deleting: 'Deletion not finished', unknown: 'File location unknown',
+  };
+  const KEPT = {
+    retained_recent: 'the file changed within the last minute', retained_busy: 'another operation held the file',
+    retained_live_owner: 'another Library entry uses the file', retained_replaced: 'a different file now has its name',
+    retained_shared: 'the file has another name (shared)', retained_unverified: 'the file could not be verified',
+    retained_invalid_path: 'the file is not at a canonical Library path', failed: 'removing the file failed',
   };
   const LIBRARY = {
     registered: 'In Library', pending: 'Adding to Library…', review: 'Recovered: needs review before the Library',
@@ -137,22 +150,54 @@
     load();
   }
 
-  async function deleteFile(file) {
-    const lines = [`Delete ${file.name}?`, ''];
-    lines.push(file.library === 'registered'
-      ? 'Its Library entry is deleted too, using the Library\'s own deletion checks (it is refused while the entry is used by a rotation, playlist or log).'
-      : 'It is not in the Library, so no Library entry changes.');
-    if (file.covers.length > 1) lines.push('', `This one file holds ${file.covers.length} programs: ${file.covers.join(', ')}. All of them lose it.`);
-    lines.push('', 'The recording history stays: these airings remain recorded, not missed. This cannot be undone.');
+  async function deleteFile(file, {resume = false} = {}) {
+    const part = file.continuation ? ` (part ${file.ordinal + 1} of its recording)` : '';
+    const lines = resume
+      ? [`Finish deleting the file "${file.name}"?`, '',
+         'Only the original recording is removed: a file that is no longer exactly that recording is kept.']
+      : [`Delete the file "${file.name}"${part}?`, ''];
+    if (!resume) {
+      // Corrections D5 (minor): name exactly which physical file goes and every program it holds.
+      lines.push(file.covers.length > 1
+        ? `This one physical file holds ${file.covers.length} programs: ${file.covers.join(', ')}. All of them lose this file.`
+        : `It holds: ${file.covers.join(', ') || 'this program'}.`);
+      if (file.continuation || file.ordinal === 0) lines.push('Other parts of the recording are separate files and are not deleted.');
+      lines.push('', file.library === 'registered'
+        ? 'Its Library entry is deleted too, using the Library\'s own checks (refused while the entry is in a rotation, playlist or log, loaded or queued for air, or recently played).'
+        : 'It is not in the Library, so no Library entry changes.');
+      lines.push('', 'The recording history stays: these airings remain recorded, not missed. This cannot be undone.');
+    }
     if (!window.confirm(lines.join('\n'))) return;
     try {
       const reply = await send(`${root.dataset.filesUrl}${file.id}/delete/`, 'POST',
-                               {confirm: 'delete', name: file.name, library_track: file.library_track});
+                               {confirm: 'delete', name: file.name, library_track: resume ? null : file.library_track});
       problem(reply.message && reply.file !== 'removed' ? reply.message : '');
       const status = document.getElementById('recNotice');
       if (status) status.textContent = reply.message || '';
     } catch (e) { problem(e.message); }
     load();
+  }
+
+  function player(file, item) {
+    const key = `${item.id}|${file.id}|${file.publication || ''}`;
+    let node = players.get(key);
+    if (!node || node.getAttribute('src') !== file.url) {
+      node = el('audio', {controls: true, preload: 'none', src: file.url, 'aria-label': `Play ${file.name}`,
+                          'data-leg': file.id, 'data-publication': file.publication || ''});
+      players.set(key, node);
+    }
+    usedPlayers.set(key, node);
+    return node;
+  }
+
+  function deletedText(file) {
+    const deleted = file.deleted;
+    const parts = [`Deleted by ${deleted.by || 'an operator'}${deleted.at ? ` on ${when(deleted.at)}` : ''}`];
+    if (deleted.file === 'retained' || deleted.file === 'failed') {
+      parts.push(`Library entry deleted; file kept: ${KEPT[deleted.cleanup] || 'its removal was refused'}`);
+    } else if (deleted.file === 'absent') parts.push('the file was already gone');
+    else if (['pending', 'unlinking'].includes(deleted.file)) parts.push('not finished');
+    return parts.join(' · ');
   }
 
   function fileRow(file, item) {
@@ -168,11 +213,11 @@
     if (file.state === 'published') {
       facts.push(el('span', {class: `file-state l-${file.library}`}, LIBRARY[file.library] || `Library: ${file.library}`));
     }
-    if (file.deleted?.by) facts.push(`Deleted by ${file.deleted.by}`);
+    if (file.deleted) facts.push(el('span', {class: 'file-deleted'}, deletedText(file)));
     if (file.problem) facts.push(el('span', {class: 'file-problem'}, file.problem));
     const actions = [];
     if (file.url) {
-      actions.push(el('audio', {controls: true, preload: 'none', src: file.url, 'aria-label': `Play ${file.name}`}));
+      actions.push(player(file, item));
       actions.push(el('a', {class: 'btn-small', href: `${file.url}?download=1`}, 'Download'));
     }
     if (file.track_url) actions.push(el('a', {class: 'btn-small', href: file.track_url}, 'Open in Library'));
@@ -183,6 +228,10 @@
     if (file.actions.delete) {
       actions.push(el('button', {class: 'btn-small danger', type: 'button', 'aria-label': `Delete ${file.name}`,
                                  onclick: () => deleteFile(file)}, 'Delete'));
+    }
+    if (file.deletion_retry) {
+      actions.push(el('button', {class: 'btn-small danger', type: 'button', 'aria-label': `Finish deleting ${file.name}`,
+                                 onclick: () => deleteFile(file, {resume: true})}, 'Finish deletion'));
     }
     return el('li', {class: 'rec-file', 'data-file': file.id},
       el('div', {class: 'file-name'}, el('span', {}, file.name || `File ${file.ordinal + 1}`), ...flags),
@@ -222,21 +271,62 @@
       el('div', {class: 'actions'}, ...actions), el('div', {class: 'detail'}, ...details.map(d => d instanceof Node ? d : el('span', {}, d))));
   }
 
+  // A row is rebuilt only when its data changed; otherwise the very same node is reused.
+  function cached(key, value, build) {
+    const json = JSON.stringify(value);
+    const hit = rowCache.get(key);
+    const node = hit && hit.json === json ? hit.node : build();
+    if (hit && hit.json === json) {
+      for (const audio of node.querySelectorAll('audio[data-leg]')) {
+        for (const [playerKey, playerNode] of players) if (playerNode === audio) usedPlayers.set(playerKey, audio);
+      }
+    }
+    usedRows.set(key, {json, node});
+    return node;
+  }
+
+  // Touch only positions whose node changed: an unchanged node is never removed and re-inserted.
   function fill(id, rows, empty) {
     const list = document.getElementById(`list-${id}`);
-    list.replaceChildren(...(rows.length ? rows : [el('p', {class: 'rec-empty'}, empty)]));
+    const wanted = rows.length ? rows : [list.querySelector(':scope > .rec-empty') || el('p', {class: 'rec-empty'}, empty)];
+    if (!rows.length) wanted[0].textContent = empty;
+    wanted.forEach((node, index) => {
+      if (list.children[index] !== node) list.insertBefore(node, list.children[index] || null);
+    });
+    while (list.children.length > wanted.length) list.lastElementChild.remove();
     document.getElementById(`count-${id}`).textContent = rows.length ? `(${rows.length})` : '';
   }
 
   function render() {
+    const focused = document.activeElement;
+    usedRows = new Map();
+    usedPlayers = new Map();
     const config = data.configuration || {};
     document.getElementById('recStatus').textContent = config.enabled
       ? `Aircheck enabled · recordings keep ${config.pre_roll} s before and ${config.post_roll} s after the program · limit ${config.max_duration_minutes} min`
       : 'Aircheck is disabled: scheduled recordings will be missed';
-    fill('now', data.active.map(o => occurrenceRow(o)), 'Nothing scheduled is being recorded now.');
-    fill('upcoming', data.upcoming.map(o => occurrenceRow(o, {upcoming: true})), 'No scheduled recordings in the next 7 days.');
-    fill('history', data.history.map(o => occurrenceRow(o)), 'No scheduled recordings yet.');
-    fill('rules', data.rules.map(ruleRow), 'No recording rules. Use the cassette on the Schedule, or add one here.');
+    fill('now', data.active.map(o => cached(`now:${o.id}`, o, () => occurrenceRow(o))),
+         'Nothing scheduled is being recorded now.');
+    fill('upcoming', data.upcoming.map(o => cached(`upcoming:${o.key}`, o, () => occurrenceRow(o, {upcoming: true}))),
+         'No scheduled recordings in the next 7 days.');
+    fill('history', data.history.map(o => cached(`history:${o.id}`, o, () => occurrenceRow(o))),
+         'No scheduled recordings yet.');
+    fill('rules', data.rules.map(r => cached(`rule:${r.id}`, r, () => ruleRow(r))),
+         'No recording rules. Use the cassette on the Schedule, or add one here.');
+    rowCache.clear();
+    for (const [key, value] of usedRows) rowCache.set(key, value);
+    // Revoke previews whose publication was removed, replaced or deleted: stop them and release the stream.
+    for (const [key, node] of players) {
+      if (usedPlayers.has(key)) continue;
+      players.delete(key);
+      node.pause();
+      node.removeAttribute('src');
+      node.load();
+      node.remove();
+    }
+    if (focused && focused !== document.body && focused.isConnected && document.activeElement !== focused) {
+      focused.focus({preventScroll: true});
+    }
     problem(data.upcoming_problem);
   }
 

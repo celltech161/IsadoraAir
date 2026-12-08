@@ -4,6 +4,7 @@ confirmation, Schedule marks, Monitoring summary and file playback.
 Authority is the existing vocabulary: ``aircheck.control`` reads the workspace
 and cancels; rule changes need ``schedule.edit`` as well. Remote DJ gains nothing.
 """
+import hashlib
 import os
 import tempfile
 from datetime import time, timedelta
@@ -387,8 +388,11 @@ class PublicationTests(Fixture, TestCase):
             root, leg = self.recording("operator:1", open_=False, directory=directory)
             with open(os.path.join(directory, "Morning-Show-2027-01-11.m4a"), "wb") as handle:
                 handle.write(b"audio-bytes")
-            ManualRecordingLeg.objects.filter(pk=leg.pk).update(state="published",
-                                                                publication={"name": "Morning-Show-2027-01-11.m4a"})
+            # Corrections D5.4: a publication records the identity it was verified with (finalize.prepare).
+            info = os.stat(os.path.join(directory, "Morning-Show-2027-01-11.m4a"))
+            ManualRecordingLeg.objects.filter(pk=leg.pk).update(state="published", publication={
+                "name": "Morning-Show-2027-01-11.m4a", "inode": info.st_ino, "bytes": info.st_size,
+                "sha256": hashlib.sha256(b"audio-bytes").hexdigest()})
             url = reverse("aircheck:recording-file", args=[leg.pk])
             self.client.force_login(self.nobody)
             self.assertIn(self.client.get(url).status_code, (302, 403))

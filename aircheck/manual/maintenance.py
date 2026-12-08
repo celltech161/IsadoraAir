@@ -156,10 +156,16 @@ class Worker:
             raise DatabaseError("manual publication authority unavailable")
 
     def after_publication(self, job):
+        plan = job.publication
+        if plan.get("deletion"):
+            # 2.1-B Release D corrections (D5.3): an operator deleted this recording. Nothing registers it
+            # again, even if its original file is restored at the pathname.
+            self.update(job, due=None, problem="")
+            return
         self.finalizer.verify_destination(job)
         binding = self.finalizer.binding
-        plan = job.publication
-        with self.finalizer.verified(plan, "name", binding.output_fd):
+        with self.finalizer.verified(plan, "name", binding.output_fd) as final:
+            verified = os.fstat(final)
             self.require_claim(job)
             if not plan.get("cleanup_complete"):
                 if not job.recovered:
@@ -180,6 +186,15 @@ class Worker:
                 except FileNotFoundError:
                     pass
                 self.update(job, keep_claim=True, publication=dict(plan, cleanup_complete=True))
+            if job.library_state == "pending" and job.recovered:
+                from aircheck.scheduling.files import reviewed
+
+                if not reviewed(job):
+                    # D5.4: a recovered recording is registered only after an explicit review of exactly this
+                    # publication, whatever queued it.
+                    self.update(job, library_state="review", due=None,
+                                problem="Recovered recording: review it before it is added to the Library.")
+                    return
             if job.library_state == "pending":
                 from library.management.commands.sync_track_file import sync_track_file
 
@@ -196,8 +211,19 @@ class Worker:
                     from aircheck.scheduling.publication import library_metadata
 
                     artist, title = library_metadata(job)
+                    # D5.2: the identity of exactly the file just verified against the durable publication.
+                    # Removing the candidate's second name changes only its ctime; content changes would
+                    # change its size or mtime. The Library registers it only if it is still exactly this
+                    # entry under the path's lock.
+                    current = os.fstat(final)
+                    if (current.st_ino, current.st_size, current.st_mtime_ns) != (
+                            verified.st_ino, verified.st_size, verified.st_mtime_ns):
+                        raise finalize.DisputedSource("publication changed after its content was verified")
+                    witness = finalize.stat_key(current)
                     track, _ = sync_track_file(str(path), ready2air=False, immutable_path=True,
-                                               metadata={"artist": artist, "title": title})
+                                               metadata={"artist": artist, "title": title},
+                                               expected_witness=witness, adopt_track_id=job.library_track_id,
+                                               bind=lambda track, created: self.bind_track(job, track))
                 except DatabaseError:
                     raise
                 except Exception as exc:
@@ -210,6 +236,17 @@ class Worker:
             else:
                 self.update(job, due=None, problem="")
 
+    def bind_track(self, job, track):
+        """Inside the registering transaction (path lock held): record that this leg owns the Track, or
+        refuse -- rolling the Track's creation back -- if the leg is no longer this registration's."""
+        with write_authority(durable=False):
+            bound = (Leg.objects.filter(pk=job.pk, claim=job.claim, library_state="pending")
+                     .exclude(publication__has_key="deletion").update(library_track_id=track.pk))
+        if bound != 1:
+            # Not a database fault: this registration attempt fails (and its Track is rolled back).
+            raise ValueError("Library registration is no longer authorized for this recording")
+        job.library_track_id = track.pk
+
     def next_due(self, attempts):
         return timezone.now() + timedelta(seconds=min(300, 2 ** min(attempts + 1, 8)))
 
@@ -218,8 +255,13 @@ class Worker:
         attempts = job.attempts + 1
         exhausted = attempts >= MAX_FAILURES and not defer
         if job.state == "published":
+            values = {}
+            if (terminal or exhausted) and job.library_state == "pending":
+                # D5.3: no work remains queued, so the registration is an actionable failure, never an
+                # indefinite "pending" (retry it from Recording History or the admin).
+                values["library_state"] = "failed"
             self.update(job, state="published", problem=problem, attempts=attempts,
-                        due=None if terminal or exhausted else self.next_due(attempts))
+                        due=None if terminal or exhausted else self.next_due(attempts), **values)
         elif terminal or exhausted:
             self.update(job, state=terminal or "quarantined", problem=problem, attempts=attempts, due=None)
         else:

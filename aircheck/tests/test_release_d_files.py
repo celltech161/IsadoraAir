@@ -5,8 +5,11 @@ folder, FLAC fixtures written by ffmpeg, and rows created by the test. The
 deletion authority's after-commit cleanup has to really run, so these are
 TransactionTestCases (run only through the guarded test runner).
 """
+import hashlib
+import json
 import subprocess
 import tempfile
+import time
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -47,6 +50,10 @@ class FileFixture(TransactionTestCase):
         self.enterContext(override_settings(LIBRARY_ROOT=str(self.library_root), WAVEFORMS_DIR=str(waves)))
         # The Library's 60 s freshness grace would keep a just-written fixture; tests that need it restore it.
         self.enterContext(patch("library.services.track_deletion.SOURCE_FRESHNESS_GRACE_SECONDS", 0))
+        # Deleting a Track needs a fresh observation of the playout engine (corrections D5.1): an idle one here.
+        self.engine_path = base / "engine_state.json"
+        self.enterContext(patch("webrequests.services.ENGINE_STATE_PATH", self.engine_path))
+        self.engine_state()
         kind = CategoryKind.objects.create(code="ARCHIVE", name="Archive")
         self.category = Category.objects.create(code="AIR", name="Aircheck", kind=kind)
         for slug in CAPABILITIES:
@@ -58,6 +65,11 @@ class FileFixture(TransactionTestCase):
         self.unreachable = self.member("rf_unreachable", "aircheck.control", "library.manage_tracks",
                                        prefixes="/recording/\n/track/")
         self.nobody = self.member("rf_nobody")
+
+    def engine_state(self, **fields):
+        state = {"timestamp": time.time(), "decks": {"A": None, "B": None}, "queue": [], "log_id": None}
+        state.update(fields)
+        self.engine_path.write_text(json.dumps(state))
 
     def member(self, name, *capabilities, prefixes=PREFIXES):
         user = User.objects.create_user(name)
@@ -99,7 +111,7 @@ class FileFixture(TransactionTestCase):
             id=uuid4(), recording=root, ordinal=ordinal, started_at=timezone.now() + timedelta(seconds=ordinal),
             owner=root.owner, manifest={}, state="published", recovered=recovered, library_state=library_state,
             publication={"name": name, "inode": info.st_ino, "bytes": info.st_size, "duration_seconds": seconds,
-                         "cleanup_complete": True})
+                         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "cleanup_complete": True})
 
     def register(self, leg):
         from library.management.commands.sync_track_file import sync_track_file
@@ -474,8 +486,13 @@ class EndToEndTests(Harness):
         history = (occurrence.state, occurrence.outcome, list(RecordingCoverage.objects.values_list("role", flat=True)))
         admin = User.objects.create_superuser("rf_admin", "rf@example.invalid", "x")
         self.client.force_login(admin)
+        # Deleting the Track needs a fresh engine observation (corrections D5.1): an idle engine.
+        engine = self.destination_path.parent / "engine_state.json"
+        engine.write_text(json.dumps({"timestamp": time.time(), "decks": {"A": None, "B": None}, "queue": [],
+                                      "log_id": None}))
         with override_settings(LIBRARY_ROOT=str(self.destination_path.parent)), \
-                patch("library.services.track_deletion.SOURCE_FRESHNESS_GRACE_SECONDS", 0):
+                patch("library.services.track_deletion.SOURCE_FRESHNESS_GRACE_SECONDS", 0), \
+                patch("webrequests.services.ENGINE_STATE_PATH", engine):
             response = self.client.post(reverse("aircheck:recording-file-library", args=[leg.pk]),
                                         {"name": leg.publication["name"]}, content_type="application/json")
             self.assertEqual(response.status_code, 200, response.content)

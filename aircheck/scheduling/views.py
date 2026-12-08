@@ -30,6 +30,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 from aircheck.manual.views import operator_denial
 from aircheck.models import (ManualAircheckConfig, ManualRecordingLeg, RecordingCoverage, RecordingOccurrence,
                              RecordingRule)
+from aircheck.scheduling import files
 from aircheck.scheduling.describe import describe_rule
 from aircheck.scheduling.resolve import occurrence_id, resolve
 from aircheck.scheduling.timeline import station_zone
@@ -119,17 +120,20 @@ def leg_path(leg):
 
 
 def file_availability(leg):
-    """'available', 'missing', 'replaced', 'deleted' (removed here) or 'unknown'."""
+    """'available', 'missing', 'replaced', 'deleted' (deleted here), 'deleting' (a deletion that has not
+    finished: retry it) or 'unknown'. Listing only: inode and size, no content check (every action verifies)."""
     if leg.state != "published":
         return "unknown"
     deletion = (leg.publication or {}).get("deletion") or {}
+    if deletion:
+        return "deleting" if files.resumable(deletion) else "deleted"
     path = leg_path(leg)
     if path is None:
         return "unknown"
     try:
         info = os.lstat(path)
     except FileNotFoundError:
-        return "deleted" if deletion.get("file") == "removed" else "missing"
+        return "missing"
     except OSError:
         return "unknown"
     publication = leg.publication or {}
@@ -169,35 +173,44 @@ def registrable(leg):
     return category is not None and (accepted is None or accepted == category)
 
 
-def file_dict(leg, *, tracks, covers, can_library):
+def file_dict(leg, *, tracks, covers, can_library, opens=lambda path: False):
     publication = leg.publication or {}
     deletion = publication.get("deletion") or {}
     availability = file_availability(leg)
     library = library_status(leg, tracks)
     published = leg.state == "published"
     settled = published and leg.claim is None and leg.due is None and not leg.recording.open
-    removed = deletion.get("file") in ("removed", "pending")
     add = (settled and availability == "available" and not deletion and library in ("disabled", "failed", "review")
            and registrable(leg))
-    delete = (settled and availability == "available" and not removed and library != "pending"
+    delete = (settled and availability == "available" and not deletion and library != "pending"
               and library != "stale" and bool(publication.get("cleanup_complete")))
+    # Open in Library: only a valid association the viewer can actually reach (GroupAccess, as the middleware).
+    track_url = f"/track/{leg.library_track_id}/" if library == "registered" else None
+    if track_url and not opens(track_url):
+        track_url = None
     return {"id": str(leg.pk), "name": publication.get("name"), "state": leg.state, "ordinal": leg.ordinal,
+            # D5.5: the page keeps a playing preview only while this (the publication's digest prefix) is unchanged.
+            "publication": str(publication.get("sha256") or "")[:16] or None,
             "continuation": leg.ordinal > 0, "duration_seconds": publication.get("duration_seconds"),
             "recovered": leg.recovered, "library_state": leg.library_state, "library": library,
             "library_track": leg.library_track_id if library == "registered" else None,
-            "track_url": f"/track/{leg.library_track_id}/" if library == "registered" else None,
-            "availability": availability, "deleted": {k: deletion.get(k) for k in ("at", "by", "file")} if deletion else None,
+            "track_url": track_url,
+            "availability": availability,
+            "deleted": {k: deletion.get(k) for k in ("at", "by", "file", "cleanup", "track_deleted", "library_track_id",
+                                                     "completed_at")} if deletion else None,
+            "deletion_retry": bool(deletion) and files.resumable(deletion) and can_library,
             "covers": covers, "problem": leg.problem[:300] if leg.problem and published else "",
             "url": f"/recording/file/{leg.pk}/" if published and availability == "available" else None,
             "actions": {"add_to_library": add and can_library, "delete": delete and can_library,
-                        "review_required": add and library == "review"}}
+                        "review_required": add and not files.reviewed(leg)}}
 
 
-def occurrence_dict(occurrence, zone, *, legs=None, tracks=None, covers=None, can_library=False):
+def occurrence_dict(occurrence, zone, *, legs=None, tracks=None, covers=None, can_library=False,
+                    opens=lambda path: False):
     outcome = occurrence.outcome or {}
     captured = outcome.get("captured") or {}
-    files = [file_dict(leg, tracks=tracks or {}, covers=(covers or {}).get(leg.recording_id, []),
-                       can_library=can_library) for leg in legs or []]
+    entries = [file_dict(leg, tracks=tracks or {}, covers=(covers or {}).get(leg.recording_id, []),
+                         can_library=can_library, opens=opens) for leg in legs or []]
     return {"id": str(occurrence.pk), "key": occurrence.key, "label": occurrence.label, "mode": occurrence.mode,
             "state": occurrence.state, "display": display_state(occurrence),
             "recovered": bool(outcome.get("recovered")), "combined": bool(outcome.get("combined")),
@@ -211,7 +224,7 @@ def occurrence_dict(occurrence, zone, *, legs=None, tracks=None, covers=None, ca
             "notes": (outcome.get("notes") or []) + (["capture_timing_unverified"] if outcome.get(
                 "capture_timing_unverified") else []),
             "cancelled_by": occurrence.cancelled_by.get_username() if occurrence.cancelled_by_id else None,
-            "files": files}
+            "files": entries}
 
 
 def _legs_for(occurrences):
@@ -244,6 +257,12 @@ def _file_context(legs):
         if row.occurrence.label not in labels:
             labels.append(row.occurrence.label)
     return tracks, covers
+
+
+def _opens_for(user):
+    from library.views import _path_reachable_for
+
+    return lambda path: _path_reachable_for(user, path)
 
 
 def _can_manage_library(user):
@@ -284,6 +303,7 @@ def overview(request):
     legs = _legs_for(active + history)
     tracks, covers = _file_context(legs)
     can_library = _can_manage_library(request.user)
+    opens = _opens_for(request.user)
     persisted = {o.key: o for o in RecordingOccurrence.objects.filter(
         nominal_start__gte=now - timedelta(hours=26), nominal_start__lte=now + timedelta(days=UPCOMING_DAYS))}
     try:
@@ -302,9 +322,9 @@ def overview(request):
         "now": _local(now, zone), "zone": zone.key, "configuration": config, "upcoming": upcoming,
         "upcoming_problem": problem,
         "active": [occurrence_dict(o, zone, legs=legs.get(o.pk), tracks=tracks, covers=covers,
-                                   can_library=can_library) for o in active],
+                                   can_library=can_library, opens=opens) for o in active],
         "history": [occurrence_dict(o, zone, legs=legs.get(o.pk), tracks=tracks, covers=covers,
-                                    can_library=can_library) for o in history],
+                                    can_library=can_library, opens=opens) for o in history],
         "can_manage_library": can_library,
         "rules": rules, "can_edit": _can_edit(request.user)})
 
@@ -512,33 +532,27 @@ def recording_file(request, pk):
     if response := operator_denial(request):
         return response
     try:
-        leg = ManualRecordingLeg.objects.get(pk=pk, state="published")
+        leg = ManualRecordingLeg.objects.select_related("recording").get(pk=pk, state="published")
     except (ManualRecordingLeg.DoesNotExist, ValidationError, ValueError):
         raise Http404("No such published recording.")
-    destination = leg.recording.applied.get("destination") or {}
-    root = destination.get("path") if isinstance(destination, dict) else None
-    name = (leg.publication or {}).get("name")
-    if not root or not name or "/" in name or name.startswith("."):
-        raise Http404("The published recording's location is unknown.")
+    # 2.1-B Release D corrections (D5.2): the descriptor served is the one verified against the recording's
+    # durable publication identity (inode, size and content digest), never a pathname reopened afterwards.
+    # Verification is bounded and holds no recorder lock.
     try:
-        fd = os.open(os.path.join(root, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except OSError:
-        raise Http404("The published recording is no longer available.")
-    handle = os.fdopen(fd, "rb")
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        handle.close()
-        raise Http404("The published recording is not a regular file.")
-    return FileResponse(handle, as_attachment=request.GET.get("download") == "1", filename=name)
+        fd, _witness = files.open_verified(leg)
+    except files.Unavailable as problem:
+        if problem.availability == "busy":
+            return JsonResponse({"error": problem.message}, status=503)
+        raise Http404(problem.message)
+    return FileResponse(os.fdopen(fd, "rb"), as_attachment=request.GET.get("download") == "1",
+                        filename=leg.publication["name"])
 
 
 # ---------------------------------------------------------------------------
 # 2.1-B Release D (D5): per-file actions. Both need Aircheck control (fresh)
 # AND Library track management, enforced here whatever the page shows.
 # ---------------------------------------------------------------------------
-class _Refused(Exception):
-    def __init__(self, status, message, **extra):
-        super().__init__(message)
-        self.status, self.message, self.extra = status, message, extra
+_Refused = files.Refused
 
 
 def _file_denial(request):
@@ -570,7 +584,7 @@ def _check_settled(leg, body):
         raise _Refused(409, "This file has not been published.")
     if str(body.get("name") or "") != str(publication.get("name") or ""):
         raise _Refused(409, "This file changed since the page was loaded. Refresh and try again.")
-    if (publication.get("deletion") or {}).get("file") in ("removed", "pending"):
+    if publication.get("deletion"):
         raise _Refused(409, "This file was already deleted.")
     if leg.recording.open or leg.claim is not None or leg.due is not None:
         raise _Refused(409, "The recorder is still working on this file. Try again shortly.")
@@ -598,12 +612,15 @@ def file_library(request, pk):
     try:
         with write_authority(durable=False):
             leg = _locked_leg(pk)
-            _check_settled(leg, body)
-            if (leg.publication or {}).get("deletion"):
-                raise _Refused(409, "This file's Library entry was deleted with it; it is not added again.")
-            if leg.library_state == "review" and body.get("reviewed") is not True:
-                raise _Refused(409, "This recovered file is incomplete. Confirm that you reviewed it first.",
-                               review_required=True)
+            _check_settled(leg, body)               # also refuses an intentionally deleted file, for good
+            publication = dict(leg.publication or {})
+            # D5.4: every recovered recording needs an explicit review of exactly this publication, whatever
+            # its registration state (disabled, failed or review). The review is recorded with it.
+            if leg.recovered and not files.reviewed(leg):
+                if body.get("reviewed") is not True:
+                    raise _Refused(409, "This recovered file is incomplete. Confirm that you reviewed it first.",
+                                   review_required=True)
+                publication["review"] = files.review_record(leg, request.user.get_username())
             if leg.library_state not in ("disabled", "failed", "review"):
                 raise _Refused(409, {"pending": "Library registration is already in progress.",
                                      "registered": "This file is already in the Library."}.get(
@@ -611,9 +628,10 @@ def file_library(request, pk):
             if not registrable(leg):
                 raise _Refused(409, "This file is not in a Library category folder, so it cannot be added. "
                                     "Recordings are added from the Aircheck destination configured for the Library.")
-            # The recorder's worker registers it (sync_track_file, one Track per path), as for any recording.
+            # The recorder's worker registers it (sync_track_file, one Track per path, bound to the verified
+            # publication), as for any recording.
             ManualRecordingLeg.objects.filter(pk=leg.pk, claim__isnull=True, library_state=leg.library_state).update(
-                library_state="pending", attempts=0, due=timezone.now(), problem="")
+                library_state="pending", attempts=0, due=timezone.now(), problem="", publication=publication)
     except _Refused as refusal:
         return JsonResponse({"error": refusal.message, **refusal.extra}, status=refusal.status)
     except DatabaseError:
@@ -621,92 +639,74 @@ def file_library(request, pk):
     return JsonResponse({"ok": True, "library": "pending"})
 
 
+DELETE_MESSAGES = {
+    "retained_recent": "it changed within the last minute.", "retained_busy": "another operation held it.",
+    "retained_live_owner": "a Library entry now uses it.", "retained_replaced": "it changed during deletion.",
+    "retained_shared": "it has another name (a shared physical file).",
+    "retained_invalid_path": "its location is not a canonical Library path.",
+    "failed": "removing it failed; retry, or remove it by hand.",
+}
+
+
+def _delete_result(marker, *, resumed=False):
+    """The response for a deletion's state after phase 2."""
+    if marker.get("busy"):
+        return JsonResponse({"error": "The deletion is recorded but another operation holds the file; retry to "
+                                      "finish it.", "pending": True, "file": marker.get("file"),
+                             "cleanup": marker.get("cleanup")}, status=503)
+    file, cleanup = marker.get("file"), marker.get("cleanup")
+    track_id = marker.get("library_track_id") if marker.get("track_deleted") else None
+    if file in files.IN_PROGRESS:
+        return JsonResponse({"error": "The deletion did not finish. Retry to complete it.", "pending": True,
+                             "file": file, "library_track_deleted": track_id}, status=503)
+    gone = file in files.FINISHED
+    if gone:
+        message = "File deleted." if file == "removed" else "The file was already gone."
+    else:
+        message = "The file was kept: " + DELETE_MESSAGES.get(cleanup, "its identity could not be verified.")
+        if marker.get("cleared"):
+            message += " Nothing was deleted."
+    if track_id:
+        message = f"Library entry deleted. {message}"
+    return JsonResponse({"ok": gone or bool(track_id), "file": "removed" if gone else file,
+                         "source": file, "cleanup": cleanup, "library_track_deleted": track_id,
+                         "resumed": resumed, "retry": files.resumable(marker) and not marker.get("cleared"),
+                         "message": message}, status=200 if gone or track_id else 409)
+
+
 @require_POST
 @csrf_protect
 @never_cache
 def file_delete(request, pk):
-    """Delete one published file through the Library's deletion authority. The occurrence history stays."""
+    """Delete one published file through the Library's deletion authority. The occurrence history stays.
+
+    D5.1-D5.3 (corrections): two durable phases bound to the publication's verified identity
+    (``aircheck.scheduling.files``). Posting again for a deletion that did not finish resumes it against
+    the original identity; nothing else is ever removed."""
     if response := _file_denial(request):
         return response
-    from django.db.models.deletion import ProtectedError
-
-    from aircheck.manual.authority import write_authority
-    from library.models import Track
-    from library.services.track_deletion import remove_unregistered_source
-    from library.views import _delete_track_and_file
-
     try:
         body = _body(request)
     except (ValueError, TypeError, json.JSONDecodeError):
         return JsonResponse({"error": "Confirm the deletion."}, status=400)
     if str(body.get("confirm") or "").strip().lower() != DELETE_CONFIRMATION:
         return JsonResponse({"error": "Deleting a recording needs explicit confirmation."}, status=400)
-    cleanup, warning, track_id = None, None, None
     try:
-        with write_authority(durable=False):
-            leg = _locked_leg(pk)
-            _check_settled(leg, body)
-            publication = dict(leg.publication or {})
-            if not publication.get("cleanup_complete"):
-                raise _Refused(409, "The recorder is still finalizing this file.")
-            if leg.library_state == "pending":
-                raise _Refused(409, "Library registration is in progress. Try again when it finishes.")
-            path = leg_path(leg)
-            track = None
-            if leg.library_track_id:
-                track = Track.objects.select_for_update(of=("self",)).filter(pk=leg.library_track_id).first()
-            # The page names the Library entry it showed; a different (or newly created) one is never deleted.
-            if (body.get("library_track") or None) != (track.pk if track is not None else None):
-                raise _Refused(409, "The Library entry changed since the page was loaded. Refresh and try again.")
-            if track is not None and track.filepath != path:
-                raise _Refused(409, "The linked Library entry points at a different file. "
-                                    "Nothing was deleted; resolve it in the Library first.")
-            if track is not None:
-                track_id = track.pk
-                try:
-                    ok, warning, _status = _delete_track_and_file(track, include_cleanup=True)
-                except ProtectedError:
-                    ok, warning = False, "still referenced elsewhere in the Library"
-                if not ok:
-                    raise _Refused(409, f"Not deleted: the Library entry is {warning}.")
-            else:
-                cleanup = remove_unregistered_source(path)
-            earlier = publication.get("deletion") or {}
-            publication["deletion"] = {"at": timezone.now().isoformat(), "by": request.user.get_username(),
-                                       "library_track_id": track_id or earlier.get("library_track_id"),
-                                       "file": "pending"}
-            ManualRecordingLeg.objects.filter(pk=leg.pk).update(publication=publication)
+        current = ManualRecordingLeg.objects.filter(pk=pk).values_list("publication", flat=True).first()
+    except (ValidationError, ValueError):
+        current = None
+    marker = (current or {}).get("deletion") or {}
+    resumed = bool(marker) and files.resumable(marker)
+    try:
+        op = marker["op"] if resumed else files.begin(pk, body, request.user)
     except _Refused as refusal:
         return JsonResponse({"error": refusal.message, **refusal.extra}, status=refusal.status)
     except DatabaseError:
         return JsonResponse({"error": "The recorder's records are busy. Nothing was deleted.", "uncertain": True},
                             status=503)
-    # After commit: what actually happened to the file (the cleanup ran under the path lock).
     try:
-        os.lstat(path)
-        gone = False
-    except FileNotFoundError:
-        gone = True
-    except OSError:
-        gone = False
-    status = cleanup.status if cleanup is not None else ("removed" if gone else "retained")
-    outcome = "removed" if gone else "retained"
-    leg = ManualRecordingLeg.objects.get(pk=leg.pk)
-    publication = dict(leg.publication or {})
-    if cleanup is not None and not gone and not track_id:
-        # Nothing was removed: the file stays published and available, as before.
-        earlier = publication.pop("deletion", None) or {}
-        if earlier.get("library_track_id"):
-            publication["deletion"] = dict(earlier, file="retained", cleanup=status)
-    else:
-        publication["deletion"] = dict(publication.get("deletion") or {}, file=outcome, cleanup=status)
-    ManualRecordingLeg.objects.filter(pk=leg.pk).update(publication=publication)
-    message = ("File deleted." if gone else "The file was kept: " + {
-        "retained_recent": "it changed within the last minute.", "retained_busy": "another operation held it.",
-        "retained_live_owner": "a Library entry now uses it.", "retained_replaced": "it changed during deletion.",
-    }.get(status, "its identity could not be verified."))
-    if track_id:
-        message = f"Library entry deleted. {message}"
-    return JsonResponse({"ok": gone or bool(track_id), "file": outcome, "cleanup": status,
-                         "library_track_deleted": track_id, "message": message},
-                        status=200 if gone or track_id else 409)
+        marker = files.finish(pk, op)
+    except DatabaseError:
+        return JsonResponse({"error": "The deletion is recorded but did not finish. Retry to complete it.",
+                             "pending": True, "uncertain": True}, status=503)
+    return _delete_result(marker, resumed=resumed)

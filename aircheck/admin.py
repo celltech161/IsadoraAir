@@ -202,7 +202,7 @@ class ManualRecordingLegAdmin(AircheckLabels):
 
     def queue_action(self, request, queryset, action):
         ids = list(queryset.order_by("pk").values_list("pk", flat=True)[:100])
-        queued = apply_admin_action(ids, action)
+        queued = apply_admin_action(ids, action, user=request.user)
         self.message_user(request, f"Queued {queued} eligible recording(s) for the Aircheck worker.")
 
     @admin.action(description="Retry finalization of failed or missing recordings", permissions=["change"])

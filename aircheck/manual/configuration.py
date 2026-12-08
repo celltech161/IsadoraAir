@@ -121,22 +121,31 @@ def retry_state(leg):
     return "pending" if leg.result else "writing"
 
 
-def apply_admin_action(leg_ids, action):
+def apply_admin_action(leg_ids, action, *, user=None):
+    """Queue eligible legs for the worker. 2.1-B Release D corrections: an intentionally deleted recording
+    (a deletion marker) is never queued for registration (D5.3), a recovered recording is registered only with
+    a review of exactly its publication -- ``review_recovered`` records the administrator's (D5.4) -- and
+    ``retry_library`` never bypasses that review."""
     from django.utils import timezone
 
     from aircheck.manual.authority import write_authority
     from aircheck.models import ManualRecordingLeg
+    from aircheck.scheduling.files import review_record, reviewed
 
     changed = 0
     with write_authority():
         rows = ManualRecordingLeg.objects.filter(pk__in=leg_ids, claim__isnull=True).order_by("pk")[:100]
         for leg in rows:
+            deleted = bool((leg.publication or {}).get("deletion"))
             if action == "retry_finalization" and leg.state in ("quarantined", "missing"):
                 fields = {"state": retry_state(leg)}
-            elif action == "retry_library" and leg.state == "published" and leg.library_state == "failed":
+            elif (action == "retry_library" and leg.state == "published" and leg.library_state == "failed"
+                  and not deleted and reviewed(leg)):
                 fields = {"library_state": "pending"}
-            elif action == "review_recovered" and leg.state == "published" and leg.recovered and leg.library_state == "review":
-                fields = {"library_state": "pending"}
+            elif (action == "review_recovered" and leg.state == "published" and leg.recovered and not deleted
+                  and leg.library_state in ("review", "disabled", "failed") and user is not None):
+                fields = {"library_state": "pending",
+                          "publication": dict(leg.publication, review=review_record(leg, user.get_username()))}
             else:
                 continue
             changed += ManualRecordingLeg.objects.filter(pk=leg.pk, claim__isnull=True).update(

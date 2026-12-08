@@ -385,3 +385,67 @@ def remove_unregistered_source(path, *, using: str = DEFAULT_DB_ALIAS, source_gr
     result = SourceCleanup(source)
     _schedule_source_cleanup(source, result, using, track_id="-", grace=source_grace)
     return result
+
+
+def source_witness(path) -> tuple | None:
+    """The identity ``locked_source_removal`` compares (device, inode, size, mtime, ctime, file type), or None.
+
+    Raises OSError when the entry cannot be examined; never follows a final symlink."""
+    witness = _source_witness(Path(path))
+    if witness is _WITNESS_UNAVAILABLE:
+        raise OSError("source identity unavailable")
+    return witness
+
+
+def locked_source_removal(path, expected, *, using: str = DEFAULT_DB_ALIAS, grace: bool = True,
+                          perform: bool = True) -> str:
+    """Decide -- and with ``perform`` carry out -- the removal of one source bound to an expected identity.
+
+    2.1-B Release D corrections (D5.2/D5.3): the caller already holds the path's registration lock
+    (``source_paths.acquire``) in its open transaction, so no Track registration of the path is in flight, and
+    records the returned decision in that same transaction. ``expected`` is the witness (``source_witness``)
+    of the exact file the caller verified earlier; a file that is not exactly that entry is never removed. The
+    safeguards are this module's: a recently changed file and a path a Track now owns are kept, a non-canonical
+    path is refused. In addition a file with more than one name (a hard link: shared physical media) is kept.
+
+    Returns ``removed``; ``eligible`` (``perform=False`` and every check passed); ``missing`` (no entry at the
+    path); ``failed`` (the unlink itself raised); or a ``retained_*`` refusal: ``invalid_path``,
+    ``unverified``, ``replaced``, ``recent``, ``live_owner``, ``shared``."""
+    from library.models import Track
+
+    source = Path(path)
+    canonical = _validated_source_identity(source)
+    if canonical is None:
+        return "retained_invalid_path"
+    expected = tuple(expected) if isinstance(expected, (list, tuple)) else None
+    current = _source_witness(source)
+    if current is _WITNESS_UNAVAILABLE or expected is None or len(expected) != 6:
+        return "retained_unverified"
+    if current is None:
+        return "missing"
+    if current != expected:
+        return "retained_replaced"
+    if grace and _now_ns() - current[4] < SOURCE_FRESHNESS_GRACE_SECONDS * 1_000_000_000:
+        return "retained_recent"
+    if Track._base_manager.using(using).filter(filepath=str(canonical)).exists():
+        return "retained_live_owner"
+    try:
+        if source.lstat().st_nlink != 1:
+            return "retained_shared"
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "retained_unverified"
+    if not perform:
+        return "eligible"
+    if _source_witness(source) != expected:
+        return "retained_replaced"
+    try:
+        source.unlink()
+    except FileNotFoundError:
+        return "missing"
+    except OSError as exc:
+        _log_cleanup(logging.ERROR, track_id="-", operation="source_unlink", outcome="failed", name=source.name,
+                     error=type(exc).__name__)
+        return "failed"
+    return "removed"

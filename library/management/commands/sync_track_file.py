@@ -13,7 +13,8 @@ from library.services import audio_identity, source_paths
 from library.services.related_artists import resolve_fallback_metadata
 
 
-def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=False, metadata=None):
+def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=False, metadata=None,
+                    expected_witness=None, adopt_track_id=None, bind=None):
     """Sync exactly one file into the library and force fresh analysis.
     Built for ingestion pipelines (e.g. syndicated show fetchers) that write or replace a file
     at a known path under LIBRARY_ROOT and need the Track row's tags AND
@@ -54,6 +55,22 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
     D). Both values replace tag/file-name derived ones; None (every other
     caller) keeps the unchanged tag and file-name fallback.
 
+    expected_witness / adopt_track_id / bind (2.1-B Release D corrections,
+    D5.2): for a caller that verified the file's content itself (the
+    Aircheck recorder hashes its publication against its durable identity).
+    ``expected_witness`` is that file's identity -- device, inode, size,
+    mtime, ctime, type, as ``library.services.track_deletion.source_witness``
+    returns it -- taken while the verified descriptor was open. The file must
+    be exactly that entry when its tags are read and again under the path's
+    registration lock; anything else (a replacement, an in-place rewrite) is
+    refused with nothing registered. With it, an existing Track at the path
+    is adopted only if it is ``adopt_track_id`` (the caller's own Track from
+    an interrupted earlier attempt); any other is refused, never adopted.
+    ``bind(track, created)`` runs inside the registering transaction, under
+    the lock, so the caller can record its ownership of the Track atomically
+    with its creation (or raise to roll the creation back). Every other caller
+    passes none of these and is unchanged.
+
     Raises CommandError (a plain exception outside management-command
     context -- callers that aren't a Command themselves should just
     catch it like any other exception) on: not a file, not under
@@ -76,6 +93,11 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
         raise CommandError(f"Not a file: {filepath}")
     # Identity of the file whose tags are read below; re-checked under the path lock before registering.
     witness = audio_identity.stat_source(filepath)
+    if expected_witness is not None and not _matches_expected(witness, expected_witness):
+        raise CommandError(
+            f"{filepath} is not the verified file (it was replaced or changed after verification); "
+            f"no Track was registered or updated"
+        )
 
     root = Path(getattr(settings, "LIBRARY_ROOT", "/srv/isadoraair/music")).resolve()
     try:
@@ -151,7 +173,10 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
         "ready2air": ready2air,
     }
 
-    if immutable_path:
+    if expected_witness is not None:
+        track, created = _register(filepath, witness, defaults, immutable_path=True,
+                                   expected_witness=expected_witness, adopt_track_id=adopt_track_id, bind=bind)
+    elif immutable_path:
         track, created = _register(filepath, witness, defaults, immutable_path=True)
     else:
         track, created = _register(filepath, witness, defaults)
@@ -202,7 +227,19 @@ class _PathBusy(Exception):
     """The path's registration lock was not obtained within the bounded wait."""
 
 
-def _register(filepath, witness, defaults, *, immutable_path=False):
+def _matches_expected(witness, expected) -> bool:
+    """The stat_source witness is exactly the caller's verified entry (see ``expected_witness``)."""
+    try:
+        dev, ino, size, mtime_ns, ctime_ns, _kind = expected
+    except (TypeError, ValueError):
+        return False
+    return isinstance(witness, dict) and (witness.get("dev"), witness.get("ino"), witness.get("size"),
+                                          witness.get("mtime_ns"), witness.get("ctime_ns")) == (
+        dev, ino, size, mtime_ns, ctime_ns)
+
+
+def _register(filepath, witness, defaults, *, immutable_path=False, expected_witness=None, adopt_track_id=None,
+              bind=None):
     """update_or_create the path's Track holding its registration lock, if the file is still the one read."""
     using = router.db_for_write(Track)
     try:
@@ -217,11 +254,28 @@ def _register(filepath, witness, defaults, *, immutable_path=False):
                     f"{filepath} disappeared before its Track could be registered (recalled or removed); "
                     f"no Track was registered or updated"
                 )
+            if expected_witness is not None and not _matches_expected(current, expected_witness):
+                raise CommandError(
+                    f"{filepath} is not the verified file (it changed before registration); no Track was "
+                    f"registered or updated"
+                )
             if not audio_identity.same_content_witness(witness, current):
                 raise CommandError(
                     f"{filepath} changed while its metadata was being read; no Track was registered or "
                     f"updated -- sync it again"
                 )
+            if expected_witness is not None:
+                existing = Track.objects.filter(filepath=str(filepath)).first()
+                if existing is not None and existing.pk != adopt_track_id:
+                    raise CommandError(
+                        f"{filepath} already belongs to Library Track {existing.pk}, which is not this "
+                        f"recording's; it was not adopted and nothing was registered"
+                    )
+                track, created = (existing, False) if existing is not None else (
+                    Track.objects.create(filepath=str(filepath), **defaults), True)
+                if bind is not None:
+                    bind(track, created)
+                return track, created
             if immutable_path:
                 return Track.objects.get_or_create(filepath=str(filepath), defaults=defaults)
             return Track.objects.update_or_create(filepath=str(filepath), defaults=defaults)

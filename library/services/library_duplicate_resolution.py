@@ -618,6 +618,39 @@ def _owner(track, protection) -> str | None:
     return path_owner(path, os.path.relpath(path, root), path)
 
 
+def deletion_blockers(track, *, now=None) -> list[str]:
+    """Why one Track may not be deleted now, by the safeguards duplicate resolution applies to its discarded Track.
+
+    2.1-B Release D corrections (D5.1): Recording History's Delete reuses these, not a list of its own. The
+    caller must already hold the Track's row lock (``select_for_update``) in the transaction that will delete
+    it, and must delete it in that transaction only when this returns nothing: new log entries naming the
+    Track wait for the lock (and then fail on the deleted key), so an admission cannot slip in between this
+    decision and the deletion. The engine is observed here, under that lock; a missing, stale or malformed
+    observation blocks. Covered: another subsystem's ownership (spoken projection, Active Messages), a remote
+    or non-canonical file, voice tracks, the log of the current or a later hour and the engine's active log,
+    a loaded deck, the engine's queue, an unplayed claim and recent play. Playlist and rotation membership is
+    left to the deletion's PROTECT references, whose message names them. A historical log alone does not
+    block."""
+    from library.models import VoiceTrack
+
+    now = now or _now()
+    engine, engine_problem = _engine_state()
+    blockers = []
+    owner = _owner(track, _protection())
+    if owner:
+        blockers.append(f"it is protected: {owner}")
+    if VoiceTrack.objects.filter(track_id=track.pk).exists():
+        blockers.append("it has voice tracks, which would be deleted with it")
+    upcoming = _upcoming_logs(track.pk, now, engine)
+    if upcoming:
+        blockers.append(f"it is scheduled in {len(upcoming)} current or upcoming log hour(s): edit those logs first")
+    if engine is None:
+        blockers.append("the playout engine's current state cannot be confirmed: "
+                        f"{engine_problem or 'it is unavailable'}")
+    blockers.extend(f"it may be on air: {reason}" for reason in _on_air(track, now, engine))
+    return blockers
+
+
 @dataclass
 class _Inspection:
     """The current state of one pair, and what stands in the way of deleting the discarded Track."""

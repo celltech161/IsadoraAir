@@ -76,6 +76,14 @@ def stream_fd(fd, length=None):
         yield data
 
 
+def stat_key(info):
+    """The Library's source witness of an open or examined file: device, inode, size, mtime, ctime, type.
+
+    The same tuple as ``library.services.track_deletion.source_witness``, so a witness established here
+    is compared there, under the path's registration lock, before anything is registered or unlinked."""
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, stat.S_IFMT(info.st_mode))
+
+
 def digest_file(fd, limit=None):
     sha = hashlib.sha256()
     for block in stream_fd(fd, limit):
@@ -357,6 +365,10 @@ class Finalizer:
             if (not stat.S_ISREG(info.st_mode) or info.st_ino != plan["inode"] or info.st_size != plan["bytes"]
                     or digest_file(fd) != plan["sha256"]):
                 raise DisputedSource("publication identity, extent, or content differs from the durable candidate")
+            # 2.1-B Release D corrections (D5.2): the digest proves only the bytes read while the file was
+            # unchanged; a write during hashing changes its modification or change time.
+            if stat_key(os.fstat(fd)) != stat_key(info):
+                raise DisputedSource("publication changed while its content was verified")
             yield fd
 
     def publish(self, leg):
