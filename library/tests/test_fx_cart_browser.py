@@ -45,6 +45,8 @@ class FXCartBrowserTests(TestCase):
         (self.carts / "inside.wav").symlink_to(self.carts / "laugh.wav")
         self.enterContext(override_settings(FX_CART_BROWSE_ROOTS=[("carts", "FX Carts", str(self.carts)),
                                                                   ("library", "Music Library", str(self.music))]))
+        # Corrections D6.2: the upload folder is always in the permitted scope; keep it inside the fixture.
+        self.enterContext(patch("library.views.FX_CART_UPLOAD_DIR", self.carts))
         self.admin = User.objects.create_superuser("fx-admin", "fx@example.invalid", "password")
         self.client.force_login(self.admin)
         self.url = reverse("admin:library_fxcart_browse")
@@ -139,7 +141,8 @@ class FXCartBrowserTests(TestCase):
             with self.subTest(path=path):
                 response = self.client.post(reverse("admin:library_fxcart_add"), self.form(str(path)))
                 self.assertEqual(response.status_code, 302, response.content.decode()[:2000])
-                self.assertTrue(FXCart.objects.filter(filepath=str(path)).exists())
+                # Corrections D6.1: the validated canonical target is saved (inside.wav is an alias of laugh.wav).
+                self.assertTrue(FXCart.objects.filter(filepath=os.path.realpath(path)).exists())
 
     def test_save_refuses_paths_outside_folders_directories_and_unsupported_files(self):
         before = tree(self.base)

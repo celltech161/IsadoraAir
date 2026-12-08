@@ -104,7 +104,7 @@
     }
     rootSelect.value = data.root;
     pathLine.textContent = data.absolute;
-    notice.textContent = data.notice || (data.truncated ? 'Showing the first 1000 entries; type a filter to narrow them.' : '');
+    notice.textContent = [data.notice, data.truncation_notice].filter(Boolean).join(' ');
     const rows = [];
     if (data.parent !== null && data.parent !== undefined) {
       rows.push(item('\u2191 Up one folder', () => load({root: data.root, path: data.parent}), 'Parent folder'));
@@ -124,7 +124,9 @@
     }
     if (!data.dirs.length && !data.files.length) {
       const li = document.createElement('li');
-      li.textContent = filter.value ? 'Nothing here matches the filter.' : 'No folders or supported audio files here.';
+      li.textContent = data.complete === false
+        ? 'Nothing found in the part of this folder that was checked.'
+        : (filter.value ? 'Nothing here matches the filter.' : 'No folders or supported audio files here.');
       li.style.padding = '0.3rem 0.4rem';
       rows.push(li);
     }

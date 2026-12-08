@@ -13,10 +13,30 @@ Boundaries:
   followed) and must stay inside the root's own resolved directory, so a
   symlink can never lead out of it. Dot-files are not listed.
 * Only regular files with an importer-supported audio extension are offered.
+
+Corrections D6.1/D6.2 (one policy for listing and saving):
+
+* A cart's target is its canonical path (every symlink resolved). It must be
+  inside a permitted root, a regular file, and carry a supported audio
+  extension itself; an alias's own name never decides. A new or changed
+  Filepath is saved as that canonical target, never as the alias, so later
+  retargeting a link cannot move a saved cart out of the permitted roots.
+* The FX Cart upload folder is always part of the permitted scope, so a file
+  the upload widget stores is one the same form accepts.
+* A listing examines at most MAX_VISITED directory entries (each at most one
+  path resolution) and says so when it stopped early: a filtered listing
+  that did not examine the whole folder is reported as incomplete.
+
+Filesystem trust: the permitted roots and their contents are station storage
+written only by trusted station accounts. Validation happens at selection and
+save time; it does not defend against a privileged account later replacing
+the canonical file or a root (that is outside this boundary). Playback is
+unchanged.
 """
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 
 from django.conf import settings
@@ -25,6 +45,7 @@ from library.management.commands.import_songs import SUPPORTED_EXT
 
 CARTS_ROOT = "/srv/isadoraair/carts"
 MAX_ENTRIES = 1000
+MAX_VISITED = 2000
 MAX_PATH = 1024
 
 
@@ -32,8 +53,18 @@ class BrowseError(ValueError):
     """A request that names something outside the permitted roots, or nothing usable."""
 
 
+def upload_dir():
+    """Where the FX Cart upload widget stores files (library.views.api_fx_cart_upload)."""
+    from library import views
+
+    return Path(views.FX_CART_UPLOAD_DIR)
+
+
 def roots():
-    """[(key, label, resolved Path)] of the permitted roots, in display order."""
+    """[(key, label, resolved Path)] of the permitted roots, in display order.
+
+    The upload folder is always included (D6.2): an upload must never produce
+    a path the same Admin form then refuses."""
     configured = getattr(settings, "FX_CART_BROWSE_ROOTS", None)
     if configured is None:
         configured = [("carts", "FX Carts", CARTS_ROOT),
@@ -45,15 +76,48 @@ def roots():
             continue
         seen.add(key)
         found.append((key, label, resolved))
+    uploads = Path(os.path.realpath(upload_dir()))
+    if not any(_inside(uploads, root) for _key, _label, root in found):
+        key = "uploads" if "uploads" not in seen else "fx-cart-uploads"
+        found.append((key, "FX Cart uploads", uploads))
     return found
+
+
+def cart_target(path_text, permitted=None):
+    """The canonical target of a cart path, or BrowseError: the one eligibility policy (D6.1)."""
+    permitted = roots() if permitted is None else permitted
+    resolved = Path(os.path.realpath(path_text))
+    try:
+        info = os.stat(resolved)
+    except OSError:
+        info = None
+    _eligible(resolved, info, permitted)
+    return resolved
+
+
+def _eligible(resolved, info, permitted):
+    """Containment, regular file and extension checks on an already canonical path and its stat."""
+    if not any(_inside(resolved, root) for _key, _label, root in permitted):
+        allowed = ", ".join(str(root) for _key, _label, root in permitted)
+        raise BrowseError(f"Choose a file inside a permitted media folder ({allowed}).")
+    if info is None:
+        raise BrowseError("No audio file exists at that path.")
+    mode = info.st_mode
+    if stat.S_ISDIR(mode):
+        raise BrowseError("That path is a folder. Choose an audio file.")
+    if not stat.S_ISREG(mode):
+        raise BrowseError("No audio file exists at that path.")
+    if resolved.suffix.lower() not in SUPPORTED_EXT:
+        raise BrowseError("That file type is not a supported audio format "
+                          f"({', '.join(sorted(ext.lstrip('.') for ext in SUPPORTED_EXT))}).")
 
 
 def _inside(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
 
 
-def _root(key):
-    for found_key, label, path in roots():
+def _root(key, permitted=None):
+    for found_key, label, path in (roots() if permitted is None else permitted):
         if found_key == key:
             return found_key, label, path
     raise BrowseError("That folder is not one of the permitted media folders.")
@@ -84,7 +148,8 @@ def locate(path_text):
 
 def listing(key, relative="", query=""):
     """The visible contents of one directory inside a permitted root."""
-    key, label, root = _root(key)
+    permitted = roots()
+    key, label, root = _root(key, permitted)
     parts = _relative(relative)
     target = Path(os.path.realpath(root.joinpath(*parts)))
     if not _inside(target, root):
@@ -92,39 +157,49 @@ def listing(key, relative="", query=""):
     if not target.is_dir():
         raise FileNotFoundError("That folder does not exist or is not readable.")
     needle = str(query or "").strip().lower()[:200]
-    dirs, files, truncated = [], [], False
+    dirs, files, truncated, visited, complete = [], [], False, 0, True
     with os.scandir(target) as entries:
         for entry in entries:
+            if visited >= MAX_VISITED:
+                complete = False                            # the rest of the folder was never examined
+                break
+            visited += 1
             name = entry.name
-            if name.startswith("."):
-                continue
+            if name.startswith(".") or (needle and needle not in name.lower()):
+                continue                                    # decided by name alone: no path resolution
             resolved = Path(os.path.realpath(entry.path))
             if not _inside(resolved, root):
-                continue                                    # a symlink out of the root is never offered
+                continue                                    # a symlink out of this root is never offered
             try:
-                is_dir = entry.is_dir()
-                is_file = not is_dir and entry.is_file()
+                info = os.stat(resolved)
             except OSError:
                 continue
-            if is_dir:
-                if not needle or needle in name.lower():
-                    dirs.append(name)
-            elif is_file and Path(name).suffix.lower() in SUPPORTED_EXT:
-                if not needle or needle in name.lower():
-                    try:
-                        size = resolved.stat().st_size
-                    except OSError:
-                        continue
-                    files.append({"name": name, "path": str(target / name), "size": size})
+            if stat.S_ISDIR(info.st_mode):
+                dirs.append(name)
+            else:
+                try:
+                    _eligible(resolved, info, permitted)    # exactly what saving will accept
+                except BrowseError:
+                    continue
+                files.append({"name": name, "path": str(resolved), "size": info.st_size})
             if len(dirs) + len(files) >= MAX_ENTRIES:
                 truncated = True
                 break
     rel = target.relative_to(root)
+    if not complete:
+        notice = (f"This folder is too large to examine at once: only {MAX_VISITED} of its entries were checked"
+                  + (", so other matching files may exist" if needle else "")
+                  + ". Open a subfolder, narrow the filter or type the path in Filepath.")
+    elif truncated:
+        notice = f"Showing the first {MAX_ENTRIES} matches; type a filter to narrow them."
+    else:
+        notice = ""
     return {"root": key, "root_label": label, "path": "" if str(rel) == "." else rel.as_posix(),
             "absolute": str(target), "parent": None if target == root else (
                 "" if str(rel.parent) == "." else rel.parent.as_posix()),
             "dirs": sorted(dirs, key=str.lower), "files": sorted(files, key=lambda f: f["name"].lower()),
-            "truncated": truncated, "extensions": sorted(SUPPORTED_EXT)}
+            "truncated": truncated or not complete, "complete": complete, "visited": visited,
+            "truncation_notice": notice, "extensions": sorted(SUPPORTED_EXT)}
 
 
 def start_listing(current="", query=""):
@@ -147,21 +222,13 @@ def start_listing(current="", query=""):
 
 
 def validate_cart_path(value):
-    """The canonical path for a cart's Filepath, or BrowseError explaining why it cannot be saved."""
+    """The canonical target to save for a cart's Filepath, or BrowseError explaining why it cannot be saved."""
     text = str(value or "")
     if "\x00" in text or len(text) > 512:
         raise BrowseError("Enter a valid file path.")
     if not os.path.isabs(text):
         raise BrowseError("Enter an absolute path, for example /srv/isadoraair/carts/laugh.wav.")
-    resolved = Path(os.path.realpath(text))
-    if not any(_inside(resolved, root) for _key, _label, root in roots()):
-        allowed = ", ".join(str(root) for _key, _label, root in roots())
-        raise BrowseError(f"Choose a file inside a permitted media folder ({allowed}).")
-    if resolved.is_dir():
-        raise BrowseError("That path is a folder. Choose an audio file.")
-    if not resolved.is_file():
-        raise BrowseError("No audio file exists at that path.")
-    if resolved.suffix.lower() not in SUPPORTED_EXT:
-        raise BrowseError("That file type is not a supported audio format "
-                          f"({', '.join(sorted(ext.lstrip('.') for ext in SUPPORTED_EXT))}).")
-    return text
+    canonical = str(cart_target(text))
+    if len(canonical) > 512:
+        raise BrowseError("Enter a valid file path.")
+    return canonical
