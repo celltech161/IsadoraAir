@@ -157,10 +157,14 @@
          'Only the original recording is removed: a file that is no longer exactly that recording is kept.']
       : [`Delete the file "${file.name}"${part}?`, ''];
     if (!resume) {
-      // Corrections D5 (minor): name exactly which physical file goes and every program it holds.
-      lines.push(file.covers.length > 1
-        ? `This one physical file holds ${file.covers.length} programs: ${file.covers.join(', ')}. All of them lose this file.`
-        : `It holds: ${file.covers.join(', ') || 'this program'}.`);
+      // Corrections D5 (minor): name exactly which physical file goes and every program it holds. D4.1: a
+      // program whose placement in this file cannot be confirmed is named as such, never as certainly held.
+      const unknown = new Set(file.covers_unknown || []);
+      const named = file.covers.map(label => (unknown.has(label) ? `${label} (not confirmed)` : label));
+      if (file.handles_only) lines.push('It holds only handle audio from around a program, not the program itself.');
+      else lines.push(named.length > 1
+        ? `This one physical file holds ${named.length} programs: ${named.join(', ')}. All of them lose this file.`
+        : `It holds: ${named.join(', ') || 'this program'}.`);
       if (file.continuation || file.ordinal === 0) lines.push('Other parts of the recording are separate files and are not deleted.');
       lines.push('', file.library === 'registered'
         ? 'Its Library entry is deleted too, using the Library\'s own checks (refused while the entry is in a rotation, playlist or log, loaded or queued for air, or recently played).'
@@ -205,6 +209,16 @@
     if (file.continuation) flags.push(el('span', {class: 'tag'}, `Part ${file.ordinal + 1}`));
     if (file.recovered) flags.push(pill('recovered', 'Recovered'));
     if (file.covers.length > 1) flags.push(el('span', {class: 'tag', title: file.covers.join(', ')}, `Holds ${file.covers.length} programs`));
+    // D4.1: this row's own relation to the file, from the shared per-file membership.
+    const membership = file.membership || {};
+    if (file.handles_only) {
+      flags.push(el('span', {class: 'tag', title: 'This file holds handle audio only, not the program itself.'}, 'Handles only'));
+    } else if (membership.status === 'unknown') {
+      flags.push(el('span', {class: 'tag', title: 'This program\'s placement in this file cannot be confirmed from the recorded timing.'},
+                    'Placement not confirmed'));
+    } else if (membership.extent === 'partial') {
+      flags.push(el('span', {class: 'tag', title: 'This file holds part of this program.'}, 'Part of program'));
+    }
     const facts = [];
     if (file.state !== 'published') facts.push(`Not published (${file.state})`);
     if (file.duration_seconds) facts.push(minutes(file.duration_seconds));

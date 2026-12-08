@@ -33,27 +33,28 @@ def register_library(recording):
 # Never from the file name (which carries a slug, a time and the recording
 # UUID). The identity is what the scheduler and recorder recorded durably:
 #
-# * Artist -- the program that airs: the opening occurrence's Rotation or
-#   Playlist name. A standalone clock window and an operator's manual
-#   recording are "Aircheck".
-# * Title -- the opening occurrence's Program Name (the generated
-#   "<program> - YYYY-MM-DD" or the operator's custom name, verbatim), then
-#   every other occurrence the same recording carried, in the order it joined
-#   (" + "). A manual recording is "Manual Aircheck - YYYY-MM-DD HH:MM"
-#   (station-local start).
+# * Artist -- the program that airs: the first program this file holds, by
+#   its stored identity snapshot (the Rotation or Playlist name when the
+#   occurrence was created, for generated and custom names alike). A
+#   standalone clock window and an operator's manual recording are "Aircheck".
+# * Title -- the Program Name (the generated "<program> - YYYY-MM-DD" or the
+#   operator's custom name, verbatim) of every program this file holds, the
+#   opener first, then in the order they joined (" + "). A manual recording is
+#   "Manual Aircheck - YYYY-MM-DD HH:MM" (station-local start).
+# * Corrections D4.1: only programs the file itself holds (membership), never
+#   every program of its recording root. A file whose programs cannot be
+#   established gets a neutral "Aircheck - YYYY-MM-DD HH:MM" title.
 # * A continuation leg adds " (part N)" (the first leg is part 1); a
-#   recovered leg adds " (recovered)".
+#   recovered leg adds " (recovered)". Both survive truncation of a long title.
 # ---------------------------------------------------------------------------
 STATION_ARTIST = "Aircheck"
 TITLE_LIMIT = 255
 
 
 def _program_artist(occurrence):
-    from aircheck.scheduling.resolve import naming_identity
-
-    program, _ = naming_identity(occurrence)
-    if program and occurrence.content_kind:
-        return program
+    identity = (occurrence.evidence or {}).get("name") or {}
+    if identity.get("program") and occurrence.content_kind:
+        return str(identity["program"])            # the snapshot, even if the content was renamed since
     if occurrence.content_kind in ("rotation", "playlist") and occurrence.content_id is not None:
         # Occurrences from before Release D have no stored identity: use the content's name.
         from library.models import Playlist, Rotation
@@ -65,32 +66,38 @@ def _program_artist(occurrence):
     return STATION_ARTIST
 
 
-def library_metadata(leg):
-    """(artist, title) for a published leg's Library Track."""
+def _local(moment, recording):
     from zoneinfo import ZoneInfo
 
-    from aircheck.manual.protocol import SCHEDULER_PREFIX
-    from aircheck.models import RecordingCoverage, RecordingOccurrence
     from aircheck.scheduling.timeline import station_zone
+
+    try:
+        zone = ZoneInfo(recording.applied.get("station_zone") or "")
+    except (ValueError, KeyError):
+        zone = station_zone()
+    return moment.astimezone(zone)
+
+
+def library_metadata(leg):
+    """(artist, title) for a published leg's Library Track."""
+    from aircheck.manual.protocol import SCHEDULER_PREFIX
+    from aircheck.scheduling.membership import MEMBER, leg_span, memberships
 
     recording = leg.recording
     artist, names = STATION_ARTIST, []
     if recording.authority.startswith(SCHEDULER_PREFIX):
-        opener = RecordingOccurrence.objects.filter(pk=recording.authority[len(SCHEDULER_PREFIX):]).first()
-        joined = [cov.occurrence for cov in RecordingCoverage.objects.filter(recording=recording)
-                  .select_related("occurrence").order_by("begun_at", "id")]
-        ordered = ([opener] if opener else []) + [o for o in joined if opener is None or o.pk != opener.pk]
-        if ordered:
-            artist = _program_artist(ordered[0])
-        for occurrence in ordered:
+        members = [m.occurrence for m in memberships(leg) if m.status == MEMBER]
+        if members:
+            artist = _program_artist(members[0])
+        for occurrence in members:
             if occurrence.label not in names:
                 names.append(occurrence.label)
+        if not names:
+            span = leg_span(leg)
+            began = span[0] if span else leg.started_at
+            names = [f"Aircheck - {_local(began, recording):%Y-%m-%d %H:%M}"]
     if not names:
-        try:
-            zone = ZoneInfo(recording.applied.get("station_zone") or "")
-        except (ValueError, KeyError):
-            zone = station_zone()
-        names = [f"Manual Aircheck - {recording.requested_at.astimezone(zone):%Y-%m-%d %H:%M}"]
+        names = [f"Manual Aircheck - {_local(recording.requested_at, recording):%Y-%m-%d %H:%M}"]
     suffix = (f" (part {leg.ordinal + 1})" if leg.ordinal else "") + (" (recovered)" if leg.recovered else "")
     title = " + ".join(names)
     if len(title) + len(suffix) > TITLE_LIMIT:

@@ -12,7 +12,7 @@ from django.test import TestCase, override_settings
 from aircheck.models import (ManualRecording, ManualRecordingLeg, RecordingCoverage, RecordingOccurrence,
                              RecordingRule)
 from aircheck.scheduling import resolve as resolver
-from aircheck.scheduling.coordinator import Coordinator
+from aircheck.scheduling.coordinator import Coordinator, ns
 from aircheck.scheduling.publication import library_metadata
 from aircheck.tests.scheduled_recording_support import MONDAY, UTC, ZONE, ProgramFixture, local
 from aircheck.tests.test_scheduled_recording_coordinator import Harness
@@ -165,7 +165,9 @@ class LibraryMetadataTests(ProgramFixture, TestCase):
         return RecordingOccurrence.objects.create(
             id=uuid4(), key=key, mode=mode, content_kind="rotation" if content else "",
             content_id=content.pk if content else None, label=label, nominal_start=start,
-            nominal_end=start + timedelta(hours=1), state="completed", evidence=evidence if identity else {})
+            nominal_end=start + timedelta(hours=1), state="completed", evidence=evidence if identity else {},
+            # Corrections D4.1: a file is attributed to a program by its actual air, so the fixture has one.
+            actual_start=start, actual_end=start + timedelta(hours=1))
 
     def recording(self, opener=None, *, joined=(), ordinal=0, recovered=False, at=None):
         root_id = uuid4()
@@ -180,9 +182,13 @@ class LibraryMetadataTests(ProgramFixture, TestCase):
         for index, occurrence in enumerate(joined):
             RecordingCoverage.objects.create(occurrence=occurrence, recording=root, role="associated",
                                              begun_at=occurrence.nominal_start + timedelta(seconds=index))
+        # Corrections D4.1: the leg's recorded span (as the recorder reports it) holds every program here.
+        carried = ([opener] if opener else []) + list(joined)
+        result = {"first_sample_utc_ns": ns(min(o.actual_start for o in carried) - timedelta(seconds=90)),
+                  "end_sample_utc_ns": ns(max(o.actual_end for o in carried) + timedelta(seconds=30))} if carried else {}
         return ManualRecordingLeg.objects.create(id=uuid4() if ordinal else root_id, recording=root, ordinal=ordinal,
                                                  started_at=root.requested_at, owner=root.owner, manifest={},
-                                                 state="published", recovered=recovered)
+                                                 state="published", recovered=recovered, result=result)
 
     def test_scheduled_program(self):
         opener = self.occurrence(self.morning, local(MONDAY, 6), "Morning Show - 2027-01-11")

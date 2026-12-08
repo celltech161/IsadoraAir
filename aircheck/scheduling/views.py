@@ -173,7 +173,7 @@ def registrable(leg):
     return category is not None and (accepted is None or accepted == category)
 
 
-def file_dict(leg, *, tracks, covers, can_library, opens=lambda path: False):
+def file_dict(leg, *, tracks, facts, can_library, opens=lambda path: False, occurrence=None):
     publication = leg.publication or {}
     deletion = publication.get("deletion") or {}
     availability = file_availability(leg)
@@ -199,18 +199,23 @@ def file_dict(leg, *, tracks, covers, can_library, opens=lambda path: False):
             "deleted": {k: deletion.get(k) for k in ("at", "by", "file", "cleanup", "track_deleted", "library_track_id",
                                                      "completed_at")} if deletion else None,
             "deletion_retry": bool(deletion) and files.resumable(deletion) and can_library,
-            "covers": covers, "problem": leg.problem[:300] if leg.problem and published else "",
+            # D4.1: the programs this physical file holds (or may hold), and this row's own relation to it.
+            "covers": facts.get("covers", []), "covers_unknown": facts.get("covers_unknown", []),
+            "handles_only": facts.get("handles_only", False),
+            "membership": dict(zip(("status", "extent"), facts.get("membership", {}).get(
+                getattr(occurrence, "pk", None), ("unknown", None)))),
+            "problem": leg.problem[:300] if leg.problem and published else "",
             "url": f"/recording/file/{leg.pk}/" if published and availability == "available" else None,
             "actions": {"add_to_library": add and can_library, "delete": delete and can_library,
                         "review_required": add and not files.reviewed(leg)}}
 
 
-def occurrence_dict(occurrence, zone, *, legs=None, tracks=None, covers=None, can_library=False,
+def occurrence_dict(occurrence, zone, *, legs=None, tracks=None, facts=None, can_library=False,
                     opens=lambda path: False):
     outcome = occurrence.outcome or {}
     captured = outcome.get("captured") or {}
-    entries = [file_dict(leg, tracks=tracks or {}, covers=(covers or {}).get(leg.recording_id, []),
-                         can_library=can_library, opens=opens) for leg in legs or []]
+    entries = [file_dict(leg, tracks=tracks or {}, facts=(facts or {}).get(leg.pk, {}), can_library=can_library,
+                         opens=opens, occurrence=occurrence) for leg in legs or []]
     return {"id": str(occurrence.pk), "key": occurrence.key, "label": occurrence.label, "mode": occurrence.mode,
             "state": occurrence.state, "display": display_state(occurrence),
             "recovered": bool(outcome.get("recovered")), "combined": bool(outcome.get("combined")),
@@ -228,35 +233,44 @@ def occurrence_dict(occurrence, zone, *, legs=None, tracks=None, covers=None, ca
 
 
 def _legs_for(occurrences):
+    """{occurrence id: [leg, ...]} and {leg id: placement facts}, from the shared per-leg membership (D4.1).
+
+    A file is listed under each program it holds or may hold (membership ``member`` or ``unknown``), never
+    under one it is known not to hold (``absent``, or only ``incidental`` handle audio). A file that holds none of its recording's programs (only handle
+    audio) stays reachable under the recording's opening program, marked as such."""
+    from aircheck.scheduling.membership import NOT_HELD, UNKNOWN, memberships, ordered_occurrences
+
     coverage = RecordingCoverage.objects.filter(occurrence__in=occurrences, recording__isnull=False)
-    roots = {}
-    for row in coverage.values("occurrence_id", "recording_id"):
-        roots.setdefault(row["occurrence_id"], set()).add(row["recording_id"])
-    legs = {}
-    all_roots = {root for values in roots.values() for root in values}
-    by_root = {}
+    wanted = {o.pk for o in occurrences}
+    all_roots = set(coverage.values_list("recording_id", flat=True))
+    legs, facts = {}, {}
+    order = {}
     for leg in ManualRecordingLeg.objects.filter(recording_id__in=all_roots).select_related("recording").order_by(
             "started_at"):
-        by_root.setdefault(leg.recording_id, []).append(leg)
-    for key, values in roots.items():
-        legs[key] = [leg for root in values for leg in by_root.get(root, [])]
-    return legs
+        if leg.recording_id not in order:
+            order[leg.recording_id] = ordered_occurrences(leg.recording)
+        decisions = memberships(leg, order[leg.recording_id])
+        held = [m for m in decisions if m.status not in NOT_HELD]
+        facts[leg.pk] = {
+            "covers": [m.occurrence.label for m in held],
+            "covers_unknown": [m.occurrence.label for m in held if m.status == UNKNOWN],
+            "membership": {m.occurrence.pk: (m.status, m.extent) for m in decisions},
+            "handles_only": not held,
+        }
+        placed = held or decisions[:1]
+        for m in placed:
+            if m.occurrence.pk in wanted:
+                legs.setdefault(m.occurrence.pk, []).append(leg)
+    return legs, facts
 
 
 def _file_context(legs):
-    """Live Track paths and each recording's covered occurrences, for the file rows."""
+    """Live Track paths for the file rows."""
     from library.models import Track
 
     all_legs = [leg for values in legs.values() for leg in values]
-    tracks = dict(Track.objects.filter(pk__in={leg.library_track_id for leg in all_legs if leg.library_track_id})
-                  .values_list("pk", "filepath"))
-    covers = {}
-    for row in (RecordingCoverage.objects.filter(recording_id__in={leg.recording_id for leg in all_legs})
-                .select_related("occurrence").order_by("begun_at")):
-        labels = covers.setdefault(row.recording_id, [])
-        if row.occurrence.label not in labels:
-            labels.append(row.occurrence.label)
-    return tracks, covers
+    return dict(Track.objects.filter(pk__in={leg.library_track_id for leg in all_legs if leg.library_track_id})
+                .values_list("pk", "filepath"))
 
 
 def _opens_for(user):
@@ -300,8 +314,8 @@ def overview(request):
                   .exclude(state="scheduled").select_related("cancelled_by").order_by("nominal_start"))
     history = list(RecordingOccurrence.objects.exclude(state__in=RecordingOccurrence.ACTIVE_STATES)
                    .exclude(state="superseded").select_related("cancelled_by").order_by("-nominal_start")[:HISTORY_LIMIT])
-    legs = _legs_for(active + history)
-    tracks, covers = _file_context(legs)
+    legs, facts = _legs_for(active + history)
+    tracks = _file_context(legs)
     can_library = _can_manage_library(request.user)
     opens = _opens_for(request.user)
     persisted = {o.key: o for o in RecordingOccurrence.objects.filter(
@@ -321,9 +335,9 @@ def overview(request):
     return JsonResponse({
         "now": _local(now, zone), "zone": zone.key, "configuration": config, "upcoming": upcoming,
         "upcoming_problem": problem,
-        "active": [occurrence_dict(o, zone, legs=legs.get(o.pk), tracks=tracks, covers=covers,
+        "active": [occurrence_dict(o, zone, legs=legs.get(o.pk), tracks=tracks, facts=facts,
                                    can_library=can_library, opens=opens) for o in active],
-        "history": [occurrence_dict(o, zone, legs=legs.get(o.pk), tracks=tracks, covers=covers,
+        "history": [occurrence_dict(o, zone, legs=legs.get(o.pk), tracks=tracks, facts=facts,
                                     can_library=can_library, opens=opens) for o in history],
         "can_manage_library": can_library,
         "rules": rules, "can_edit": _can_edit(request.user)})
