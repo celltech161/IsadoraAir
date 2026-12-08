@@ -89,7 +89,8 @@ existing linger, or its approved `RemoveIPC=no` setting.
 ## Studio cassette control (Release D)
 
 The Console's Aircheck control is a single cassette icon with the elapsed
-time beside it. The icon's colour shows the state, and the same state is
+time beside it. Since the Release D corrections the Remote DJ page shows the
+same control (see "Remote DJ Aircheck access" below). The icon's colour shows the state, and the same state is
 always available as text to assistive technology (the button's accessible
 name) and in the caption below the controls:
 
@@ -99,17 +100,137 @@ name) and in the caption below the controls:
 | Red | Recording (red wins whenever a recording is open, even while an earlier file is still finalizing) |
 | Yellow | Finalizing: post-roll, draining or publication of the last recording is still in progress |
 
+* **Turning spindles.** While audio is actually being captured (recording,
+  and post-roll capture) the cassette's two spindles turn counter-clockwise,
+  at slightly different speeds; the cassette body stays still. They stop as
+  soon as capture ends, even while the file is still finalizing, and stay
+  still whenever the recorder's status is not current. They also turn when
+  this account may not stop the recording. Status polling never restarts the
+  turn. With the operating system's "reduce motion" setting the spindles do
+  not move. Colors and the red-over-yellow rule are unchanged.
 * The tooltip is "Toggle Aircheck recording.". The Auto/Manual button's
   tooltip is "Manual stops automatic playlist advancement.". On the Remote DJ
   page, a disconnected Remote Mic button says "Click to calibrate your mic
   level before connecting.".
 * Short confirmations (ready, started, saved, cancelled, "scheduled
-  recording continues") clear after about 4 seconds. The elapsed time,
-  finalizing, waiting and error messages stay until the state changes.
-  Status polling does not restart the 4-second timer for a message that has
-  not changed.
-* The Remote DJ page has no Aircheck control. Internal state names and the
-  status/command APIs are unchanged.
+  recording continues", "recording continues") clear after about 4 seconds.
+  The elapsed time, finalizing, waiting and error messages stay until the
+  state changes. Status polling does not restart the 4-second timer for a
+  message that has not changed. (Corrections D2.1) A new event gets its own
+  full display even when its text repeats: each published file of the same
+  recording ("Recording saved" for part 2), each Start (by the recording it
+  started) and each declined confirmation.
+* Internal state names are unchanged. The status reply gains a per-viewer
+  `control` object (`can_start`, `can_stop`, `override`, `reason`, `root`).
+
+### Recording ownership (Release D corrections, D7)
+
+A manual recording belongs to the account that started it (the recording's
+`authority`, `user:<id>`, stored by the recorder when the Start is admitted);
+a scheduled recording belongs to its occurrence (`scheduler:<occurrence>`).
+Ownership follows the logical recording, not a file, browser tab or Remote DJ
+connection, so continuation files, rollovers and recovered files keep it, and
+a refresh, a new sign-in or a reconnect as the same account keeps the right to
+stop. The browser never supplies or proves the owner: the web application
+names the signed-in account to the recorder in the signed command, and the
+recorder decides under its own authority lock before it cuts audio, cancels
+anything or writes a witness.
+
+| Who | May stop |
+| --- | --- |
+| The account that started a manual recording | That recording, without confirmation, while it carries no scheduled coverage |
+| Any other `aircheck.control` account | Nothing it did not start: "Recording initiated by another user. You are not authorized to stop this recording." |
+| Anyone without the override, for a scheduled recording | Nothing: "Scheduled recording in progress. You are not authorized to stop this recording." |
+| The owner, while their manual recording carries scheduled coverage | Nothing until that coverage ends: "Your recording is carrying scheduled program coverage. Stopping is currently unavailable." |
+| A holder of `aircheck.stop_any` (station override) | Any recording, after an explicit confirmation |
+
+* When Stop is unavailable the cassette stays red with the elapsed time and
+  turning spindles, the caption gives the reason, and the button's accessible
+  name says "Aircheck recording in progress · Stop unavailable". It stays
+  reachable with the keyboard but does nothing when pressed. The page never
+  shows who started the recording.
+* **Station override.** `aircheck.stop_any` is seeded for Station
+  Administrator only (`authz.0011`). Like the Remote DJ emergency controls it
+  needs an explicit role binding for ordinary Django staff; superusers keep
+  break-glass access. It is not granted by `schedule.edit`, the Remote DJ
+  role or microphone authority. Every override Stop asks for confirmation
+  ("This recording was started by another user. Stop it with station
+  override?", or the scheduled-recording text), is checked against a fresh
+  authorization, and is audited as an `authz` warning event naming the
+  account, the recording, the occurrence, what was overridden and the
+  optional reason.
+* **Start.** Unchanged: an account with `aircheck.control` starts a manual
+  recording when the recorder is ready. A second Start while a recording is
+  open is answered busy.
+* **When ownership cannot be confirmed** (a database error before the
+  decision), nothing is stopped or cancelled and the page reports that the
+  status is unavailable (503); the recorder does not enter a fault for it.
+* **Different releases.** The web application and the recorder agree on a
+  command contract (`command_contract` 2 in the recorder status). While they
+  run different releases, recording commands are refused with "The recorder
+  is not running the same release as this page. Recording commands are held
+  until the update is complete." This also applies to override Stops and to
+  workspace cancellations that would stop a recording.
+
+### Remote DJ Aircheck access (Release D corrections, D7)
+
+The Remote DJ page shows the cassette only for an account that holds
+`aircheck.control` (through a role binding) **and** can reach both Aircheck
+API routes, `/api/aircheck/manual/status/` and `/api/aircheck/manual/command/`
+(a GroupAccess allowed prefix of `/api/aircheck/` on one of its groups). The
+default `remote_dj` group has neither, so no Remote DJ gains the control by
+upgrading. To give one Remote DJ Aircheck:
+
+1. Create a group (for example "Aircheck talent") with GroupAccess allowed
+   prefix `/api/aircheck/` and add the account to it. `/remote-dj/` itself is
+   already allowed for Remote DJs.
+2. Bind a role holding `aircheck.control` to that group.
+
+That Remote DJ may then start a recording and stop the recordings they
+started; ownership rules above apply exactly as on the Console. Do not grant
+`aircheck.stop_any` for this. Removing the role or the route removes the
+control at the next page load, and the server refuses commands immediately.
+The Studio Mic, Line In, Remote DJ microphone, calibration and connection
+controls are unchanged.
+
+### Installing the Release D corrections
+
+The corrections change the recorder's command contract and add a data-only
+authorization migration (`authz.0011_aircheck_stop_any_capability`), so the
+web application and the recorder must not run different releases while
+recordings can be commanded. Aircheck stays install-only: no update starts,
+restarts or enables the recorder, and it is not added to the automatic core
+restart set. The protected Update Center lifecycle applies (collect static
+assets, apply 0011 under its trusted migration authorization, restart
+Gunicorn); an OS operator restarts the recorder afterwards.
+
+Before the source advances, confirm quiescence, against the real upcoming
+schedule and not only materialized occurrences:
+
+* no open recording intent, and no waiting, active or ending scheduled
+  occurrence;
+* no active or pending finalization and no unsettled file;
+* no Library registration claimed or pending, no due or backoff work, and no
+  unfinished file deletion;
+* no scheduled recording due within the 30-minute arm window.
+
+From before the source advances until both sides run this release and
+readiness is verified, hold recording commands, rule and occurrence changes,
+file actions in the Recording workspace and Admin requeue/retry actions, and
+do not grant new Remote DJ Aircheck access. Keep old web processes from
+serving once the new recorder runs (the old cancel path would change
+occurrences before the new recorder refuses its Stop). Check quiescence again
+immediately before restarting the recorder.
+
+After `sudo systemctl restart isadoraair-manual-aircheck.service`, verify in
+Monitoring and the status API: the candidate code and `command_contract` 2; a
+clean stop and start; fresh scheduler ticks with no scheduler or authority
+fault and no transport uncertainty; `ready` and `capture_ready`; the expected
+verified capture source and stereo geometry; the effective preset, handles
+and duration limit; resolved storage with its free-space reserve; no
+configuration issue; and that the next eligible occurrence arms with the
+intended handle snapshot. The updater remains forward-only; never roll back
+code alone with Git.
 * Pre-roll and post-roll ("handles") apply to manual, Follow Clock and,
   since Release D, Follow Program recordings. See
   [scheduled recording](SCHEDULED_RECORDING.md#follow-program-actual-air).

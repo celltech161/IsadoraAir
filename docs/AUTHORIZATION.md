@@ -390,7 +390,8 @@ this document.
 | `webrequests.administer` | no | no (existing staff-only check unchanged) |
 | `monitoring.restart_service` | no | **yes** (2.5A) |
 | `monitoring.reset_listener_counters` | no | **yes** (2.5D) — peak/TLH resets |
-| `aircheck.control` | no | **yes** (2.5D) — start/stop Aircheck recording (the independent recorder's command endpoint since 2.1-A) |
+| `aircheck.control` | no | **yes** (2.5D) — start/stop Aircheck recording (the independent recorder's command endpoint since 2.1-A); since the 2.1-B Release D corrections, Stop only of a manual recording the same account started |
+| `aircheck.stop_any` | no | **yes** (2.1-B Release D corrections, `authz.0011`) — station override: stop or cancel any Aircheck recording (another account's, scheduler-owned, or carrying scheduled coverage); confirmed and audited; requires an explicit role binding for ordinary staff |
 | `active_message.produce` | no | **yes** (2.22D1) — prepare urgent/public-address messages, bind media (`active_messages.services`; see docs/ACTIVE_MESSAGES.md) |
 | `active_message.control` | no | **yes** (2.22D1) — activate, Replay Now, clear, expiry, domain policy |
 | `system.administer` | no | no (reserved; nothing is gated on it yet) |
@@ -440,7 +441,8 @@ distinction").
 | all playlist-definition mutation methods on `/api/playlists/...` | `rotations_playlists.edit` | excludes `play-now`, which remains `playout.queue_manage` |
 | `api_log_build/update/delete/reorder/item_swap` | `schedule.edit` | log reads and preview/dry-run remain capability-free |
 | `POST /monitoring/api/listeners/reset-peak/`, `reset-tlh/` | `monitoring.reset_listener_counters` | Remote Host reachability does not grant reset authority |
-| `POST /api/aircheck/manual/command/` | `aircheck.control` | status read remains capability-free. The retired Legacy Aircheck `start/` and `stop/` endpoints (removed in 2.1-A) previously carried this gate. |
+| `POST /api/aircheck/manual/command/` | `aircheck.control`; Stop of a recording the account did not start (or of scheduled coverage) also `aircheck.stop_any` | `GET /api/aircheck/manual/status/` also requires `aircheck.control`. The recorder decides ownership itself from the signed actor and scope (docs/MANUAL_AIRCHECK.md, "Recording ownership"). The retired Legacy Aircheck `start/` and `stop/` endpoints (removed in 2.1-A) previously carried this gate. |
+| `POST /api/recording/cancel/` | upcoming: `aircheck.control` + `schedule.edit`, or `aircheck.stop_any`; begun: `aircheck.stop_any` | decided under the occurrence row lock before any occurrence row is created or changed (docs/SCHEDULED_RECORDING.md) |
 | `POST /api/library/upload/` (`api_library_upload`) | `library.upload` | Contributor's category-auto-pin rule applies AFTER this gate, unchanged (see "Roadmap 2.5E" below) |
 | `PATCH`/`DELETE /api/tracks/<pk>/` (`api_track_detail`), general branch | `library.manage_tracks` | Contributor/remote_dj's own-upload-delete carve-out is a separate, narrower path — see below |
 | `DELETE /api/tracks/<pk>/`, Contributor own-upload carve-out | `library.upload` | AND the pre-existing ownership rule (own upload, not yet `ready2air`) — capability alone never authorizes deleting a track that isn't the caller's own unreviewed upload |
@@ -762,7 +764,7 @@ endpoint with no other check at all:
    `api_track_repick_cue_points`, and the three blocked-slot toggle
    endpoints. Now requires `library.manage_tracks`.
 
-## Seeded Roles (migrations `authz.0002`, corrected by `authz.0006` and `authz.0007`; extended by `authz.0008` and `authz.0009`)
+## Seeded Roles (migrations `authz.0002`, corrected by `authz.0006` and `authz.0007`; extended by `authz.0008` through `authz.0011`)
 
 | Role | Bound Group | Capabilities |
 |---|---|---|
@@ -788,6 +790,15 @@ Contributor receive neither.
 Administrator Role. Remote Host and Contributor receive neither, no
 `GroupRole` or user membership is created, and no GroupAccess path is added.
 A station may instead grant either capability independently to a custom Role.
+
+`authz.0011` (2.1-B Release D corrections) adds `aircheck.stop_any`, not
+schedule-restricted, to the seeded Station Administrator Role only, in the
+same shape as 0010. It is in `STAFF_ROLE_REQUIRED_CAPABILITIES`, so ordinary
+staff need a Group-bound Role; superusers keep break-glass authority. No
+GroupRole, membership or GroupAccess path is created, and `schedule.edit`,
+Remote Host and microphone authority do not imply it. Remote DJ Aircheck
+access is a station configuration step (docs/MANUAL_AIRCHECK.md, "Remote DJ
+Aircheck access").
 
 `authz.0009` (roadmap 2.23) adds the schedule-restricted
 `playout.start_next` to Station Administrator and Remote Host; Contributor

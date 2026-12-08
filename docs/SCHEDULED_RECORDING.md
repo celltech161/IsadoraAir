@@ -106,9 +106,24 @@ hour.
     recording never add pre-roll again. Pre-roll is taken from the 120 s ring;
     when the ring no longer holds it, the shortfall is reported, never
     invented.
-  * Two adjacent programs whose handles overlap share one file (the
-    "Adjacent programs" rules apply to the padded windows). A cancelled
-    occurrence stops at the cancellation, not at its post-roll.
+  * Two adjacent programs whose handles overlap share one file when the
+    successor is observed in time (the "Adjacent programs" rules apply to the
+    padded windows; see the bounded handoff and its known limitation below).
+  * **Closing boundaries (corrections D1.1).** A recording that closes at an
+    instant the station already established ends there, once, and is never
+    padded again: a scheduled close whose program end had not yet been
+    observed, a Start placement the recorder refused, a Stop whose reply was
+    lost and is resent, a cancellation from the workspace, and a Console Stop
+    of a scheduled recording all close at that instant (a scheduler-opened
+    recording gets no extra post-roll there). Only an ordinary Manual Stop of
+    a manual recording keeps the configured post-roll. A cancelled occurrence
+    stops at the cancellation, not at its post-roll, and cancelling never
+    restarts a post-roll already under way.
+  * **Handle snapshot (corrections D1.2).** An occurrence keeps the handles in
+    force when it was admitted to a recording. A waiting occurrence that has
+    not yet been admitted takes the current Admin values, so a change made
+    before a program begins applies to it, and a change made while it records
+    does not.
   * The occurrence's outcome reports `handles`: requested and actually
     captured pre/post seconds. Captured coverage of the program itself is
     unchanged by handles.
@@ -163,6 +178,20 @@ When B is due while A's recording is open:
 
 No part of either program is given up. There is never a second pipeline.
 
+**Bounded handoff (corrections D1.2).** When a recording reaches its closing
+boundary, it waits at most `HANDOFF_SECONDS` (the recorder's 3 s hold-back
+minus one 1 s tick, so 2 s; never more than the file's remaining duration
+allowance) for a successor whose pre-roll would reach back into it. A
+successor observed in that time joins the open recording (*combined*). The
+recorder hands audio to its encoder 3 s late, so a Stop placed at the boundary
+after that wait still cuts at exactly the boundary. If no successor is
+observed, the recording closes at its boundary as before.
+
+**Duration allowance (corrections D1.3).** A program that joins an open
+recording is charged its padded opening once against the file's maximum
+duration, so the allowance is a fixed deadline. A duration rollover carries
+that deadline into the next file instead of granting a fresh allowance.
+
 ## Manual recordings
 
 * **A manual recording is already open when an occurrence is due.** The
@@ -171,14 +200,21 @@ No part of either program is given up. There is never a second pipeline.
   started. Coverage is reported from the manual recording's actual capture.
 * **A manual Start while a scheduled recording is open.** The recorder answers
   busy, exactly as before.
-* **Console Stop.** Stopping a manual recording asks for no confirmation.
-  Stopping a scheduled recording returns 409 with the exact text "A scheduled
-  recording is in progress! Cancel anyway?". Confirming cancels the affected
+* **Console Stop (corrections D7).** Who may stop which recording is
+  described in `docs/MANUAL_AIRCHECK.md` ("Recording ownership"). In short:
+  an operator stops the manual recording they started, without confirmation,
+  as long as it does not carry scheduled coverage. A scheduled recording, or
+  a manual recording carrying scheduled coverage, can be stopped only by an
+  account holding the station override `aircheck.stop_any`. For a scheduled
+  recording the server returns 409 with the exact text "A scheduled recording
+  is in progress! Cancel anyway?"; confirming cancels the affected
   occurrence(s) first (`operator_stopped_recording`), then sends the Stop.
   Declining leaves it recording.
-* **Unchanged controls.** Manual Start, Stop, Cancel and Admin disable are
-  unchanged. Disabling Aircheck stops scheduled recordings too, and the due
-  occurrences are reported missed with the reason `recorder_disabled`.
+* **Admin disable (corrections D7).** Disabling Aircheck while a recording is
+  open needs the same authority as stopping that recording: the account that
+  opened it (when no scheduled coverage is attached) or the override.
+  Disabling stops scheduled recordings too, and the due occurrences are
+  reported missed with the reason `recorder_disabled`.
 
 ## Recovery
 
@@ -218,6 +254,17 @@ No part of either program is given up. There is never a second pipeline.
   Its rule and every other airing are untouched. An upcoming occurrence that
   was never materialized is created in the `cancelled` state so it stays
   suppressed.
+* **Who may cancel (corrections D7).** A scheduled occurrence is authorized
+  independently of the operator, so `aircheck.control` alone cannot cancel
+  it. An upcoming occurrence (nothing recording it yet) can be skipped by a
+  rule editor (`aircheck.control` and `schedule.edit`) or an override holder.
+  An occurrence that has begun (active, ending, or with open coverage) can be
+  cancelled only with the override `aircheck.stop_any`, freshly checked. This
+  is decided, under the occurrence's row lock, before any occurrence row is
+  created or changed. A cancellation that must stop a recording is refused
+  with "The recorder is not running the same release as this page…" (503)
+  until the recorder speaks the same command contract. Every override
+  cancellation is audited.
 * **Active.** *Cancel* requires the same confirmation. It stops the recording
   unless the recording also carries another active occurrence; then only this
   occurrence's coverage ends. An operator's own manual recording is never
@@ -236,27 +283,62 @@ No part of either program is given up. There is never a second pipeline.
 * **Recording History per file (Release D).** Every published file is its own
   entry under its occurrence. Continuation legs ("Part 2") and recovered legs
   are separate entries, and a combined file is listed under every program it
-  holds ("Holds 2 programs"). Each entry shows preview, Download, duration,
+  holds ("Holds 2 programs").
+  * **Which programs a file holds (corrections D4).** A file holds a program
+    only when the file's own recorded span (the first and last sample the
+    recorder reported for that file) overlaps the program's actual air.
+    Belonging to the same recording is not enough: a later program's pre-roll
+    caught at the end of an earlier file, or an earlier program's post-roll at
+    the start of a later one, is *incidental* audio and never makes the file
+    that program's. The same decision sets the file's Library artist and
+    title, where History lists it, the programs its row names and the Delete
+    confirmation. A file whose span or whose programs' air is not known stays
+    reachable under its recording, marked *coverage unknown*; no program is
+    claimed for it, and its Library title is the neutral
+    "Aircheck - YYYY-MM-DD HH:MM" (station-local start).
+  * **Playback through polls (corrections D5.5).** The page refreshes every
+    10 s. Unchanged rows and their players are kept, so a preview keeps
+    playing (position, play/pause state and focus survive). A player whose
+    file is removed, replaced or deleted is stopped and released. Each entry shows preview, Download, duration,
   publication and recovery status, Library status and whether the file is
   still available (available, missing, replaced by a different file, deleted).
   The actions are:
+  * **Preview and Download (corrections D5.4).** Only the verified
+    publication is served: the file whose identity and content the recorder
+    published. A replaced or changed file is refused, never served under the
+    recording's name.
   * **Open in Library.** Only when the file's Library entry still exists and
-    still points at this file. A removed or re-pointed entry is shown as such,
-    never linked.
+    still points at this file, and the Library page is reachable for the
+    viewer. A removed or re-pointed entry is shown as such, never linked.
   * **Add to Library.** For a settled, available file that is not registered
     (registration off, failed, or a recovered file awaiting review) and lies in
     a Library category folder. It queues the recorder's own registration path
     (`sync_track_file`, one Track per path, the same metadata as automatic
     registration). A recovered file asks the operator to confirm they reviewed
     it. A second or concurrent request is refused while one is pending.
-  * **Delete.** After an explicit confirmation that states the Library effect
-    (and, for a combined file, every program that loses it). A registered
-    file is deleted through the Library's Track deletion authority, which
-    refuses while a Rotation, Playlist or log still uses the entry. An
-    unregistered file goes through the same source-cleanup safeguards
-    (`remove_unregistered_source`). A file changed in the last minute, now
-    owned by another Library entry, or replaced is kept, and the page says
-    why.
+    (Corrections D5.2) Registration is bound to the bytes Aircheck verified:
+    the expected identity is checked again under the path lock, an existing
+    Library entry at that path is adopted only if it is this recording's, and
+    the file is bound to its recording in the same transaction.
+  * **Delete.** After an explicit confirmation that names the physical file,
+    its part, the Library effect and every program the file holds. A
+    registered file is deleted through the Library's Track deletion authority
+    under its path lock and Track row lock (corrections D5.1). It is refused
+    while anything still protects the entry: a Rotation, Playlist or
+    protected subsystem owner, a voice track, a current or upcoming log hour,
+    a deck, the queue or recent play, or an engine state that cannot be
+    confirmed. Before the file is removed its verified identity (device,
+    inode, size, modification and change time, type), link count and any
+    other Library owner are checked again; anything unsafe is kept and
+    reported. An unregistered file goes through the same source-cleanup
+    safeguards (`remove_unregistered_source`). A file changed in the last
+    minute, now owned by another Library entry, or replaced is kept, and the
+    page says why.
+  * **Interrupted deletion (corrections D5.3).** Deletion is recorded before
+    the Library entry is removed, and the file removal is authorized and
+    recorded separately. A deletion interrupted by a restart, or stopped
+    because the file was busy, is shown as such with **Finish deletion**,
+    which completes that deletion only and never removes another file.
   * Deleting a file never erases or alters the occurrence, its captured
     coverage, or its state: the airing stays recorded (not missed or failed),
     and the entry shows "File deleted" with who deleted it.
@@ -338,8 +420,13 @@ Library decision consults the occurrence's preference.
 
 ## Permissions
 
-* **`aircheck.control`.** Required to read the workspace and its API, to
-  cancel, and to see Schedule marks.
+* **`aircheck.control`.** Required to read the workspace and its API and to
+  see Schedule marks. Cancelling an occurrence needs more (corrections D7,
+  "Cancellation and suppression" above).
+* **`aircheck.stop_any` (corrections D7).** The station override: stop or
+  cancel a recording the account did not open, a scheduled recording, or a
+  manual recording carrying scheduled coverage. Seeded for Station
+  Administrator only (`authz.0011`). See `docs/MANUAL_AIRCHECK.md`.
 * **`aircheck.control` and `schedule.edit`.** Both are required to create,
   change or delete a rule.
 * **`aircheck.control` and `library.manage_tracks` (Release D).** Both are
@@ -350,8 +437,10 @@ Library decision consults the occurrence's preference.
 * **Groups.** The new paths (`/recording/`, `/api/recording/`) are not in any
   group's GroupAccess. A non-staff group reaches them only after an
   administrator adds them.
-* **Remote DJ.** Gains nothing. Release D changes only the Manual and
-  Remote Mic tooltips on the Remote DJ page; it has no recorder control.
+* **Remote DJ (corrections D7).** The Remote DJ page shows the same
+  cassette as the Console for an account that holds `aircheck.control` and
+  can reach both Aircheck API routes; see `docs/MANUAL_AIRCHECK.md`. It gains
+  nothing in the Recording workspace.
 
 ## Migrations
 
@@ -360,6 +449,11 @@ Library decision consults the occurrence's preference.
   `NULL`, which means "unverified provenance". Old code ignores the columns.
 * **`aircheck.0006_scheduled_recording`.** Three new tables. Old code ignores
   them.
+* **`authz.0011_aircheck_stop_any_capability` (Release D corrections).** A
+  data-only (`RunPython`) seed of the `aircheck.stop_any` capability and its
+  Station Administrator binding, append-only on top of `authz.0010`. Like
+  0010 it needs a trusted migration-authorization companion or local approval
+  at release time (`docs/UPDATE_CENTER.md`).
 
 ## Settings
 
@@ -374,6 +468,16 @@ Library decision consults the occurrence's preference.
   manual inserts or refills, inherit the segment of the row before them.
 * **One open intent.** Two adjacent programs that overlap by more than 90 s, or
   whose split cannot be confirmed in the ring, share one combined file.
+* **Overlap seen only through a later pre-roll (corrections D1.2-B, open
+  design issue).** When the only overlap between two programs is the later
+  program's pre-roll reaching back into the earlier one's post-roll, and the
+  later program is first observed on air after the bounded handoff (2 s) has
+  passed, the earlier file has already closed. The later program then starts
+  its own file from the ring, so the overlapping handle audio is in both
+  files. Both files are complete and correctly attributed; the station gets
+  two files rather than one combined file. Keeping a single file in this case
+  needs a design decision (a longer prospective hold, a raised hold-back, or a
+  later merge) and is left for operator approval.
 * **Start placement.** Start placement is limited to the 120 s ring. A
   coordinator that is down for longer than that while a program begins records
   a late start, and reports it.

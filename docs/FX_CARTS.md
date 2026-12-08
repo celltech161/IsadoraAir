@@ -26,12 +26,25 @@ change forms offer three ways to set it.
   Admin users cannot browse). It is a read-only listing.
 * It lists only inside the permitted folders. `..`, absolute paths, NUL bytes
   and symlinks that lead out of a folder are refused. Hidden (dot) files are
-  not shown. At most 1,000 entries are listed per folder.
-* On save, a new or changed Filepath must be an absolute path to an existing
-  audio file, of a supported type, that resolves inside a permitted folder (a
-  symlink out of the folder is refused). A cart whose existing Filepath is
-  left unchanged saves as before, even if that path is elsewhere, so older
+  not shown.
+* **One rule for the picker and for saving (corrections D6.1).** A file is
+  eligible when its canonical target (every symlink resolved) is a regular
+  file inside a permitted folder with a supported audio extension of its own;
+  the name of a link pointing at it never decides. The picker offers exactly
+  what saving accepts, and a new or changed Filepath is **saved as that
+  canonical target**, not as the link, so retargeting a link later cannot move
+  a saved cart outside the permitted folders. A cart whose existing Filepath
+  is left unchanged saves as before, even if that path is elsewhere, so older
   carts keep working.
+* The FX Cart upload folder is always a permitted folder (shown as "FX Cart
+  uploads" when it lies outside the configured folders), so a file the upload
+  area stores is always one the form accepts.
+* **Large folders (corrections D6.2).** A listing examines at most 2,000
+  folder entries and shows at most 1,000 matches. The filter is applied by
+  name before anything is resolved. When a folder is too large to examine at
+  once the picker says so (and, with a filter, that other matching files may
+  exist) instead of implying the folder is empty; open a subfolder, narrow the
+  filter, or type the path.
 * No database or playout engine change: the engine still plays the saved
   Filepath.
 
