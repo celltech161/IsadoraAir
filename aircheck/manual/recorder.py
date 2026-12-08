@@ -604,7 +604,12 @@ class Recorder:
         except DatabaseError as exc:
             self.authority_fault(exc)
 
-    def command(self, command_id, kind, target=None, *, actor="local-service-account", placement=None):
+    def command(self, command_id, kind, target=None, *, actor="local-service-account", placement=None, scope=None):
+        """Run one manual or scheduler command, at most once per command ID.
+
+        Corrections D7: ``scope`` is the signed control scope of a user command under the current command
+        contract ("own" or "override"); the control socket always supplies it for a user (protocol.
+        authenticate refuses a user command without it). In-process trusted callers may omit it."""
         arrival = {"mono_ns": time.monotonic_ns(), "utc_ns": time.time_ns()}
         command_id = str(UUID(command_id))
         if kind not in ("start", "stop", "cancel") or (kind != "start") != (target is not None):
@@ -621,30 +626,46 @@ class Recorder:
         if parameters:
             # Part of the receipt, so a replay with other parameters is a conflict.
             arrival["parameters"] = parameters
+        control = None
+        if scope is not None:
+            if scheduled or scope not in protocol.USER_SCOPES or (kind == "start" and scope != "own"):
+                raise ValueError(protocol.INCOMPATIBLE)
+            # Part of the receipt too: the same command ID with another scope is a conflict, never a re-run.
+            control = arrival["control"] = {"contract": protocol.COMMAND_CONTRACT, "scope": scope}
         if target is not None:
             target = str(UUID(target))
         with self.commands:
             existing = self.receipts.get(command_id)
             if existing is not None:
-                if (kind, target, actor, parameters) != existing[:4]:
+                if (kind, target, actor, parameters, control) != existing[:5]:
                     raise CommandConflict("command ID already carries a different manual command or authority")
                 self.receipts.move_to_end(command_id)
-                return existing[4].copy()
+                return existing[5].copy()
             try:
-                response = self.authority.lookup(command_id, kind, target, actor, parameters)
+                response = self.authority.lookup(command_id, kind, target, actor, parameters,
+                                                 **({"control": control} if control is not None else {}))
                 if response is None:
                     if kind == "start":
                         response = self.start(command_id, arrival, actor)
+                    elif control is not None:
+                        response = self.controlled_stop(command_id, target, arrival, actor, kind)
                     else:
                         response = self.stop(command_id, target, arrival, actor, kind)
             except (DatabaseError, InterfaceError) as exc:
+                if control is not None and kind != "start":
+                    # Corrections D7: a user Stop/Cancel the authority could not decide has no effect at all:
+                    # no operator witness, no cut and no service-wide fault raised on that user's behalf (an
+                    # account must not be able to end another's recording by provoking database contention).
+                    # The recorder's own autonomous authority-fault handling is unchanged.
+                    return {"accepted": False, "uncertain": True, "command_id": command_id,
+                            "reason": "manual_recording_authority_unavailable"}
                 if target and (not scheduled or self.scheduled_session(target)):
                     self.protect_cancellation("operator_stop" if kind == "stop" else "operator_cancel", target=target,
                                               evidence={"command_id": command_id, "actor": actor, "requested": arrival})
                 self.authority_fault(exc)
                 return {"accepted": False, "uncertain": True, "command_id": command_id,
                         "reason": "manual_recording_authority_unavailable"}
-            self.receipts[command_id] = (kind, target, actor, parameters, response.copy())
+            self.receipts[command_id] = (kind, target, actor, parameters, control, response.copy())
             if len(self.receipts) > RECEIPTS:
                 self.receipts.popitem(last=False)
             return response.copy()
@@ -828,6 +849,51 @@ class Recorder:
                 session = self.active
                 if session and session.stop_command == cmd:
                     session.stop_command = session.stop_request = None
+        return response
+
+    def controlled_stop(self, cmd, target, arrival, actor, action):
+        """Corrections D7: an ordinary-owner or override Stop/Cancel, decided inside the serialized authority.
+
+        The authority locks the open root, checks the stored initiating account, the signed scope and live
+        scheduled coverage, and only then runs ``effects`` (cancellation witness and PCM cut) before it
+        commits; a refused command leaves no witness, cut or occurrence change. Database uncertainty before
+        that decision is reported as uncertain without any effect (no fall-through to an unrestricted cut and
+        no service-wide fault on the user's behalf)."""
+        decided, deferred = [], []
+
+        def effects(root):
+            decided.append(root.pk)
+            # User commands carry no placement parameters, so plan_stop never refuses one here.
+            # D1.1: cutting a scheduler-opened recording never restarts a post-roll; a manual one keeps its handle.
+            handle = 0 if (root.authority or "").startswith(protocol.SCHEDULER_PREFIX) else None
+            with self.lock:
+                placed, _reason = self.plan_stop(target, arrival)
+            witnessed = self.protect_cancellation("operator_stop" if action == "stop" else "operator_cancel",
+                                                   target=target,
+                                                   evidence={"command_id": cmd, "actor": actor, "requested": arrival})
+            if witnessed:
+                return self.cut_stop(cmd, target, arrival, action, placed, handle=handle)
+            deferred.append((placed, handle))
+            return {"placement": "after_authority_commit"}
+
+        try:
+            response = self.authority.stop(cmd, target, actor, arrival, {}, action=action, effects=effects)
+        except (DatabaseError, InterfaceError) as exc:
+            if decided:
+                # Authorized, witnessed and cut, but the commit is uncertain: as for any Stop whose commit
+                # fails, the existing authority-fault handling applies.
+                self.authority_fault(exc)
+            return {"accepted": False, "uncertain": True, "command_id": cmd,
+                    "reason": "manual_recording_authority_unavailable"}
+        if response["accepted"]:
+            for placed, handle in deferred:
+                self.cut_stop(cmd, target, arrival, action, placed, handle=handle)
+            with self.lock:
+                session = self.active
+                if session and target in (session.recording_id, session.root_id) and session.stop_command is None:
+                    session.stop_command, session.stop_request = cmd, arrival
+                if self.last and target in (self.last["recording_id"], self.last.get("root_id")):
+                    self.last = dict(self.last, continuation_eligible=False, stop_command_id=cmd, stop_request=arrival)
         return response
 
     def cut_stop(self, cmd, target, arrival, action, placed=None, *, handle=None):
@@ -1092,11 +1158,11 @@ class Recorder:
             durable = self.authority.status(runtime.get("recording_id"))
         except DatabaseError as exc:
             self.authority_fault(exc)
-            return dict(runtime, ready=False, authority_uncertain=True)
+            return dict(runtime, ready=False, authority_uncertain=True, command_contract=protocol.COMMAND_CONTRACT)
         if durable["intent"] and durable["intent"]["state"] == "waiting":
             runtime.update(state="awaiting_continuation", ready=False,
                            preset=durable["intent"].get("preset") or runtime["preset"])
-        return dict(runtime, durable=durable)
+        return dict(runtime, durable=durable, command_contract=protocol.COMMAND_CONTRACT)
 
     def worker_fault(self):
         now = time.monotonic()

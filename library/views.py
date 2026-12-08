@@ -4422,6 +4422,9 @@ def remote_dj_page(request):
         "mode": "remote_dj",
         "fx_carts": FXCart.objects.filter(enabled=True).order_by("sort_order", "name"),
         "console_caps": _console_capabilities(request.user),
+        # 2.1-B Release D corrections (D7): the shared Aircheck cassette, only for an account holding
+        # aircheck.control with the Aircheck status and command routes reachable (never every Remote DJ).
+        "show_manual_aircheck": _show_manual_aircheck(request.user),
     })
 
 

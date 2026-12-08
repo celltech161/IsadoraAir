@@ -23,6 +23,27 @@
   let flight = null;
   let expected = null;
   let rejection = '';
+  // D2.1: each refusal or cancellation is its own notice event, so an identical one later is shown in full.
+  let rejectionEvent = 0;
+
+  function reject(text) {
+    rejection = text;
+    if (text) rejectionEvent += 1;
+  }
+
+  // Corrections D7: the server's per-viewer eligibility for the recording that is open now. A Stop this
+  // account may not make keeps the red cassette and elapsed time, but cannot be activated; the reason is
+  // given in the caption (and the button's accessible name), never only by color.
+  function stopRefusal(phase) {
+    const control = snapshot?.available && !snapshot.authority_uncertain ? snapshot.control : null;
+    if (pending || !control || !['recording', 'starting', 'waiting'].includes(phase)) return '';
+    if (!control.root || control.root !== snapshot.intent?.id || control.can_stop !== false) return '';
+    return control.reason || 'You are not authorized to stop this recording.';
+  }
+
+  function setData(name, value) {
+    if (button.dataset[name] !== value) button.dataset[name] = value;
+  }
 
   function readPending() {
     try {
@@ -107,7 +128,11 @@
   function render() {
     const now = performance.now();
     const [phase, message, name, , locked] = currentPhase(now);
+    const refusal = stopRefusal(phase);
     button.disabled = locked;
+    // Focusable while unavailable, so keyboard and screen-reader users reach the explanation.
+    if (refusal) button.setAttribute('aria-disabled', 'true');
+    else button.removeAttribute('aria-disabled');
     button.dataset.state = phase;
     const recordingUnconfirmedStop = pending?.action === 'stop' && snapshot?.state === 'recording' &&
       snapshot.available && !snapshot.authority_uncertain && now - snapshotAt <= STALE_MS;
@@ -116,8 +141,13 @@
     const finalizing = ['post_roll', 'draining'].includes(phase) ||
       Boolean(snapshot?.available && !snapshot.authority_uncertain && snapshot.pending_finalization);
     button.dataset.aircheck = button.dataset.recording === 'true' ? 'recording' : finalizing ? 'finalizing' : 'idle';
-    const spoken = `${TOOLTIP} ${name}${button.dataset.aircheck === 'finalizing' && !/finish|drain|post-roll/i.test(name)
-      ? ' · Finalizing a recording' : ''}`;
+    // The spindles turn only while audio is captured (recording or post-roll), whoever may stop it; they stop
+    // when capture ends even if finalization continues. The attribute changes only when capture does, so a
+    // poll never restarts the animation.
+    const fresh = snapshot?.available && !snapshot.authority_uncertain && now - snapshotAt <= STALE_MS;
+    setData('capturing', String(Boolean(fresh && ['recording', 'post_roll'].includes(snapshot.state))));
+    const spoken = `${TOOLTIP} ${refusal ? 'Aircheck recording in progress · Stop unavailable' : name}${
+      button.dataset.aircheck === 'finalizing' && !/finish|drain|post-roll/i.test(name) ? ' · Finalizing a recording' : ''}`;
     if (button.getAttribute('aria-label') !== spoken) button.setAttribute('aria-label', spoken);
     if (button.title !== TOOLTIP) button.title = TOOLTIP;
     // Interpolate only an authoritative running timeline. Unconfirmed Stop
@@ -128,8 +158,10 @@
     setText(time, clock(timeline ? timeline.elapsed_seconds + (live ? (now - snapshotAt) / 1000 : 0) : NaN));
     const scheduled = (snapshot?.available && Array.isArray(snapshot.scheduled)) ? snapshot.scheduled : [];
     const scheduledText = scheduled.length ? ` · Scheduled: ${scheduled.map(item => item.label).join(' + ')}` : '';
-    notice(caption, `Aircheck · ${message}${phase === 'recording' ? scheduledText : ''}`,
-           ['ready', 'starting'].includes(phase) && !pending, `${phase}|${message}`);
+    // D2.1: a Start notice belongs to the recording it started, not only to its text.
+    const startKey = phase === 'starting' ? expected?.root || snapshot?.intent?.id || '' : '';
+    notice(caption, `Aircheck · ${message}${phase === 'recording' ? scheduledText : ''}${refusal ? ` · ${refusal}` : ''}`,
+           ['ready', 'starting'].includes(phase) && !pending, `${phase}|${message}|${startKey}`);
     button.dataset.scheduled = String(phase === 'recording' && scheduled.some(item => item.role !== 'manual'));
     caption.dataset.warning = String(['uncertain', 'unavailable', 'waiting'].includes(phase));
     const newest = snapshot?.latest;
@@ -153,8 +185,10 @@
     }
     const transientDetail = !rejection
       ? ['Recording saved', 'Earlier recording saved'].includes(detail)
-      : rejection === 'Scheduled recording continues';
-    notice(background, detail, transientDetail, `${detail}|${latest?.recording_id || ''}`);
+      : ['Scheduled recording continues', 'Recording continues'].includes(rejection);
+    // D2.1: a publication notice belongs to its physical file (leg), so a second file of the same recording
+    // gets its own full display; a refusal or cancellation notice belongs to its own event.
+    notice(background, detail, transientDetail, rejection ? `${detail}|event:${rejectionEvent}` : `${detail}|${latest?.id || ''}`);
   }
 
   function acceptReceipt(receipt) {
@@ -162,15 +196,15 @@
         typeof receipt.accepted !== 'boolean') return false;
     if (receipt.accepted) {
       expected = {action: pending.action, root: receipt.recording_id};
-      rejection = '';
+      reject('');
       if (expected.action === 'stop' && snapshot?.timeline?.root_id === expected.root) {
         const elapsed = snapshot.timeline.elapsed_seconds;
         const advance = snapshot.timeline.running ? Math.max(0, performance.now() - snapshotAt) / 1000 : 0;
         snapshot.timeline = {...snapshot.timeline, elapsed_seconds: elapsed + advance, running: false};
       }
     } else {
-      rejection = receipt.reason === 'disabled' ? 'Recorder is disabled' :
-        `${pending.action === 'stop' ? 'Stop' : 'Start'} rejected · Check recorder status`;
+      reject(receipt.message || (receipt.reason === 'disabled' ? 'Recorder is disabled' :
+        `${pending.action === 'stop' ? 'Stop' : 'Start'} rejected · Check recorder status`));
     }
     savePending(null);
     return true;
@@ -213,7 +247,7 @@
   }
 
   button.addEventListener('click', async () => {
-    if (sending || button.disabled) return;
+    if (sending || button.disabled || button.getAttribute('aria-disabled') === 'true') return;
     const retry = Boolean(pending);
     if (!pending) {
       const target = expected?.action === 'start' ? expected.root : snapshot?.intent?.id;
@@ -224,7 +258,7 @@
       flight = null;
     }
     sending = true;
-    rejection = '';
+    reject('');
     render();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4000);
@@ -248,21 +282,28 @@
               body: JSON.stringify(pending), signal: confirmed.signal,
             });
             if (again.ok) acceptReceipt(await again.json());
-            else if ([400, 401, 403, 409].includes(again.status)) {
-              rejection = 'Stop refused';
+            else if ([400, 401, 403, 409, 503].includes(again.status)) {
+              // Refused before any command was sent (D7: authority, ownership or an update in progress).
+              const refused = await again.json().catch(() => ({}));
+              reject(refused.message || 'Stop refused');
               savePending(null);
             }
           } finally {
             clearTimeout(confirmTimer);
           }
         } else {
-          rejection = 'Scheduled recording continues';
+          // D7: declining an override of a manual recording leaves that recording, not a scheduled one, running.
+          reject(reply.reason === 'override_confirm' ? 'Recording continues' : 'Scheduled recording continues');
           savePending(null);
         }
       }
-      else if ([400, 401, 403].includes(response.status)) {
-        // A refusal on a retry does not settle a previously uncertain write.
-        rejection = retry ? 'Command access refused · Receipt remains unconfirmed' : 'Command access refused';
+      else if ([400, 401, 403, 503].includes(response.status)) {
+        // A refusal on a retry does not settle a previously uncertain write. D7: 403 explains an ownership
+        // refusal; 503 means nothing was sent (ownership unconfirmable, or the recorder is mid-update).
+        const refused = await response.json().catch(() => ({}));
+        const text = refused.message || (response.status === 503 ? refused.reason || 'Recording status unavailable'
+          : 'Command access refused');
+        reject(retry ? `${text} · Receipt remains unconfirmed` : text);
         if (!retry) savePending(null);
       }
     } catch (_) { /* The same UUID remains pending for receipt reconciliation. */ }

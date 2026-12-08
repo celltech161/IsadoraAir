@@ -1,6 +1,7 @@
 """Short durable PostgreSQL transactions for the manual recorder namespace."""
 
 from contextlib import contextmanager
+import logging
 from datetime import datetime, timedelta, timezone as utc
 import time
 from uuid import UUID, uuid4
@@ -12,7 +13,9 @@ from django.utils.dateparse import parse_datetime
 
 from aircheck.manual import protocol, restart
 from aircheck.models import (ManualCommandReceipt as Receipt, ManualOrphanStage, ManualRecording as Recording,
-                            ManualRecordingLeg as Leg, RecordingOccurrence)
+                            ManualRecordingLeg as Leg, RecordingCoverage, RecordingOccurrence)
+
+logger = logging.getLogger(__name__)
 
 LOCK = 0x49534D4149524D32
 RUNTIME_LEASE = LOCK + 1
@@ -51,9 +54,37 @@ def write_authority(*, durable=True):
         yield
 
 
-def same_command(row, action, target, actor, parameters=None):
+def same_command(row, action, target, actor, parameters=None, control=None):
     return ((row.action, str(row.target) if row.target else None, row.authority) == (action, target, actor)
-            and row.requested.get("parameters") == parameters)
+            and row.requested.get("parameters") == parameters and row.requested.get("control") == control)
+
+
+# Corrections D7: why an ordinary (scope "own") Stop or Cancel is refused. The texts are the operator's.
+CONTROL_REFUSALS = {
+    "scheduled_recording": "Scheduled recording in progress. You are not authorized to stop this recording.",
+    "another_users_recording": "Recording initiated by another user. You are not authorized to stop this recording.",
+    "unknown_recording_owner": "This recording's owner cannot be confirmed. You are not authorized to stop this recording.",
+    "scheduled_coverage_active": ("Your recording is carrying scheduled program coverage. "
+                                  "Stopping is currently unavailable."),
+}
+
+
+def control_refusal(root, actor):
+    """Why ``actor`` may not stop ``root`` on its own authority, or None. Call with the authority lock held.
+
+    The opener is ManualRecording.authority (the initiating account), never ManualRecording.owner (the
+    recorder runtime instance). It does not change on continuation, recovery or runtime takeover."""
+    opener = root.authority or ""
+    if opener.startswith(protocol.SCHEDULER_PREFIX):
+        return "scheduled_recording"
+    if not protocol.USER_ACTOR.fullmatch(opener):
+        return "unknown_recording_owner"
+    if opener != actor:
+        return "another_users_recording"
+    if RecordingCoverage.objects.filter(recording=root, ended_at__isnull=True,
+                                        occurrence__state__in=RecordingOccurrence.ACTIVE_STATES).exists():
+        return "scheduled_coverage_active"
+    return None
 
 
 def normal_completion(result, cancelled, leg_id):
@@ -225,10 +256,10 @@ class Authority:
                     root.owner = RELEASED_OWNER
                     root.save(update_fields=["owner", "interruption"])
 
-    def lookup(self, command, action, target, actor, parameters=None):
+    def lookup(self, command, action, target, actor, parameters=None, control=None):
         row = Receipt.objects.filter(pk=command).first()
         if row:
-            if not same_command(row, action, target, actor, parameters):
+            if not same_command(row, action, target, actor, parameters, control):
                 raise CommandConflict("command ID already carries a different manual command or authority")
             return row.response
 
@@ -240,12 +271,13 @@ class Authority:
 
     def refuse(self, command, action, target, actor, arrival, reason):
         with write_authority():
-            return self.lookup(command, action, target, actor, arrival.get("parameters")) or self._respond(
+            return self.lookup(command, action, target, actor, arrival.get("parameters"),
+                               arrival.get("control")) or self._respond(
                 command, action, target, actor, arrival, {"accepted": False, "reason": reason})
 
     def start(self, command, actor, arrival, manifest):
         with write_authority():
-            response = self.lookup(command, "start", None, actor, arrival.get("parameters"))
+            response = self.lookup(command, "start", None, actor, arrival.get("parameters"), arrival.get("control"))
             if response is not None:
                 return response
             problem = self.configuration_guard(continuing=False)
@@ -308,17 +340,35 @@ class Authority:
                 self._cancel(row, reason, {})
         self.incumbent = None
 
-    def stop(self, command, target, actor, arrival, evidence, *, action="stop"):
+    def stop(self, command, target, actor, arrival, evidence, *, action="stop", effects=None):
+        """Commit an operator Stop/Cancel. A user command under the D7 contract (``arrival["control"]``) is
+        authorized here, inside the serialized authority and with the root row locked, before ``effects``
+        (the cancellation witness and PCM cut) run and before anything is committed; a refusal has no
+        effect beyond its receipt. Scheduler coverage attaches under this same lock (Coordinator.attach)."""
+        control = arrival.get("control")
         with write_authority():
-            reply = self.lookup(command, action, target, actor, arrival.get("parameters"))
+            reply = self.lookup(command, action, target, actor, arrival.get("parameters"), control)
             if reply:
                 return reply
-            root = Recording.objects.filter(open=True, owner=self.owner).first()
+            root = Recording.objects.select_for_update(of=("self",)).filter(open=True, owner=self.owner).first()
             if root is None or target not in (str(root.pk), str(root.current_leg_id)):
                 return self._respond(command, action, target, actor, arrival,
                                      {"accepted": False, "reason": "manual_recording_is_not_active"})
+            audit = {}
+            if control is not None:
+                refusal = control_refusal(root, actor)
+                if refusal and control.get("scope") != "override":
+                    return self._respond(command, action, target, actor, arrival,
+                                         {"accepted": False, "reason": refusal,
+                                          "message": CONTROL_REFUSALS[refusal]})
+                audit = {"control": {"scope": control.get("scope"), "overrode": refusal, "root": str(root.pk)}}
+                if refusal:
+                    logger.warning("aircheck override %s: actor=%s root=%s overrode=%s command=%s",
+                                   action, actor, root.pk, refusal, command)
+            if effects is not None:
+                evidence = effects(root)
             self._cancel(root, "operator_stop" if action == "stop" else "operator_cancel",
-                         dict(evidence, requested=arrival, authority=actor,
+                         dict(evidence, requested=arrival, authority=actor, **audit,
                                                      command_id=command, leg_id=str(root.current_leg_id)))
             response = self._respond(command, action, target, actor, arrival,
                                      {"accepted": True, "recording_id": str(root.pk), "leg_id": str(root.current_leg_id),

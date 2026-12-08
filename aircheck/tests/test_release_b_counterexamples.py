@@ -203,6 +203,8 @@ class CoordinatorRegressionTests(Harness):
         original = self.occurrence(self.morning)
         root = ManualRecording.objects.get(open=True)
         Capability.objects.get_or_create(slug="aircheck.control", defaults={"label": "Aircheck control"})
+        # Corrections D7: cancelling an occurrence being recorded needs the explicit station override.
+        Capability.objects.get_or_create(slug="aircheck.stop_any", defaults={"label": "Aircheck stop any"})
         client = Client()
         client.force_login(get_user_model().objects.create_superuser("review-cancel-root", password="test"))
         with override_settings(SECURE_SSL_REDIRECT=False):

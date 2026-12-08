@@ -2,6 +2,7 @@ from copy import copy
 from uuid import UUID
 
 from django.contrib import admin
+from django.core.exceptions import ValidationError
 from django.db.models import Q
 from django.utils.translation import gettext as _
 
@@ -134,8 +135,55 @@ class ManualAircheckConfigAdmin(AircheckLabels):
     def has_delete_permission(self, request, obj=None):
         return False
 
+    def get_form(self, request, obj=None, **kwargs):
+        form = super().get_form(request, obj, **kwargs)
+
+        class DisableGuard(form):
+            """Corrections D7: disabling Aircheck ends the active or waiting recording, so while one is open
+            it is allowed only to an account that could stop that recording itself (its own, without scheduled
+            coverage) or that freshly holds the aircheck.stop_any override (audited)."""
+
+            def clean(inner):
+                data = super().clean()
+                inner.override_root = None
+                if inner.instance.pk and inner.instance.enabled and data.get("enabled") is False:
+                    problem, inner.override_root = disable_control(request.user)
+                    if problem:
+                        raise ValidationError(problem)
+                return data
+
+        return DisableGuard
+
     def save_model(self, request, obj, form, change):
         obj.save(actor=actor_for(request.user))
+        if root := getattr(form, "override_root", None):
+            from .manual.views import audit_override
+
+            audit_override(request.user, "disable", root[0], root[1], "Aircheck disabled in Admin")
+
+
+def disable_control(user):
+    """(problem, override) for disabling Aircheck now: problem is a refusal text or None; override is
+    (open root, rule overridden) when the station override is what permits it."""
+    from django.db import DatabaseError
+
+    from .manual.authority import CONTROL_REFUSALS, control_refusal
+    from .manual.views import may_override
+    from .models import ManualRecording
+
+    try:
+        root = ManualRecording.objects.filter(open=True).first()
+        if root is None:
+            return None, None
+        refusal = control_refusal(root, actor_for(user))
+        if refusal is None:
+            return None, None
+        if may_override(user):
+            return None, (root, refusal)
+    except DatabaseError:
+        return "Recording ownership cannot be confirmed right now, so Aircheck was not disabled.", None
+    return (f"{CONTROL_REFUSALS[refusal]} Disabling Aircheck would end it, which needs the Aircheck station "
+            "override.", None)
 
 
 @admin.register(ManualRecordingLeg)

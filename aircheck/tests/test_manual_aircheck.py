@@ -4,6 +4,7 @@ from dataclasses import replace
 import errno
 import hashlib
 import json
+from types import SimpleNamespace
 import math
 import os
 from pathlib import Path
@@ -96,7 +97,7 @@ class FixtureAuthority:
     def witness_cancellation(self, reason, *, target=None, evidence=None, fallback=None):
         return self.active is not None and target in (None, self.active)
 
-    def lookup(self, command, action, target, actor, parameters=None):
+    def lookup(self, command, action, target, actor, parameters=None, control=None):
         return self.receipts.get(command)
 
     def refuse(self, command, action, target, actor, arrival, reason):
@@ -114,9 +115,13 @@ class FixtureAuthority:
     def opening_authority(self, target):
         return "local-service-account" if target == self.active else None
 
-    def stop(self, command, target, actor, arrival, evidence, *, action="stop"):
+    def stop(self, command, target, actor, arrival, evidence, *, action="stop", effects=None):
         if target != self.active:
             return self.refuse(command, action, target, actor, arrival, "manual_recording_is_not_active")
+        if effects is not None:
+            # Corrections D7: a signed user command's witness and cut run inside the authority's decision. This
+            # in-memory double has no ownership records; the real decision is tested against PostgreSQL.
+            effects(SimpleNamespace(pk=target, authority=actor))
         self.active = None
         reply = {"accepted": True, "recording_id": target, "command_id": command,
                  "acceptance_ns": time.monotonic_ns() - arrival["mono_ns"]}

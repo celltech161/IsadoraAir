@@ -155,6 +155,9 @@ SCHEDULE_POLICY_IGNORE = "ignore"
 STAFF_ROLE_REQUIRED_CAPABILITIES = frozenset({
     "remote_dj.emergency_mute",
     "remote_dj.force_disconnect",
+    # 2.1-B Release D corrections (D7): cross-owner / scheduled Aircheck Stop. Staff need an explicit role
+    # binding (Station Administrator by default); superuser remains break-glass.
+    "aircheck.stop_any",
 })
 
 

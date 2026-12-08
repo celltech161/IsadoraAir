@@ -60,6 +60,8 @@ class Fixture(ProgramFixture):
         self.viewer = member("rec_viewer", "aircheck.control")
         self.editor = member("rec_editor", "aircheck.control", "schedule.edit")
         self.scheduler_only = member("rec_scheduler", "schedule.edit")
+        # Corrections D7: the explicit station override (Station Administrator's aircheck.stop_any).
+        self.station_admin = member("rec_station_admin", "aircheck.control", "aircheck.stop_any")
         self.nobody = member("rec_nobody")
         remote = Group.objects.filter(name="remote_dj").first()
         self.remote = User.objects.create_user("rec_remote")
@@ -207,7 +209,8 @@ class OverviewAndCancelTests(Fixture, TestCase):
                                                                   key=lambda pk: pk != self.rotation_rule.pk))
 
     def test_cancelling_one_upcoming_occurrence_suppresses_only_that_one(self):
-        self.client.force_login(self.viewer)
+        # Corrections D7: an upcoming occurrence is cancelled by a rule editor (a viewer is refused: D7 tests).
+        self.client.force_login(self.editor)
         upcoming = [u for u in self.client.get(reverse("aircheck:recording-overview")).json()["upcoming"]
                     if u["state"] == "scheduled"]
         target = upcoming[1]
@@ -215,7 +218,7 @@ class OverviewAndCancelTests(Fixture, TestCase):
         self.assertEqual(response.status_code, 200, response.content)
         row = RecordingOccurrence.objects.get(key=target["key"])
         self.assertEqual((row.state, row.cancelled_by, row.outcome["reason"]),
-                         ("cancelled", self.viewer, "operator_cancelled"))
+                         ("cancelled", self.editor, "operator_cancelled"))
         after = {u["key"]: u["state"] for u in self.client.get(reverse("aircheck:recording-overview")).json()["upcoming"]}
         self.assertEqual(after[target["key"]], "cancelled")
         self.assertEqual(sum(1 for key, state in after.items() if state == "scheduled"), len(upcoming) - 1)
@@ -232,7 +235,10 @@ class OverviewAndCancelTests(Fixture, TestCase):
         occurrence = self.occurrence()
         root, _ = self.recording(protocol.scheduler_actor(occurrence.pk))
         self.cover(occurrence, root)
-        self.client.force_login(self.viewer)
+        # Corrections D7: an occurrence being recorded is cancelled only with the station override, against a
+        # recorder speaking this release's command contract.
+        self.client.force_login(self.station_admin)
+        self.enterContext(patch("aircheck.manual.views.recorder_compatible", return_value=True))
         with patch("aircheck.manual.protocol.request", side_effect=lambda message, **_: {
                 "command_id": protocol.authenticate(message)["command_id"], "accepted": True}) as send:
             response = self.post(reverse("aircheck:recording-cancel"), {"key": occurrence.key})
@@ -254,7 +260,8 @@ class OverviewAndCancelTests(Fixture, TestCase):
         root, _ = self.recording(protocol.scheduler_actor(first.pk))
         self.cover(first, root)
         self.cover(second, root, role="associated")
-        self.client.force_login(self.viewer)
+        self.client.force_login(self.station_admin)                   # D7: recorded occurrences need override
+        self.enterContext(patch("aircheck.manual.views.recorder_compatible", return_value=True))
         with patch("aircheck.manual.protocol.request") as send:
             self.assertEqual(self.post(reverse("aircheck:recording-cancel"), {"key": first.key}).status_code, 200)
         send.assert_not_called()
@@ -267,7 +274,10 @@ class ConsoleConfirmationTests(Fixture, TestCase):
         occurrence = self.occurrence()
         root, leg = self.recording(protocol.scheduler_actor(occurrence.pk))
         self.cover(occurrence, root)
-        self.client.force_login(self.viewer)
+        # Corrections D7: stopping a scheduler-owned recording needs the station override (and then, as before,
+        # the exact confirmation); an ordinary operator is refused (D7 tests).
+        self.client.force_login(self.station_admin)
+        self.enterContext(patch("aircheck.manual.views.recorder_compatible", return_value=True))
         url = reverse("aircheck:manual-command")
         with patch("aircheck.manual.protocol.request") as send:
             refused = self.post(url, {"action": "stop", "command_id": str(uuid4()), "recording_id": str(leg.pk)})
@@ -289,7 +299,10 @@ class ConsoleConfirmationTests(Fixture, TestCase):
 
     def test_a_manual_recording_stops_without_any_confirmation(self):
         root, _ = self.recording(protocol.actor_for(self.viewer))
+        # Corrections D7: the program this manual recording carried has ended. While scheduled coverage is live
+        # its owner's Stop is refused instead (D7 tests).
         self.cover(self.occurrence(), root, role="manual")
+        RecordingCoverage.objects.filter(recording=root).update(ended_at=timezone.now(), end_reason="ended")
         self.client.force_login(self.viewer)
         command_id = str(uuid4())
         with patch("aircheck.manual.protocol.request", return_value={"command_id": command_id, "accepted": True}):
@@ -298,7 +311,8 @@ class ConsoleConfirmationTests(Fixture, TestCase):
         self.assertEqual(response.status_code, 200)
 
     def test_manual_stop_still_reaches_recorder_when_lookup_fails(self):
-        root, _ = self.recording("user:7")
+        # Corrections D7: the viewer's own recording (another account's is refused before any lookup).
+        root, _ = self.recording(protocol.actor_for(self.viewer))
         self.client.force_login(self.viewer)
         command_id = str(uuid4())
         with patch("aircheck.scheduling.views.scheduled_hold", side_effect=DatabaseError("isolated lookup failure")), \
@@ -323,7 +337,7 @@ class ConsoleConfirmationTests(Fixture, TestCase):
     def test_unlinked_scheduled_start_still_needs_stop_confirmation(self):
         occurrence = self.occurrence()
         root, _ = self.recording(protocol.scheduler_actor(occurrence.pk))
-        self.client.force_login(self.viewer)
+        self.client.force_login(self.station_admin)                   # D7: only an override may stop it
         with patch("aircheck.manual.protocol.request") as send:
             response = self.post(reverse("aircheck:manual-command"),
                                  {"action": "stop", "command_id": str(uuid4()), "recording_id": str(root.pk)})

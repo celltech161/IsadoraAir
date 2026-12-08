@@ -85,8 +85,11 @@
      opacity fade back to 1 so this is a crisp border/text swap like the
      deck buttons', not that fade plus a color change layered together.
      Doesn't touch outline, so :focus-visible's default ring stays
-     exactly as visible on hover as off it. */
-  .ops-btn:not(:disabled):not(.active):not(.error):hover {
+     exactly as visible on hover as off it. Corrections D7: an
+     aria-disabled control (a cassette whose Stop this account may not
+     make) is not offered as actionable on hover either, so it keeps its
+     red recording border. */
+  .ops-btn:not(:disabled):not([aria-disabled="true"]):not(.active):not(.error):hover {
     opacity: 1;
     border-color: var(--accent);
     color: var(--accent);
@@ -1652,6 +1655,20 @@
   #manualAircheckBtn[data-aircheck="recording"] .manual-aircheck-icon { color: #ef4444; }
   #manualAircheckBtn[data-aircheck="recording"] { border-color: #ef4444; }
   #manualAircheckBtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  /* 2.1-B Release D corrections (D7): the spindles turn counter-clockwise, at slightly different speeds,
+     only while audio is being captured (recording or post-roll); they stop when capture ends, even while
+     the file is still finalizing. Only the play state changes, so polling never restarts the turn. */
+  #manualAircheckBtn .cassette-spindle { transform-box: view-box; animation: manual-aircheck-spindle 1.7s linear infinite;
+                                         animation-play-state: paused; }
+  #manualAircheckBtn .cassette-spindle-left { transform-origin: 8.1px 10.5px; }
+  #manualAircheckBtn .cassette-spindle-right { transform-origin: 15.9px 10.5px; animation-duration: 2.05s; }
+  #manualAircheckBtn[data-capturing="true"] .cassette-spindle { animation-play-state: running; }
+  @keyframes manual-aircheck-spindle { to { transform: rotate(-360deg); } }
+  @media (prefers-reduced-motion: reduce) {
+    #manualAircheckBtn .cassette-spindle { animation: none; }
+  }
+  /* D7: an active recording this account may not stop keeps its red state and elapsed time. */
+  #manualAircheckBtn[aria-disabled="true"] { cursor: not-allowed; }
   #manualAircheckBtn[data-state="uncertain"] { border-style: dashed; }
   #manualAircheckBtn:disabled { opacity: 0.65; }
   .manual-aircheck-time { font: 600 0.83em ui-monospace, monospace; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -1731,16 +1748,30 @@
 </div>
 </div><!-- /.top-status-row -->
 <div class="playnow-bar{% if show_manual_aircheck %} with-manual-aircheck{% endif %}">
-  {% if mode != 'remote_dj' %}
+  {# 2.1-B Release D corrections (D7): the same cassette on Studio Console and Remote DJ, for accounts #}
+  {# holding aircheck.control with both Aircheck API routes reachable (_show_manual_aircheck).        #}
   {% if show_manual_aircheck %}
   <button type="button" class="playnow-btn ops-btn" id="manualAircheckBtn" disabled
           data-status-url="{% url 'aircheck:manual-status' %}" data-command-url="{% url 'aircheck:manual-command' %}"
           data-operator="{{ request.user.pk }}" aria-describedby="manualAircheckState manualAircheckTime"
           data-aircheck="idle" aria-label="Toggle Aircheck recording. Aircheck unavailable" title="Toggle Aircheck recording.">
-    <span class="manual-aircheck-icon" aria-hidden="true"><svg aria-hidden="true" focusable="false"><use href="#icon-audio-cassette"></use></svg></span>
+    {# Inline (not the icon sprite) so the two spindles can turn while audio is captured; the body stays still. #}
+    <span class="manual-aircheck-icon" aria-hidden="true"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"
+         fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2" y="4.5" width="20" height="15" rx="2.5"/>
+      <rect x="5" y="7.5" width="14" height="6" rx="3"/>
+      <path d="m5.5 19.5 2.4-3.7h8.2l2.4 3.7"/>
+      <g class="cassette-spindle cassette-spindle-left" stroke-width="1.15">
+        <path d="M8.1 10.5V8.7M8.1 10.5l1.56 .9M8.1 10.5l-1.56 .9"/><circle cx="8.1" cy="10.5" r="0.55" fill="currentColor"/>
+      </g>
+      <g class="cassette-spindle cassette-spindle-right" stroke-width="1.15">
+        <path d="M15.9 10.5V8.7M15.9 10.5l1.56 .9M15.9 10.5l-1.56 .9"/><circle cx="15.9" cy="10.5" r="0.55" fill="currentColor"/>
+      </g>
+    </svg></span>
     <span class="manual-aircheck-time" id="manualAircheckTime" role="timer" aria-label="Elapsed recording intent">--:--:--</span>
   </button>
   {% endif %}
+  {% if mode != 'remote_dj' %}
   {# Roadmap 2.23 D5: reserved for roadmap 3.6 (LiveSource / Line Input). #}
   {# Deliberately disabled, no handler, no engine command, no routing.    #}
   <button type="button" class="playnow-btn ops-btn ops-icon-btn" id="lineInBtn" disabled aria-disabled="true"

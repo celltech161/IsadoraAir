@@ -1,8 +1,9 @@
 """Authenticated application API for the independent recorder."""
 
 import json
+import logging
 from datetime import timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from django.db import DatabaseError
 from django.db.models import Q
@@ -13,10 +14,24 @@ from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_GET, require_POST
 
 from aircheck.manual import protocol
+from aircheck.manual.authority import CONTROL_REFUSALS
 from aircheck.models import ManualAircheckConfig, ManualCommandReceipt, ManualRecording
 from authz.evaluator import authorize, forbidden_response
 
 CAPABILITY = "aircheck.control"
+# Corrections D7: explicit cross-owner control. Staff need a role binding (STAFF_ROLE_REQUIRED_CAPABILITIES).
+OVERRIDE = "aircheck.stop_any"
+# What an override Stop confirms (server-required, like Release B's scheduled-recording confirmation).
+OVERRIDE_CONFIRMATIONS = {
+    "another_users_recording": "This recording was started by another user. Stop it with station override?",
+    "unknown_recording_owner": "This recording's owner cannot be confirmed. Stop it with station override?",
+    "scheduled_coverage_active": ("This recording is carrying scheduled program coverage. Stop it with station "
+                                  "override? The scheduled program is not cancelled."),
+}
+UPDATE_PENDING = ("The recorder is not running the same release as this page. Recording commands are held until "
+                  "the update is complete.")
+
+logger = logging.getLogger(__name__)
 
 
 def operator_denial(request, *, fresh=False):
@@ -30,6 +45,89 @@ def operator_denial(request, *, fresh=False):
         return JsonResponse({"reason": "Aircheck authority is unavailable.", "uncertain": True}, status=503)
     if not result:
         return forbidden_response(result, user=request.user, capability_slug=CAPABILITY)
+
+
+def may_override(user):
+    """Fresh explicit override authority (aircheck.stop_any); never the generic staff bypass."""
+    try:
+        return bool(authorize(user, OVERRIDE, bypass_cache=True))
+    except ValueError:
+        return False                        # capability not seeded yet (mixed-version window): no override
+
+
+def stop_control(user, target):
+    """How ``user`` may stop the open recording named by ``target`` (root or leg ID). Raises DatabaseError.
+
+    Returns {"root", "scope", "refusal", "held"}: scope "own" for the initiating account's own recording with
+    no live scheduled coverage, "override" when another rule would refuse it and the user freshly holds
+    aircheck.stop_any, else None with the ordinary refusal code. The recorder repeats the ownership and
+    coverage decision inside its serialized authority; this is the web's authorization, not a substitute."""
+    from aircheck.manual.authority import control_refusal
+    from aircheck.scheduling.views import scheduled_hold
+
+    from aircheck.models import RecordingCoverage, RecordingOccurrence
+
+    root = ManualRecording.objects.filter(Q(pk=target) | Q(current_leg_id=target), open=True).first()
+    if root is None:
+        # Not the open recording (finished, or an old root or leg): the recorder answers "not active".
+        return {"root": None, "scope": "own", "refusal": None, "held": [], "carried": []}
+    refusal = control_refusal(root, protocol.actor_for(user))
+    if refusal is None:
+        return {"root": root, "scope": "own", "refusal": None, "held": [], "carried": []}
+    held = scheduled_hold(target)
+    carried = [] if held else list(RecordingOccurrence.objects.filter(
+        coverage__recording=root, coverage__ended_at__isnull=True,
+        state__in=RecordingOccurrence.ACTIVE_STATES).distinct())
+    decision = {"root": root, "refusal": refusal, "held": held, "carried": carried}
+    return dict(decision, scope="override" if may_override(user) else None)
+
+
+def recorder_compatible():
+    """Whether the running recorder speaks this release's command contract (fresh, before any mutation)."""
+    try:
+        return protocol.recorder_contract(protocol.request({"action": "status"}, timeout=.55)) == protocol.COMMAND_CONTRACT
+    except (OSError, ValueError):
+        return False
+
+
+def control_eligibility(user, snapshot):
+    """Per-viewer Start/Stop eligibility for the status projection, bound to the current logical root.
+
+    ``root`` is the open recording's ID (the one a Stop would name); ``reason`` explains, without naming the
+    recording's owner, why this account cannot stop it. The recorder decides again on every command."""
+    intent = (snapshot or {}).get("intent") or {}
+    root_id = intent.get("id")
+    result = {"root": root_id, "can_start": False, "can_stop": False, "override": False, "reason": ""}
+    if not snapshot or not snapshot.get("available"):
+        return dict(result, root=None)
+    if not root_id:
+        return dict(result, can_start=bool(snapshot.get("ready")))
+    try:
+        decision = stop_control(user, root_id)
+    except DatabaseError:
+        return dict(result, reason="Recording ownership cannot be confirmed right now.")
+    if decision["root"] is None:
+        return result
+    return dict(result, can_stop=decision["scope"] is not None, override=decision["scope"] == "override",
+                reason="" if decision["scope"] else CONTROL_REFUSALS[decision["refusal"]])
+
+
+def audit_override(user, action, root, refusal, reason="", *, occurrence=None, command_id=None):
+    """Record one explicit override: the acting account, override mode, target logical root (and occurrence),
+    the rule it overrode and the operator's reason. Written before the command is sent; every override is its
+    own event (never coalesced). The recorder also records the signed scope in the cancelled root's evidence."""
+    root_id = str(root.pk) if root is not None else None
+    detail = {"user_id": user.pk, "username": user.get_username(), "mode": "override", "action": action,
+              "root": root_id, "occurrence": str(occurrence.pk) if occurrence is not None else None,
+              "overrode": refusal, "reason": str(reason or "")[:200], "command_id": command_id}
+    logger.warning("aircheck override %s by user %s on recording %s occurrence %s (overrode %s)", action, user.pk,
+                   root_id, detail["occurrence"], refusal)
+    from monitoring.models import emit_event   # never raises (its own contract)
+
+    emit_event(category="authz", level="warning",
+               title="Aircheck recording stopped by station override" if action == "stop"
+               else "Scheduled recording cancelled by station override",
+               detail=detail, dedupe_key=f"authz|aircheck_override|{action}|{uuid4()}")
 
 
 def receipt(command_id, actor):
@@ -117,6 +215,7 @@ def status(request):
     if response := operator_denial(request):
         return response
     data = status_snapshot()
+    data["control"] = control_eligibility(request.user, data)
     if query := request.GET.get("receipt"):
         try:
             key = UUID(query)
@@ -139,7 +238,8 @@ def command(request):
         if len(body) > 2048:
             raise ValueError
         fields = json.loads(body)
-        if not isinstance(fields, dict) or set(fields) - {"action", "command_id", "recording_id", "cancel_scheduled"}:
+        if not isinstance(fields, dict) or set(fields) - {"action", "command_id", "recording_id", "cancel_scheduled",
+                                                          "reason"}:
             raise ValueError
         action = fields["action"]
         if action not in ("start", "stop") or (action == "stop") != (fields.get("recording_id") is not None):
@@ -147,42 +247,74 @@ def command(request):
         command_id = str(UUID(fields["command_id"]))
         target = str(UUID(fields["recording_id"])) if action == "stop" else None
         confirmed = fields.get("cancel_scheduled", False)
-        if type(confirmed) is not bool:
+        reason = fields.get("reason", "")
+        if type(confirmed) is not bool or not isinstance(reason, str):
             raise ValueError
     except (ValueError, TypeError, KeyError, AttributeError):
         return JsonResponse({"accepted": False, "reason": "Use Start or Stop with a valid command and recording UUID."}, status=400)
+    scope = "own"
     if action == "stop":
-        # Release B: stopping a scheduled recording cancels its occurrence(s), so it
-        # needs an explicit confirmation; the occurrences are suppressed first, so
-        # the scheduler can never restart what the operator stopped.
+        # Corrections D7: authorize before any occurrence change or recorder command. The initiating account
+        # may stop its own recording unless that would interrupt scheduled coverage; anything else needs the
+        # explicit, freshly checked aircheck.stop_any override (superuser remains break-glass).
         try:
-            from aircheck.scheduling.views import CANCEL_CONFIRMATION, cancel_occurrences, scheduled_hold
-
-            held = scheduled_hold(target)
-            if held and not confirmed:
-                return JsonResponse({"accepted": False, "reason": "scheduled_active", "confirm": CANCEL_CONFIRMATION,
-                                     "occurrences": [o.label for o in held]}, status=409)
-            if held:
-                cancel_occurrences([o.pk for o in held], request.user, "operator_stopped_recording")
+            # A retry of a command the recorder already committed is answered from its durable receipt, never
+            # re-authorized against whatever recording is open now (its scope may differ, e.g. "own" once the
+            # overridden root has closed).
+            # Only the same Stop of the same target: anything else under this ID stays the recorder's conflict.
+            done = (ManualCommandReceipt.objects.filter(pk=command_id, authority=protocol.actor_for(request.user),
+                                                        action="stop", target=target)
+                    .values_list("response", flat=True).first())
+            if done is not None:
+                return JsonResponse(done)
+            decision = stop_control(request.user, target)
         except DatabaseError:
+            return JsonResponse({"accepted": False, "uncertain": True,
+                                 "reason": "Recording ownership cannot be confirmed right now."}, status=503)
+        if decision["scope"] is None:
+            return JsonResponse({"accepted": False, "reason": decision["refusal"],
+                                 "message": CONTROL_REFUSALS[decision["refusal"]]}, status=403)
+        scope = decision["scope"]
+        held = decision["held"]
+        if scope == "override" and not confirmed:
+            # Release B: stopping a scheduled recording cancels its occurrence(s), so it needs an explicit
+            # confirmation; the occurrences are suppressed first, so the scheduler never restarts them. D7: every
+            # other override Stop is confirmed the same way, saying what it overrides. A manual recording that
+            # carries scheduled coverage is stopped without cancelling that program.
+            from aircheck.scheduling.views import CANCEL_CONFIRMATION
+
+            labels = [o.label for o in held or decision["carried"]]
+            return JsonResponse({"accepted": False, "reason": "scheduled_active" if held else "override_confirm",
+                                 "confirm": CANCEL_CONFIRMATION if held
+                                 else OVERRIDE_CONFIRMATIONS[decision["refusal"]],
+                                 "occurrences": labels}, status=409)
+        if scope == "override":
+            if not recorder_compatible():
+                # Mixed versions: never cancel occurrences for a command the recorder cannot run as authorized.
+                return JsonResponse({"accepted": False, "reason": protocol.INCOMPATIBLE, "message": UPDATE_PENDING},
+                                    status=503)
+            audit_override(request.user, "stop", decision["root"], decision["refusal"], reason,
+                           command_id=command_id)
+        if held:
+            from aircheck.scheduling.views import cancel_occurrences
+
             try:
-                authority = (ManualRecording.objects.filter(Q(pk=target) | Q(current_leg_id=target), open=True)
-                             .values_list("authority", flat=True).first())
+                cancel_occurrences([o.pk for o in held], request.user, "operator_stopped_recording")
             except DatabaseError:
-                authority = None
-            if not authority or authority.startswith(protocol.SCHEDULER_PREFIX):
                 return JsonResponse({"accepted": False, "uncertain": True,
                                      "reason": "Scheduled recording status is unavailable."}, status=503)
     outcome = {"command_id": command_id, "accepted": False, "uncertain": True}
     try:
-        reply = protocol.request(protocol.signed_command(action, command_id, target, protocol.actor_for(request.user)),
-                                 timeout=2.5)
+        reply = protocol.request(protocol.signed_command(action, command_id, target, protocol.actor_for(request.user),
+                                                         scope=scope), timeout=2.5)
         if reply.get("command_id") == command_id and type(reply.get("accepted")) is bool:
             outcome = reply
         elif reply.get("accepted") is False:
             # The service rejected the message before it became an accepted command.
             outcome = {"command_id": command_id, "accepted": False,
                        "reason": reply.get("reason", "Manual recording command was rejected.")}
+            if outcome["reason"] == protocol.INCOMPATIBLE or "authenticated" in str(outcome["reason"]):
+                outcome["message"] = UPDATE_PENDING
     except (OSError, ValueError):
         pass
     return JsonResponse(outcome, status=202 if outcome.get("uncertain") else 200)

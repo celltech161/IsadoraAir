@@ -467,22 +467,56 @@ def cancel_occurrences(ids, user, reason):
     return changed
 
 
+def _begun(row):
+    """Corrections D7: has the scheduler begun this occurrence (a Start in flight, a live or joined recording, or
+    its ending)? Only an occurrence that has not begun is an upcoming one a rule editor may cancel."""
+    return row.state in ("active", "ending") or RecordingCoverage.objects.filter(occurrence=row,
+                                                                                ended_at__isnull=True).exists()
+
+
 @require_POST
 @csrf_protect
 @never_cache
 def cancel(request):
     """Cancel one upcoming or active occurrence. An active one's recording stops
-    unless it also carries another occurrence (then only this one is dropped)."""
+    unless it also carries another occurrence (then only this one is dropped).
+
+    Corrections D7: a scheduled occurrence is independently authorized, so an
+    ordinary Aircheck operator cannot cancel it. An upcoming occurrence (no live
+    recording) may be cancelled by a rule editor (schedule.edit with
+    aircheck.control) or an override holder; one being recorded only with the
+    explicit aircheck.stop_any override, freshly checked, against a recorder
+    that speaks this release's command contract. Authorization is decided before
+    any occurrence row is created or changed, and "not begun" is re-decided with
+    the occurrence row locked, in the same transaction as the cancellation."""
+    from aircheck.manual.views import UPDATE_PENDING, audit_override, may_override, recorder_compatible
+
     if response := operator_denial(request, fresh=True):
         return response
     try:
         data = _body(request)
         key = str(data["key"])[:160]
-    except (ValueError, KeyError, TypeError, json.JSONDecodeError):
+        reason = str(data.get("reason") or "")[:200]
+    except (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
         return JsonResponse({"error": "Name the occurrence to cancel."}, status=400)
     now = timezone.now()
     zone = station_zone()
-    row = RecordingOccurrence.objects.filter(key=key).first()
+    refused_live = JsonResponse({"error": "Scheduled recording in progress. You are not authorized to cancel it.",
+                                 "reason": "scheduled_recording"}, status=403)
+    try:
+        override = may_override(request.user)
+        try:
+            rule_editor = bool(authorize(request.user, "schedule.edit", bypass_cache=True))
+        except ValueError:
+            rule_editor = False                  # capability not seeded: no rule-editing authority
+        row = RecordingOccurrence.objects.filter(key=key).first()
+        if not (override or rule_editor):
+            begun = row is not None and _begun(row)
+            return refused_live if begun else JsonResponse(
+                {"error": "Cancelling a scheduled recording needs schedule editing access.",
+                 "reason": "schedule_edit_required"}, status=403)
+    except DatabaseError:
+        return JsonResponse({"error": "Recording status cannot be confirmed right now."}, status=503)
     if row is None:
         found = [c for c in resolve(now - timedelta(hours=1), now + timedelta(days=UPCOMING_DAYS), zone=zone)
                  if c.key == key]
@@ -493,27 +527,50 @@ def cancel(request):
             id=occurrence_id(key), mode=c.mode, content_kind=c.content_kind, content_id=c.content_id,
             label=c.label[:160], provenance=c.provenance, nominal_start=c.nominal_start, nominal_end=c.nominal_end,
             rule=c.rule, rule_ids=c.rule_ids, library=c.library, state="scheduled", evidence={"name": c.identity}))
-    if row.state not in RecordingOccurrence.ACTIVE_STATES:
-        return JsonResponse({"error": "That recording has already finished.", "state": row.state}, status=409)
-    live = list(RecordingCoverage.objects.filter(occurrence=row, ended_at__isnull=True, recording__isnull=False)
-                .select_related("recording"))
-    cancel_occurrences([row.pk], request.user, "operator_cancelled")
+    try:
+        with transaction.atomic():
+            # The scheduler begins (Start) or joins (combine) an occurrence only by a state-conditional update of
+            # this row, so with it locked, "not begun" stays true until this cancellation commits.
+            row = RecordingOccurrence.objects.select_for_update().get(pk=row.pk)
+            if row.state not in RecordingOccurrence.ACTIVE_STATES:
+                return JsonResponse({"error": "That recording has already finished.", "state": row.state}, status=409)
+            live = list(RecordingCoverage.objects.filter(occurrence=row, ended_at__isnull=True, recording__isnull=False)
+                        .select_related("recording"))
+            begun = _begun(row)
+            if begun and not override:
+                return refused_live
+            # Which recordings this cancellation ends (a Stop command) and which only drop this program because
+            # they still carry another one. A manual recording is never stopped from here.
+            to_stop, to_end = [], []
+            for cov in live:
+                if not cov.recording.open or cov.role == "manual":
+                    continue
+                others = RecordingCoverage.objects.filter(recording=cov.recording, ended_at__isnull=True).exclude(
+                    occurrence=row).filter(occurrence__state__in=RecordingOccurrence.ACTIVE_STATES)
+                (to_end if others.exists() else to_stop).append(cov)
+            if to_stop and not recorder_compatible():
+                # Mixed versions: never cancel an occurrence whose recording the recorder cannot stop as authorized.
+                return JsonResponse({"error": UPDATE_PENDING, "reason": "incompatible_command_contract"}, status=503)
+            cancel_occurrences([row.pk], request.user, "operator_cancelled")
+            for cov in to_end:
+                RecordingCoverage.objects.filter(pk=cov.pk, ended_at__isnull=True).update(
+                    ended_at=now, end_reason="operator_cancelled")
+    except DatabaseError:
+        return JsonResponse({"error": "Recording status cannot be confirmed right now."}, status=503)
+    if begun or not rule_editor:
+        # Explicit override: acting account, mode, target logical root (if recording) and reason.
+        target = live[0].recording if live else None
+        audit_override(request.user, "cancel", target, "scheduled_recording" if begun else "schedule_edit_required",
+                       reason, occurrence=row)
     stopped = []
-    for cov in live:
+    for cov in to_stop:
         root = cov.recording
-        if not root.open or cov.role == "manual":
-            continue                             # never stop an operator's own manual recording
-        others = RecordingCoverage.objects.filter(recording=root, ended_at__isnull=True).exclude(occurrence=row).filter(
-            occurrence__state__in=RecordingOccurrence.ACTIVE_STATES)
-        if others.exists():
-            RecordingCoverage.objects.filter(pk=cov.pk, ended_at__isnull=True).update(
-                ended_at=now, end_reason="operator_cancelled")
-            continue
         from aircheck.manual import protocol
 
         try:
             reply = protocol.request(protocol.signed_command("stop", str(uuid.uuid4()), str(root.pk),
-                                                             protocol.actor_for(request.user)), timeout=2.5)
+                                                             protocol.actor_for(request.user), scope="override"),
+                                     timeout=2.5)
             stopped.append({"recording_id": str(root.pk), "accepted": reply.get("accepted"),
                             "reason": reply.get("reason")})
         except (OSError, ValueError):

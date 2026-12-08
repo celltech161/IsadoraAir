@@ -24,6 +24,17 @@ PLACEMENT_FIELDS = {"start": {"at_utc_ns", "pre_roll", "post_roll", "hold_back",
 # A file name prefix; "-<recording id>" and the finalizer's suffixes follow it.
 RECORDING_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,86}")
 
+# Release D corrections (D7): every user command carries the command contract it was written for and its
+# control scope. "own" may act only on a recording that account opened (the recorder checks the stored
+# initiating account and scheduled coverage inside its serialized authority); "override" is sent only after
+# Django has freshly authorized aircheck.stop_any. A recorder without this contract rejects the extra fields
+# (old recorder, new web); this recorder rejects a user command without them (old web, new recorder). The
+# scheduler's own commands are unchanged.
+COMMAND_CONTRACT = 2
+USER_SCOPES = ("own", "override")
+USER_ACTOR = re.compile(r"user:[1-9][0-9]{0,18}")
+INCOMPATIBLE = "incompatible_command_contract"
+
 
 def signer():
     return TimestampSigner(salt="isadoraair.manual-aircheck.command.v1")
@@ -79,10 +90,12 @@ def validate_scheduler(action, actor, placement):
     return dict(placement) or None
 
 
-def signed_command(action, command_id, target, actor, placement=None):
+def signed_command(action, command_id, target, actor, placement=None, *, scope=None):
     payload = {"action": action, "command_id": str(command_id), "recording_id": target, "actor": actor}
     if placement is not None:
         payload["placement"] = placement
+    if not actor.startswith(SCHEDULER_PREFIX):
+        payload.update(contract=COMMAND_CONTRACT, scope=scope or "own")
     return {"command": signer().sign_object(payload)}
 
 
@@ -99,10 +112,20 @@ def authenticate(envelope):
         if set(payload) - {"placement"} != fields:
             raise ValueError("Invalid authenticated recording request.")
         validate_scheduler(payload.get("action"), payload["actor"], payload.get("placement"))
-    elif set(payload) != fields or not payload["actor"].startswith("user:"):
+    elif not USER_ACTOR.fullmatch(payload["actor"]):
         raise ValueError("Invalid authenticated recording request.")
+    elif (set(payload) != fields | {"contract", "scope"} or payload["contract"] != COMMAND_CONTRACT
+          or payload["scope"] not in USER_SCOPES or (payload["action"] == "start" and payload["scope"] != "own")):
+        # A command from another release's web process (or a stale signed request) is never run.
+        raise ValueError(INCOMPATIBLE)
     uuid.UUID(payload["command_id"])
     return payload
+
+
+def recorder_contract(status):
+    """The command contract a recorder status reply advertises (0: an older recorder)."""
+    value = status.get("command_contract") if isinstance(status, dict) else None
+    return value if type(value) is int else 0
 
 
 def request(payload, timeout, address=None):

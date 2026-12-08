@@ -818,8 +818,21 @@ class Coordinator:
         except (OSError, ValueError) as exc:
             self.unreachable(str(exc))
 
+    @staticmethod
+    def still_open(root):
+        """Corrections D7: lock ``root`` and confirm it is still the same open recording. Called inside the
+        recorder's serialized authority, so coverage never attaches to a root an operator Stop has just
+        closed, and an ordinary owner's Stop sees every coverage row attached before it."""
+        return bool(list(ManualRecording.objects.select_for_update(of=("self",)).filter(pk=root.pk, open=True)
+                         .values_list("pk", flat=True)))
+
     def combine(self, occurrence, root, held, now, *, reason):
-        with transaction.atomic():
+        from aircheck.manual.authority import write_authority
+
+        # D7: attach under the same durable serialization as an operator Stop (Authority.stop).
+        with write_authority(durable=False):
+            if not self.still_open(root):
+                return False
             if not RecordingOccurrence.objects.filter(pk=occurrence.pk, state=occurrence.state).update(
                     state="active", updated_at=now,
                     outcome=dict(occurrence.outcome, combined_with=[str(o.pk) for o in held], combined_reason=reason)):
@@ -829,7 +842,13 @@ class Coordinator:
         return True
 
     def cover_manually(self, occurrence, root, bound, now):
-        with transaction.atomic():
+        from aircheck.manual.authority import write_authority
+
+        # D7: a manual recording carrying scheduled coverage cannot be stopped by its ordinary owner, so the
+        # coverage attaches under the same serialization as that Stop, and only to a root still open.
+        with write_authority(durable=False):
+            if not self.still_open(root):
+                return
             if not RecordingOccurrence.objects.filter(pk=occurrence.pk, state=occurrence.state).update(
                     state="active", updated_at=now, outcome=dict(occurrence.outcome, manual_coverage=True)):
                 return

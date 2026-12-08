@@ -21,6 +21,7 @@ from aircheck.tests.test_release_d_files import FileFixture
 from aircheck.tests.scheduled_recording_support import MONDAY, local
 from aircheck.tests.test_manual_aircheck import wait_for
 from aircheck.tests.test_release_d_handles import MarkedAudio
+from authz.models import Capability
 from library.models import LogItem, PlaylistLog
 
 NEAR = 0.15                       # one 100 ms marking period plus encoder rounding
@@ -72,6 +73,9 @@ class TimedAudio(MarkedAudio):
     # ------------------------------------------------------------ web entry points
     def operator(self):
         # A station override holder (D7): these tests exercise the closing boundary, not ownership.
+        # The guarded runner flushes seeded rows between TransactionTestCases; authorize() needs the slugs.
+        for slug in ("aircheck.control", "aircheck.stop_any"):
+            Capability.objects.get_or_create(slug=slug, defaults={"label": slug})
         user = get_user_model().objects.create_superuser(username=f"operator-{uuid4().hex[:8]}", password="x")
         self.client.force_login(user)
         self.enterContext(override_settings(SECURE_SSL_REDIRECT=False))
@@ -79,9 +83,12 @@ class TimedAudio(MarkedAudio):
         self.enterContext(patch("aircheck.scheduling.views.operator_denial", return_value=None))
 
         def deliver(envelope, timeout=None):
+            if envelope == {"action": "status"}:
+                return self.r.durable_status()               # as the socket handler answers it
             payload = protocol.authenticate(envelope)        # the signed path the socket accepts
             return self.r.command(payload["command_id"], payload["action"], payload["recording_id"],
-                                  actor=payload["actor"], placement=payload.get("placement"))
+                                  actor=payload["actor"], placement=payload.get("placement"),
+                                  scope=payload.get("scope"))
 
         self.enterContext(patch.object(protocol, "request", deliver))
         return user

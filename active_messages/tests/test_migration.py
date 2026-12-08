@@ -51,9 +51,10 @@ D3D_REF = "active_messages.0005_execution_history_indexes"
 D3D_INDEXES = {"active_execution_recent", "active_execution_members"}
 D3D_MANUAL = [(D3D_REF, "AddIndex"), (D3D_REF, "AddIndex")]
 # authz is a linear chain, so migrating it back to 0007 also leaves its later
-# capability seeds pending: 0009 (r0117) and 0010 (r0118), each a RunPython
-# authorized by its own release's companion.
-LATER_SEED_REFS = ["authz.0009_playout_start_next_capability", "authz.0010_remote_dj_admin_capabilities"]
+# capability seeds pending: 0009 (r0117), 0010 (r0118) and 0011 (2.1-B Release D
+# corrections), each a RunPython authorized by its own release's companion.
+LATER_SEED_REFS = ["authz.0009_playout_start_next_capability", "authz.0010_remote_dj_admin_capabilities",
+                   "authz.0011_aircheck_stop_any_capability"]
 LATER_SEED_MANUAL = [(ref, "RunPython") for ref in LATER_SEED_REFS]
 
 
