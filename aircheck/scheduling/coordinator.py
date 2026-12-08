@@ -31,6 +31,7 @@ and retried with backoff; it cannot stop the recorder or its manual controls.
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 import uuid
@@ -43,7 +44,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from aircheck.manual import protocol
-from aircheck.manual.config import RING_SECONDS
+from aircheck.manual.config import HOLD_BACK_SECONDS, RING_SECONDS
 from aircheck.models import (ManualAircheckConfig, ManualCommandReceipt, ManualRecording, ManualRecordingLeg,
                              RecordingCoverage, RecordingOccurrence)
 from aircheck.scheduling import evidence
@@ -64,6 +65,10 @@ MAX_UNCERTAIN_SENDS = 20
 RETRY_SECONDS = (5, 10, 20, 40, 60, 120)
 UNREACHABLE_ALERT = timedelta(seconds=30)
 ALERT_SPACING = timedelta(minutes=15)
+# Corrections D1.2: after a closing boundary, a recording waits this long at most for a successor whose
+# pre-roll would reach back into it. The recorder hands audio to its encoder HOLD_BACK_SECONDS late, so a
+# Stop placed at the boundary still cuts exactly; one tick of observation latency is kept in reserve.
+HANDOFF_SECONDS = max(0, HOLD_BACK_SECONDS - 1)
 
 # Why a recording closed, and whether the occurrence may be recorded again.
 OPERATOR_REASONS = {"operator_stop", "operator_cancel"}
@@ -263,8 +268,13 @@ class Coordinator:
             elif row.state in RecordingOccurrence.ACTIVE_STATES:
                 # Once begun, timing and preferences are fixed; the program's
                 # extent and successor can still be learned.
+                handles = {}
+                if self.never_admitted(row):
+                    # Corrections D1.2: a late program waiting for air has no Start, coverage or other
+                    # timing decision yet, so it takes the station's current handles like a scheduled one.
+                    handles = {"pre_roll": fields["pre_roll"], "post_roll": fields["post_roll"]}
                 RecordingOccurrence.objects.filter(pk=row.pk, state=row.state).update(
-                    nominal_end=candidate.nominal_end, rule_ids=candidate.rule_ids,
+                    nominal_end=candidate.nominal_end, rule_ids=candidate.rule_ids, **handles,
                     evidence=dict(row.evidence, next=following.get(candidate.schedule_key or candidate.key)), updated_at=now)
         stale = RecordingOccurrence.objects.filter(state="scheduled", nominal_start__gt=now - LOOKBACK).exclude(
             key__in=keys).exclude(nominal_start__gt=now + ARM_PROGRAM)
@@ -272,6 +282,14 @@ class Coordinator:
             if not RecordingCoverage.objects.filter(occurrence=row).exists():
                 RecordingOccurrence.objects.filter(pk=row.pk, state="scheduled").update(
                     state="superseded", outcome=dict(row.outcome, reason="schedule_or_rules_changed"), updated_at=now)
+
+    @staticmethod
+    def never_admitted(occurrence):
+        """Waiting for air with no durable timing authority: no Start sent, no coverage, no resume/allowance."""
+        evidence = occurrence.evidence or {}
+        return (occurrence.state == "waiting" and occurrence.attempts == 0 and occurrence.actual_start is None
+                and "resume_utc_ns" not in evidence and "duration_deadline_utc_ns" not in evidence
+                and not RecordingCoverage.objects.filter(occurrence=occurrence).exists())
 
     # ------------------------------------------------------------ boundaries
     def next_run(self, occurrence):
@@ -430,13 +448,32 @@ class Coordinator:
             return None
         deadline = occurrence.evidence.get("duration_deadline_utc_ns")
         if deadline is None:
-            opened_at = self.want_start_bound(occurrence, Bound())
+            # Corrections D1.3: the joined occurrence's allowance starts with the leading handle it was
+            # credited from the shared recording, not at its unpadded air start. Fixed once, here; a later
+            # rollover carries this deadline forward unchanged.
+            opened_at = self.want_start_bound(occurrence, Bound()) - self.credited_lead(occurrence, root)
             deadline = ns(opened_at) + limit * 10**9
         result = root.legs.filter(pk=root.current_leg_id).values_list("result", flat=True).first() or {}
         cut = result.get("end_sample_utc_ns") or fallback_utc_ns
         if occurrence.evidence.get("resume_utc_ns", 0) < cut < deadline:
             return {"resume_utc_ns": cut, "duration_deadline_utc_ns": deadline}
         return None
+
+    def credited_lead(self, occurrence, root):
+        """The leading handle a joined Follow Program occurrence received from a shared recording.
+
+        The captured part when the recording's first sample is known (a recording that began after the
+        padded opening clips it); the full requested pre-roll when the timing cannot be verified, so the
+        allowance is never longer than the limit contract permits."""
+        if occurrence.mode == "clock":
+            return timedelta()                      # want_start_bound already includes the clock pre-roll
+        requested = timedelta(seconds=occurrence.pre_roll)
+        start = occurrence.actual_start
+        first = (root.legs.filter(ordinal=0).values_list("result", flat=True).first() or {}).get(
+            "first_sample_utc_ns")
+        if start is None or not isinstance(first, int):
+            return requested
+        return min(requested, max(timedelta(), start - from_ns(first)))
 
     def end_coverage(self, cov, now, reason):
         RecordingCoverage.objects.filter(pk=cov.pk, ended_at__isnull=True).update(ended_at=now, end_reason=reason[:64])
@@ -501,7 +538,9 @@ class Coordinator:
         outcome = dict(occurrence.outcome, captured=report, roles=sorted({c.role for c in covers}),
                        recordings=[str(r) for r in roots])
         if occurrence.mode == "program" and not unverified:
-            outcome["handles"] = handle_report(occurrence, start, bound.end or occurrence.actual_end, intervals)
+            outcome["handles"] = handle_report(
+                occurrence, start, bound.end or occurrence.actual_end, intervals,
+                inferred_end=(occurrence.evidence or {}).get("end_reason") == "end_not_observed")
         if unverified:
             outcome["capture_timing_unverified"] = True
         if (occurrence.evidence or {}).get("end_reason") == "end_not_observed":
@@ -661,7 +700,11 @@ class Coordinator:
             # uncertain replies must use the same command ID and placement.
             attempt = state.get("stop_attempt", 0) + 1
             command = command_id(cov.occurrence_id, "stop", f"{root.pk}:{attempt}")
-            placement = {"post_roll": placement["post_roll"]}
+            # D1.1: the boundary's handle is carried once. An immediate Stop keeps only what is left of it
+            # (none once the closing boundary has passed), never a fresh post-roll from now.
+            target = from_ns(placement["at_utc_ns"]) + timedelta(seconds=placement["post_roll"])
+            remaining = max(0, math.ceil((target - now).total_seconds()))
+            placement = {"post_roll": min(placement["post_roll"], remaining)}
             state = dict(state, stop_attempt=attempt, stop_placement=placement, stop_refused=refusal)
             RecordingCoverage.objects.filter(pk=cov.pk).update(stop_command=command, requested=state)
 
@@ -707,11 +750,55 @@ class Coordinator:
         stops = [(o, *self.stop_boundary(o, bounds[o.pk])) for o in held]
         if all(end is not None for _, end, _, _ in stops):
             occurrence, end, post_roll, reason = max(stops, key=lambda entry: entry[1] + timedelta(seconds=entry[2]))
-            if now < end + timedelta(seconds=post_roll):
+            close = end + timedelta(seconds=post_roll)
+            if now < close:
                 return
             if reason == "duration_limit" and root.authority == protocol.scheduler_actor(occurrence.pk):
                 return  # the opening occurrence's allowance is enforced by the recorder's sample limit
-            self.stop(root, None if reason == "end_not_observed" else end, post_roll, now, reason=reason)
+            if reason != "duration_limit" and now < close + self.handoff_wait(root, close, held, occurrences, bounds):
+                return  # D1.2: a successor that airs now still joins this recording; the cut stays exact
+            if reason == "end_not_observed":
+                # D1.1: the inferred grace boundary already includes the handle. It is placed once, as the
+                # cut itself, never re-applied as a fresh post-roll from the moment the Stop is sent.
+                self.stop(root, close, 0, now, reason=reason)
+            else:
+                self.stop(root, end, post_roll, now, reason=reason)
+
+    def handoff_wait(self, root, close, held, occurrences, bounds):
+        """Corrections D1.2: how long past a closing boundary to keep recording for a successor.
+
+        Only an armed Follow Program occurrence that has not aired, has no coverage and has a pre-roll can
+        still need audio from before its own start. The wait is bounded by HANDOFF_SECONDS (the recorder can
+        still cut exactly at the boundary), by the successor's pre-roll and by the open file's own sample
+        limit (a file that would reach its limit while waiting is cut at the boundary instead, so the limit
+        never adds audio after the close); nothing is associated until the successor's actual air is
+        observed (it then joins through the ordinary combine step)."""
+        held_ids = {o.pk for o in held}
+        prospective = [o for o in occurrences.values()
+                       if o.pk not in held_ids and o.mode == "program" and o.state in ("scheduled", "waiting")
+                       and o.pre_roll > 0 and not bounds[o.pk].due and not bounds[o.pk].not_aired
+                       and not o.outcome.get("final_reason")]
+        if not prospective:
+            return timedelta()
+        wait = timedelta(seconds=min(HANDOFF_SECONDS, max(o.pre_roll for o in prospective)))
+        limit_at = self.file_limit_at(root)
+        if limit_at is False or (limit_at is not None and limit_at <= close + wait + timedelta(seconds=TICK_SECONDS)):
+            return timedelta()
+        return wait
+
+    @staticmethod
+    def file_limit_at(root):
+        """When the open file reaches its sample limit: None without a limit, False when it cannot be dated."""
+        manifest = root.legs.filter(pk=root.current_leg_id).values_list("manifest", flat=True).first() or {}
+        span = manifest.get("span") or {}
+        if "limit_seconds" not in span:
+            return False
+        if span["limit_seconds"] is None:
+            return None
+        first, offset = manifest.get("first_sample_utc_ns"), span.get("offset_ns")
+        if not isinstance(first, int) or not isinstance(offset, int):
+            return False
+        return from_ns(first + max(0, span["limit_seconds"] * 10**9 - offset))
 
     def stop_boundary(self, occurrence, bound):
         if occurrence.mode == "clock":
@@ -808,11 +895,13 @@ def coverage_report(intervals, start, end):
             "gaps": gaps, "complete": bool(clipped) and not gaps}
 
 
-def handle_report(occurrence, start, end, intervals):
+def handle_report(occurrence, start, end, intervals, *, inferred_end=False):
     """Release D: requested and actually captured Follow Program handles, in seconds.
 
     The program's own wanted window (and so completed/partial) is unchanged;
-    this only says how much of each handle the finalized legs hold.
+    this only says how much of each handle the finalized legs hold. Corrections
+    D1.1: when the end was never observed (an inferred grace boundary) no
+    closing handle after an actual end is claimed.
     """
     merged = _merge(intervals)
 
@@ -825,7 +914,9 @@ def handle_report(occurrence, start, end, intervals):
     if end is not None:
         post = max(timedelta(seconds=occurrence.post_roll), end_margin())
         report.update(requested_post_seconds=round(post.total_seconds(), 3),
-                      captured_post_seconds=held(end, end + post))
+                      captured_post_seconds=None if inferred_end else held(end, end + post))
+        if inferred_end:
+            report["post_anchor"] = "end_not_observed"
     return report
 
 

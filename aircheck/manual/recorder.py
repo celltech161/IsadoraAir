@@ -807,12 +807,15 @@ class Recorder:
                                                evidence={"command_id": cmd, "actor": actor, "requested": arrival})
         # Cut at the local boundary only if recovery can already see negative
         # evidence. When that disk write fails, cut after the database commit.
-        evidence = (self.cut_stop(cmd, target, arrival, action, placed) if witnessed
+        # Corrections D1.1: an operator's Stop (or Cancel) of a scheduler-opened recording is the authorized
+        # cut: it never restarts a post-roll. Ordinary Manual Stop keeps the configured handle.
+        handle = 0 if known and not scheduled and opened_by.startswith(protocol.SCHEDULER_PREFIX) else None
+        evidence = (self.cut_stop(cmd, target, arrival, action, placed, handle=handle) if witnessed
                     else {"placement": "after_authority_commit"})
         response = self.authority.stop(cmd, target, actor, arrival, evidence, action=action)
         if response["accepted"]:
             if not witnessed:
-                self.cut_stop(cmd, target, arrival, action, placed)
+                self.cut_stop(cmd, target, arrival, action, placed, handle=handle)
             with self.lock:
                 session = self.active
                 if session and target in (session.recording_id, session.root_id) and session.stop_command is None:
@@ -827,7 +830,7 @@ class Recorder:
                     session.stop_command = session.stop_request = None
         return response
 
-    def cut_stop(self, cmd, target, arrival, action, placed=None):
+    def cut_stop(self, cmd, target, arrival, action, placed=None, *, handle=None):
         with self.lock:
             session = self.active
             if session and target in (session.recording_id, session.root_id):
@@ -836,7 +839,8 @@ class Recorder:
                         boundary = placed or (self.boundary(arrival, minimum=session.start_sample)
                                               if self.ring.generation == session.generation
                                               else Boundary(None, None, arrival["mono_ns"], self.rate))
-                        session.stop(cmd, arrival, boundary, (arrival.get("parameters") or {}).get("post_roll"))
+                        requested = (arrival.get("parameters") or {}).get("post_roll")
+                        session.stop(cmd, arrival, boundary, handle if requested is None else requested)
                     else:
                         session.stop_command, session.stop_request = cmd, arrival
                         session.stop_sample, session.stop_anchor = session.next_sample, self.anchor
