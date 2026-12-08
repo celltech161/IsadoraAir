@@ -164,77 +164,79 @@ class Worker:
             return
         self.finalizer.verify_destination(job)
         binding = self.finalizer.binding
-        with self.finalizer.verified(plan, "name", binding.output_fd) as final:
-            verified = os.fstat(final)
+        with self.finalizer.verified(plan, "name", binding.output_fd) as (final, witness):
             self.require_claim(job)
-            if not plan.get("cleanup_complete"):
-                if not job.recovered:
-                    # No source is ever removed while its publication is still only prepared.
-                    # Missing source is safe after verified promotion (also covers repeated cleanup).
-                    try:
-                        with self.staging.existing(job.manifest) as stage, stage.open_source() as source:
-                            if (os.fstat(source).st_size != plan["source_bytes"]
-                                    or finalize.digest_file(source) != plan["source_sha256"]):
-                                raise finalize.DisputedSource("source differs from the verified publication; retained")
-                            self.require_claim(job)
-                            stage.cleanup()
-                    except FileNotFoundError:
-                        pass
+            if plan.get("cleanup_complete"):
+                self.register_publication(job, final, witness)
+                return
+            if not job.recovered:
+                # Only remove the staging source once its publication has been verified.
                 try:
-                    with self.finalizer.verified(plan, "candidate", binding.root_fd):
-                        self.finalizer.remove_temporary(plan["candidate"])
+                    with self.staging.existing(job.manifest) as stage, stage.open_source() as source:
+                        if (os.fstat(source).st_size != plan["source_bytes"]
+                                or finalize.digest_file(source) != plan["source_sha256"]):
+                            raise finalize.DisputedSource("source differs from the verified publication; retained")
+                        self.require_claim(job)
+                        stage.cleanup()
                 except FileNotFoundError:
                     pass
-                self.update(job, keep_claim=True, publication=dict(plan, cleanup_complete=True))
-            if job.library_state == "pending" and job.recovered:
-                from aircheck.scheduling.files import reviewed
+            try:
+                with self.finalizer.verified(plan, "candidate", binding.root_fd):
+                    self.finalizer.remove_temporary(plan["candidate"])
+            except FileNotFoundError:
+                pass
+        # Removing the temporary link changes ctime. Verify the surviving entry again after cleanup.
+        with self.finalizer.verified(plan, "name", binding.output_fd) as (final, witness):
+            self.register_publication(job, final, witness)
 
-                if not reviewed(job):
-                    # D5.4: a recovered recording is registered only after an explicit review of exactly this
-                    # publication, whatever queued it.
-                    self.update(job, library_state="review", due=None,
-                                problem="Recovered recording: review it before it is added to the Library.")
-                    return
-            if job.library_state == "pending":
-                from library.management.commands.sync_track_file import sync_track_file
+    def register_publication(self, job, final, witness):
+        if finalize.stat_key(os.fstat(final)) != witness:
+            raise finalize.DisputedSource("publication changed after its content was verified")
+        plan = dict(job.publication, cleanup_complete=True, file_witness=list(witness))
+        if plan != job.publication:
+            self.update(job, keep_claim=True, publication=plan)
+        if job.library_state == "pending" and job.recovered:
+            from aircheck.scheduling.files import reviewed
 
-                try:
-                    self.require_claim(job)
-                    path = Path(binding.output) / plan["name"]
-                    if category_id := job.recording.applied.get("library_category_id"):
-                        from django.conf import settings
-                        from library.models import Category
+            if not reviewed(job):
+                # D5.4: a recovered recording is registered only after an explicit review of exactly this
+                # publication, whatever queued it.
+                self.update(job, library_state="review", due=None,
+                            problem="Recovered recording: review it before it is added to the Library.")
+                return
+        if job.library_state == "pending":
+            from library.management.commands.sync_track_file import sync_track_file
 
-                        relative = path.resolve().relative_to(Path(settings.LIBRARY_ROOT).resolve())
-                        if len(relative.parts) < 2 or not Category.objects.filter(pk=category_id, code=relative.parts[0]).exists():
-                            raise ValueError("The publication path no longer matches the accepted Library category.")
-                    from aircheck.scheduling.publication import library_metadata
+            try:
+                self.require_claim(job)
+                path = Path(self.finalizer.binding.output) / plan["name"]
+                if category_id := job.recording.applied.get("library_category_id"):
+                    from django.conf import settings
+                    from library.models import Category
 
-                    artist, title = library_metadata(job)
-                    # D5.2: the identity of exactly the file just verified against the durable publication.
-                    # Removing the candidate's second name changes only its ctime; content changes would
-                    # change its size or mtime. The Library registers it only if it is still exactly this
-                    # entry under the path's lock.
-                    current = os.fstat(final)
-                    if (current.st_ino, current.st_size, current.st_mtime_ns) != (
-                            verified.st_ino, verified.st_size, verified.st_mtime_ns):
-                        raise finalize.DisputedSource("publication changed after its content was verified")
-                    witness = finalize.stat_key(current)
-                    track, _ = sync_track_file(str(path), ready2air=False, immutable_path=True,
-                                               metadata={"artist": artist, "title": title},
-                                               expected_witness=witness, adopt_track_id=job.library_track_id,
-                                               bind=lambda track, created: self.bind_track(job, track))
-                except DatabaseError:
-                    raise
-                except Exception as exc:
-                    attempts = job.attempts + 1
-                    self.update(job, library_state="failed" if attempts >= MAX_FAILURES else "pending",
-                                attempts=attempts, problem=f"Library registration: {exc}"[:2048],
-                                due=None if attempts >= MAX_FAILURES else self.next_due(attempts))
-                    return
-                self.update(job, library_track_id=track.pk, library_state="registered", due=None, problem="")
-            else:
-                self.update(job, due=None, problem="")
+                    relative = path.resolve().relative_to(Path(settings.LIBRARY_ROOT).resolve())
+                    if len(relative.parts) < 2 or not Category.objects.filter(pk=category_id, code=relative.parts[0]).exists():
+                        raise ValueError("The publication path no longer matches the accepted Library category.")
+                from aircheck.scheduling.publication import library_metadata
+
+                artist, title = library_metadata(job)
+                if finalize.stat_key(os.fstat(final)) != witness:
+                    raise finalize.DisputedSource("publication changed after its content was verified")
+                track, _ = sync_track_file(str(path), ready2air=False, immutable_path=True,
+                                           metadata={"artist": artist, "title": title},
+                                           expected_witness=witness, adopt_track_id=job.library_track_id,
+                                           bind=lambda track, created: self.bind_track(job, track))
+            except DatabaseError:
+                raise
+            except Exception as exc:
+                attempts = job.attempts + 1
+                self.update(job, library_state="failed" if attempts >= MAX_FAILURES else "pending",
+                            attempts=attempts, problem=f"Library registration: {exc}"[:2048],
+                            due=None if attempts >= MAX_FAILURES else self.next_due(attempts))
+                return
+            self.update(job, library_track_id=track.pk, library_state="registered", due=None, problem="")
+        else:
+            self.update(job, due=None, problem="")
 
     def bind_track(self, job, track):
         """Inside the registering transaction (path lock held): record that this leg owns the Track, or

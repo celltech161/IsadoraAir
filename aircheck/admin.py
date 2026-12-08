@@ -2,7 +2,8 @@ from copy import copy
 from uuid import UUID
 
 from django.contrib import admin
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import transaction
 from django.db.models import Q
 from django.utils.translation import gettext as _
 
@@ -145,9 +146,8 @@ class ManualAircheckConfigAdmin(AircheckLabels):
 
             def clean(inner):
                 data = super().clean()
-                inner.override_root = None
-                if inner.instance.pk and inner.instance.enabled and data.get("enabled") is False:
-                    problem, inner.override_root = disable_control(request.user)
+                if data.get("enabled") is False:
+                    problem, _override = disable_control(request.user)
                     if problem:
                         raise ValidationError(problem)
                 return data
@@ -155,11 +155,22 @@ class ManualAircheckConfigAdmin(AircheckLabels):
         return DisableGuard
 
     def save_model(self, request, obj, form, change):
-        obj.save(actor=actor_for(request.user))
-        if root := getattr(form, "override_root", None):
-            from .manual.views import audit_override
+        actor = actor_for(request.user)
+        if obj.enabled:
+            obj.save(actor=actor)
+            return
+        from .manual.authority import write_authority
+        from .manual.views import audit_override
 
-            audit_override(request.user, "disable", root[0], root[1], "Aircheck disabled in Admin")
+        with write_authority(durable=False):
+            problem, override = disable_control(request.user)
+            if problem:
+                raise PermissionDenied(problem)
+            obj.save(actor=actor)
+            if override:
+                root, refusal = override
+                transaction.on_commit(lambda: audit_override(
+                    request.user, "disable", root, refusal, "Aircheck disabled in Admin"))
 
 
 def disable_control(user):

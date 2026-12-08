@@ -10,6 +10,7 @@ Site reachability is unchanged: these paths are new, so a non-staff group
 reaches them only if an administrator adds them to its GroupAccess. Remote DJ
 gains nothing.
 """
+import hashlib
 import json
 import os
 import stat
@@ -27,6 +28,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
+from aircheck.manual.finalize import stat_key
 from aircheck.manual.views import operator_denial
 from aircheck.models import (ManualAircheckConfig, ManualRecordingLeg, RecordingCoverage, RecordingOccurrence,
                              RecordingRule)
@@ -44,7 +46,7 @@ LEVELS = {"occurrence": "explicit", "weekly": "explicit", "clock": "explicit", "
 
 
 def _rule_denial(request):
-    if response := operator_denial(request, fresh=True):
+    if response := operator_denial(request):
         return response
     result = authorize(request.user, "schedule.edit", bypass_cache=True)
     if not result:
@@ -53,7 +55,7 @@ def _rule_denial(request):
 
 def _can_edit(user):
     try:
-        return bool(authorize(user, "schedule.edit")) and bool(authorize(user, "aircheck.control"))
+        return bool(authorize(user, "schedule.edit", bypass_cache=True)) and bool(authorize(user, "aircheck.control", bypass_cache=True))
     except (ValueError, DatabaseError):
         return False
 
@@ -120,8 +122,7 @@ def leg_path(leg):
 
 
 def file_availability(leg):
-    """'available', 'missing', 'replaced', 'deleted' (deleted here), 'deleting' (a deletion that has not
-    finished: retry it) or 'unknown'. Listing only: inode and size, no content check (every action verifies)."""
+    """Compare the complete witness of the last successful verification without reading media bytes."""
     if leg.state != "published":
         return "unknown"
     deletion = (leg.publication or {}).get("deletion") or {}
@@ -140,6 +141,8 @@ def file_availability(leg):
     if not stat.S_ISREG(info.st_mode) or (publication.get("inode") not in (None, info.st_ino)) or (
             publication.get("bytes") not in (None, info.st_size)):
         return "replaced"
+    if publication.get("file_witness") != list(stat_key(info)):
+        return "unverified"
     return "available"
 
 
@@ -185,19 +188,22 @@ def file_dict(leg, *, tracks, facts, can_library, opens=lambda path: False, occu
     delete = (settled and availability == "available" and not deletion and library != "pending"
               and library != "stale" and bool(publication.get("cleanup_complete")))
     # Open in Library: only a valid association the viewer can actually reach (GroupAccess, as the middleware).
-    track_url = f"/track/{leg.library_track_id}/" if library == "registered" else None
+    track_url = f"/track/{leg.library_track_id}/" if library == "registered" and availability == "available" else None
+    publication_key = None
+    if availability == "available":
+        identity = (publication.get("sha256"), publication["file_witness"])
+        publication_key = hashlib.sha256(repr(identity).encode()).hexdigest()
     if track_url and not opens(track_url):
         track_url = None
     return {"id": str(leg.pk), "name": publication.get("name"), "state": leg.state, "ordinal": leg.ordinal,
-            # D5.5: the page keeps a playing preview only while this (the publication's digest prefix) is unchanged.
-            "publication": str(publication.get("sha256") or "")[:16] or None,
+            "publication": publication_key,
             "continuation": leg.ordinal > 0, "duration_seconds": publication.get("duration_seconds"),
             "recovered": leg.recovered, "library_state": leg.library_state, "library": library,
             "library_track": leg.library_track_id if library == "registered" else None,
             "track_url": track_url,
             "availability": availability,
             "deleted": {k: deletion.get(k) for k in ("at", "by", "file", "cleanup", "track_deleted", "library_track_id",
-                                                     "completed_at")} if deletion else None,
+                                                     "completed_at", "original_unlink_uncertain")} if deletion else None,
             "deletion_retry": bool(deletion) and files.resumable(deletion) and can_library,
             # D4.1: the programs this physical file holds (or may hold), and this row's own relation to it.
             "covers": facts.get("covers", []), "covers_unknown": facts.get("covers_unknown", []),
@@ -205,7 +211,8 @@ def file_dict(leg, *, tracks, facts, can_library, opens=lambda path: False, occu
             "membership": dict(zip(("status", "extent"), facts.get("membership", {}).get(
                 getattr(occurrence, "pk", None), ("unknown", None)))),
             "problem": leg.problem[:300] if leg.problem and published else "",
-            "url": f"/recording/file/{leg.pk}/" if published and availability == "available" else None,
+            "url": reverse("aircheck:recording-file", args=[leg.pk]) if availability == "available" else None,
+            "verify_url": reverse("aircheck:recording-file", args=[leg.pk]) if availability == "unverified" else None,
             "actions": {"add_to_library": add and can_library, "delete": delete and can_library,
                         "review_required": add and not files.reviewed(leg)}}
 
@@ -238,7 +245,7 @@ def _legs_for(occurrences):
     A file is listed under each program it holds or may hold (membership ``member`` or ``unknown``), never
     under one it is known not to hold (``absent``, or only ``incidental`` handle audio). A file that holds none of its recording's programs (only handle
     audio) stays reachable under the recording's opening program, marked as such."""
-    from aircheck.scheduling.membership import NOT_HELD, UNKNOWN, memberships, ordered_occurrences
+    from aircheck.scheduling.membership import NOT_HELD, UNKNOWN, memberships, ordered_associations
 
     coverage = RecordingCoverage.objects.filter(occurrence__in=occurrences, recording__isnull=False)
     wanted = {o.pk for o in occurrences}
@@ -248,7 +255,7 @@ def _legs_for(occurrences):
     for leg in ManualRecordingLeg.objects.filter(recording_id__in=all_roots).select_related("recording").order_by(
             "started_at"):
         if leg.recording_id not in order:
-            order[leg.recording_id] = ordered_occurrences(leg.recording)
+            order[leg.recording_id] = ordered_associations(leg.recording)
         decisions = memberships(leg, order[leg.recording_id])
         held = [m for m in decisions if m.status not in NOT_HELD]
         facts[leg.pk] = {
@@ -281,7 +288,7 @@ def _opens_for(user):
 
 def _can_manage_library(user):
     try:
-        return bool(authorize(user, "library.manage_tracks"))
+        return bool(authorize(user, "library.manage_tracks", bypass_cache=True))
     except (ValueError, DatabaseError):
         return False
 
@@ -479,7 +486,7 @@ def _begun(row):
 @never_cache
 def cancel(request):
     """Cancel one upcoming or active occurrence. An active one's recording stops
-    unless it also carries another occurrence (then only this one is dropped).
+    when the recorder's coordinator determines that no occurrence still needs it.
 
     Corrections D7: a scheduled occurrence is independently authorized, so an
     ordinary Aircheck operator cannot cancel it. An upcoming occurrence (no live
@@ -489,9 +496,12 @@ def cancel(request):
     that speaks this release's command contract. Authorization is decided before
     any occurrence row is created or changed, and "not begun" is re-decided with
     the occurrence row locked, in the same transaction as the cancellation."""
+    from aircheck.manual import protocol
+    from aircheck.manual.authority import write_authority
     from aircheck.manual.views import UPDATE_PENDING, audit_override, may_override, recorder_compatible
+    from aircheck.models import ManualRecording
 
-    if response := operator_denial(request, fresh=True):
+    if response := operator_denial(request):
         return response
     try:
         data = _body(request)
@@ -503,80 +513,76 @@ def cancel(request):
     zone = station_zone()
     refused_live = JsonResponse({"error": "Scheduled recording in progress. You are not authorized to cancel it.",
                                  "reason": "scheduled_recording"}, status=403)
+    needs_edit = JsonResponse({"error": "Cancelling a scheduled recording needs schedule editing access.",
+                               "reason": "schedule_edit_required"}, status=403)
+
+    def editor():
+        try:
+            return bool(authorize(request.user, "schedule.edit", bypass_cache=True))
+        except ValueError:
+            return False
+
     try:
         override = may_override(request.user)
-        try:
-            rule_editor = bool(authorize(request.user, "schedule.edit", bypass_cache=True))
-        except ValueError:
-            rule_editor = False                  # capability not seeded: no rule-editing authority
         row = RecordingOccurrence.objects.filter(key=key).first()
-        if not (override or rule_editor):
-            begun = row is not None and _begun(row)
-            return refused_live if begun else JsonResponse(
-                {"error": "Cancelling a scheduled recording needs schedule editing access.",
-                 "reason": "schedule_edit_required"}, status=403)
+        if not (override or editor()):
+            return refused_live if row is not None and _begun(row) else needs_edit
     except DatabaseError:
         return JsonResponse({"error": "Recording status cannot be confirmed right now."}, status=503)
+    defaults = None
     if row is None:
         found = [c for c in resolve(now - timedelta(hours=1), now + timedelta(days=UPCOMING_DAYS), zone=zone)
                  if c.key == key]
         if not found:
             return JsonResponse({"error": "That recording is not scheduled."}, status=404)
         c = found[0]
-        row, _ = RecordingOccurrence.objects.get_or_create(key=key, defaults=dict(
-            id=occurrence_id(key), mode=c.mode, content_kind=c.content_kind, content_id=c.content_id,
-            label=c.label[:160], provenance=c.provenance, nominal_start=c.nominal_start, nominal_end=c.nominal_end,
-            rule=c.rule, rule_ids=c.rule_ids, library=c.library, state="scheduled", evidence={"name": c.identity}))
+        defaults = dict(id=occurrence_id(key), mode=c.mode, content_kind=c.content_kind, content_id=c.content_id,
+                        label=c.label[:160], provenance=c.provenance, nominal_start=c.nominal_start,
+                        nominal_end=c.nominal_end, rule=c.rule, rule_ids=c.rule_ids, library=c.library,
+                        state="scheduled", evidence={"name": c.identity})
     try:
-        with transaction.atomic():
-            # The scheduler begins (Start) or joins (combine) an occurrence only by a state-conditional update of
-            # this row, so with it locked, "not begun" stays true until this cancellation commits.
-            row = RecordingOccurrence.objects.select_for_update().get(pk=row.pk)
+        # The status exchange never holds the recorder's database authority.
+        compatible = override and recorder_compatible()
+        with write_authority(durable=False):
+            override, rule_editor = may_override(request.user), editor()
+            rows = RecordingOccurrence.objects.select_for_update()
+            row = rows.filter(key=key).first()
+            if row is None:
+                if not (override or rule_editor):
+                    return needs_edit
+                if defaults is None:
+                    return JsonResponse({"error": "That recording is no longer scheduled."}, status=404)
+                row, _ = rows.get_or_create(key=key, defaults=defaults)
             if row.state not in RecordingOccurrence.ACTIVE_STATES:
                 return JsonResponse({"error": "That recording has already finished.", "state": row.state}, status=409)
-            live = list(RecordingCoverage.objects.filter(occurrence=row, ended_at__isnull=True, recording__isnull=False)
+            live = list(RecordingCoverage.objects.filter(occurrence=row, ended_at__isnull=True, recording__open=True)
                         .select_related("recording"))
-            begun = _begun(row)
+            # Authority.start can have committed the root before the coordinator links the coverage row.
+            opener = ManualRecording.objects.filter(open=True, authority=protocol.scheduler_actor(row.pk)).first()
+            begun = bool(opener or live or _begun(row))
             if begun and not override:
                 return refused_live
-            # Which recordings this cancellation ends (a Stop command) and which only drop this program because
-            # they still carry another one. A manual recording is never stopped from here.
-            to_stop, to_end = [], []
-            for cov in live:
-                if not cov.recording.open or cov.role == "manual":
-                    continue
-                others = RecordingCoverage.objects.filter(recording=cov.recording, ended_at__isnull=True).exclude(
-                    occurrence=row).filter(occurrence__state__in=RecordingOccurrence.ACTIVE_STATES)
-                (to_end if others.exists() else to_stop).append(cov)
-            if to_stop and not recorder_compatible():
-                # Mixed versions: never cancel an occurrence whose recording the recorder cannot stop as authorized.
+            if not (override or rule_editor):
+                return needs_edit
+            if (opener or any(cov.role != "manual" for cov in live)) and not compatible:
                 return JsonResponse({"error": UPDATE_PENDING, "reason": "incompatible_command_contract"}, status=503)
             cancel_occurrences([row.pk], request.user, "operator_cancelled")
-            for cov in to_end:
-                RecordingCoverage.objects.filter(pk=cov.pk, ended_at__isnull=True).update(
-                    ended_at=now, end_reason="operator_cancelled")
+            for cov in live:
+                # Leave the scheduler's opening command history in place. The next coordinator pass can close
+                # the root or attach independently eligible coverage first.
+                if cov.role != "manual" and RecordingCoverage.objects.filter(
+                        recording=cov.recording, ended_at__isnull=True,
+                        occurrence__state__in=RecordingOccurrence.ACTIVE_STATES).exclude(occurrence=row).exists():
+                    RecordingCoverage.objects.filter(pk=cov.pk, ended_at__isnull=True).update(
+                        ended_at=now, end_reason="operator_cancelled")
     except DatabaseError:
         return JsonResponse({"error": "Recording status cannot be confirmed right now."}, status=503)
     if begun or not rule_editor:
         # Explicit override: acting account, mode, target logical root (if recording) and reason.
-        target = live[0].recording if live else None
+        target = opener or (live[0].recording if live else None)
         audit_override(request.user, "cancel", target, "scheduled_recording" if begun else "schedule_edit_required",
                        reason, occurrence=row)
-    stopped = []
-    for cov in to_stop:
-        root = cov.recording
-        from aircheck.manual import protocol
-
-        try:
-            reply = protocol.request(protocol.signed_command("stop", str(uuid.uuid4()), str(root.pk),
-                                                             protocol.actor_for(request.user), scope="override"),
-                                     timeout=2.5)
-            stopped.append({"recording_id": str(root.pk), "accepted": reply.get("accepted"),
-                            "reason": reply.get("reason")})
-        except (OSError, ValueError):
-            # The coordinator stops a recording no active occurrence wants.
-            stopped.append({"recording_id": str(root.pk), "accepted": None, "uncertain": True})
-    return JsonResponse({"cancelled": key, "stopped": stopped})
+    return JsonResponse({"cancelled": key, "stopped": []})
 
 
 @require_GET
@@ -586,7 +592,7 @@ def schedule_marks(request):
     if not request.user.is_authenticated:
         return JsonResponse({}, status=401)
     try:
-        visible = bool(authorize(request.user, "aircheck.control"))
+        visible = bool(authorize(request.user, "aircheck.control", bypass_cache=True))
     except (ValueError, DatabaseError):
         visible = False
     if not visible:
@@ -610,11 +616,22 @@ def recording_file(request, pk):
     # durable publication identity (inode, size and content digest), never a pathname reopened afterwards.
     # Verification is bounded and holds no recorder lock.
     try:
-        fd, _witness = files.open_verified(leg)
+        fd, witness = files.open_verified(leg)
     except files.Unavailable as problem:
         if problem.availability == "busy":
             return JsonResponse({"error": problem.message}, status=503)
+        if request.GET.get("verify") == "1":
+            return JsonResponse({"error": problem.message}, status=409)
         raise Http404(problem.message)
+    if request.GET.get("verify") == "1":
+        os.close(fd)
+        try:
+            files.record_verification(leg, witness)
+        except files.Refused as refusal:
+            return JsonResponse({"error": refusal.message}, status=refusal.status)
+        except DatabaseError:
+            return JsonResponse({"error": "The recorder's records are busy. Try again."}, status=503)
+        return JsonResponse({"verified": True})
     return FileResponse(os.fdopen(fd, "rb"), as_attachment=request.GET.get("download") == "1",
                         filename=leg.publication["name"])
 
@@ -627,7 +644,7 @@ _Refused = files.Refused
 
 
 def _file_denial(request):
-    if response := operator_denial(request, fresh=True):
+    if response := operator_denial(request):
         return response
     try:
         result = authorize(request.user, "library.manage_tracks", bypass_cache=True)
@@ -649,7 +666,7 @@ def _locked_leg(pk):
         raise _Refused(404, "No such recorded file.")
 
 
-def _check_settled(leg, body):
+def _check_settled(leg, body, *, will_verify=False):
     publication = leg.publication or {}
     if leg.state != "published":
         raise _Refused(409, "This file has not been published.")
@@ -660,7 +677,7 @@ def _check_settled(leg, body):
     if leg.recording.open or leg.claim is not None or leg.due is not None:
         raise _Refused(409, "The recorder is still working on this file. Try again shortly.")
     availability = file_availability(leg)
-    if availability != "available":
+    if availability != "available" and not (will_verify and availability == "unverified"):
         raise _Refused(409, {"missing": "The file is no longer available.",
                              "replaced": "A different file now has this name; nothing was changed."}.get(
                                  availability, "The file's identity could not be verified; nothing was changed."),
@@ -737,10 +754,15 @@ def _delete_result(marker, *, resumed=False):
         message = "The file was kept: " + DELETE_MESSAGES.get(cleanup, "its identity could not be verified.")
         if marker.get("cleared"):
             message += " Nothing was deleted."
+    uncertain = bool(marker.get("original_unlink_uncertain"))
+    if uncertain:
+        message = ("The original file's removal could not be confirmed." if gone else
+                   message + " The original file's removal could not be confirmed.")
     if track_id:
         message = f"Library entry deleted. {message}"
     return JsonResponse({"ok": gone or bool(track_id), "file": "removed" if gone else file,
                          "source": file, "cleanup": cleanup, "library_track_deleted": track_id,
+                         "original_unlink_uncertain": uncertain,
                          "resumed": resumed, "retry": files.resumable(marker) and not marker.get("cleared"),
                          "message": message}, status=200 if gone or track_id else 409)
 

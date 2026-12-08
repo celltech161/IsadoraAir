@@ -38,6 +38,7 @@ from collections import OrderedDict
 
 from django.core.exceptions import ValidationError
 from django.db import OperationalError, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from aircheck.manual.finalize import stat_key
@@ -158,13 +159,35 @@ def open_verified(leg, *, seconds=None):
             found = _digest(fd, size, time.monotonic() + (VERIFY_SECONDS if seconds is None else seconds))
             if found is None:
                 _refuse("busy")
-            if stat_key(os.fstat(fd)) != witness or found != digest:
+            if found != digest or stat_key(os.fstat(fd)) != witness:
                 _refuse("replaced")
             _remember(key)
+        elif stat_key(os.fstat(fd)) != witness:
+            _refuse("replaced")
         return fd, list(witness)
     except BaseException:
         os.close(fd)
         raise
+
+
+def record_verification(snapshot, witness):
+    """Remember one explicitly verified publication for all History workers."""
+    from aircheck.manual.authority import write_authority
+    from aircheck.models import ManualRecordingLeg
+    from aircheck.scheduling.views import _locked_leg
+    from library.services.track_deletion import source_witness
+
+    with write_authority(durable=False):
+        leg = _locked_leg(snapshot.pk)
+        try:
+            path = identity(leg)[0]
+            unchanged = identity(snapshot) == identity(leg) and source_witness(path) == tuple(witness)
+        except (Unavailable, OSError):
+            unchanged = False
+        if not unchanged or leg.claim is not None:
+            raise Refused(409, "The publication changed or is still being finalized. Refresh and try again.")
+        if (leg.publication or {}).get("file_witness") != witness:
+            ManualRecordingLeg.objects.filter(pk=leg.pk).update(publication=dict(leg.publication, file_witness=witness))
 
 
 # --------------------------------------------------------------------------- recovered-file review (D5.4)
@@ -217,6 +240,28 @@ def _protected_reason(exc):
     return f"still referenced by {', '.join(parts)} -- remove from those first"
 
 
+def _nowait(query, *, first=False):
+    try:
+        locked = query.select_for_update(nowait=True, of=("self",))
+        return locked.first() if first else list(locked)
+    except OperationalError as exc:
+        cause = exc.__cause__
+        if (getattr(cause, "sqlstate", None) or getattr(cause, "pgcode", None)) != "55P03":
+            raise
+        raise Refused(409, "Playout or another Library operation is using this entry. Try again.") from exc
+
+
+def _lock_playout_references(track):
+    from library.models import LogItem
+    from library.services.library_duplicate_resolution import CLAIM_WINDOW
+
+    rows = LogItem.objects.filter(track_id=track.pk).order_by("pk")
+    _nowait(rows.values_list("pk", flat=True))
+    recent = timezone.now() - CLAIM_WINDOW
+    if rows.filter(Q(playback_claimed_at__gte=recent) | Q(playback_reclaimed_at__gte=recent)).exists():
+        raise Refused(409, "Playout has recently claimed this Library entry. Try again later.")
+
+
 def begin(pk, body, user):
     """Phase 1. Returns the operation id; raises Refused."""
     from django.db.models.deletion import ProtectedError
@@ -233,7 +278,7 @@ def begin(pk, body, user):
         snapshot = ManualRecordingLeg.objects.select_related("recording").get(pk=pk)
     except (ManualRecordingLeg.DoesNotExist, ValidationError, ValueError, TypeError):
         raise Refused(404, "No such recorded file.")
-    _check_settled(snapshot, body)
+    _check_settled(snapshot, body, will_verify=True)
     try:
         fd, witness = open_verified(snapshot)
     except Unavailable as problem:
@@ -250,7 +295,7 @@ def begin(pk, body, user):
     op = str(uuid.uuid4())
     with write_authority(durable=False):
         leg = _locked_leg(pk)
-        _check_settled(leg, body)
+        _check_settled(leg, body, will_verify=True)
         publication = dict(leg.publication or {})
         if (publication.get("sha256"), publication.get("inode"), publication.get("bytes"), publication_path(leg)) != (
                 snapshot.publication.get("sha256"), snapshot.publication.get("inode"),
@@ -268,7 +313,7 @@ def begin(pk, body, user):
             raise Refused(409, "The file changed while it was being checked; nothing was changed. Try again.")
         track = None
         if leg.library_track_id:
-            track = Track.objects.select_for_update(of=("self",)).filter(pk=leg.library_track_id).first()
+            track = _nowait(Track.objects.filter(pk=leg.library_track_id), first=True)
         # The page names the Library entry it showed; a different (or newly created) one is never deleted.
         if (body.get("library_track") or None) != (track.pk if track is not None else None):
             raise Refused(409, "The Library entry changed since the page was loaded. Refresh and try again.")
@@ -285,6 +330,9 @@ def begin(pk, body, user):
             if blockers:
                 raise Refused(409, "Not deleted. The Library entry is protected: " + "; ".join(blockers) + ".",
                               blockers=blockers)
+            # The Track lock excludes new references. Lock and recheck existing references after the
+            # preliminary checks so deletion cannot race the engine's claim on one of those rows.
+            _lock_playout_references(track)
             try:
                 delete_track(track, remove_source=False)
             except ProtectedError as exc:
@@ -308,9 +356,14 @@ def _final(marker, decision):
         file, detail = "failed", "failed"
     else:
         file, detail = "retained", decision
-    if file in ("retained", "failed") and not marker.get("track_deleted"):
-        return None                                   # nothing was deleted: the file stays published
-    return dict(marker, file=file, cleanup=detail, completed_at=timezone.now().isoformat())
+    if file in ("retained", "failed") and not (marker.get("track_deleted") or marker.get("unlink_authorized")):
+        return None
+    updated = dict(marker, file=file, cleanup=detail, completed_at=timezone.now().isoformat())
+    if marker.get("unlink_authorized") and decision != "removed":
+        updated["original_unlink_uncertain"] = True
+    else:
+        updated.pop("original_unlink_uncertain", None)
+    return updated
 
 
 def _step(pk, op, perform):

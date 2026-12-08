@@ -8052,7 +8052,10 @@ class PlaybackEngine:
                     .get(pk=log_item.id)
                 )
                 expected_track_id = getattr(log_item, "track_id", locked.track_id)
-                if locked.playback_claimed_at is None and locked.track_id != expected_track_id:
+                if locked.track_id != expected_track_id:
+                    # Deletion can clear even an already-claimed historical row. Never open its cached Track.
+                    if locked.track_id is None or locked.playback_claimed_at is not None:
+                        return False
                     # A replacement (operator Swap, Web Request swap) committed after this in-memory
                     # copy was read. Adopt the committed track atomically with the claim -- under this
                     # row lock nothing else can change it, and once claimed no Swap is accepted -- so
@@ -8070,11 +8073,16 @@ class PlaybackEngine:
                 if locked.playback_claimed_at is None:
                     locked.playback_claimed_at = timezone.now()
                     locked.save(update_fields=["playback_claimed_at"])
+                elif locked.track_id is not None:
+                    # Holding the same row lock as deletion makes a fresh reopen visible before deck work.
+                    locked.playback_reclaimed_at = timezone.now()
+                    locked.save(update_fields=["playback_reclaimed_at"])
                 log_item.playback_claimed_at = locked.playback_claimed_at
                 log_item.played_at = locked.played_at
             return True
         except OperationalError as exc:
-            if getattr(getattr(exc, "__cause__", None), "pgcode", None) in _TRANSIENT_LOCK_SQLSTATES:
+            cause = exc.__cause__
+            if (getattr(cause, "sqlstate", None) or getattr(cause, "pgcode", None)) in _TRANSIENT_LOCK_SQLSTATES:
                 print(f"  Playback claim for log_item={getattr(log_item, 'id', None)} contended: {exc}")
                 return CLAIM_CONTENDED
             print(

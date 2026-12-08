@@ -290,6 +290,12 @@ class ContinuationAndLimitHandleTests(MarkedAudio):
         self.airs(first[0], self.at(10), 30)                         # A: 06:58:10 - 06:58:40
         self.airs(second[0], self.at(20), 40)                        # B joins A's root at 06:58:20
         self.airs(following[0], self.at(60), 20)
+        self.until(lambda: RecordingCoverage.objects.filter(role="associated", occurrence__content_id=self.talk.pk)
+                   .exists())
+        self.advance(int((self.at(35) - self.clock.now()).total_seconds()))
+        # The encoder drains on real time. Let the recorder commit the cut while B still airs on fixture time.
+        wait_for(lambda: ManualRecording.objects.filter(cancelled__reason="duration_limit").exists(), timeout=10)
+        self.coordinator.tick()
         self.until(self.concluded(self.talk))
         self.settle()
         starts = self.sent("start")

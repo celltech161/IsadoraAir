@@ -265,10 +265,12 @@ that deadline into the next file instead of granting a fresh allowance.
   with "The recorder is not running the same release as this page…" (503)
   until the recorder speaks the same command contract. Every override
   cancellation is audited.
-* **Active.** *Cancel* requires the same confirmation. It stops the recording
-  unless the recording also carries another active occurrence; then only this
-  occurrence's coverage ends. An operator's own manual recording is never
-  stopped by a cancellation.
+* **Active.** *Cancel* requires the same confirmation and records the
+  cancellation of the selected occurrence. The recorder's coordinator first
+  checks whether independently authorized coverage still needs the recording.
+  When none does, it closes the scheduled recording at the cancellation
+  time if the encoder can still place that cut, or closes it immediately
+  with zero added post-roll. A manual recording continues.
 * **Never revived.** A cancelled occurrence is never recorded again, even after
   a restart.
 
@@ -286,11 +288,11 @@ that deadline into the next file instead of granting a fresh allowance.
   holds ("Holds 2 programs").
   * **Which programs a file holds (corrections D4).** A file holds a program
     only when the file's own recorded span (the first and last sample the
-    recorder reported for that file) overlaps the program's actual air.
-    Belonging to the same recording is not enough: a later program's pre-roll
-    caught at the end of an earlier file, or an earlier program's post-roll at
-    the start of a later one, is *incidental* audio and never makes the file
-    that program's. The same decision sets the file's Library artist and
+    recorder reported for that file) overlaps confirmed program air or the
+    nominal Follow Clock window, with supporting coverage. A short portion of
+    genuine coverage counts. A neighboring handle is incidental when the
+    coverage and its boundary establish that explanation. Inferred closing
+    times can leave a leg's placement uncertain. The same decision sets the file's Library artist and
     title, where History lists it, the programs its row names and the Delete
     confirmation. A file whose span or whose programs' air is not known stays
     reachable under its recording, marked *coverage unknown*; no program is
@@ -304,9 +306,11 @@ that deadline into the next file instead of granting a fresh allowance.
   still available (available, missing, replaced by a different file, deleted).
   The actions are:
   * **Preview and Download (corrections D5.4).** Only the verified
-    publication is served: the file whose identity and content the recorder
-    published. A replaced or changed file is refused, never served under the
-    recording's name.
+    publication is served from the descriptor whose identity and content
+    were checked. History suspends file actions when the file needs
+    verification, including for older publications without a saved witness.
+    **Verify file** checks that publication on demand. Verified actions return
+    if its content still matches.
   * **Open in Library.** Only when the file's Library entry still exists and
     still points at this file, and the Library page is reachable for the
     viewer. A removed or re-pointed entry is shown as such, never linked.
@@ -323,8 +327,8 @@ that deadline into the next file instead of granting a fresh allowance.
   * **Delete.** After an explicit confirmation that names the physical file,
     its part, the Library effect and every program the file holds. A
     registered file is deleted through the Library's Track deletion authority
-    under its path lock and Track row lock (corrections D5.1). It is refused
-    while anything still protects the entry: a Rotation, Playlist or
+    under the Track row lock and the engine's existing LogItem claim locks.
+    It yields to in-flight playout and refuses protected entries: a Rotation, Playlist or
     protected subsystem owner, a voice track, a current or upcoming log hour,
     a deck, the queue or recent play, or an engine state that cannot be
     confirmed. Before the file is removed its verified identity (device,
@@ -338,7 +342,9 @@ that deadline into the next file instead of granting a fresh allowance.
     the Library entry is removed, and the file removal is authorized and
     recorded separately. A deletion interrupted by a restart, or stopped
     because the file was busy, is shown as such with **Finish deletion**,
-    which completes that deletion only and never removes another file.
+    which completes that deletion only and never removes another file. If a
+    replacement appears after unlink authorization, History retains the
+    deletion record and reports when removal of the original is uncertain.
   * Deleting a file never erases or alters the occurrence, its captured
     coverage, or its state: the airing stays recorded (not missed or failed),
     and the entry shows "File deleted" with who deleted it.

@@ -1152,6 +1152,8 @@ class LogItem(models.Model):
     # One-way engine commitment for this concrete occurrence. This closes the
     # row to late scheduling/dedication mutation; it is not evidence of air.
     playback_claimed_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    # An existing occurrence can reopen. Keep its first claim immutable while recording the new admission.
+    playback_reclaimed_at = models.DateTimeField(null=True, blank=True, editable=False)
     played_at = models.DateTimeField(null=True, blank=True)
 
     # Roadmap 2.27: which writer created this occurrence. Set once at

@@ -310,10 +310,17 @@ class Coordinator:
         changes = {}
         if found.start and occurrence.actual_start != found.start:
             changes["actual_start"] = found.start
-        if found.end and occurrence.actual_end != found.end:
-            changes["actual_end"] = found.end
-            changes["evidence"] = dict(occurrence.evidence, end_reason=found.reason, first_item=found.first_item,
-                                       next_start=found.next_start.isoformat() if found.next_start else None)
+        if found.end:
+            details = dict(occurrence.evidence, end_reason=found.reason, first_item=found.first_item,
+                           next_start=found.next_start.isoformat() if found.next_start else None)
+            if found.confirmed_end is not None:
+                details["confirmed_air_end"] = found.confirmed_end.isoformat()
+            else:
+                details.pop("confirmed_air_end", None)
+            if occurrence.actual_end != found.end:
+                changes["actual_end"] = found.end
+            if details != occurrence.evidence:
+                changes["evidence"] = details
         if occurrence.state == "scheduled" and not found.start and now >= occurrence.nominal_start:
             changes["state"] = "waiting"
         if changes:
@@ -667,7 +674,7 @@ class Coordinator:
         # has been cancelled and a combined occurrence is now holding the root.
         cov = RecordingCoverage.objects.filter(recording=root, role="opened").order_by("begun_at").first()
         if cov is None:
-            self.stop_orphan(root, now)
+            self.stop_orphan(root)
             return
         state = cov.requested
         if state.get("stop_terminal_refusal"):
@@ -719,9 +726,7 @@ class Coordinator:
                 # Its Start was accepted after this coordinator stopped waiting for the reply.
                 RecordingCoverage.objects.create(occurrence=occurrence, recording=root, role="opened",
                                                  begun_at=now, requested={"adopted": True})
-            else:
-                self.stop(root, None, 0, now, reason="occurrences_closed")
-            return
+                return
         if root.state == "waiting":
             return                                   # the recorder's continuation, gated by eligibility
         outside_start = [o for o in held if o.mode == "clock" and not bounds[o.pk].airing and now < o.nominal_start]
@@ -732,9 +737,6 @@ class Coordinator:
                     outcome=dict(occurrence.outcome, final_reason="scheduled_occurrence_ended"), updated_at=now)
                 self.end_coverage(cov, now, "clock_before_window")
         held = [o for o in held if o not in outside_start]
-        if not held and not outside_start:
-            self.stop(root, None, 0, now, reason="occurrences_closed")
-            return
         # A ring probe cannot reserve the opening through encoder drain and
         # staging. Keep recording when another eligible occurrence has begun,
         # for both sequential and overlapping handoffs.
@@ -745,7 +747,14 @@ class Coordinator:
             if self.combine(candidate, root, held, now, reason=reason) and still_due:
                 held.append(candidate)
         if not held:
-            self.stop(root, None, 0, now, reason="clock_before_window")
+            if outside_start:
+                self.stop(root, None, 0, now, reason="clock_before_window")
+            else:
+                # Use the durable cancellation time if the existing encoder hold-back can still place it.
+                cancelled = RecordingOccurrence.objects.filter(
+                    pk__in=[cov.occurrence_id for cov in mine], state="cancelled",
+                    cancelled_at__lte=now).order_by("-cancelled_at").values_list("cancelled_at", flat=True).first()
+                self.stop(root, cancelled, 0, now, reason="occurrences_closed")
             return
         stops = [(o, *self.stop_boundary(o, bounds[o.pk])) for o in held]
         if all(end is not None for _, end, _, _ in stops):
@@ -811,10 +820,10 @@ class Coordinator:
         reason = "end_not_observed" if bound.reason == "end_not_observed" else "scheduled_end"
         return end, post_roll, reason
 
-    def stop_orphan(self, root, now):
+    def stop_orphan(self, root):
         command = uuid.uuid5(root.pk, "stop:orphan")
         try:
-            self.transport.command("stop", str(command), str(root.pk), root.authority, None)
+            self.transport.command("stop", str(command), str(root.pk), root.authority, {"post_roll": 0})
         except (OSError, ValueError) as exc:
             self.unreachable(str(exc))
 
@@ -838,7 +847,8 @@ class Coordinator:
                     outcome=dict(occurrence.outcome, combined_with=[str(o.pk) for o in held], combined_reason=reason)):
                 return False
             RecordingCoverage.objects.get_or_create(occurrence=occurrence, recording=root,
-                                                    defaults={"role": "associated", "begun_at": now})
+                                                    defaults={"role": "associated", "begun_at": now,
+                                                              "requested": {"association": reason}})
         return True
 
     def cover_manually(self, occurrence, root, bound, now):

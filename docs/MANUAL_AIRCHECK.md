@@ -202,7 +202,11 @@ recordings can be commanded. Aircheck stays install-only: no update starts,
 restarts or enables the recorder, and it is not added to the automatic core
 restart set. The protected Update Center lifecycle applies (collect static
 assets, apply 0011 under its trusted migration authorization, restart
-Gunicorn); an OS operator restarts the recorder afterwards.
+Gunicorn). Apply the additive `library.0105_logitem_playback_reclaimed_at`
+migration before refreshing the engine. The signed restart plan must refresh
+Gunicorn and the engine and pass the engine restart safety gate. An OS
+operator restarts the recorder afterwards. Registered recording deletion
+requires the refreshed engine's LogItem claim and reopen checks.
 
 Before the source advances, confirm quiescence, against the real upcoming
 schedule and not only materialized occurrences:
@@ -214,13 +218,13 @@ schedule and not only materialized occurrences:
   unfinished file deletion;
 * no scheduled recording due within the 30-minute arm window.
 
-From before the source advances until both sides run this release and
-readiness is verified, hold recording commands, rule and occurrence changes,
-file actions in the Recording workspace and Admin requeue/retry actions, and
-do not grant new Remote DJ Aircheck access. Keep old web processes from
-serving once the new recorder runs (the old cancel path would change
-occurrences before the new recorder refuses its Stop). Check quiescence again
-immediately before restarting the recorder.
+Hold recording commands, rule and occurrence changes, workspace file actions,
+Aircheck Admin configuration and requeue/retry, and new Remote DJ Aircheck
+grants from before the source advances. Drain in-flight requests before the
+update. Confirm the old web workers have exited and the engine is running the
+candidate with fresh queue and deck state. Check quiescence again immediately
+before restarting the recorder. Restore Aircheck access after verifying all
+three components and recorder readiness.
 
 After `sudo systemctl restart isadoraair-manual-aircheck.service`, verify in
 Monitoring and the status API: the candidate code and `command_contract` 2; a

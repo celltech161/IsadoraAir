@@ -377,9 +377,8 @@ class PublicationIdentityTests(WorkerFixture):
                 leg.refresh_from_db()
                 if registered:
                     self.assertFalse(Track.objects.filter(pk=track.pk).exists())
-                    self.assertEqual(leg.publication["deletion"]["file"], "retained")
-                else:
-                    self.assertNotIn("deletion", leg.publication)
+                self.assertEqual(leg.publication["deletion"]["file"], "retained")
+                self.assertTrue(leg.publication["deletion"]["original_unlink_uncertain"])
                 replacement.unlink()
 
     def test_stale_track_association_is_refused(self):

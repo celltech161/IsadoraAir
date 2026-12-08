@@ -27,16 +27,14 @@ _ALWAYS_ALLOWED_PREFIXES = (
 # signal receivers below so the very next request sees the update.
 # Kept as a plain dict (single-process reload semantics) rather than
 # the Django cache framework so a config change lands in this worker
-# with no round-trip to memcached/redis; each gunicorn worker refreshes
-# independently on next request after signal invalidation.
+# with no round-trip to memcached/redis. The signals refresh only the worker
+# that performed the edit. Aircheck routes read the database on each request.
 _GROUP_MAP_CACHE = None
+_FRESH_ACCESS_PREFIXES = ("/api/aircheck/", "/api/recording/", "/recording/")
 
 
 def _load_group_map():
-    """Read every GroupAccess row and build a dict of
-    group_name -> {prefixes, exact, regex, landing_url, priority}. Called
-    lazily; result cached in _GROUP_MAP_CACHE until a GroupAccess
-    save/delete invalidates it."""
+    """Read and compile the GroupAccess rows."""
     from library.models import GroupAccess
     result = {}
     for ga in GroupAccess.objects.select_related("group").all():
@@ -50,11 +48,11 @@ def _load_group_map():
     return result
 
 
-def get_group_access_map():
-    """Public accessor for the cached group->access map. Used by both
-    the middleware and the nav_menu context processor -- keeping the
-    lookup in one place means a template's nav filter and the actual
-    permission gate can never drift."""
+def get_group_access_map(*, path=None):
+    """Return the group access map, reading it fresh for sensitive paths."""
+    if path and path.startswith(_FRESH_ACCESS_PREFIXES):
+        # GroupAccess signals invalidate only the worker receiving them.
+        return _load_group_map()
     global _GROUP_MAP_CACHE
     if _GROUP_MAP_CACHE is None:
         _GROUP_MAP_CACHE = _load_group_map()
@@ -134,7 +132,7 @@ class GroupBasedAccessMiddleware:
         if any(path.startswith(p) for p in _ALWAYS_ALLOWED_PREFIXES):
             return self.get_response(request)
 
-        access_map = get_group_access_map()
+        access_map = get_group_access_map(path=path)
         user_group_names = set(user.groups.values_list("name", flat=True))
         recognized = user_group_names & set(access_map.keys())
 

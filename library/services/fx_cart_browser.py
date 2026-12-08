@@ -42,11 +42,13 @@ from pathlib import Path
 from django.conf import settings
 
 from library.management.commands.import_songs import SUPPORTED_EXT
+from library.models import FXCart
 
 CARTS_ROOT = "/srv/isadoraair/carts"
 MAX_ENTRIES = 1000
 MAX_VISITED = 2000
 MAX_PATH = 1024
+CART_PATH_MAX_LENGTH = FXCart._meta.get_field("filepath").max_length
 
 
 class BrowseError(ValueError):
@@ -100,6 +102,8 @@ def _eligible(resolved, info, permitted):
     if not any(_inside(resolved, root) for _key, _label, root in permitted):
         allowed = ", ".join(str(root) for _key, _label, root in permitted)
         raise BrowseError(f"Choose a file inside a permitted media folder ({allowed}).")
+    if len(str(resolved)) > CART_PATH_MAX_LENGTH:
+        raise BrowseError("Enter a valid file path.")
     if info is None:
         raise BrowseError("No audio file exists at that path.")
     mode = info.st_mode
@@ -224,11 +228,8 @@ def start_listing(current="", query=""):
 def validate_cart_path(value):
     """The canonical target to save for a cart's Filepath, or BrowseError explaining why it cannot be saved."""
     text = str(value or "")
-    if "\x00" in text or len(text) > 512:
+    if "\x00" in text or len(text) > CART_PATH_MAX_LENGTH:
         raise BrowseError("Enter a valid file path.")
     if not os.path.isabs(text):
         raise BrowseError("Enter an absolute path, for example /srv/isadoraair/carts/laugh.wav.")
-    canonical = str(cart_target(text))
-    if len(canonical) > 512:
-        raise BrowseError("Enter a valid file path.")
-    return canonical
+    return str(cart_target(text))

@@ -22,6 +22,7 @@ from django.test import TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
+from aircheck.manual.finalize import stat_key
 from aircheck.models import (ManualAircheckConfig, ManualRecording, ManualRecordingLeg, RecordingCoverage,
                              RecordingOccurrence)
 from aircheck.scheduling.resolve import occurrence_id
@@ -111,7 +112,8 @@ class FileFixture(TransactionTestCase):
             id=uuid4(), recording=root, ordinal=ordinal, started_at=timezone.now() + timedelta(seconds=ordinal),
             owner=root.owner, manifest={}, state="published", recovered=recovered, library_state=library_state,
             publication={"name": name, "inode": info.st_ino, "bytes": info.st_size, "duration_seconds": seconds,
-                         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "cleanup_complete": True})
+                         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "cleanup_complete": True,
+                         "file_witness": list(stat_key(info))})
 
     def register(self, leg):
         from library.management.commands.sync_track_file import sync_track_file

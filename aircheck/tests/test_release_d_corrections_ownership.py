@@ -333,7 +333,9 @@ class OccurrenceCancelTests(WebFixture, TestCase):
         self.assertEqual(self.recorder.sent, [])
         self.recorder.contract = protocol.COMMAND_CONTRACT
         self.assertEqual(self.cancel(self.station_admin, occurrence.key).status_code, 200)
-        self.assertEqual(self.recorder.sent[-1]["scope"], "override")
+        self.assertEqual(self.recorder.sent, [])
+        occurrence.refresh_from_db()
+        self.assertEqual(occurrence.state, "cancelled")
         [audit] = self.audits()
         self.assertEqual((audit["action"], audit["occurrence"], audit["root"]), ("cancel", str(occurrence.pk), str(root.pk)))
 

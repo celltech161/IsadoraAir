@@ -25,6 +25,7 @@
   const players = new Map();           // occurrence|leg|publication -> <audio>
   let usedRows = new Map();
   let usedPlayers = new Map();
+  let overviewRequest = 0;
 
   const el = (tag, attrs = {}, ...children) => {
     const node = document.createElement(tag);
@@ -123,7 +124,8 @@
   // Release D (D5): one entry per published file (continuation and recovered legs are separate files).
   // Buttons are offered from the server's own action flags; the server re-checks every request.
   const AVAILABILITY = {
-    available: null, missing: 'File missing', replaced: 'File replaced by another file',
+    available: null, unverified: 'File needs verification', missing: 'File missing',
+    replaced: 'File replaced by another file',
     deleted: 'File deleted', deleting: 'Deletion not finished', unknown: 'File location unknown',
   };
   const KEPT = {
@@ -198,9 +200,11 @@
     const deleted = file.deleted;
     const parts = [`Deleted by ${deleted.by || 'an operator'}${deleted.at ? ` on ${when(deleted.at)}` : ''}`];
     if (deleted.file === 'retained' || deleted.file === 'failed') {
-      parts.push(`Library entry deleted; file kept: ${KEPT[deleted.cleanup] || 'its removal was refused'}`);
+      if (deleted.track_deleted) parts.push('Library entry deleted');
+      parts.push(`File kept: ${KEPT[deleted.cleanup] || 'its removal was refused'}`);
     } else if (deleted.file === 'absent') parts.push('the file was already gone');
     else if (['pending', 'unlinking'].includes(deleted.file)) parts.push('not finished');
+    if (deleted.original_unlink_uncertain) parts.push('Original file removal could not be confirmed');
     return parts.join(' · ');
   }
 
@@ -233,6 +237,13 @@
     if (file.url) {
       actions.push(player(file, item));
       actions.push(el('a', {class: 'btn-small', href: `${file.url}?download=1`}, 'Download'));
+    }
+    if (file.verify_url) {
+      actions.push(el('button', {class: 'btn-small', type: 'button', onclick: async () => {
+        try { await send(`${file.verify_url}?verify=1`, 'GET'); }
+        catch (e) { problem(e.message); return; }
+        load();
+      }}, 'Verify file'));
     }
     if (file.track_url) actions.push(el('a', {class: 'btn-small', href: file.track_url}, 'Open in Library'));
     if (file.actions.add_to_library) {
@@ -345,13 +356,23 @@
   }
 
   async function load() {
+    const request = ++overviewRequest;
     try {
       const response = await fetch(root.dataset.overviewUrl, {cache: 'no-store'});
+      if (request !== overviewRequest) return;
+      if ([401, 403].includes(response.status) || response.redirected) {
+        data = {active: [], upcoming: [], history: [], rules: []};
+        render();
+        document.getElementById('recStatus').textContent = 'Recordings are unavailable for this account';
+        return;
+      }
       if (!response.ok) throw new Error(`Recordings are unavailable (${response.status})`);
-      data = await response.json();
+      const updated = await response.json();
+      if (request !== overviewRequest) return;
+      data = updated;
       render();
     } catch (e) {
-      problem(e.message);
+      if (request === overviewRequest) problem(e.message);
     }
   }
 

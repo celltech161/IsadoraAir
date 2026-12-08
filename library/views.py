@@ -139,7 +139,7 @@ def _path_reachable_for(user, path):
         return False
     if user.is_staff or user.is_superuser:
         return True
-    access_map = get_group_access_map()
+    access_map = get_group_access_map(path=path)
     for name in set(user.groups.values_list("name", flat=True)) & set(access_map):
         access = access_map[name]
         if path in access["exact"] or any(path.startswith(prefix) for prefix in access["prefixes"]) \
@@ -152,7 +152,7 @@ def _show_manual_aircheck(user):
     from authz.evaluator import SCHEDULE_POLICY_IGNORE
 
     try:
-        holds = bool(authorize(user, "aircheck.control", schedule_policy=SCHEDULE_POLICY_IGNORE))
+        holds = bool(authorize(user, "aircheck.control", schedule_policy=SCHEDULE_POLICY_IGNORE, bypass_cache=True))
     except ValueError:
         return False
     return holds and all(

@@ -161,6 +161,7 @@ class ConfirmedMembershipTests(MembershipFixture):
         x = self.program("Morning Show - 2026-12-01", utc(1, 6), utc(1, 7))
         y = self.program("Talk Hour - 2026-12-01", utc(1, 7), utc(1, 8))
         rec = self.root(x, y)
+        RecordingCoverage.objects.filter(recording=rec, occurrence=y).update(begun_at=utc(1, 7, 0, 6))
         tail = self.file(rec, "tail.flac", utc(1, 6, 30), utc(1, 7, 0, 5), ordinal=1)
         rest = self.file(rec, "rest.flac", utc(1, 7, 0, 9), utc(1, 8, 0, 5), ordinal=2)
         self.assertEqual(self.statuses(tail), {x.label: ("member", "partial"), y.label: ("incidental", None)})

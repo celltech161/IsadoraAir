@@ -257,8 +257,14 @@ class ClosingHandleTests(TimedAudio):
         occurrence, root = self.occurrence(self.morning), ManualRecording.objects.get(open=True)
         cancelled_at = self.clock.now()
         if entry == "cancel":
-            reply = self.web_cancel(occurrence)
-            self.assertEqual([s["accepted"] for s in reply["stopped"]], [True], reply)
+            with patch("aircheck.scheduling.views.timezone") as workspace_clock:
+                workspace_clock.now.return_value = cancelled_at
+                reply = self.web_cancel(occurrence)
+            self.assertEqual(reply["stopped"], [])
+            self.assertTrue(ManualRecording.objects.filter(pk=root.pk, open=True).exists())
+            self.advance(1)
+            self.assertEqual(self.first_stop(), (cancelled_at + timedelta(seconds=1),
+                                                 {"post_roll": 0, "at_utc_ns": coordination.ns(cancelled_at)}))
         else:
             self.web_stop(root)
         self.settle()

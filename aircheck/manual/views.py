@@ -34,11 +34,11 @@ UPDATE_PENDING = ("The recorder is not running the same release as this page. Re
 logger = logging.getLogger(__name__)
 
 
-def operator_denial(request, *, fresh=False):
+def operator_denial(request):
     if not request.user.is_authenticated:
         return JsonResponse({"reason": "Sign in to use Aircheck."}, status=401)
     try:
-        result = authorize(request.user, CAPABILITY, bypass_cache=fresh)
+        result = authorize(request.user, CAPABILITY, bypass_cache=True)
     except ValueError:
         return JsonResponse({"reason": "Aircheck capability is unavailable."}, status=403)
     except DatabaseError:
@@ -125,8 +125,9 @@ def audit_override(user, action, root, refusal, reason="", *, occurrence=None, c
     from monitoring.models import emit_event   # never raises (its own contract)
 
     emit_event(category="authz", level="warning",
-               title="Aircheck recording stopped by station override" if action == "stop"
-               else "Scheduled recording cancelled by station override",
+               title={"stop": "Aircheck recording stopped by station override",
+                      "cancel": "Scheduled recording cancelled by station override",
+                      "disable": "Aircheck disabled by station override"}[action],
                detail=detail, dedupe_key=f"authz|aircheck_override|{action}|{uuid4()}")
 
 
@@ -231,7 +232,7 @@ def status(request):
 @csrf_protect
 @never_cache
 def command(request):
-    if response := operator_denial(request, fresh=True):
+    if response := operator_denial(request):
         return response
     try:
         body = request.body

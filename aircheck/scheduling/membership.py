@@ -1,27 +1,15 @@
-"""Which programs one physical recording file holds (2.1-B Release D corrections, D4.1).
+"""Attribute a physical file to programs for History and Library metadata.
 
-One decision, used everywhere a file is attributed to programs: the Library artist and title, where Recording
-History lists the file, the programs its row names and the Delete confirmation.
-
-An occurrence is associated with a whole recording root (coverage rows), but a root can have several files
-(continuations, duration rollovers, recoveries). A file *holds* a program only when its own recorded span --
-the first and end sample the recorder reported for that leg -- overlaps the program's actual air. Handles are
-not membership: a later program's pre-roll captured at the end of an earlier file, or an earlier program's
-post-roll at the start of a later one, lies outside that program's actual air and does not count.
-
-* ``member``: the spans overlap. ``extent`` is ``full`` when the file holds the program's whole air (within
-  the scheduler's TOLERANCE), else ``partial`` (or ``unknown`` while its end is not known).
-* ``incidental``: the file holds only a sliver of the program's air at one of its own edges -- no longer than
-  the recording's handles (plus TOLERANCE) -- while the program's air continues beyond the file on that side.
-  That is neighboring audio a handle (or a cut) caught, not the program: like ``absent`` it is never claimed
-  for this file, but the file is not said to be disjoint from it either.
-* ``absent``: both spans are known and do not overlap. The program is never claimed for this file.
-* ``unknown``: the file's span or the program's air is not known. The file stays reachable under its
-  recording, marked unknown; no title claims the program for it.
-
-The occurrence coverage calculation (Release B F1) is not changed here.
+The recorder's reported sample span intersects nominal bounds for Follow Clock and observed air for
+Follow Program. A root may have several legs. A small intersection is program material when positive
+coverage reaches it. A neighboring handle explains incidental material only when the relevant
+associations and handle boundary support that conclusion. Inconclusive placement remains visible in History.
 """
 from dataclasses import dataclass
+from datetime import timedelta
+from uuid import UUID
+
+from django.utils.dateparse import parse_datetime
 
 MEMBER, INCIDENTAL, ABSENT, UNKNOWN = "member", "incidental", "absent", "unknown"
 NOT_HELD = (INCIDENTAL, ABSENT)
@@ -45,35 +33,89 @@ def leg_span(leg):
     return first, end
 
 
-def handle_margin(occurrences):
-    """The longest stretch of neighboring audio a handle can add at a file's edge: the recording's largest
-    pre- or post-roll, plus TOLERANCE."""
-    from datetime import timedelta
+@dataclass(frozen=True)
+class Association:
+    occurrence: object
+    coverage: object
+    opens: bool
 
+    @property
+    def bounds(self):
+        o = self.occurrence
+        if o.mode == "clock":
+            return o.nominal_start, o.nominal_end
+        if (o.evidence or {}).get("end_reason") == "end_not_observed":
+            confirmed = (o.evidence or {}).get("confirmed_air_end")
+            return o.actual_start, parse_datetime(confirmed) if confirmed else None
+        return o.actual_start, o.actual_end
+
+    @property
+    def inferred_end(self):
+        return self.occurrence.mode == "program" and self.occurrence.evidence.get("end_reason") == "end_not_observed"
+
+    def authorized(self, start, end):
+        cov = self.coverage
+        if cov is None:
+            return self.opens                       # legacy root explicitly names its scheduler opener
+        if cov.ended_at is not None and cov.ended_at <= start:
+            return False
+        # Opening can use the ring from before admission. The coordinator can also
+        # associate an already-aired occurrence specifically because this root captured it.
+        return (self.opens or cov.role == "opened" or cov.begun_at < end
+                or cov.requested.get("association") == "within_open_recording")
+
+
+def _neighbor_handle(span, start, end, association, neighbors):
     from aircheck.scheduling.coordinator import TOLERANCE
 
-    rolls = [max(o.pre_roll or 0, o.post_roll or 0) for o in occurrences]
-    return TOLERANCE + timedelta(seconds=max(rolls, default=0))
+    first, last = span
+    coverage = association.coverage
+    if coverage is None:
+        return False
+    for neighbor in neighbors:
+        if neighbor is association or neighbor.inferred_end:
+            continue
+        before, after = neighbor.bounds
+        if before is None or after is None or max(before, first) >= min(after, last):
+            continue
+        if not neighbor.authorized(max(first, before), min(last, after)):
+            continue
+        occurrence = neighbor.occurrence
+        if (coverage.begun_at >= last and first < start < last and end > last
+                and abs(start - after) <= TOLERANCE and occurrence.post_roll > 0
+                and last <= after + timedelta(seconds=occurrence.post_roll) + TOLERANCE):
+            return True
+        if (coverage.ended_at is not None and coverage.ended_at <= first and start < first < end < last
+                and abs(before - end) <= TOLERANCE and occurrence.pre_roll > 0
+                and first >= before - timedelta(seconds=occurrence.pre_roll) - TOLERANCE):
+            return True
+    return False
 
 
-def decide(leg, occurrence, *, span=None, margin=None):
+def _decide(span, association, neighbors):
     from aircheck.models import RecordingOccurrence
     from aircheck.scheduling.coordinator import TOLERANCE
 
-    span = leg_span(leg) if span is None else span
-    margin = handle_margin([occurrence]) if margin is None else margin
-    start, end = occurrence.actual_start, occurrence.actual_end
+    occurrence = association.occurrence
+    start, end = association.bounds
     if span is None or start is None:
         return Membership(occurrence, UNKNOWN)
     first, last = span
-    if start >= last or (end is not None and end <= first):
+    if start >= last:
         return Membership(occurrence, ABSENT)
-    # A sliver at the file's closing edge of a program that goes on after it, or at its opening edge of one
-    # that began before it: handle (or cut) audio, not this program's recording.
-    if start > first and last - start <= margin and (end is None or end > last):
-        return Membership(occurrence, INCIDENTAL)
-    if end is not None and end < last and end - first <= margin and start < first:
-        return Membership(occurrence, INCIDENTAL)
+    if association.inferred_end:
+        # The grace cut is an encoder decision. Air is established at the actual start and through
+        # the last positively observed contribution, never by the grace time itself.
+        proven = (first <= start or (end is not None and first < end))
+        if proven and association.authorized(max(first, start), min(last, end) if end and end > start else last):
+            return Membership(occurrence, MEMBER, "unknown")
+        return Membership(occurrence, UNKNOWN)
+    if end is not None and end <= first:
+        return Membership(occurrence, ABSENT)
+    if not association.authorized(max(first, start), min(last, end) if end is not None else last):
+        if end is not None and _neighbor_handle(span, start, end, association, neighbors):
+            return Membership(occurrence, INCIDENTAL)
+        return Membership(occurrence, UNKNOWN)
     if end is None:
         still_airing = occurrence.state in RecordingOccurrence.ACTIVE_STATES
         return Membership(occurrence, MEMBER, "partial" if not still_airing and first > start + TOLERANCE
@@ -82,29 +124,31 @@ def decide(leg, occurrence, *, span=None, margin=None):
     return Membership(occurrence, MEMBER, "full" if full else "partial")
 
 
-def ordered_occurrences(recording):
-    """The recording's occurrences: the one that opened it first, then in the order they joined."""
+def ordered_associations(recording):
+    """The recording's opener first, then its other associations in the order they joined."""
     from aircheck.manual.protocol import SCHEDULER_PREFIX
     from aircheck.models import RecordingCoverage, RecordingOccurrence
 
-    from uuid import UUID
-
-    opener = None
+    owner = None
     if recording.authority.startswith(SCHEDULER_PREFIX):
         try:
-            opener = RecordingOccurrence.objects.filter(pk=UUID(recording.authority[len(SCHEDULER_PREFIX):])).first()
+            owner = UUID(recording.authority[len(SCHEDULER_PREFIX):])
         except ValueError:
-            opener = None                        # not an occurrence id: no opener, only the coverage rows
-    joined = []
-    for cov in RecordingCoverage.objects.filter(recording=recording).select_related("occurrence").order_by(
-            "begun_at", "id"):
-        if cov.occurrence not in joined:
-            joined.append(cov.occurrence)
-    return ([opener] if opener else []) + [o for o in joined if opener is None or o.pk != opener.pk]
+            pass
+    associations = [
+        Association(cov.occurrence, cov, cov.occurrence_id == owner)
+        for cov in RecordingCoverage.objects.filter(recording=recording).select_related("occurrence").order_by(
+            "begun_at", "id")
+    ]
+    if owner is not None and not any(a.opens for a in associations):
+        opener = RecordingOccurrence.objects.filter(pk=owner).first()
+        if opener:
+            associations.insert(0, Association(opener, None, True))
+    return sorted(associations, key=lambda a: not a.opens)
 
 
-def memberships(leg, occurrences=None):
+def memberships(leg, associations=None):
     """Every associated occurrence's membership for this leg, in recording order."""
-    occurrences = ordered_occurrences(leg.recording) if occurrences is None else occurrences
-    span, margin = leg_span(leg), handle_margin(occurrences)
-    return [decide(leg, occurrence, span=span, margin=margin) for occurrence in occurrences]
+    associations = ordered_associations(leg.recording) if associations is None else associations
+    span = leg_span(leg)
+    return [_decide(span, association, associations) for association in associations]

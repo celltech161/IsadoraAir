@@ -53,6 +53,19 @@ class FXCartCorrectionTests(TestCase):
         return alias
 
     # ------------------------------------------------------------ D6.1 canonical target
+    def test_overlong_canonical_file_and_short_alias_are_never_offered(self):
+        folder = self.carts / ("a" * 170) / ("b" * 170) / ("c" * 170)
+        folder.mkdir(parents=True)
+        long_path = folder / "cart.wav"
+        long_path.write_bytes(b"RIFF fixture")
+        alias = self.link("quick.wav", long_path)
+        self.assertGreater(len(str(long_path)), FXCart._meta.get_field("filepath").max_length)
+        self.assertEqual(self.browse(root="carts", path=folder.relative_to(self.carts).as_posix()).json()["files"], [])
+        self.assertNotIn(alias.name, [f["name"] for f in self.browse(root="carts").json()["files"]])
+        self.assertContains(self.add(str(long_path)), "at most 512 characters")
+        self.assertContains(self.add(str(alias)), "Enter a valid file path.")
+        self.assertFalse(FXCart.objects.exists())
+
     def test_alias_is_saved_as_its_canonical_target(self):
         alias = self.link("shortcut.wav", self.carts / "laugh.wav")
         self.assertEqual(self.add(str(alias)).status_code, 302)

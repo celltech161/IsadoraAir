@@ -231,7 +231,7 @@ class OverviewAndCancelTests(Fixture, TestCase):
             self.client.force_login(user)
             self.assertIn(self.post(reverse("aircheck:recording-cancel"), {"key": "x"}).status_code, (302, 403))
 
-    def test_cancelling_an_active_occurrence_stops_its_scheduled_recording_but_never_a_manual_one(self):
+    def test_cancelling_an_active_occurrence_hands_closure_to_the_coordinator(self):
         occurrence = self.occurrence()
         root, _ = self.recording(protocol.scheduler_actor(occurrence.pk))
         self.cover(occurrence, root)
@@ -239,11 +239,12 @@ class OverviewAndCancelTests(Fixture, TestCase):
         # recorder speaking this release's command contract.
         self.client.force_login(self.station_admin)
         self.enterContext(patch("aircheck.manual.views.recorder_compatible", return_value=True))
-        with patch("aircheck.manual.protocol.request", side_effect=lambda message, **_: {
-                "command_id": protocol.authenticate(message)["command_id"], "accepted": True}) as send:
+        with patch("aircheck.manual.protocol.request") as send:
             response = self.post(reverse("aircheck:recording-cancel"), {"key": occurrence.key})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(protocol.authenticate(send.call_args.args[0])["action"], "stop")
+        send.assert_not_called()
+        self.assertEqual(response.json()["stopped"], [])
+        self.assertTrue(ManualRecording.objects.get(pk=root.pk).open)
         self.assertEqual(RecordingOccurrence.objects.get(pk=occurrence.pk).state, "cancelled")
 
         ManualRecording.objects.filter(pk=root.pk).update(open=False)

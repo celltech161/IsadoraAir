@@ -47,6 +47,7 @@ class Boundaries:
     next_start: object = None
     not_aired: bool = False
     member_airing: bool = False
+    confirmed_end: object = None
 
 
 def _hour_starts(log_date, log_hour, zone):
@@ -186,6 +187,7 @@ def program_boundaries(occurrence, next_run, now, *, zone=None):
         result.end, result.reason = last_end, "next_program_not_observed"
     elif now >= deadline:
         result.end, result.reason = max(deadline, last_end), "end_not_observed"
+        result.confirmed_end = last_end
     return result
 
 

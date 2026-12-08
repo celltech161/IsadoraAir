@@ -18,6 +18,7 @@
   let pending = readPending();
   let sending = false;
   let snapshot = null;
+  let accessRefused = false;
   let snapshotAt = 0;
   let nextPoll = 0;
   let flight = null;
@@ -94,6 +95,7 @@
   }
 
   function currentPhase(now) {
+    if (accessRefused) return ['unavailable', 'Not available for this account', 'Aircheck access unavailable', 'OFF', true];
     if (pending) {
       const operation = pending.action === 'stop' ? 'Stop' : 'Start';
       return sending
@@ -227,9 +229,17 @@
       const url = new URL(button.dataset.statusUrl, location.href);
       if (pending) url.searchParams.set('receipt', pending.command_id);
       const response = await fetch(url, {cache: 'no-store', signal: active.signal});
+      if (flight !== active || active.signal.aborted) return;
+      if ([401, 403].includes(response.status) || response.redirected) {
+        snapshot = null;
+        accessRefused = true;
+        snapshotAt = 0;
+        return;
+      }
       if (!response.ok) throw new Error('status unavailable');
       const data = await response.json();
       if (flight !== active || active.signal.aborted) return;
+      accessRefused = false;
       acceptReceipt(data.receipt);
       reconcileExpected(data);
       // A delayed snapshot containing the old running root cannot undo Stop.

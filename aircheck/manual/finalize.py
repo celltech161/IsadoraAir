@@ -359,27 +359,29 @@ class Finalizer:
 
     @contextmanager
     def verified(self, plan, key, directory):
+        """Yield the open descriptor and the complete witness established during hashing."""
         fd = os.open(plan[key], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
-        with os.fdopen(fd, "rb") as file:
+        with os.fdopen(fd, "rb"):
             info = os.fstat(fd)
             if (not stat.S_ISREG(info.st_mode) or info.st_ino != plan["inode"] or info.st_size != plan["bytes"]
                     or digest_file(fd) != plan["sha256"]):
                 raise DisputedSource("publication identity, extent, or content differs from the durable candidate")
             # 2.1-B Release D corrections (D5.2): the digest proves only the bytes read while the file was
             # unchanged; a write during hashing changes its modification or change time.
-            if stat_key(os.fstat(fd)) != stat_key(info):
+            witness = stat_key(info)
+            if stat_key(os.fstat(fd)) != witness:
                 raise DisputedSource("publication changed while its content was verified")
-            yield fd
+            yield fd, witness
 
     def publish(self, leg):
         self.verify_destination(leg)
         plan = leg.publication
         root, output = self.binding.root_fd, self.binding.output_fd
         try:
-            with self.verified(plan, "name", output) as final:
+            with self.verified(plan, "name", output) as (final, _witness):
                 os.fsync(final)
         except FileNotFoundError:
-            with self.verified(plan, "candidate", root) as candidate:
+            with self.verified(plan, "candidate", root) as (candidate, _witness):
                 os.fsync(candidate)
                 self.binding.verify()
                 try:
