@@ -264,13 +264,18 @@ class Ring:
         ``arrival`` is the command's {"mono_ns", "utc_ns"}. Raises PlacementError
         rather than return a position the evidence cannot support.
         """
+        return self.locate_from(self.anchors, self.earliest, self.end, utc_ns, arrival, rate, period, stall_periods)
+
+    @staticmethod
+    def locate_from(anchors, earliest, end, utc_ns, arrival, rate, period, stall_periods):
+        """The same placement calculation on a snapshot of one generation."""
         if not period:
             raise PlacementError("capture_geometry_unknown")
-        if not self.frames or not self.anchors:
+        if end <= earliest or not anchors:
             raise PlacementError("capture_timestamp_unavailable")
         quantum_ns = period * NS_PER_SECOND // rate
         horizon = stall_periods * quantum_ns
-        anchors = list(self.anchors)
+        anchors = list(anchors)
         if abs(arrival["mono_ns"] - anchors[-1].mono_ns) > horizon:
             raise PlacementError("capture_timestamp_stale")
         if abs(arrival["utc_ns"] - arrival["mono_ns"] - anchors[-1].offset_ns) > CLOCK_STEP_NS:
@@ -304,9 +309,9 @@ class Ring:
             if abs(utc_ns - near.utc_ns) > horizon:
                 raise PlacementError("capture_timestamp_gap")
         sample = near.sample_at(utc_ns, rate)
-        if sample > self.end:
+        if sample > end:
             where = "future"
-        elif sample < self.earliest:
+        elif sample < earliest:
             where = "before_retained"
             extrapolated = utc_ns < first.utc_ns - horizon
         else:

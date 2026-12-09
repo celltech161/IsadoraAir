@@ -57,7 +57,7 @@ class MarkedAudio(Harness):
         for _ in range(6):
             self.worker.tick()
 
-    def decoded_span(self, leg):
+    def decoded_span(self, leg, *, contains=()):
         """(instant of the first audio, instant just after the last audio) read from the published file."""
         leg.refresh_from_db()
         self.assertEqual(leg.state, "published", leg.problem)
@@ -66,6 +66,10 @@ class MarkedAudio(Harness):
                               str(path), "-c:a", "pcm_s16le", "-f", "s16le", "-"],
                              check=True, capture_output=True, timeout=60).stdout
         self.assertGreater(len(pcm), FRAME_BYTES)
+        for when in contains:
+            [mark] = [value for value, instant in self.marks.items() if instant == when]
+            frame = mark.to_bytes(2, "little", signed=True) * 2
+            self.assertIn(frame * PERIOD, pcm, when)
         first_value = int.from_bytes(pcm[:2], "little", signed=True)
         last_value = int.from_bytes(pcm[-FRAME_BYTES:-FRAME_BYTES + 2], "little", signed=True)
         frames = len(pcm) // FRAME_BYTES

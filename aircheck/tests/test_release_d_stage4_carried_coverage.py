@@ -400,10 +400,11 @@ class SuccessorRaceTests(CarriedFixture):
         self.airs(a[0], self.at(30), 60)
         self.airs(b[0], self.at(90), 60)
         self.run_to(91, root_id)
+        self.advance(5, tick=False)              # actual PCM is ready while the coordinator's decision is held
         root = ManualRecording.objects.get(pk=root_id)
         cov = RecordingCoverage.objects.get(recording=root)
         occurrence = self.occurrence(self.morning)
-        now = self.at(96)
+        now = self.clock.now()
         return root, cov, occurrence, {occurrence.pk: self.coordinator.bound(occurrence, now)}, now
 
     def test_conclusion_is_serialized_behind_a_stop_in_progress(self):
@@ -524,6 +525,9 @@ class InterruptionAndLimitTests(CarriedFixture):
                    and RecordingCoverage.objects.get(recording_id=root_id).ended_at is not None, limit=20)
         self.assertIsNone(self.refusal(root_id))
         self.assertEqual(ManualRecording.objects.get(pk=root_id).authority, OWNER)
+        proof = RecordingCoverage.objects.get(recording_id=root_id).requested["concluded"]
+        self.assertEqual(proof["disposition"], "before_continuation")
+        self.assertEqual(proof["generation"], self.generation)
         self.finish_owner_stop(root_id)
         occurrence = self.occurrence(self.morning)
         self.assertTrue(occurrence.outcome["recovered"])

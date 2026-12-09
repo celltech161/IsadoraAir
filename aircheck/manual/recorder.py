@@ -40,6 +40,16 @@ class Request:
     name_prefix: str | None = None
 
 
+@dataclass(frozen=True)
+class CapturedProgress:
+    """The live leg's accepted interval, dated by the recorder's sample clock."""
+
+    first_utc_ns: int
+    through_utc_ns: int
+    next_sample: int
+    closing_samples: dict
+
+
 def outcome(boundary, early_or_late, other=None):
     """How a requested instant was honoured. ``None`` for an arrival placement."""
     if boundary is None or boundary.requested_utc_ns is None:
@@ -1151,6 +1161,50 @@ class Recorder:
                                     or self.storage_issue or self.unavailable),
                     "cancellation_witness_issue": self.witness_issue,
                     "scheduler": self.coordinator.snapshot() if self.coordinator else None}
+
+    def carried_capture_progress(self, root_id, leg_id, manifest, closes):
+        """Snapshot confirmed PCM while the caller owns the durable recording authority.
+
+        Durable close, continuation and owner commands serialize with the caller.
+        A later capture fault cannot undo this accepted progress. Finalization
+        still decides what was actually published.
+        """
+        with self.lock:
+            session = self.active
+            if (session is None or (session.root_id, session.recording_id) != (str(root_id), str(leg_id))
+                    or session.generation != self.generation_id or session.generation != self.ring.generation
+                    or session.generation != manifest.get("capture_generation") or session.span != manifest.get("span")
+                    or self.authority_issue or not self.capture_ready_locked()
+                    or not session.intent_active or session.eof or session.aborted
+                    or session.start_boundary.pending or session.start_boundary.clock_stepped
+                    or session.next_sample <= session.first_sample
+                    or (session.limit_sample is not None and session.next_sample >= session.limit_sample)):
+                return None
+            first = session.first_sample_utc_ns
+            first_sample, next_sample = session.first_sample, session.next_sample
+            anchors, rate, period = tuple(session.anchors), session.config.rate, session.period
+            window = tuple(self.ring.anchors), self.ring.earliest, self.ring.end
+            arrival = {"mono_ns": time.monotonic_ns(), "utc_ns": time.time_ns()}
+        through, _evidence = utc_at(anchors, next_sample, rate, period, capture.STALL_PERIODS)
+        if first is None or through is None or through <= first:
+            return None
+        closing_samples = {}
+        for close in closes:
+            if not first <= close <= through:
+                continue
+            try:
+                location = Ring.locate_from(*window, close, arrival, rate, period, capture.STALL_PERIODS)
+            except PlacementError:
+                continue
+            if location.extrapolated:
+                # An older boundary may have left the ring. Use the projection only if
+                # it also agrees with this leg's separately witnessed first sample.
+                if abs(location.anchor.utc_of(first_sample, rate) - first) > (
+                        capture.STALL_PERIODS * period * NS_PER_SECOND // rate):
+                    continue
+            if first_sample <= location.sample <= next_sample:
+                closing_samples[close] = location.sample
+        return CapturedProgress(first, through, next_sample, closing_samples)
 
     def durable_status(self):
         runtime = self.status()

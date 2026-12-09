@@ -48,6 +48,7 @@ class Boundaries:
     not_aired: bool = False
     member_airing: bool = False
     confirmed_end: object = None
+    member_through: object = None
 
 
 def _hour_starts(log_date, log_hour, zone):
@@ -176,6 +177,7 @@ def program_boundaries(occurrence, next_run, now, *, zone=None):
     aired = elements(result.start, cutoff, now, member_ids)
     result.airing = any(airing for _, _, airing, _ in aired)
     result.member_airing = any(airing and item in member_ids for item, _, airing, _ in aired)
+    result.member_through = max((end for item, end, _, _ in aired if item in member_ids), default=result.start)
     unresolved = any(unknown for _, _, _, unknown in aired)
     last_end = max((end for _, end, _, _ in aired), default=result.start)
     deadline = occurrence.nominal_end + END_GRACE

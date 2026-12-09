@@ -104,6 +104,7 @@ class Harness(m2.M2Tests):
         self.transport = InProcess(self.r)
         self.coordinator = Coordinator(self.transport, zone=ZONE, now=self.clock.now)
         self.r.coordinator, self.r.continuation_gate = self.coordinator, self.coordinator.continuation_gate
+        self.coordinator.capture_progress = getattr(self.r, "carried_capture_progress", None)
         self.worker = maintenance.Worker(self.authority, self.staging, self.destination)
         self.addCleanup(self.stop_encoder)
         self.advance(3, tick=False)
