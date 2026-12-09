@@ -55,6 +55,9 @@
   audio { width: min(100%, 320px); height: 32px; }
   .rec-notice { margin: 0; color: var(--text-muted); font-size: .84rem; min-height: 0; }
   .rec-notice:empty { display: none; }
+  .rec-notice-item { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; margin: .35rem 0; }
+  .rec-notice-item.n-error { color: var(--danger); }
+  .rec-notice-item.n-warning, .rec-notice-item.n-pending { color: #f59e0b; }
   /* Release D (D5): one entry per recorded file. */
   .rec-files { grid-column: 1 / -1; list-style: none; margin: .2rem 0 0; padding: 0; display: grid; gap: .4rem; }
   .rec-file { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .25rem 1rem; align-items: center;
@@ -93,7 +96,7 @@
     <button role="tab" id="tab-rules" aria-controls="panel-rules" aria-selected="false">Rules<span class="count" id="count-rules"></span></button>
   </div>
   <p class="rec-problem" id="recProblem" hidden></p>
-  <p class="rec-notice" id="recNotice" role="status" aria-live="polite"></p>
+  <div class="rec-notice" id="recNotice" role="status" aria-live="polite"></div>
   <section class="rec-panel" id="panel-now" role="tabpanel" aria-labelledby="tab-now"><div class="rec-list" id="list-now"></div></section>
   <section class="rec-panel" id="panel-upcoming" role="tabpanel" aria-labelledby="tab-upcoming" hidden><div class="rec-list" id="list-upcoming"></div></section>
   <section class="rec-panel" id="panel-history" role="tabpanel" aria-labelledby="tab-history" hidden><div class="rec-list" id="list-history"></div></section>
