@@ -18,7 +18,7 @@ from django.db.migrations.loader import MigrationLoader
 from django.test import Client, TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 
-from aircheck.manual import capture
+from aircheck.manual import capture, protocol
 from aircheck.models import ManualRecording, ManualRecordingLeg, RecordingCoverage, RecordingOccurrence, RecordingRule
 from aircheck.scheduling import evidence, resolve
 from aircheck.scheduling.coordinator import ns
@@ -207,7 +207,8 @@ class CoordinatorRegressionTests(Harness):
         Capability.objects.get_or_create(slug="aircheck.stop_any", defaults={"label": "Aircheck stop any"})
         client = Client()
         client.force_login(get_user_model().objects.create_superuser("review-cancel-root", password="test"))
-        with override_settings(SECURE_SSL_REDIRECT=False):
+        with (override_settings(SECURE_SSL_REDIRECT=False),
+              patch.object(protocol, "request", return_value=self.r.durable_status())):
             response = client.post(reverse("aircheck:recording-cancel"), {"key": original.key},
                                    content_type="application/json")
         self.assertEqual(response.status_code, 200)
@@ -228,7 +229,9 @@ class CoordinatorRegressionTests(Harness):
         occurrence = self.occurrence(mode="clock")
         self.assertIsNone(occurrence.coverage.get().recording_id)
         user = get_user_model().objects.create_user("cancel-unlinked-start")
-        cancel_occurrences([occurrence.pk], user, "operator_cancelled")
+        with patch("aircheck.scheduling.views.timezone") as workspace_clock:
+            workspace_clock.now.return_value = self.clock.now()
+            cancel_occurrences([occurrence.pk], user, "operator_cancelled")
         self.advance(5)
         root.refresh_from_db()
         self.assertFalse(root.open)
@@ -386,6 +389,7 @@ class MigrationRegressionTests(TransactionTestCase):
                   "aircheck": "0005_manualaircheckconfig_max_duration_minutes"}
         after = {"hardware.0013_audiopipeline_supported_sample_rates": ["AlterField"],
                  "library.0104_program_provenance": ["AddField", "AddField"],
+                 "library.0105_logitem_playback_reclaimed_at": ["AddField"],
                  "aircheck.0006_scheduled_recording": ["CreateModel", "CreateModel", "CreateModel"]}
         executor = MigrationExecutor(connection)
         leaves = executor.loader.graph.leaf_nodes()
