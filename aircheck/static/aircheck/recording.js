@@ -71,45 +71,54 @@
     return reply;
   }
 
-  // Stage 4 S4-2: a file action's outcome is kept per file, named by that file, and apart from the page-level
-  // problem line (overview failures, upcoming-schedule warnings) that every History poll rewrites. A success
-  // expires after NOTICE_MS; a refusal or an unfinished deletion stays until dismissed or until the next action on
-  // the same file replaces it (an unfinished deletion also clears once History reports it finished). Polling
-  // never touches these, and they never touch History rows, previews or focus.
+  // History polling owns the page warning. Each file action owns only its file's notice.
   const NOTICE_MS = 4000;
-  const fileNotices = new Map();       // file id -> {name, text, kind, timer}
+  const fileNotices = new Map();
+  const fileActions = new Map();
   const fileName = file => file.name || `File ${(file.ordinal || 0) + 1}`;
 
-  function showNotices() {
-    const node = document.getElementById('recNotice');
-    if (!node) return;
-    node.replaceChildren(...[...fileNotices].map(([id, notice]) => el('div', {class: `rec-notice-item n-${notice.kind}`,
-                                                                                'data-file': id},
-      el('strong', {}, `${notice.name}: `), el('span', {}, notice.text),
-      notice.kind === 'success' ? null : el('button', {class: 'btn-small', type: 'button',
-                                                       'aria-label': `Dismiss the message about ${notice.name}`,
-                                                       onclick: () => fileNotice(id)}, 'Dismiss'))));
+  function clearFileNotice(id) {
+    const notice = fileNotices.get(id);
+    if (!notice) return;
+    clearTimeout(notice.timer);
+    notice.node.remove();
+    fileNotices.delete(id);
   }
 
-  function fileNotice(id, file = null, text = '', kind = 'error') {
-    const previous = fileNotices.get(id);
-    if (previous && previous.timer) clearTimeout(previous.timer);
-    fileNotices.delete(id);
-    if (text) {
-      const notice = {name: fileName(file), text, kind, timer: null};
-      if (kind === 'success') {
-        notice.timer = setTimeout(() => {
-          if (fileNotices.get(id) === notice) { fileNotices.delete(id); showNotices(); }
-        }, NOTICE_MS);
-      }
-      fileNotices.set(id, notice);
+  function showFileNotice(file, text, kind) {
+    if (!text) return;
+    const name = fileName(file);
+    const node = el('div', {class: `rec-notice-item n-${kind}`, 'data-file': file.id},
+      el('strong', {}, `${name}: `), el('span', {}, text),
+      kind === 'success' ? null : el('button', {class: 'btn-small', type: 'button',
+                                                'aria-label': `Dismiss the message about ${name}`,
+                                                onclick: () => clearFileNotice(file.id)}, 'Dismiss'));
+    const notice = {node, kind, timer: null};
+    if (kind === 'success') {
+      notice.timer = setTimeout(() => {
+        if (fileNotices.get(file.id) === notice) clearFileNotice(file.id);
+      }, NOTICE_MS);
     }
-    showNotices();
+    fileNotices.set(file.id, notice);
+    document.getElementById('recNotice').append(node);
+  }
+
+  function beginFileAction(file) {
+    const action = Symbol();
+    fileActions.set(file.id, action);
+    clearFileNotice(file.id);
+    return (text, kind) => {
+      if (fileActions.get(file.id) === action) {
+        fileActions.delete(file.id);
+        showFileNotice(file, text, kind);
+      }
+      // Even an older request may change durable Library or deletion state.
+      load();
+    };
   }
 
   // An unfinished-deletion notice stays only while History still shows that deletion unfinished.
   function retireFinishedDeletions() {
-    let changed = false;
     const current = new Map();
     for (const item of [...(data.active || []), ...(data.history || [])]) {
       for (const file of item.files || []) current.set(String(file.id), file);
@@ -121,10 +130,8 @@
       // file not on this page of History.
       if (!file || !file.deleted) continue;
       if (file.deletion_retry || ['pending', 'unlinking'].includes(file.deleted.file)) continue;
-      fileNotices.delete(id);
-      changed = true;
+      clearFileNotice(id);
     }
-    if (changed) showNotices();
   }
 
   function problem(text) {
@@ -207,12 +214,11 @@
                                 'Add it to the Library anyway? Confirm only after listening to it.');
       if (!reviewed) return;
     }
-    fileNotice(file.id);
+    const finish = beginFileAction(file);
     try {
       await send(`${root.dataset.filesUrl}${file.id}/library/`, 'POST', {name: file.name, reviewed});
-      fileNotice(file.id, file, 'Being added to the Library.', 'success');
-    } catch (e) { fileNotice(file.id, file, e.message); }
-    load();
+      finish('Being added to the Library.', 'success');
+    } catch (e) { finish(e.message, 'error'); }
   }
 
   async function deleteFile(file, {resume = false} = {}) {
@@ -237,17 +243,16 @@
       lines.push('', 'The recording history stays: these airings remain recorded, not missed. This cannot be undone.');
     }
     if (!window.confirm(lines.join('\n'))) return;
-    fileNotice(file.id);                // this action's outcome replaces this file's previous one
+    const finish = beginFileAction(file);
     try {
       const reply = await send(`${root.dataset.filesUrl}${file.id}/delete/`, 'POST',
                                {confirm: 'delete', name: file.name, library_track: resume ? null : file.library_track});
-      if (reply.file === 'removed' && !reply.original_unlink_uncertain) fileNotice(file.id, file, reply.message, 'success');
-      else fileNotice(file.id, file, reply.message || 'The file was kept.', reply.retry ? 'pending' : 'warning');
+      if (reply.file === 'removed' && !reply.original_unlink_uncertain) finish(reply.message, 'success');
+      else finish(reply.message || 'The file was kept.', reply.retry ? 'pending' : 'warning');
     } catch (e) {
       const reply = e.reply || {};
-      fileNotice(file.id, file, e.message, reply.pending || reply.retry ? 'pending' : 'error');
+      finish(e.message, reply.pending || reply.retry ? 'pending' : 'error');
     }
-    load();
   }
 
   function player(file, item) {
@@ -306,12 +311,11 @@
     }
     if (file.verify_url) {
       actions.push(el('button', {class: 'btn-small', type: 'button', onclick: async () => {
-        fileNotice(file.id);
+        const finish = beginFileAction(file);
         try {
           await send(`${file.verify_url}?verify=1`, 'GET');
-          fileNotice(file.id, file, 'File verified.', 'success');
-        } catch (e) { fileNotice(file.id, file, e.message); }
-        load();
+          finish('File verified.', 'success');
+        } catch (e) { finish(e.message, 'error'); }
       }}, 'Verify file'));
     }
     if (file.track_url) actions.push(el('a', {class: 'btn-small', href: file.track_url}, 'Open in Library'));
