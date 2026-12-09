@@ -394,7 +394,9 @@ class ManualCoexistenceTests(Harness):
         self.airs(b[0], self.at(40), 20)
         self.until(lambda: RecordingOccurrence.objects.filter(actual_end__isnull=False).exists(), limit=80)
         self.advance(5)
-        self.assertEqual(self.occurrence(self.morning).state, "active")     # still held by the manual recording
+        # Stage 4 S4-1: its capture obligation has ended (end + post-roll), so the coverage is concluded and the
+        # occurrence waits for the manual recording's file; the recording itself is untouched.
+        self.assertEqual(self.occurrence(self.morning).state, "ending")
         root = ManualRecording.objects.get(pk=manual["recording_id"])
         self.assertTrue(root.open)
         self.assertEqual(root.name, name)

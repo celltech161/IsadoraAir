@@ -220,6 +220,7 @@ class Coordinator:
         else:
             for occurrence in uncovered:
                 self.cover_manually(occurrence, root, bounds[occurrence.pk], now)
+            self.conclude_carried(root, occurrences, coverage, bounds, now)
 
     # ----------------------------------------------------------- materialize
     def refresh(self, now, config):
@@ -859,11 +860,66 @@ class Coordinator:
         with write_authority(durable=False):
             if not self.still_open(root):
                 return
+            if RecordingCoverage.objects.filter(occurrence=occurrence, recording=root).exists():
+                return          # S4-1: its capture obligation on this recording has already been concluded
             if not RecordingOccurrence.objects.filter(pk=occurrence.pk, state=occurrence.state).update(
                     state="active", updated_at=now, outcome=dict(occurrence.outcome, manual_coverage=True)):
                 return
             RecordingCoverage.objects.get_or_create(occurrence=occurrence, recording=root,
                                                     defaults={"role": "manual", "begun_at": now})
+
+    def conclude_carried(self, root, occurrences, coverage, bounds, now):
+        """Stage 4 S4-1: end the capture obligation of programs a manual recording has carried past their close.
+
+        A manual recording carrying scheduled coverage cannot be stopped by its ordinary owner
+        (authority.control_refusal). Its coverage rows used to stay open until the recording itself closed, so the
+        owner could never stop it again. Each carried occurrence now ends its own row once it no longer needs
+        capture, by exactly the boundary a scheduler-opened recording would be stopped at (``manage``): the
+        established actual-air end (or grace boundary when no end was observed) plus the requested closing
+        handle, the clock window plus post-roll for Follow Clock, or the rollover allowance; then the bounded
+        handoff wait for a successor whose pre-roll reaches back into this file. Nothing is released while the
+        boundary is unknown, the program is still airing, or the recording is interrupted (waiting for its
+        continuation). The recording, its name and its file are untouched; another carried or newly attached
+        occurrence keeps its own row and so its own protection. The occurrence is concluded later by ``finish``
+        from the recorder's own leg evidence ("ending" until the file closes), exactly as before.
+
+        The rows end under the recorder's serialized authority with the root locked and confirmed open, active
+        and capturing (its current leg still writing), the same lock an owner's Stop and every coverage attachment take, so a Stop sees either the
+        protection or its conclusion, never a partial state."""
+        from aircheck.manual.authority import write_authority
+
+        mine = [c for c in coverage if c.recording_id == root.pk and c.role == "manual" and c.ended_at is None
+                and c.occurrence_id in occurrences]
+        if not mine or root.state != "active":
+            return
+        held = [occurrences[c.occurrence_id] for c in mine]
+        concluded = []
+        for cov in mine:
+            occurrence = occurrences[cov.occurrence_id]
+            bound = bounds[occurrence.pk]
+            if occurrence.state not in ("active", "ending"):
+                continue
+            end, post_roll, reason = self.stop_boundary(occurrence, bound)
+            if end is None or (bound.airing and reason != "duration_limit"):
+                continue                # the close is not established, or the program is (again) on air
+            close = end + timedelta(seconds=post_roll)
+            if now < close:
+                continue
+            if reason != "duration_limit" and now < close + self.handoff_wait(root, close, held, occurrences, bounds):
+                continue
+            concluded.append((cov, reason))
+        if not concluded:
+            return
+        with write_authority(durable=False):
+            locked = ManualRecording.objects.select_for_update(of=("self",)).filter(
+                pk=root.pk, open=True, state="active").values_list("current_leg_id", flat=True).first()
+            if locked is None or not ManualRecordingLeg.objects.filter(pk=locked, state="writing", result={}).exists():
+                return                  # closed, closing, interrupted or between legs: decided again next tick
+            for cov, reason in concluded:
+                if RecordingCoverage.objects.filter(pk=cov.pk, ended_at__isnull=True).update(
+                        ended_at=now, end_reason="carried_obligation_ended",
+                        requested=dict(cov.requested, concluded={"boundary": reason, "at": now.isoformat()})):
+                    cov.ended_at, cov.end_reason = now, "carried_obligation_ended"
 
     # ------------------------------------------------------ continuation gate
     def continuation_gate(self, root):

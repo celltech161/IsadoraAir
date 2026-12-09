@@ -144,6 +144,17 @@ anything or writes a witness.
 | The owner, while their manual recording carries scheduled coverage | Nothing until that coverage ends: "Your recording is carrying scheduled program coverage. Stopping is currently unavailable." |
 | A holder of `aircheck.stop_any` (station override) | Any recording, after an explicit confirmation |
 
+* **Carried programs.** A program joins a manual recording when it airs while
+  that recording is open; Stop is then unavailable to the owner. Each carried
+  program's protection ends on its own once it no longer needs capture: Follow
+  Program after its established actual-air end (or the grace boundary when no
+  end was observed) plus the closing handle, Follow Clock after its window plus
+  post-roll, then at most the bounded successor handoff wait. Stop becomes
+  available again while the recording simply continues; a program that airs
+  later joins it and protects it again. Nothing is released while the end is
+  unknown, the program is still on air, or the recording is interrupted and
+  waiting for its continuation. The program's History outcome is decided from
+  the finished file, as before.
 * When Stop is unavailable the cassette stays red with the elapsed time and
   turning spindles, the caption gives the reason, and the button's accessible
   name says "Aircheck recording in progress · Stop unavailable". It stays
