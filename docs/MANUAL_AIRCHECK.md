@@ -155,6 +155,17 @@ anything or writes a witness.
   unknown, the program is still on air, or the recording is interrupted and
   waiting for its continuation. The program's History outcome is decided from
   the finished file, as before.
+* **Station clock jumps.** A carried program releases the recording only when the recorder can place that
+  program's closing boundary in the audio it has captured. If the station's clock jumps while such a program
+  is being carried, the recorder may be unable to place the boundary. This applies to a forward jump past the
+  program's close, or a jump followed by a long scheduling delay. The program's protection then stays in force,
+  and the owner's Stop remains unavailable ("Your recording is carrying scheduled program coverage. Stopping is
+  currently unavailable.") until the recording reaches its duration limit. Nothing is lost: the recording keeps
+  capturing. A Station Administrator, or another account holding `aircheck.stop_any`, can end it at any time
+  with the station override. The override asks for confirmation and is audited like every override Stop.
+  Restarting the recorder is not part of this procedure and is not needed. Clock jumps of this kind are rare on
+  a station whose clock is kept by network time. Ordinary small corrections are applied gradually and do not
+  cause it. (Known limitation; the clock-discontinuity correction is deferred to the Release B F2 follow-up.)
 * When Stop is unavailable the cassette stays red with the elapsed time and
   turning spindles, the caption gives the reason, and the button's accessible
   name says "Aircheck recording in progress · Stop unavailable". It stays

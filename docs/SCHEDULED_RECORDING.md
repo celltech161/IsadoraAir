@@ -311,6 +311,17 @@ that deadline into the next file instead of granting a fresh allowance.
     verification, including for older publications without a saved witness.
     **Verify file** checks that publication on demand. Verified actions return
     if its content still matches.
+    * *Older publications* (made before Release D, with no saved witness)
+      need one Verify each before Preview, Download, Add or Delete become
+      available. Verification happens only when an operator asks for it, one
+      file at a time; there is no automatic or bulk verification.
+    * *Metadata changes.* The witness binds the file's device, inode, size,
+      modification and change times and type. A change to the file's
+      metadata, even without a content change (for example `touch`,
+      `chmod`, `chown`, or copying or restoring the file), invalidates it.
+      The file then shows that it needs verification, and its player is
+      withdrawn at the next refresh, until it is verified again. A file whose
+      content changed fails verification and stays unavailable.
   * **Open in Library.** Only when the file's Library entry still exists and
     still points at this file, and the Library page is reachable for the
     viewer. A removed or re-pointed entry is shown as such, never linked.
@@ -338,6 +349,16 @@ that deadline into the next file instead of granting a fresh allowance.
     safeguards (`remove_unregistered_source`). A file changed in the last
     minute, now owned by another Library entry, or replaced is kept, and the
     page says why.
+    * *References being created at the same moment.* Django foreign keys are
+      `DEFERRABLE INITIALLY DEFERRED`. An operation that is creating a new
+      reference to the Track (for example a log item or Swap naming it) but
+      has not committed yet holds no lock on the Track, so it does not make
+      Delete refuse. Instead that operation fails at its own commit with an
+      integrity error and changes nothing. A committing reference waits for
+      the deletion's Track lock and fails the same way. Either way no
+      reference to a deleted Track can commit. Explicit row locks held by
+      other work (a locked Track or log item) still make Delete refuse with
+      409.
   * **Interrupted deletion (corrections D5.3).** Deletion is recorded before
     the Library entry is removed, and the file removal is authorized and
     recorded separately. A deletion interrupted by a restart, or stopped
@@ -474,16 +495,18 @@ Library decision consults the occurrence's preference.
   manual inserts or refills, inherit the segment of the row before them.
 * **One open intent.** Two adjacent programs that overlap by more than 90 s, or
   whose split cannot be confirmed in the ring, share one combined file.
-* **Overlap seen only through a later pre-roll (corrections D1.2-B, open
-  design issue).** When the only overlap between two programs is the later
+* **Overlap seen only through a later pre-roll (corrections D1.2-B, approved
+  as Option A).** When the only overlap between two programs is the later
   program's pre-roll reaching back into the earlier one's post-roll, and the
   later program is first observed on air after the bounded handoff (2 s) has
   passed, the earlier file has already closed. The later program then starts
   its own file from the ring, so the overlapping handle audio is in both
   files. Both files are complete and correctly attributed; the station gets
-  two files rather than one combined file. Keeping a single file in this case
-  needs a design decision (a longer prospective hold, a raised hold-back, or a
-  later merge) and is left for operator approval.
+  two files rather than one combined file. This is the approved behavior: the
+  2 s handoff is kept, and the earlier file's post-roll may run up to about
+  2 s past its requested length while the late observation is resolved
+  (native qualification measured 1.929 s). A single combined file in this
+  case is not offered.
 * **Start placement.** Start placement is limited to the 120 s ring. A
   coordinator that is down for longer than that while a program begins records
   a late start, and reports it.
