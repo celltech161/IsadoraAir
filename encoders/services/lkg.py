@@ -168,7 +168,16 @@ _KEEP_VERSIONS = 2
 # A v5 LKG is additionally refused outright by legacy_guard (read_lkg returns
 # no LKG for it) and moved aside as non-launchable evidence by
 # quarantine_legacy_lkg; it is never rewritten and relabelled as qualified.
-ENCODER_CONFIG_FORMAT_VERSION = 6
+#
+# 6 -> 7 (r0157, roadmap 1.27): the script no longer file.watch()es the
+# in-place now_playing.json; it polls the atomically replaced
+# now_playing_v2.json once a second (encoder_manager._now_playing_reader_lines).
+# The bump sends every group through a fresh candidate (validate, preflight,
+# probation). It does NOT make a v6 LKG unlaunchable: the engine keeps
+# publishing the compatibility file in place, so a failed v7 candidate rolls
+# back to the exact, previously qualified v6 script, whose metadata keeps
+# advancing. A v6 LKG is never rewritten or relabelled.
+ENCODER_CONFIG_FORMAT_VERSION = 7
 
 
 def _ensure_dir(path, mode):

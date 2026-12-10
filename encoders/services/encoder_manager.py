@@ -58,6 +58,7 @@ from hardware.models import AudioPipeline  # noqa: E402
 from monitoring.models import emit_event  # noqa: E402
 from isadoraair.version_info import capture_runtime_commit  # noqa: E402
 from encoders.services import legacy_guard, source_admission  # noqa: E402
+from isadoraair import now_playing  # noqa: E402
 
 # Paired with the StereoTool HD Output ALSA loopback bridge (second,
 # independent Loopback card -- see PROJECT_NOTES.md for the card layout).
@@ -166,8 +167,17 @@ BLANK_DETECT_THRESHOLD_DB = -40.0
 # Written by library/services/engine.py's _write_now_playing() on every
 # track change (station-wide, not per-device -- unlike the per-device
 # silence state above, "what's playing" isn't tied to a capture point).
-# Watched live by the generated Liquidsoap script via file.watch().
+# r0157 (1.27, isadoraair/now_playing.py): NOW_PLAYING_V2_PATH is the
+# authoritative, atomically replaced snapshot the generated (format v7) script
+# polls once a second; NOW_PLAYING_PATH is the in-place compatibility copy that
+# scripts rendered before r0157 (including a persisted v6 last-known-good)
+# watch with file.watch(). The v7 reader also reads the compatibility copy and
+# uses it only when it is strictly newer (an older engine is running).
 NOW_PLAYING_PATH = "/run/isadoraair/now_playing.json"
+NOW_PLAYING_V2_PATH = "/run/isadoraair/now_playing_v2.json"
+NOW_PLAYING_POLL_SECONDS = 1.0
+# Consecutive failed polls between repeated "still failing" diagnostics.
+NOW_PLAYING_FAILURE_REPORT_EVERY = 300
 
 # Latest post-StereoTool frame evidence from the already-open airtap source.
 # This is metrics-only (frame cadence + dB levels), atomically overwritten on
@@ -1011,31 +1021,9 @@ def build_liquidsoap_script(
         # periodically even on a perfectly healthy feed -- caught live).
         'thread.run(every=60., {write_state(last_status(), last_is_blank(), since_ts())})',
         '',
-        # Wrapped in try/catch: now_playing.json is written in-place (not
-        # atomic rename -- see engine.py's _write_now_playing for why),
-        # so file.watch's callback can race a write and read a
-        # truncated/incomplete file. An uncaught error here (real, hit in
-        # production -- a "Parse error" mid-write) kills this callback
-        # permanently: file.watch never fires again afterward, silently
-        # freezing the stream's metadata at whatever last parsed
-        # correctly until the encoder is restarted. Catching and skipping
-        # just that one invocation means the NEXT write (a moment later,
-        # once the file is fully written) updates normally instead.
-        'def update_now_playing() =',
-        '  try',
-        f'    content = file.contents({_liq_string(NOW_PLAYING_PATH)})',
-        '    parsed = metadata.json.parse(content)',
-        '    source.insert_metadata(new_track=true, parsed)',
-        '  catch err do',
-        '    print("update_now_playing: skipping malformed read (#{err})")',
-        '  end',
-        'end',
-        f'file.watch({_liq_string(NOW_PLAYING_PATH)}, update_now_playing)',
-        # file.watch only fires on *changes* -- without this initial call,
-        # a freshly (re)started encoder would carry no metadata until the
-        # next real track change (same "prime it once at startup" pattern
-        # as write_silence_state(false) above).
-        'update_now_playing()',
+    ]
+    lines += _now_playing_reader_lines()
+    lines += [
         '',
     ]
     if shared_capture and audio_gap_diagnostics_enabled:
@@ -1090,6 +1078,107 @@ def build_liquidsoap_script(
     for encoder, key in zip(encoders, dest_keys):
         lines += _output_block(encoder, "source", key)
     return "\n".join(lines) + "\n"
+
+
+def _now_playing_reader_lines():
+    """Format v7 (r0157, roadmap 1.27): a periodic, change-aware Now Playing
+    reader replacing file.watch().
+
+    * Each poll re-opens both files by pathname (no retained inode or
+      descriptor), so repeated atomic replacement of the authoritative file
+      is always seen.
+    * A snapshot is valid only as ``{title: string, artist: string,
+      timestamp: string}`` with a finite, non-negative numeric timestamp;
+      anything else (missing, empty, torn, malformed, wrong types, wrong
+      top-level shape) contributes nothing.
+    * Of the valid snapshots the greater timestamp wins, the authoritative
+      file on a tie (isadoraair/now_playing.py's reader contract).
+    * Metadata is inserted (new_track=true) only for a publication whose
+      (timestamp, title, artist) differs from the last one inserted, so an
+      unchanged file is never re-inserted and two occurrences with identical
+      text are still distinct. The publication is recorded as delivered only
+      after insert_metadata returns.
+    * With no valid snapshot the last inserted metadata simply stays; the
+      next poll retries. Audio never depends on this.
+    * thread.run.recurrent schedules the next poll only after this one
+      returns, so polls never overlap or reorder. The first poll runs at
+      start-up (priming).
+    * Diagnostics are printed on a change of condition and then once every
+      NOW_PLAYING_FAILURE_REPORT_EVERY consecutive failed polls."""
+    authoritative = _liq_string(NOW_PLAYING_V2_PATH)
+    compatibility = _liq_string(NOW_PLAYING_PATH)
+    return [
+        'now_playing_delivered = ref("")',
+        'now_playing_condition = ref("")',
+        'now_playing_failures = ref(0)',
+        'def now_playing_read(np_path) =',
+        '  try',
+        '    content = file.contents(np_path)',
+        '    let json.parse (np : {title: string, artist: string, timestamp: string}) = content',
+        '    stamp = float_of_string(np.timestamp)',
+        '    if stamp >= 0. and stamp < infinity then',
+        '      (true, stamp, np.title, np.artist, np.timestamp)',
+        '    else',
+        '      (false, 0., "", "", "")',
+        '    end',
+        '  catch _ do',
+        '    (false, 0., "", "", "")',
+        '  end',
+        'end',
+        'def now_playing_note(condition, detail) =',
+        '  if condition != now_playing_condition() then',
+        '    now_playing_condition := condition',
+        '    print("now_playing: #{condition}#{detail}")',
+        '  end',
+        'end',
+        'def poll_now_playing() =',
+        f'  let (a_ok, a_stamp, a_title, a_artist, a_ts) = now_playing_read({authoritative})',
+        f'  let (c_ok, c_stamp, c_title, c_artist, c_ts) = now_playing_read({compatibility})',
+        '  use_compatibility = c_ok and ((not a_ok) or c_stamp > a_stamp)',
+        '  if a_ok or c_ok then',
+        '    title = if use_compatibility then c_title else a_title end',
+        '    artist = if use_compatibility then c_artist else a_artist end',
+        '    stamp = if use_compatibility then c_ts else a_ts end',
+        '    key = "#{stamp}\\n#{title}\\n#{artist}"',
+        '    if key != now_playing_delivered() then',
+        '      try',
+        '        source.insert_metadata(new_track=true, [("title", title), ("artist", artist), ("timestamp", stamp)])',
+        '        now_playing_delivered := key',
+        '        now_playing_failures := 0',
+        '        now_playing_note(if use_compatibility then "using the compatibility file" '
+        'else "using the authoritative file" end, "")',
+        '      catch err do',
+        '        now_playing_failures := now_playing_failures() + 1',
+        '        now_playing_note("metadata insertion failed", " (#{err.kind})")',
+        '      end',
+        '    end',
+        '  else',
+        '    now_playing_failures := now_playing_failures() + 1',
+        '    now_playing_note("no valid snapshot; keeping the last metadata", "")',
+        f'    if now_playing_failures() mod {NOW_PLAYING_FAILURE_REPORT_EVERY} == 0 then',
+        '      print("now_playing: still no valid snapshot after #{now_playing_failures()} polls")',
+        '    end',
+        '  end',
+        f'  {NOW_PLAYING_POLL_SECONDS!r}',
+        'end',
+        'thread.run.recurrent(delay=0., fast=false, poll_now_playing)',
+    ]
+
+
+def script_watches_legacy_now_playing(script_text):
+    """True for a script rendered before r0157 (format v6 and earlier,
+    including a persisted last-known-good): it file.watch()es the
+    compatibility file and fails at start-up if that file is missing."""
+    return "file.watch(" in script_text and _liq_string(NOW_PLAYING_PATH) in script_text
+
+
+def now_playing_reader_kind(script_text):
+    """Non-secret diagnostic: which Now Playing reader a script carries."""
+    if _liq_string(NOW_PLAYING_V2_PATH) in script_text and "thread.run.recurrent(" in script_text:
+        return "v7-poll"
+    if script_watches_legacy_now_playing(script_text):
+        return "legacy-file-watch"
+    return "none"
 
 
 def _launch_order(groups):
@@ -1448,6 +1537,9 @@ class EncoderManager:
             "pid": current.get("pid"),
             "generation": current.get("generation"),
             "launched_at": current.get("launched_at"),
+            # r0157 (1.27): "v7-poll" (authoritative reader) or
+            # "legacy-file-watch" (a pre-r0157 script, e.g. a v6 LKG fallback).
+            "now_playing_reader": current.get("now_playing_reader"),
             "last_successful_start": meta["last_successful_start"],
             "last_exit_at": meta["last_exit_at"],
             "last_exit_code": meta["last_exit_code"],
@@ -1742,22 +1834,6 @@ class EncoderManager:
         meta = self._group_meta(input_device)
         self._source_deferred_now.discard(input_device)
 
-        # file.watch() in the generated script throws an uncaught runtime
-        # error if this file doesn't exist yet at the moment Liquidsoap
-        # calls it -- guarantee it exists (placeholder is fine) before the
-        # script is ever launched, not just on first-ever manager start.
-        try:
-            if not Path(NOW_PLAYING_PATH).is_file():
-                # timestamp as a string, not a float -- see engine.py's
-                # _write_now_playing() for why (metadata.json.parse() requires
-                # a uniformly string-valued object).
-                Path(NOW_PLAYING_PATH).write_text(
-                    json.dumps({"title": "", "artist": "", "timestamp": str(time.time())}),
-                    encoding="utf-8",
-                )
-        except OSError as exc:
-            return self._record_launch_failure(input_device, meta, exc, "failed to initialize now-playing placeholder")
-
         generation = uuid.uuid4().hex[:12]
         if script_override is not None:
             try:
@@ -1814,6 +1890,18 @@ class EncoderManager:
                 RuntimeError(capability.reason),
                 "runtime capability preflight failed",
             )
+
+        # r0157 (1.27): only a pre-r0157 script (file.watch() of the
+        # compatibility file -- e.g. a v6 last-known-good) needs that file to
+        # exist before it starts. The placeholder is linked into place from a
+        # complete temporary, so it can never overwrite or interleave with the
+        # engine's real publication. A v7 script needs no placeholder.
+        reader_kind = now_playing_reader_kind(script)
+        if reader_kind == "legacy-file-watch":
+            try:
+                now_playing.ensure_legacy_placeholder(Path(NOW_PLAYING_PATH))
+            except OSError as exc:
+                return self._record_launch_failure(input_device, meta, exc, "failed to initialize now-playing placeholder")
 
         script_path = SCRIPT_DIR / f"encoders_{_slug(input_device)}.liq"
         try:
@@ -1888,7 +1976,8 @@ class EncoderManager:
 
         self._procs[input_device] = proc
         self._scripts[input_device] = script_path
-        self._current[input_device] = {"generation": generation, "pid": proc.pid, "launched_at": launched_at}
+        self._current[input_device] = {"generation": generation, "pid": proc.pid, "launched_at": launched_at,
+                                       "now_playing_reader": reader_kind}
         self._stabilized[input_device] = False
         # Phase 3M: the exact encoder-like objects this launch
         # represents -- real Encoder rows or destinations_from_lkg_meta

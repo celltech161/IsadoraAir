@@ -437,12 +437,12 @@ class StartupClassifierScriptTests(TestCase):
         self.state_dir = Path(directory.name)
         now_playing = self.state_dir / "now_playing.json"
         for patcher in (patch.object(em, "STATE_DIR", self.state_dir),
-                        patch.object(em, "NOW_PLAYING_PATH", str(now_playing))):
+                        patch.object(em, "NOW_PLAYING_PATH", str(now_playing)),
+                        patch.object(em, "NOW_PLAYING_V2_PATH", str(self.state_dir / "now_playing_v2.json"))):
             patcher.start()
             self.addCleanup(patcher.stop)
-        # The script file.watch()es now_playing.json and stops if it is missing; the
-        # manager seeds the same placeholder before every launch.
-        now_playing.write_text(json.dumps({"title": "", "artist": "", "timestamp": str(time.time())}), encoding="utf-8")
+        # r0157: the v7 script polls now_playing_v2.json and needs no placeholder;
+        # these runs start with neither Now Playing file present.
 
     def _isolated(self, script):
         """The script with its state write staged in this test's directory; nothing the
@@ -684,6 +684,7 @@ class EncoderManagerFixtureMixin:
             patch.object(em, "STATE_DIR", self.state_dir),
             patch.object(em, "SCRIPT_DIR", self.script_dir),
             patch.object(em, "NOW_PLAYING_PATH", str(self.state_dir / "now_playing.json")),
+            patch.object(em, "NOW_PLAYING_V2_PATH", str(self.state_dir / "now_playing_v2.json")),
             # A launch writes and qualifies a candidate script, and promotion writes
             # last-known-good; both default to station paths.
             patch.object(lkg, "CANDIDATE_DIR", self.state_dir / "candidate"),

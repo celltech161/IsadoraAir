@@ -35,6 +35,7 @@ class PrivateRuntimeStateMixin:
     """
 
     RUNTIME_STATE = {"STATE_PATH": "rbds_state.json", "NOW_PLAYING_PATH": "now_playing.json",
+                     "NOW_PLAYING_V2_PATH": "now_playing_v2.json",
                      "RBDS_CATEGORY_STATE_PATH": "rbds_category_state.json"}
 
     def setUp(self):
@@ -2887,21 +2888,75 @@ class RBDSConfigAdminGeneratedPsFormatPreviewTests(TestCase):
         self.assertNotIn("Traceback", rendered)
 
 
+class RBDSManagerNowPlayingReaderTests(PrivateRuntimeStateMixin, SimpleTestCase):
+    """r0157 (1.27): RBDSManager._read_now_playing() consumes the authoritative
+    snapshot (isadoraair/now_playing.py's reader contract) and keeps its
+    last-good value across missing, torn and wrongly shaped input."""
+
+    def setUp(self):
+        super().setUp()
+        self.mgr = RBDSManager()
+        self.v2 = rbds_manager.NOW_PLAYING_V2_PATH
+        self.legacy = rbds_manager.NOW_PLAYING_PATH
+
+    def publish(self, path, title, artist, timestamp):
+        path.write_text(json.dumps({"title": title, "artist": artist, "timestamp": timestamp}), encoding="utf-8")
+
+    def test_reads_the_authoritative_snapshot_and_keeps_last_good(self):
+        self.assertEqual(self.mgr._read_now_playing(), {"title": "", "artist": ""})    # nothing yet
+        self.publish(self.v2, "Tom Sawyer", "Rush", "100.25")
+        self.assertEqual(self.mgr._read_now_playing()["title"], "Tom Sawyer")
+        for broken in ("", '{"title": "Tom', '{"title": "X", "artist": "Y"}', '[1, 2]',
+                       '{"title": "X", "artist": "Y", "timestamp": 3}'):
+            with self.subTest(broken=broken):
+                self.v2.write_text(broken, encoding="utf-8")
+                self.assertEqual(self.mgr._read_now_playing()["title"], "Tom Sawyer")
+        self.v2.unlink()
+        self.assertEqual(self.mgr._read_now_playing()["title"], "Tom Sawyer")
+        self.publish(self.v2, "Limelight", "Rush", "101.0")
+        self.assertEqual(self.mgr._read_now_playing()["title"], "Limelight")
+
+    def test_compatibility_is_used_only_when_strictly_newer(self):
+        self.publish(self.v2, "Current", "A", "500.0")
+        self.publish(self.legacy, "Same event", "A", "500.0")
+        self.assertEqual(self.mgr._read_now_playing()["title"], "Current")
+        self.publish(self.legacy, "Older engine still running", "B", "600.0")
+        self.assertEqual(self.mgr._read_now_playing()["title"], "Older engine still running")
+        self.publish(self.v2, "New engine", "C", "700.0")
+        self.assertEqual(self.mgr._read_now_playing()["title"], "New engine")
+
+    def test_unicode_is_preserved(self):
+        self.publish(self.v2, "Señor — “Live”", "Björk & Ø", "1.0")
+        self.assertEqual(self.mgr._read_now_playing(), {"title": "Señor — “Live”", "artist": "Björk & Ø",
+                                                         "timestamp": "1.0"})
+
+
 class AdminReadCurrentNowPlayingTests(SimpleTestCase):
     """rbds.admin._read_current_now_playing() itself -- IsadoraAir
     roadmap [P1] 2.3E (2026-08-18). A one-shot read with no last-good
     caching (unlike RBDSManager._read_now_playing()) -- see that
-    function's own docstring. _NOW_PLAYING_PATH is redirected to a temp
-    location for every test here, never the real
-    /run/isadoraair/now_playing.json."""
+    function's own docstring. Both Now Playing paths are redirected to a
+    temp location for every test here, never the real /run/isadoraair.
+
+    r0157 (1.27): the preview applies the reader contract
+    (isadoraair/now_playing.py) -- authoritative file, compatibility file
+    only when strictly newer, a valid JSON document of the wrong shape is
+    unavailable rather than invented."""
 
     def setUp(self):
         self.tmpdir = tempfile.mkdtemp(prefix="isadoraair-admin-nowplaying-test-")
         self.addCleanup(shutil.rmtree, self.tmpdir, ignore_errors=True)
         self.path = Path(self.tmpdir) / "now_playing.json"
-        patcher = mock.patch("rbds.admin._NOW_PLAYING_PATH", self.path)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.v2_path = Path(self.tmpdir) / "now_playing_v2.json"
+        for name, value in (("rbds.admin._NOW_PLAYING_PATH", self.path),
+                            ("rbds.admin._NOW_PLAYING_V2_PATH", self.v2_path)):
+            patcher = mock.patch(name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def snapshot(title, artist, timestamp="1796877151.5"):
+        return json.dumps({"title": title, "artist": artist, "timestamp": timestamp})
 
     def test_missing_file_returns_none(self):
         from rbds.admin import _read_current_now_playing
@@ -2910,16 +2965,38 @@ class AdminReadCurrentNowPlayingTests(SimpleTestCase):
     def test_torn_invalid_json_returns_none(self):
         from rbds.admin import _read_current_now_playing
         self.path.write_text("{not valid json", encoding="utf-8")
+        self.v2_path.write_text('{"title": "Tom', encoding="utf-8")
         self.assertIsNone(_read_current_now_playing())
 
-    def test_valid_file_returns_parsed_dict(self):
+    def test_valid_authoritative_file_returns_the_snapshot(self):
         from rbds.admin import _read_current_now_playing
-        self.path.write_text(json.dumps({"artist": "Rush", "title": "Tom Sawyer"}), encoding="utf-8")
-        self.assertEqual(_read_current_now_playing(), {"artist": "Rush", "title": "Tom Sawyer"})
+        self.v2_path.write_text(self.snapshot("Tom Sawyer", "Rush"), encoding="utf-8")
+        self.assertEqual(_read_current_now_playing(),
+                         {"artist": "Rush", "title": "Tom Sawyer", "timestamp": "1796877151.5"})
+
+    def test_valid_json_of_the_wrong_shape_is_unavailable(self):
+        from rbds.admin import _read_current_now_playing
+        for document in ('{"artist": "Rush", "title": "Tom Sawyer"}',                      # no timestamp
+                         '{"artist": "Rush", "title": 7, "timestamp": "1"}',              # wrong type
+                         '{"artist": "Rush", "title": "T", "timestamp": 1796877151.5}',   # numeric timestamp
+                         '{"artist": "Rush", "title": "T", "timestamp": "soon"}',
+                         '["Rush", "Tom Sawyer"]', '"Tom Sawyer"', 'null'):
+            with self.subTest(document=document):
+                self.v2_path.write_text(document, encoding="utf-8")
+                self.assertIsNone(_read_current_now_playing())
+
+    def test_authoritative_wins_a_tie_and_compatibility_wins_only_when_newer(self):
+        from rbds.admin import _read_current_now_playing
+        self.v2_path.write_text(self.snapshot("Authoritative", "A", "100.5"), encoding="utf-8")
+        self.path.write_text(self.snapshot("Compatibility", "C", "100.5"), encoding="utf-8")
+        self.assertEqual(_read_current_now_playing()["title"], "Authoritative")
+        self.path.write_text(self.snapshot("Older engine", "C", "200"), encoding="utf-8")
+        self.assertEqual(_read_current_now_playing()["title"], "Older engine")
 
     def test_never_raises_on_permission_error(self):
         from rbds.admin import _read_current_now_playing
-        with mock.patch("rbds.admin.Path.read_text", side_effect=PermissionError("denied")):
+        self.v2_path.write_text(self.snapshot("T", "A"), encoding="utf-8")
+        with mock.patch("isadoraair.now_playing.open", side_effect=PermissionError("denied"), create=True):
             self.assertIsNone(_read_current_now_playing())
 
 

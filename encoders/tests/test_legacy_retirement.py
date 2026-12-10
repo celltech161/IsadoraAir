@@ -137,14 +137,15 @@ class RenderMatrixTests(SimpleTestCase):
                     make_encoder(name="b", format="aac", mount="/2", bitrate_kbps=64)]
         script = em.build_liquidsoap_script("airtap", encoders, shared_capture=True, generation="g")
         self.assertEqual(script.count("output.shoutcast("), 2)
-        self.assertIn("update_now_playing", script)
+        self.assertIn("poll_now_playing", script)            # r0157: v7 Now Playing reader
         self.assertIn("blank.detect", script)
         self.assertIn("on_connect", script)
 
 
 class VersionSixFingerprintTests(SimpleTestCase):
-    def test_format_version_is_six(self):
-        self.assertEqual(lkg_module.ENCODER_CONFIG_FORMAT_VERSION, 6)
+    def test_format_version_is_at_least_six(self):
+        # r0153 introduced 6; r0157 (1.27) advanced it to 7 (Now Playing reader).
+        self.assertGreaterEqual(lkg_module.ENCODER_CONFIG_FORMAT_VERSION, 6)
 
     def test_v6_fingerprint_differs_from_v5_for_identical_rows(self):
         encoders = [make_encoder()]

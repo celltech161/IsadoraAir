@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 
 from django.contrib import admin, messages
@@ -8,19 +7,21 @@ from django.utils.html import format_html, format_html_join
 
 from .models import RBDSConfig, RBDSMessage, RBDSPSFrame
 from .services import dynamic_ps
+from isadoraair import now_playing
 from monitoring.models import emit_event
 from monitoring.services.config_audit import emit_config_change_event
 from updatecenter.backend_client import BackendError, UpdaterClient
 
-# Same path RBDSManager's own NOW_PLAYING_PATH points at (rbds_manager.py,
-# read-only, owned by library/services/engine.py) -- deliberately a
-# SEPARATE constant, not imported from rbds_manager.py, so this admin
-# module never pulls in that whole daemon module (which calls
+# Same paths RBDSManager's own NOW_PLAYING_V2_PATH/NOW_PLAYING_PATH point at
+# (rbds_manager.py, read-only, owned by library/services/engine.py) --
+# deliberately SEPARATE constants, not imported from rbds_manager.py, so this
+# admin module never pulls in that whole daemon module (which calls
 # django.setup() unconditionally at import time, being meant to run as a
 # standalone process -- see its own module docstring) just for a preview
 # read. See _read_current_now_playing()'s own docstring for why this
 # preview intentionally does NOT reuse RBDSManager's last-good-value
 # caching either.
+_NOW_PLAYING_V2_PATH = Path("/run/isadoraair/now_playing_v2.json")
 _NOW_PLAYING_PATH = Path("/run/isadoraair/now_playing.json")
 
 
@@ -120,14 +121,14 @@ def _read_current_now_playing():
     render has no "previous tick" to fall back to and no live on-air
     state to protect -- "current now-playing was unavailable" is a
     perfectly fine, clearly-labeled preview answer that the live engine
-    could never accept. Returns None on any read/parse failure (missing
-    file, torn non-atomic write -- see NOW_PLAYING_PATH's own comment in
-    rbds_manager.py), never raises. Does not instantiate RBDSManager and
-    does not touch or weaken its caching behavior in any way."""
-    try:
-        return json.loads(_NOW_PLAYING_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+    could never accept. Applies the same reader contract as the live tick
+    (r0157, isadoraair/now_playing.py: authoritative file, or the
+    compatibility file only when strictly newer) and returns None when
+    neither holds a valid snapshot (missing, torn, malformed or wrongly
+    shaped), never raises. Does not instantiate RBDSManager and does not
+    touch or weaken its caching behavior in any way."""
+    snapshot, _source = now_playing.read_current(_NOW_PLAYING_V2_PATH, _NOW_PLAYING_PATH)
+    return snapshot
 
 
 @admin.register(RBDSConfig)

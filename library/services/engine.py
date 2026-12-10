@@ -201,16 +201,16 @@ def _leading_emergency(items):
             break
         count += 1
     return count
+# r0157 (1.27): Now Playing is published to two files -- see
+# isadoraair/now_playing.py for the publication and reader contract.
+# NOW_PLAYING_V2_PATH is authoritative (atomic rename); NOW_PLAYING_PATH is
+# the in-place compatibility copy for pre-r0157 encoder scripts' file.watch().
 NOW_PLAYING_PATH = Path("/run/isadoraair/now_playing.json")
-# Deliberately a SEPARATE file from NOW_PLAYING_PATH above, not an
-# extra key folded into that JSON -- NOW_PLAYING_PATH is also consumed
-# by the stream encoders' Liquidsoap file.watch() (see
-# _write_now_playing's own docstring: it's written in-place, non-
-# atomically, because file.watch() only survives the FIRST rename-
-# replace of its watched path). Keeping RBDS's own state in its own
-# file means this feature can never risk that fragile mechanism, and
-# RBDS reads it by plain poll (once per its own 1s tick), not
-# file.watch, so it doesn't need the same in-place-write care.
+NOW_PLAYING_V2_PATH = Path("/run/isadoraair/now_playing_v2.json")
+# Deliberately a SEPARATE file from the Now Playing files above, not an
+# extra key folded into that JSON -- the compatibility file is also consumed
+# by older encoder scripts' Liquidsoap file.watch(). RBDS reads this one by
+# plain poll (once per its own 1s tick).
 RBDS_CATEGORY_STATE_PATH = Path("/run/isadoraair/rbds_category_state.json")
 
 # Focused, always-bounded transport evidence for rare sub-second program-audio
@@ -20145,49 +20145,50 @@ class PlaybackEngine:
         return True
 
     def _write_now_playing(self, track):
-        """Tells the stream encoders (see encoders/services/encoder_manager.py,
-        which watches this exact file via Liquidsoap's file.watch) what's
-        currently playing, so listener apps can show real title/artist
-        instead of just the static station name. Called from
-        _create_deck() -- there's no single unambiguous "audible this
-        exact instant" moment during a crossfade (both decks are briefly
-        non-paused simultaneously), so this is a deliberate, standard-
-        practice approximation: update at deck-creation time rather than
-        chase an inherently fuzzy exact instant.
+        """Tells the stream encoders and RBDS what's currently playing, so
+        listener apps can show real title/artist instead of just the static
+        station name. Called from _create_deck() -- there's no single
+        unambiguous "audible this exact instant" moment during a crossfade
+        (both decks are briefly non-paused simultaneously), so this is a
+        deliberate, standard-practice approximation: update at deck-creation
+        time (scheduled VoiceTrack generations: at actual admission) rather
+        than chase an inherently fuzzy exact instant.
 
         Honors Track.alt_send_enabled/alt_send_text (the RBDS RadioText
         override) so the stream's metadata already matches whatever the
         eventual real RBDS pipeline will send, rather than needing the
-        two to be reconciled after the fact."""
+        two to be reconciled after the fact.
+
+        r0157 (1.27): ONE snapshot (one timestamp string -- Liquidsoap
+        requires every value to be a string) is published to the atomic
+        authoritative file and the in-place compatibility file
+        (isadoraair/now_playing.py). Each write is attempted whatever
+        happened to the other; failures never reach playback and are logged
+        once per distinct failure until a publication succeeds again."""
         if track.alt_send_enabled and track.alt_send_text:
             title, artist = track.alt_send_text, ""
         else:
             title = track.title
             artist = track.artist.name if track.artist else ""
-        # timestamp must be a string, not a float -- Liquidsoap's
-        # metadata.json.parse() infers a strict type from the JSON shape
-        # (confirmed live) and insert_metadata() requires [(string*string)];
-        # a numeric field breaks parsing with "cannot be parsed as type
-        # {timestamp: string, _}".
-        payload = {"title": title, "artist": artist, "timestamp": str(time.time())}
-        # Deliberately NOT the usual atomic tmp-write-then-rename pattern
-        # (see hardware/signals.py's _write_engine_command) -- verified
-        # live that Liquidsoap's file.watch only survives the FIRST
-        # rename-replace of its watched path; every rename after that
-        # watches a dead inode and never fires again. A plain in-place
-        # write (same inode every time) fired reliably across many
-        # consecutive changes in the same live test. The tradeoff (a
-        # reader could see a half-written file) is acceptable here: the
-        # payload is a few dozen bytes (effectively a single write())
-        # and this is already a best-effort approximation, not a
-        # hard-guarantee feature.
         try:
-            NOW_PLAYING_PATH.parent.mkdir(parents=True, exist_ok=True)
-            NOW_PLAYING_PATH.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        except OSError:
-            # /run/isadoraair not created yet -- matches
-            # hardware/signals.py's _write_engine_command's own convention.
-            pass
+            from isadoraair import now_playing
+
+            if not getattr(self, "_now_playing_temporaries_swept", False):
+                self._now_playing_temporaries_swept = True
+                now_playing.remove_stale_temporaries(NOW_PLAYING_V2_PATH.parent)
+            outcome = now_playing.publish(now_playing.make_snapshot(title, artist),
+                                          authoritative_path=NOW_PLAYING_V2_PATH, legacy_path=NOW_PLAYING_PATH)
+        except Exception as exc:                # never let presentation reach deck admission
+            outcome = {"authoritative": exc, "compatibility": exc}
+        failures = {name: f"{type(exc).__name__}: {exc}" for name, exc in outcome.items() if exc is not None}
+        previous = getattr(self, "_now_playing_failures", {})
+        if failures != previous:
+            self._now_playing_failures = failures
+            if failures:
+                print("  [engine] Now Playing publication failed ("
+                      + "; ".join(f"{name}: {text}" for name, text in sorted(failures.items())) + ")", flush=True)
+            elif previous:
+                print("  [engine] Now Playing publication recovered", flush=True)
 
     def _write_rbds_category_state(self, track):
         """Resolves the currently-playing track's Category RBDS PTY/PTYN

@@ -26,6 +26,7 @@ from rbds.services.content_fetch import ContentFetchCache  # noqa: E402
 from rbds.services.rbds_pty import RBDS_PTY_CHOICES  # noqa: E402
 from rbds.services.rotation import PSRotation, RTRotation  # noqa: E402
 from isadoraair.version_info import capture_runtime_commit  # noqa: E402
+from isadoraair import now_playing  # noqa: E402
 
 POLL_SECONDS = 1
 FULL_RESEND_SECONDS = 30  # periodic full resend even if nothing changed -- RDS receivers can miss packets
@@ -75,7 +76,12 @@ FILE_URL_FETCH_TIMEOUT = 5  # seconds, bounds a slow/hanging URL source's delay 
 # here; this manager does not attempt to influence either.
 
 STATE_PATH = Path("/run/isadoraair/rbds_state.json")
-NOW_PLAYING_PATH = Path("/run/isadoraair/now_playing.json")  # read-only, owned by library/services/engine.py
+# Read-only, owned by library/services/engine.py. r0157 (1.27): the engine
+# publishes each snapshot atomically to NOW_PLAYING_V2_PATH (authoritative)
+# and in place to NOW_PLAYING_PATH (compatibility); _read_now_playing applies
+# isadoraair/now_playing.py's reader contract to the two.
+NOW_PLAYING_PATH = Path("/run/isadoraair/now_playing.json")
+NOW_PLAYING_V2_PATH = Path("/run/isadoraair/now_playing_v2.json")
 # Read-only, owned by library/services/engine.py's _write_rbds_category_state()
 # -- the currently-playing track's Category RBDS PTY/PTYN override,
 # resolved by the engine at deck-creation time. Deliberately a separate
@@ -257,11 +263,10 @@ class RBDSManager:
         self._rt_rotation._nowplaying_min_seconds = config.nowplaying_min_seconds
 
         # Same now_playing snapshot this tick already read for RT below --
-        # PS resolution must NOT re-read now_playing.json a second time
-        # (see _resolve_target_ps()'s own docstring, [P1] 2.3E) so PS and
-        # RT always see one coherent reading per tick, never two racing
-        # reads of a non-atomically-written file a fraction of a second
-        # apart.
+        # PS resolution must NOT read Now Playing a second time (see
+        # _resolve_target_ps()'s own docstring, [P1] 2.3E) so PS, Long PS,
+        # RT and RT+ always see one coherent snapshot per tick, never two
+        # readings taken across a track change.
         target_ps = self._resolve_target_ps(config, now_playing)
 
         today = datetime.date.today()
@@ -606,7 +611,7 @@ class RBDSManager:
         is never coupled to PS Mode (any combination of the two is
         valid, per the product requirement), and this reads the SAME
         `now_playing` snapshot _tick() already read once this tick --
-        never a second now_playing.json read, same principle
+        never a second Now Playing read, same principle
         _resolve_target_ps's own docstring already documents.
 
         Now Playing source reuses dynamic_ps.compose_dynamic_ps_source()
@@ -748,14 +753,14 @@ class RBDSManager:
         return ""
 
     def _read_now_playing(self):
-        try:
-            data = json.loads(NOW_PLAYING_PATH.read_text(encoding="utf-8"))
-            self._last_now_playing = data
-        except (OSError, ValueError):
-            # Missing file, or a rare torn read of the non-atomic writer
-            # (see library/services/engine.py's _write_now_playing) --
-            # keep the previous tick's last-good value, retry next tick.
-            pass
+        """One snapshot per tick (r0157, isadoraair/now_playing.py): the
+        authoritative file, or the compatibility file only when it carries a
+        strictly newer valid publication (an older engine is the producer).
+        Missing, unreadable, torn, malformed or wrongly shaped input on both
+        keeps the previous tick's last-good value; the next tick retries."""
+        snapshot, _source = now_playing.read_current(NOW_PLAYING_V2_PATH, NOW_PLAYING_PATH)
+        if snapshot is not None:
+            self._last_now_playing = snapshot
         return self._last_now_playing
 
     def _read_category_state(self):
@@ -765,9 +770,8 @@ class RBDSManager:
         except (OSError, ValueError):
             # Missing file (nothing played yet since engine start, or
             # /run/isadoraair not created) -- keep the previous tick's
-            # last-good value, retry next tick. Since this file IS
-            # written atomically (unlike now_playing.json), a torn read
-            # should never actually happen here.
+            # last-good value, retry next tick. This file is written
+            # atomically, so a torn read should never actually happen here.
             pass
         return self._last_category_state
 
