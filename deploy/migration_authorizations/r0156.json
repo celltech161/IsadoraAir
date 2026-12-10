@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "release_id": "r0156",
+  "target_commit": "57a21a31f7b377b7d2ed5e260c1c1eea2990d8c0",
+  "manifest_sha256": "68a7db48bf226b47f7a6be1daf4585fbbad525f819976dda3e8c1f0c485ca675",
+  "authorized_manual_operations": [
+    {
+      "ref": "authz.0011_aircheck_stop_any_capability",
+      "migration_file_sha256": "bd93895dc6351ba086ca7f95c7f23a113f7d16e6bcd60e37e59e71d2c560153b",
+      "operation_index": 0,
+      "operation": "RunPython",
+      "classification": "manual"
+    }
+  ]
+}
