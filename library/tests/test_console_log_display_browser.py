@@ -17,8 +17,9 @@ import unittest
 from urllib.parse import urlparse
 
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
-from django.test import override_settings
+from django.test import Client, override_settings
 
+from authz.models import Capability
 from library.models import UITheme
 from library.tests.test_console_browser_2_23 import (
     DESKTOP, MOBILE_PORTRAIT, T0_MS, TABLET, TRACKS, _ConsoleBrowserBase, engine_state, sync_playwright,
@@ -32,10 +33,19 @@ except ImportError:  # pragma: no cover
 RED = "rgb(200, 60, 60)"
 BLUE = "rgb(40, 90, 200)"
 AIRED = T0_MS / 1000 - 900        # epoch seconds: an item that went to air 15 minutes ago
+STANDARD_STATES = [
+    (901, "played"), (902, "played"), (903, "current"),
+    (904, "upcoming"), (905, "upcoming"),
+]
+QUEUE_HEADERS = ["Reorder", "Next", "Swap", "#", "Artist", "Title", "Cat", "Dur", "Intro", "Time On"]
 ROWS = """() => Array.from(document.querySelectorAll('#queueList tr')).map(tr => ({
   id: tr.dataset.itemId || null, state: tr.dataset.rowState || null, queueRow: tr.dataset.queueRow === '1',
   handle: !!tr.querySelector('.qt-drag-handle'), next: !!tr.querySelector('.qt-next-btn'),
   current: tr.getAttribute('aria-current') === 'true',
+  number: tr.querySelector('.qt-num')?.textContent.trim(),
+  duration: tr.querySelector('.qt-dur')?.textContent.trim(),
+  intro: tr.querySelector('.qt-intro')?.textContent.trim(),
+  timeOn: tr.querySelector('.qt-time')?.textContent.trim(),
   cells: Array.from(tr.children).map(td => td.textContent.trim()),
 }))"""
 
@@ -84,6 +94,13 @@ def standard_queue():
 class _LogDisplayBase(_ConsoleBrowserBase):
     def setUp(self):
         super().setUp()
+        # A transaction flush drops migration-seeded capabilities. The
+        # Admin app list and the Library page both authorize against them.
+        for slug, label in (
+            ("active_message.control", "Control active messages"),
+            ("library.manage_tracks", "Manage track metadata/analysis/availability"),
+        ):
+            Capability.objects.get_or_create(slug=slug, defaults={"label": label, "requires_schedule": False})
         self.history = standard_history()
         self.history_fails = False
         self.history_requests = []
@@ -172,17 +189,17 @@ class _LogDisplayBase(_ConsoleBrowserBase):
         for flag in (False, True):
             with self.subTest(show_played=flag):
                 page = self.console(flag=flag)
-                upcoming = [r for r in self.rows(page) if r["state"] in (None, "upcoming")]
+                upcoming = [r for r in self.rows(page) if r["state"] == "upcoming"]
                 header = page.evaluate("() => Array.from(document.querySelectorAll('.queue-table th')).map(t => t.textContent.trim())")
-                self.assertEqual(header[6], "Intro")
-                self.assertEqual(len(header), 9)
-                self.assertEqual([r["cells"][6] for r in upcoming], ["0:12", "", "0:00", "1:05", "1:00"])
-                self.assertEqual([r["cells"][5] for r in upcoming][0], "3:20")     # Dur still its own column
+                self.assertEqual(header, QUEUE_HEADERS)
+                self.assertEqual([r["id"] for r in upcoming], ["904", "905", "906", "907", "908"])
+                self.assertEqual([r["intro"] for r in upcoming], ["0:12", "", "0:00", "1:05", "1:00"])
+                self.assertEqual(upcoming[0]["duration"], "3:20")
                 self.assertEqual(self.console_errors, [])
 
     def test_intro_appears_in_the_remote_dj_page_too(self):
         page = self.console(flag=False, user=self.host, path="/remote-dj/")
-        self.assertEqual([r["cells"][6] for r in self.rows(page)], ["0:12", ""])
+        self.assertEqual([r["intro"] for r in self.rows(page)], ["0:12", ""])
         self.assertEqual(self.console_errors, [])
         self.assertEqual(self.posts, [])
 
@@ -195,7 +212,7 @@ class _LogDisplayBase(_ConsoleBrowserBase):
         rows = self.rows(page)
         self.assertEqual([(r["id"], r["handle"], r["next"], r["queueRow"]) for r in rows],
                          [("904", True, True, True), ("905", True, True, True)])
-        self.assertEqual([r["cells"][1] for r in rows], ["1", "2"])          # numbered from the queue, as before
+        self.assertEqual([r["number"] for r in rows], ["1", "2"])
         self.assertFalse(page.evaluate("() => document.querySelector('.queue-table-wrap').classList.contains('qt-history')"))
         self.assertFalse(any(r["current"] for r in rows))
         self.assertEqual(self.console_errors, [])
@@ -203,14 +220,13 @@ class _LogDisplayBase(_ConsoleBrowserBase):
     # -------------------------------------------------------------- On mode
     def test_on_shows_played_current_and_upcoming_in_order(self):
         page = self.console(flag=True)
-        self.wait_states(page, [(901, "played"), (902, "played"), (903, "current"),
-                                (904, "upcoming"), (905, "upcoming")])
+        self.wait_states(page, STANDARD_STATES)
         rows = self.rows(page)
-        self.assertEqual([r["cells"][1] for r in rows], ["1", "2", "3", "4", "5"])
-        self.assertEqual([r["cells"][3] for r in rows],
+        self.assertEqual([r["number"] for r in rows], ["1", "2", "3", "4", "5"])
+        self.assertEqual([r["cells"][QUEUE_HEADERS.index("Title")] for r in rows],
                          ["Played One", "Played Two", "On Air Now", "Upcoming Four", "Upcoming Five"])
         # Aired rows show when they aired; upcoming rows keep the live ETA clock.
-        self.assertTrue(all(r["cells"][7] for r in rows))
+        self.assertTrue(all(r["timeOn"] for r in rows))
         self.assertEqual(self.history_requests, ["/api/engine/status/log/77/"])
         self.assertEqual(self.console_errors, [])
         self.reveal_queue(page)
@@ -239,7 +255,7 @@ class _LogDisplayBase(_ConsoleBrowserBase):
             self.assertAlmostEqual(got, base * 0.45, delta=6)           # darker by the overlay ...
         self.assertGreater(played[0], 2 * played[1])                    # ... and still recognisably red
         self.assertLess(sum(played), 0.6 * sum(upcoming))
-        text = page.evaluate("() => getComputedStyle(document.querySelector('tr.qt-played td:nth-child(6)')).color")
+        text = page.evaluate("() => getComputedStyle(document.querySelector('tr.qt-played .qt-track-link')).color")
         self.assertEqual(text, "rgb(229, 231, 235)")                    # explicit light text on the dark overlay
         self.shot(page, "show-played-darkening")
 
@@ -272,7 +288,7 @@ class _LogDisplayBase(_ConsoleBrowserBase):
                                 (904, "ondeck"), (905, "upcoming")])
         row = {r["id"]: r for r in self.rows(page)}["904"]
         self.assertEqual((row["current"], row["handle"], row["next"], row["queueRow"]), (False, False, False, False))
-        self.assertEqual(self.rows(page)[3]["cells"][7], "")           # no invented air time
+        self.assertEqual(row["timeOn"], "")           # no invented air time
         # Nothing on air yet (deck A not actually playing): nothing is outlined.
         state = console_state(current=903, claimed=904, queue=[queued(905, "Upcoming Five", 250.0)])
         state["decks"]["A"]["actually_playing"] = False
@@ -427,7 +443,7 @@ class _LogDisplayBase(_ConsoleBrowserBase):
                 self.state = console_state(queue=standard_queue())
                 self.history = standard_history()
                 page = self.console(flag=True, user=user, path=path)
-                self.wait_states(page, GOLD)
+                self.wait_states(page, STANDARD_STATES)
                 self.hold(page)
                 # The queue moves on (904 airs): a refresh begins and never settles.
                 h2 = [dict(h) for h in standard_history()]
@@ -454,7 +470,7 @@ class _LogDisplayBase(_ConsoleBrowserBase):
 
     def test_a_late_response_from_a_timed_out_request_changes_nothing(self):
         page = self.console(flag=True)
-        self.wait_states(page, GOLD)
+        self.wait_states(page, STANDARD_STATES)
         self.hold(page)
         self.refresh(page, console_state(current=904, queue=[queued(905, "Upcoming Five", 60.0)]),
                      history=standard_history())
@@ -479,7 +495,7 @@ class _LogDisplayBase(_ConsoleBrowserBase):
         self.history = standard_history()
         self.history_requests.clear()
         page = self.console(flag=True)
-        self.wait_states(page, GOLD)
+        self.wait_states(page, STANDARD_STATES)
         self.hold(page)
         self.refresh(page, console_state(current=903, queue=[queued(905, "Upcoming Five", 60.0)]))
         self.wait_info(page, "i => i.held === 1 && i.inFlight")          # a request for log 77 is outstanding
@@ -514,7 +530,7 @@ class _LogDisplayBase(_ConsoleBrowserBase):
 
     def test_controls_stay_correct_after_a_timeout_and_recovery(self):
         page = self.console(flag=True)
-        self.wait_states(page, GOLD)
+        self.wait_states(page, STANDARD_STATES)
         self.hold(page)
         self.refresh(page, console_state(queue=[queued(905, "Upcoming Five", 60.0), queued(904, "Upcoming Four", 260.0)]))
         self.wait_info(page, "i => i.held === 1 && i.inFlight")
@@ -533,7 +549,7 @@ class _LogDisplayBase(_ConsoleBrowserBase):
 
     def test_request_spacing_safety_refresh_and_no_needless_retries(self):
         page = self.console(flag=True)
-        self.wait_states(page, GOLD)
+        self.wait_states(page, STANDARD_STATES)
         self.assertEqual(len(self.history_requests), 1)
         # A change right away is held back by the 2 s minimum spacing ...
         self.state = console_state(queue=[queued(905, "Upcoming Five", 60.0), queued(904, "Upcoming Four", 260.0)])
@@ -565,7 +581,7 @@ class _LogDisplayBase(_ConsoleBrowserBase):
 
     def test_default_appearance_is_r0138s(self):
         page = self.console(flag=True)
-        self.wait_states(page, GOLD)
+        self.wait_states(page, STANDARD_STATES)
         self.assertEqual(page.evaluate(
             "() => { const c = getComputedStyle(document.documentElement);"
             " return [c.getPropertyValue('--played-item-darkening').trim(),"
@@ -576,7 +592,7 @@ class _LogDisplayBase(_ConsoleBrowserBase):
         for darkening, factor in ((0.0, 1.0), (0.8, 0.2), (1.0, 0.0), (0.55, 0.45)):
             with self.subTest(darkening=darkening):
                 page = self.console(flag=True, appearance={"played_item_darkening": darkening})
-                self.wait_states(page, GOLD)
+                self.wait_states(page, STANDARD_STATES)
                 self.reveal_queue(page)
                 played = self.box(page, '#queueList tr[data-item-id="901"] td')
                 upcoming = self.box(page, '#queueList tr[data-item-id="905"] td')
@@ -587,7 +603,7 @@ class _LogDisplayBase(_ConsoleBrowserBase):
 
     def test_current_outline_colour_setting(self):
         page = self.console(flag=True, appearance={"current_item_outline_color": "rgba(255, 0, 0, 1.00)"})
-        self.wait_states(page, GOLD)
+        self.wait_states(page, STANDARD_STATES)
         self.reveal_queue(page)
         self.assertIn("rgb(255, 0, 0)", page.evaluate(
             "() => getComputedStyle(document.querySelector('tr.qt-current td:nth-child(5)')).boxShadow"))
@@ -603,7 +619,7 @@ class _LogDisplayBase(_ConsoleBrowserBase):
                                      ("#0f08", (0, 255, 0), 0x88 / 255)):
             with self.subTest(outline=value):
                 page = self.console(flag=True, appearance={"current_item_outline_color": value})
-                self.wait_states(page, GOLD)
+                self.wait_states(page, STANDARD_STATES)
                 self.reveal_queue(page)
                 want = tuple(round(alpha * c + (1 - alpha) * b) for c, b in zip(colour, blue))
                 edges = self.edge_pixels(page, "tr.qt-current td:nth-child(5)")
@@ -615,7 +631,7 @@ class _LogDisplayBase(_ConsoleBrowserBase):
 
     def test_play_icon_only_on_rows_the_engine_says_are_playing(self):
         page = self.console(flag=True)
-        self.wait_states(page, GOLD)
+        self.wait_states(page, STANDARD_STATES)
         self.assertEqual(self.playing_ids(page), ["903"])
         icon = page.evaluate("""() => { const i = document.querySelector('.qt-playing-icon');
           return {label: i.getAttribute('aria-label'), title: i.title, svg: !!i.querySelector('svg'),
@@ -649,7 +665,7 @@ class _LogDisplayBase(_ConsoleBrowserBase):
 
     def test_sort_icon_is_an_svg_only_on_draggable_rows(self):
         page = self.console(flag=True)
-        self.wait_states(page, GOLD)
+        self.wait_states(page, STANDARD_STATES)
         rows = page.evaluate("""() => Array.from(document.querySelectorAll('#queueList tr')).map(tr => {
           const h = tr.querySelector('.qt-drag-handle'); const i = h && h.querySelector('.qt-sort-icon svg');
           return {id: tr.dataset.itemId, handle: !!h, svg: !!i, paths: i ? i.querySelectorAll('path').length : 0,
@@ -662,27 +678,34 @@ class _LogDisplayBase(_ConsoleBrowserBase):
                 self.assertGreaterEqual(row["h"], 12)
 
     def test_headers_align_with_their_cells(self):
-        want = ["center", "right", "left", "left", "left", "right", "right", "right", "left"]
+        # Next and Swap have visually hidden headers and centered controls.
+        # Visible column labels align with their cell contents.
+        want_cells = ["center", "center", "center", "right", "left", "left", "left", "right", "right", "right"]
+        want_headers = ["center", "left", "left", *want_cells[3:]]
         probe = """() => { const norm = v => (v === 'start' ? 'left' : v);
           const ths = Array.from(document.querySelectorAll('.queue-table thead th'));
           const rows = {};
           document.querySelectorAll('#queueList tr[data-row-state]').forEach(tr => {
             rows[tr.dataset.rowState] = Array.from(tr.children).map(td => norm(getComputedStyle(td).textAlign)); });
           return {headers: ths.map(th => norm(getComputedStyle(th).textAlign)), rows,
-                  sticky: getComputedStyle(ths[0]).position, texts: ths.map(th => th.textContent.trim().toLowerCase())}; }"""
+                  sticky: getComputedStyle(ths[0]).position, texts: ths.map(th => th.textContent.trim()),
+                  hiddenActionLabels: ths.slice(0, 3).every(th => th.firstElementChild?.classList.contains('qt-sr'))}; }"""
         for name, viewport in (("desktop", DESKTOP), ("tablet", TABLET), ("mobile", MOBILE_PORTRAIT)):
             with self.subTest(viewport=name):
                 page = self.console(flag=True, viewport=viewport)
-                self.wait_states(page, GOLD)
+                self.wait_states(page, STANDARD_STATES)
                 got = page.evaluate(probe)
-                self.assertEqual(got["headers"], want)
+                self.assertEqual(got["headers"], want_headers)
                 self.assertEqual(set(got["rows"]), {"played", "current", "upcoming"})
                 for state, cells in got["rows"].items():
-                    self.assertEqual(cells, want, state)
+                    self.assertEqual(cells, want_cells, state)
                 self.assertEqual(got["sticky"], "sticky")
-                self.assertEqual(got["texts"][1:8], ["#", "artist", "title", "cat", "dur", "intro", "time on"])
+                self.assertEqual(got["texts"], QUEUE_HEADERS)
+                self.assertTrue(got["hiddenActionLabels"])
         page = self.console(flag=False)
-        self.assertEqual(page.evaluate(probe)["headers"], want)
+        got = page.evaluate(probe)
+        self.assertEqual(got["headers"], want_headers)
+        self.assertEqual(got["rows"], {"upcoming": want_cells})
 
     def test_touch_drag_with_the_new_sort_handle(self):
         if self.BROWSER != "chromium":
@@ -700,7 +723,7 @@ class _LogDisplayBase(_ConsoleBrowserBase):
         page.goto(self.live_server_url + "/")
         page.clock.pause_at((T0_MS + 2_000) / 1000)
         self.wait_rows(page)
-        self.wait_states(page, GOLD)
+        self.wait_states(page, STANDARD_STATES)
         self.reveal_queue(page)
         cdp = context.new_cdp_session(page)
         src = self.box(page, '#queueList tr[data-item-id="905"] .qt-drag-handle')
@@ -725,7 +748,9 @@ class _LogDisplayBase(_ConsoleBrowserBase):
         page = context.new_page()
         self.console_errors = []
         page.on("pageerror", lambda exc: self.console_errors.append(str(exc)))
-        page.goto(self.live_server_url + path)
+        url = self.live_server_url + path
+        response = page.goto(url)
+        self.assertEqual((response.status, page.url), (200, url))
         return page
 
     def save_admin(self, page):
@@ -737,7 +762,8 @@ class _LogDisplayBase(_ConsoleBrowserBase):
         saving an unrelated setting must not change a stored colour."""
         for stored in ("#fff", "#FFFFFF80", "#fff8", "rgba(10, 20, 30, 0.37)"):
             with self.subTest(stored=stored):
-                UITheme.objects.filter(pk=1).update(current_item_outline_color=stored, show_played_items=False)
+                # TransactionTestCase flush may leave the singleton absent.
+                self.set_flag(False, current_item_outline_color=stored)
                 page = self.open_admin("/admin/library/uitheme/1/change/")
                 self.assertEqual(page.input_value("#id_current_item_outline_color"), stored)
                 page.check("#id_show_played_items")                    # the unrelated change
@@ -748,7 +774,7 @@ class _LogDisplayBase(_ConsoleBrowserBase):
                 self.assertEqual(self.console_errors, [])
 
     def test_admin_intentional_colour_and_opacity_changes_are_saved(self):
-        UITheme.objects.filter(pk=1).update(current_item_outline_color="#FFFFFF80")
+        self.set_flag(False, current_item_outline_color="#FFFFFF80")
         page = self.open_admin("/admin/library/uitheme/1/change/")
         page.evaluate("""() => { const set = (id, v) => { const e = document.getElementById(id); e.value = v;
           e.dispatchEvent(new Event('input', {bubbles: true})); };
@@ -758,13 +784,19 @@ class _LogDisplayBase(_ConsoleBrowserBase):
 
     def test_other_colour_widget_consumers_survive_opening_and_saving(self):
         from library.models import CategoryKind
-        CategoryKind.objects.all().delete()
-        CategoryKind.objects.create(code="wk1", name="Widget Kind One", fill_color="#fff", sort_order=1)
+
+        first = CategoryKind.objects.create(code="wk1", name="Widget Kind One", fill_color="#fff", sort_order=1)
         CategoryKind.objects.create(code="wk2", name="Widget Kind Two", fill_color="rgba(1, 2, 3, 0.4)", sort_order=2)
+        before = dict(CategoryKind.objects.values_list("code", "fill_color"))
         page = self.open_admin("/admin/library/categorykind/")
-        self.save_admin(page)                                       # nothing touched
-        self.assertEqual(dict(CategoryKind.objects.values_list("code", "fill_color")),
-                         {"wk1": "#fff", "wk2": "rgba(1, 2, 3, 0.4)"})
+        # Django's editable changelist saves only rows with a change.
+        # Edit an unrelated field while leaving both colour widgets alone.
+        row = page.get_by_role("row").filter(has_text=first.name)
+        row.locator('input[name$="-sort_order"]').fill("10")
+        self.save_admin(page)
+        first.refresh_from_db()
+        self.assertEqual(first.sort_order, 10)
+        self.assertEqual(dict(CategoryKind.objects.values_list("code", "fill_color")), before)
         self.assertEqual(self.console_errors, [])
         # And the UI Theme palette (a dozen widgets on one form) is untouched by an ordinary save.
         before = {f: getattr(UITheme.load(), f) for f in ("bg_dark", "panel_bg", "accent", "border_subtle",
@@ -819,7 +851,9 @@ class _LogDisplayBase(_ConsoleBrowserBase):
                               "url": self.live_server_url}])
         page = context.new_page()
         page.route("**/*", self._route)
-        page.goto(self.live_server_url + "/library/")
+        url = self.live_server_url + "/library/"
+        response = page.goto(url)
+        self.assertEqual((response.status, page.url), (200, url))
         page.wait_for_selector("#navClock")
         self.check_nav(page, "library")
         first = page.evaluate("() => document.getElementById('navClock').textContent")
@@ -888,7 +922,7 @@ class _LogDisplayBase(_ConsoleBrowserBase):
 
     def test_next_button_is_the_themed_pill_and_still_the_same_control(self):
         page = self.console(flag=True)
-        self.wait_states(page, GOLD)
+        self.wait_states(page, STANDARD_STATES)
         self.reveal_queue(page)
         buttons = page.evaluate("""() => Array.from(document.querySelectorAll('#queueList .qt-next-btn')).map(b => {
           const cs = getComputedStyle(b); const badge = b.querySelector('.qt-next-badge');
