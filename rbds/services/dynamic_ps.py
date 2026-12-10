@@ -1,15 +1,9 @@
-"""Deterministic Dynamic/Rotating PS frame generation -- Modes 0-3,
-modeled on the established Dynamic PS modes used by RDS encoder
-families such as Pira (IsadoraAir roadmap [P1] 2.3B, 2026-08-18).
+"""Deterministic Dynamic/Rotating PS frame generation.
 
-Pure frame-GENERATION logic only: converts an arbitrary source string
-into the ordered list of already-8-character PS frames a runtime
-rotation/timing layer would cycle through. This module does NOT decide
-WHEN to advance between frames or how long each one is shown -- that's
-rbds/services/rotation.py's PSRotation, a timing/state machine over
-already-created RBDSPSFrame rows, deliberately untouched here. Nothing
-in this module reads a clock, touches the database, opens a socket, or
-mutates any state outside its own call stack.
+Modes 0–3 retain their original frame algorithms (roadmap 2.3B).
+Mode 4 packs whole words and scrolls inside each overlength word (2.28-C).
+The generator emits 8-character frames and their dwell times.
+PSRotation decides when to advance through that schedule.
 
 Character normalization: generate_ps_frames() normalizes its input via
 rbds.services.charset.normalize_text() INTERNALLY, as its very first
@@ -61,7 +55,7 @@ are a SEPARATE, EARLIER pipeline stage from everything above: they
 build the raw SOURCE STRING that generate_ps_frames() then consumes,
 by combining RBDSConfig.dynamic_ps_text with a now-playing snapshot
 per RBDSConfig.dynamic_ps_format. This is still Generated Rotating PS
--- not a fourth ps_mode -- Modes 0-3 above are completely unaware this
+-- separate from selecting a frame algorithm -- the modes are unaware this
 stage exists; they just receive whatever final string the caller hands
 them, exactly as before 2.3E. Same file-level I/O-free contract as the
 rest of this module applies to both: no database, network, clock, or
@@ -92,8 +86,9 @@ MODE_FIXED_CELLS = 0        # Mode 0 -- 8-character fixed cells, no scrolling
 MODE_SLIDING_WINDOW = 1     # Mode 1 -- 1-character sliding window
 MODE_WORD_ALIGNED = 2       # Mode 2 -- left-aligned, word-wrapped cells
 MODE_SCROLL_WITH_BLANK = 3  # Mode 3 -- Mode 1 windowing over blank-padded text
+MODE_HYBRID = 4             # Mode 4 -- word packing with scrolling inside long words
 
-_VALID_MODES = (MODE_FIXED_CELLS, MODE_SLIDING_WINDOW, MODE_WORD_ALIGNED, MODE_SCROLL_WITH_BLANK)
+_VALID_MODES = (MODE_FIXED_CELLS, MODE_SLIDING_WINDOW, MODE_WORD_ALIGNED, MODE_SCROLL_WITH_BLANK, MODE_HYBRID)
 
 # The ONLY placeholder names compose_dynamic_ps_source()/
 # validate_dynamic_ps_format() ever accept -- [P1] 2.3E. Deliberately
@@ -109,7 +104,7 @@ DYNAMIC_PS_FORMAT_FIELDS = frozenset({"text", "now_playing", "artist", "title"})
 def generate_ps_frames(text, mode):
     """Converts `text` (raw, un-normalized Unicode -- see module
     docstring for why callers must NOT pre-normalize) into the ordered
-    list of PS_FRAME_WIDTH-character PS frames Mode `mode` (0-3)
+    list of PS_FRAME_WIDTH-character PS frames Mode `mode`
     defines for it. Raises ValueError for any other `mode` value --
     never silently falls back to a default mode."""
     if mode not in _VALID_MODES:
@@ -123,7 +118,24 @@ def generate_ps_frames(text, mode):
         return _sliding_window(normalized)
     if mode == MODE_WORD_ALIGNED:
         return _word_aligned(normalized)
+    if mode == MODE_HYBRID:
+        return [frame for group in _hybrid_groups(normalized) for frame in group]
     return _scroll_with_blank(normalized)
+
+
+def generate_timed_ps_frames(text, mode, dwell_seconds):
+    """Pair the frames with dwell times for the existing PS rotation."""
+    if mode != MODE_HYBRID:
+        return [(frame, dwell_seconds) for frame in generate_ps_frames(text, mode)]
+    return [
+        (frame, dwell_seconds if index in (0, len(group) - 1) else 1)
+        for group in _hybrid_groups(normalize_text(text))
+        for index, frame in enumerate(group)
+    ]
+
+
+def _hybrid_groups(text):
+    return (_sliding_window(group) for group in _pack_words(text))
 
 
 def _fixed_chunks(text):
@@ -186,28 +198,31 @@ def _word_aligned(text):
     No words at all (empty or whitespace-only text) -> one all-blank
     frame, the same "nothing to show" convention every mode in this
     module uses."""
+    return [frame for group in _pack_words(text) for frame in _fixed_chunks(group)]
+
+
+def _pack_words(text):
+    """Greedily pack whole words, leaving each overlength word in its own group."""
     words = text.split()
     if not words:
-        return [" " * PS_FRAME_WIDTH]
-
-    frames = []
+        yield ""
+        return
     current = ""
     for word in words:
         if len(word) > PS_FRAME_WIDTH:
             if current:
-                frames.append(current.ljust(PS_FRAME_WIDTH))
+                yield current
                 current = ""
-            frames.extend(_fixed_chunks(word))
+            yield word
             continue
         candidate = word if not current else f"{current} {word}"
         if len(candidate) <= PS_FRAME_WIDTH:
             current = candidate
         else:
-            frames.append(current.ljust(PS_FRAME_WIDTH))
+            yield current
             current = word
     if current:
-        frames.append(current.ljust(PS_FRAME_WIDTH))
-    return frames
+        yield current
 
 
 def _scroll_with_blank(text):

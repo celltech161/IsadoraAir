@@ -1068,7 +1068,7 @@ class DynamicPsFrameGeneratorTests(SimpleTestCase):
 
     def test_invalid_mode_raises_value_error_not_silent_fallback(self):
         with self.assertRaises(ValueError):
-            dynamic_ps.generate_ps_frames("TEXT", 4)
+            dynamic_ps.generate_ps_frames("TEXT", 5)
         with self.assertRaises(ValueError):
             dynamic_ps.generate_ps_frames("TEXT", -1)
         with self.assertRaises(ValueError):
@@ -1079,6 +1079,7 @@ class DynamicPsFrameGeneratorTests(SimpleTestCase):
         for mode in (
             dynamic_ps.MODE_FIXED_CELLS, dynamic_ps.MODE_SLIDING_WINDOW,
             dynamic_ps.MODE_WORD_ALIGNED, dynamic_ps.MODE_SCROLL_WITH_BLANK,
+            dynamic_ps.MODE_HYBRID,
         ):
             for text in samples:
                 for frame in dynamic_ps.generate_ps_frames(text, mode):
@@ -1087,10 +1088,38 @@ class DynamicPsFrameGeneratorTests(SimpleTestCase):
                     )
 
     def test_deterministic_same_input_same_output(self):
-        for mode in range(4):
+        for mode in range(5):
             first = dynamic_ps.generate_ps_frames("Oak Grove Radio 98.5", mode)
             second = dynamic_ps.generate_ps_frames("Oak Grove Radio 98.5", mode)
             self.assertEqual(first, second)
+
+    def test_hybrid_packs_complete_words_and_holds_eight_and_nine_character_words(self):
+        timed = dynamic_ps.generate_timed_ps_frames("ON THE AIR ABCDEFGH COMMUNITY RADIO", 4, 3)
+        self.assertEqual(timed, [
+            ("ON THE  ", 3), ("AIR     ", 3), ("ABCDEFGH", 3),
+            ("COMMUNIT", 3), ("OMMUNITY", 3), ("RADIO   ", 3),
+        ])
+
+    def test_hybrid_resets_the_hold_for_each_long_word(self):
+        source = "BROADCASTING ANNOUNCEMENT"
+        expected = [
+            ("BROADCAS", 4), ("ROADCAST", 1), ("OADCASTI", 1), ("ADCASTIN", 1), ("DCASTING", 4),
+            ("ANNOUNCE", 4), ("NNOUNCEM", 1), ("NOUNCEME", 1), ("OUNCEMEN", 1), ("UNCEMENT", 4),
+        ]
+        self.assertEqual(dynamic_ps.generate_timed_ps_frames(source, 4, 4), expected)
+        self.assertEqual(dynamic_ps.generate_ps_frames(source, 4), [frame for frame, _ in expected])
+
+    def test_hybrid_normalizes_before_packing_and_preserves_punctuation(self):
+        self.assertEqual(dynamic_ps.generate_timed_ps_frames("  Cafe\u0301!\t—\nHI… ", 4, 5),
+                         [("Café! - ", 5), ("HI...   ", 5)])
+        self.assertEqual(dynamic_ps.generate_timed_ps_frames(" \t ", 4, 5), [("        ", 5)])
+
+    def test_legacy_algorithms_keep_uniform_configured_dwell(self):
+        source = "ON THE AIR BROADCASTING"
+        for mode in range(4):
+            with self.subTest(mode=mode):
+                self.assertEqual(dynamic_ps.generate_timed_ps_frames(source, mode, 7),
+                                 [(frame, 7) for frame in dynamic_ps.generate_ps_frames(source, mode)])
 
     def test_generator_has_no_clock_or_time_dependency(self):
         """No FakeClock, no time/datetime import anywhere in
@@ -2421,6 +2450,38 @@ class RBDSManagerTickNowPlayingSnapshotTests(TestCase):
         self.assertEqual(state["current_ps"], expected_first_frame)
         self.assertEqual(state["current_rt"], "John Prine - Angel From Montgomery")
 
+    def test_hybrid_deadline_and_content_change_keep_independent_station_id_rotation(self):
+        clock = FakeClock()
+        self.mgr._ps_rotation = PSRotation(clock=clock)
+        self.mgr._rt_rotation = RTRotation(clock=clock)
+        self.config.dynamic_ps_mode = 4
+        self.config.dynamic_ps_text = "BROADCASTING"
+        self.config.dynamic_ps_format = "{text}"
+        self.config.dynamic_ps_frame_seconds = 3
+        self.config.nowplaying_min_seconds = 3
+        self.config.save()
+        self.mgr._read_now_playing = mock.Mock(return_value={"title": "Program", "artist": ""})
+        RBDSMessage.objects.create(name="Station ID", text="Oak Grove Radio", display_seconds=2)
+        RBDSMessage.objects.create(name="Weather", text="Local conditions", display_seconds=2, sort_order=1)
+
+        def tick_at(seconds):
+            clock.now = seconds
+            delay = self.mgr._tick()
+            state = json.loads(self.state_path.read_text())
+            return state["current_ps"], state["current_rt"], delay
+
+        self.assertEqual(tick_at(0), ("BROADCAS", "Program", 1))
+        self.assertEqual(tick_at(2.75), ("BROADCAS", "Program", 0.25))
+        self.assertEqual(tick_at(3), ("ROADCAST", "Oak Grove Radio", 1))
+        self.assertEqual(tick_at(3.75), ("ROADCAST", "Oak Grove Radio", 0.25))
+        self.assertEqual(tick_at(4), ("OADCASTI", "Oak Grove Radio", 1))
+
+        self.config.dynamic_ps_text = "ON THE AIR"
+        self.config.save(update_fields=["dynamic_ps_text"])
+        self.assertEqual(tick_at(5), ("ON THE  ", "Local conditions", 1))
+        self.assertEqual(tick_at(7), ("ON THE  ", "Program", 1))
+        self.assertEqual(tick_at(8), ("AIR     ", "Program", 1))
+
 
 class GeneratedPsReachesExistingTransportPathTests(TestCase):
     """Confirms a Generated Rotating PS frame flows through the EXACT
@@ -2783,6 +2844,18 @@ class RBDSConfigAdminGeneratedPsPreviewTests(TestCase):
         self.assertIn("|WORLD   |", rendered)
         self.assertIn("[ 1]", rendered)
         self.assertIn("[ 2]", rendered)
+
+    def test_hybrid_choice_validates_persists_and_previews_windowed_frames(self):
+        self.config.ps_mode = "generated"
+        self.config.dynamic_ps_mode = 4
+        self.config.dynamic_ps_text = "ON THE AIR BROADCASTING"
+        self.config.full_clean()
+        self.config.save()
+        self.config.refresh_from_db()
+        self.assertEqual(self.config.dynamic_ps_mode, 4)
+        rendered = str(self.model_admin.generated_ps_preview(self.config))
+        for frame in ("|ON THE  |", "|BROADCAS|", "|ROADCAST|", "|DCASTING|"):
+            self.assertIn(frame, rendered)
 
     def test_preview_shows_concise_status_when_not_generated_mode(self):
         self.config.ps_mode = "static"
@@ -3196,9 +3269,16 @@ class RBDSConfigDynamicPsFieldsTests(SimpleTestCase):
     def test_dynamic_ps_mode_default_is_mode_2_word_aligned(self):
         self.assertEqual(RBDSConfig().dynamic_ps_mode, 2)
 
-    def test_dynamic_ps_mode_has_choices_0_through_3(self):
+    def test_dynamic_ps_mode_has_choices_0_through_4(self):
         values = [choice for choice, _label in RBDSConfig._meta.get_field("dynamic_ps_mode").choices]
-        self.assertEqual(values, [0, 1, 2, 3])
+        self.assertEqual(values, [0, 1, 2, 3, 4])
+
+    def test_mode_4_requires_a_positive_dwell(self):
+        config = RBDSConfig(ps_mode="generated", dynamic_ps_text="X", dynamic_ps_mode=4, dynamic_ps_frame_seconds=1)
+        config.clean()
+        config.dynamic_ps_frame_seconds = 0
+        with self.assertRaises(ValidationError):
+            config.clean()
 
     def test_dynamic_ps_frame_seconds_default_is_4(self):
         self.assertEqual(RBDSConfig().dynamic_ps_frame_seconds, 4)

@@ -228,13 +228,14 @@ class RBDSManager:
 
         print("RBDS engine started.")
         while self.running:
+            delay = POLL_SECONDS
             try:
-                self._tick()
+                delay = self._tick()
             except Exception as exc:
                 # Never let a bad tick kill the whole engine -- same
                 # survival model as MonitorManager's probe exceptions.
                 self._last_error = str(exc)
-            time.sleep(POLL_SECONDS)
+            time.sleep(delay)
         self.stop()
 
     def stop(self):
@@ -515,6 +516,13 @@ class RBDSManager:
             long_ps_enabled=long_ps_enabled,
             long_ps_text=long_ps_text,
         )
+        if config.ps_mode == "generated" and config.dynamic_ps_mode == dynamic_ps.MODE_HYBRID:
+            # Reuse the frame deadline so normal tick work doesn't get
+            # added to the one-second intermediate dwell.
+            remaining = self._ps_rotation.seconds_remaining()
+            if remaining is not None:
+                return min(POLL_SECONDS, remaining)
+        return POLL_SECONDS
 
     def _resolve_target_ps(self, config, now_playing):
         """Resolves the current 8-char target PS per config.ps_mode
@@ -595,8 +603,9 @@ class RBDSManager:
             source = dynamic_ps.compose_dynamic_ps_source(
                 config.dynamic_ps_format, config.dynamic_ps_text, now_playing,
             )
-            generated = dynamic_ps.generate_ps_frames(source, config.dynamic_ps_mode)
-            ps_frames = [(frame, config.dynamic_ps_frame_seconds) for frame in generated]
+            ps_frames = dynamic_ps.generate_timed_ps_frames(
+                source, config.dynamic_ps_mode, config.dynamic_ps_frame_seconds,
+            )
             return normalize_text(self._ps_rotation.advance(ps_frames) or config.station_ps or "")
 
         # Shouldn't happen -- ps_mode is a choices field -- but fail

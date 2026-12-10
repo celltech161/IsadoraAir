@@ -30,16 +30,13 @@ PS_MODE_CHOICES = [
     ("manual", "Manual PS Frames"),
     ("generated", "Generated Rotating PS"),
 ]
-# Mirrors rbds.services.dynamic_ps's MODE_* constants (0-3) -- kept as
-# plain integers here (not that module's names) so this file has no
-# import-time dependency on dynamic_ps.py; the numeric VALUES are the
-# actual contract between the two, verified by
-# RBDSConfigDynamicPsFieldsTests.
+# Numeric values correspond to the frame algorithms in rbds.services.dynamic_ps.
 DYNAMIC_PS_MODE_CHOICES = [
     (0, "Mode 0 — Fixed 8-character cells (no scrolling)"),
     (1, "Mode 1 — Scroll by 1 character"),
     (2, "Mode 2 — Word-aligned scrolling"),
     (3, "Mode 3 — Scroll by 1 character, blank spacing at start/end"),
+    (4, "Mode 4 — Pack words and scroll long words"),
 ]
 # Long PS ([P2] 2.3F2) content source -- deliberately an explicit
 # choices field, not a boolean, so a future source type (e.g. a
@@ -227,7 +224,7 @@ class RBDSConfig(models.Model):
     )
     dynamic_ps_mode = models.PositiveSmallIntegerField(
         "Dynamic PS mode", choices=DYNAMIC_PS_MODE_CHOICES, default=2,
-        help_text="Which of the four frame-generation algorithms to apply to Dynamic "
+        help_text="Which frame-generation algorithm to apply to Dynamic "
                    "PS Text. Only used when PS Mode is Generated Rotating PS. Default "
                    "is Mode 2 (word-aligned).",
     )
@@ -374,6 +371,10 @@ class RBDSConfig(models.Model):
             if self.dynamic_ps_mode in (0, 2) and self.dynamic_ps_frame_seconds < 3:
                 errors["dynamic_ps_frame_seconds"] = (
                     "Modes 0 and 2 require at least 3 seconds per frame."
+                )
+            elif self.dynamic_ps_mode == dynamic_ps.MODE_HYBRID and self.dynamic_ps_frame_seconds < 1:
+                errors["dynamic_ps_frame_seconds"] = (
+                    "Mode 4 requires at least 1 second per frame."
                 )
             elif self.dynamic_ps_mode in (1, 3) and self.dynamic_ps_frame_seconds < 1:
                 errors["dynamic_ps_frame_seconds"] = (

@@ -40,6 +40,13 @@ class PSRotation:
 
         return frames[self._index][0]
 
+    def seconds_remaining(self):
+        """Time until the active frame can advance, or None before rotation."""
+        if self._frames_key is None:
+            return None
+        hold_seconds = self._frames_key[self._index][1]
+        return max(0, self._frame_started_at + hold_seconds - self._clock())
+
     def reset(self):
         """Explicitly restarts rotation state -- the next advance()
         call behaves exactly as a brand-new PSRotation instance would,
