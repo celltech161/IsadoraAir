@@ -323,7 +323,7 @@ class BatchedReleaseIdentityComplexityTests(SimpleTestCase):
                 }
             scalar_logs = sum(
                 1 for call in scalar_run.call_args_list
-                if call.args[0][3] == "log"
+                if call.args[0][call.args[0].index("-C") + 2] == "log"
             )
             self.assertEqual(scalar_logs, 200)
 
@@ -338,7 +338,7 @@ class BatchedReleaseIdentityComplexityTests(SimpleTestCase):
                 )
             batched_logs = sum(
                 1 for call in batched_run.call_args_list
-                if call.args[0][3] == "log"
+                if call.args[0][call.args[0].index("-C") + 2] == "log"
             )
             self.assertEqual(batched_logs, 2)
             self.assertEqual(installed.manifest.release_id, "r0101")
