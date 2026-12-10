@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "release_id": "r0156",
+  "previous_release_id": "r0155",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Roadmap 2.1-B Release D: scheduled recording handles, approved overlapping recordings, Recording History with verified Preview, Download, Add and protected deletion, own-recording Stop with protected scheduled capture and an audited Station Administrator override, Studio and Remote DJ cassettes, FX Cart file browser. authz 0011 (data-only, immutable r0156 companion), additive library 0105, collectstatic, Gunicorn and engine restarts; separate recorder restart. From r0155 only.",
+  "migrations_required": [
+    "library.0105_logitem_playback_reclaimed_at",
+    "authz.0011_aircheck_stop_any_capability"
+  ],
+  "migration_compatibility": "additive",
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": true,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-engine"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0155",
+  "protected_runtime": null
+}
