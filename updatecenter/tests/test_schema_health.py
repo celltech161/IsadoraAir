@@ -88,6 +88,19 @@ def _interior(app_label):
     return leaf, parents[0]
 
 
+def assert_missing_dependency(test, message, missing):
+    graph = MigrationLoader(None, ignore_no_migrations=True).graph
+    children = graph.node_map[missing].children
+    dependency = ".".join(missing)
+    # Django reports the first applied child it visits. A cross-app child
+    # can appear before our Library leaf, so verify the exact reported edge.
+    test.assertTrue(
+        any(f"Migration {'.'.join(child.key)} is applied before its dependency {dependency} "
+            in message for child in children),
+        message,
+    )
+
+
 class InconsistentMigrationHistoryTests(TestCase):
     """Roadmap 1.22: a missing recorder row for a migration whose dependent is
     still recorded as applied is NOT healthy and NOT "pending". The check
@@ -117,7 +130,9 @@ class InconsistentMigrationHistoryTests(TestCase):
         """Leaf AND its parent both unapplied is a consistent applied prefix
         (nothing applied depends on a missing record): it is ordinary pending
         work, listed in plan order."""
-        (leaf_app, leaf_name), (_, parent_name) = _interior("library")
+        # Library's parent also has an applied Aircheck child. Use the
+        # Webrequests pair to model exactly two pending migrations.
+        (leaf_app, leaf_name), (_, parent_name) = _interior("webrequests")
         recorder = MigrationRecorder(connection)
         recorder.record_unapplied(leaf_app, leaf_name)
         recorder.record_unapplied(leaf_app, parent_name)
@@ -133,6 +148,7 @@ class InconsistentMigrationHistoryTests(TestCase):
         (leaf_app, leaf_name), (_, parent_name) = _interior(app_label)
         recorder = self._unapply(leaf_app, parent_name)
         try:
+            self.assertIn((leaf_app, leaf_name), recorder.applied_migrations())
             result = schema_health.check_schema_health()
         finally:
             recorder.record_applied(leaf_app, parent_name)
@@ -140,9 +156,7 @@ class InconsistentMigrationHistoryTests(TestCase):
         # Not a legitimate pending migration: the recorder row is missing, nothing is "to be applied".
         self.assertEqual(result.pending_migrations, ())
         # Django's own description names the applied dependent and the missing prerequisite.
-        self.assertIn(f"{leaf_app}.{leaf_name}", result.detail)
-        self.assertIn(f"{leaf_app}.{parent_name}", result.detail)
-        self.assertIn("applied before its dependency", result.detail)
+        assert_missing_dependency(self, result.detail, (leaf_app, parent_name))
         self.assertNotEqual(result.status, schema_health.SchemaHealthStatus.SCHEMA_CURRENT)
 
     def test_missing_nonleaf_library_migration_with_applied_descendant_is_inconsistent(self):

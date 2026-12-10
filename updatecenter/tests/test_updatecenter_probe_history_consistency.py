@@ -28,7 +28,7 @@ from isadoraair_updater.executor import ExecutionError, Executor
 from isadoraair_updater.process import ProcessResult
 from updatecenter.management.commands import updatecenter_probe as probe
 from updatecenter.management.commands.updatecenter_probe import build_probe_payload
-from .test_schema_health import _interior
+from .test_schema_health import _interior, assert_missing_dependency
 
 HEALTHY_PAYLOAD_KEYS = {
     "schema_version", "status", "plan", "nodes", "applied", "conflicts", "replacements", "release_id",
@@ -83,7 +83,9 @@ class HealthyProbeUnchangedTests(TestCase):
         self.assertNotIn(f"{app}.{leaf}", payload["applied"])
 
     def test_consistent_prefix_of_two_pending_migrations_keeps_plan_order(self):
-        (app, leaf), (_, parent) = _interior("library")
+        # The Library parent now has a cross-app Aircheck child. The
+        # Webrequests pair still represents a consistent two-node prefix.
+        (app, leaf), (_, parent) = _interior("webrequests")
         recorder = MigrationRecorder(connection)
         recorder.record_unapplied(app, leaf)
         recorder.record_unapplied(app, parent)
@@ -121,8 +123,7 @@ class InconsistentHistoryProbeTests(TestCase):
                 build_probe_payload()
         message = str(caught.exception)
         self.assertIn("inconsistent", message.lower())
-        self.assertIn(f"{missing.app}.{missing.leaf}", message)
-        self.assertIn(f"{missing.app}.{missing.parent}", message)
+        assert_missing_dependency(self, message, (missing.app, missing.parent))
 
     def test_refusal_is_identical_in_another_app(self):
         with _MissingInterior("webrequests") as missing:
