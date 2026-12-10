@@ -1,6 +1,8 @@
 """Track source playback/download endpoint and Track Detail UI regressions."""
 
+import json
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -9,6 +11,7 @@ from django.contrib.auth.models import Group
 from django.http import FileResponse
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone as station_time
 from django.utils.http import parse_header_parameters
 
 from library.models import Artist, Track
@@ -41,6 +44,39 @@ class TrackAudioDownloadTests(TestCase):
             artist=self.artist,
         )
         return track, source
+
+    def test_date_added_shows_original_creation_in_station_time_after_metadata_edit(self):
+        track, _ = self.make_track()
+        created = datetime(2026, 7, 4, 2, 15, tzinfo=timezone.utc)
+        modified = datetime(2026, 12, 1, 3, 45, tzinfo=timezone.utc)
+        Track.objects.filter(pk=track.pk).update(created_at=created, updated_at=modified)
+        response = self.client.patch(
+            reverse("library:api-track-detail", args=[track.pk]),
+            data=json.dumps({"title": "Updated metadata", "created_at": modified.isoformat()}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        track.refresh_from_db()
+        self.assertEqual(track.title, "Updated metadata")
+        self.assertEqual(track.created_at, created)
+
+        with station_time.override("America/Chicago"):
+            page = self.client.get(reverse("library:track-detail", args=[track.pk]))
+        self.assertContains(page, "Date Added")
+        self.assertContains(
+            page, '<time class="field-static" datetime="2026-07-03T21:15:00-05:00">2026-07-03 21:15</time>',
+            html=True,
+        )
+
+    def test_recreating_a_deleted_track_gives_it_a_new_creation_date(self):
+        track, _ = self.make_track()
+        created = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        Track.objects.filter(pk=track.pk).update(created_at=created)
+        original_id = track.pk
+        track.delete()
+        replacement, _ = self.make_track()
+        self.assertNotEqual(replacement.pk, original_id)
+        self.assertGreater(replacement.created_at, created)
 
     @staticmethod
     def response_bytes(response):

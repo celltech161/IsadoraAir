@@ -484,6 +484,7 @@ class TrackDetailTests(_Reloc):
         self.assertEqual((spy.call_args.kwargs["strict"], spy.call_args.kwargs["allow_copy"]), (False, True))
         row = Track.objects.get(pk=track.pk)
         self.assertEqual((row.category_id, row.filepath), (self.jazz.pk, self.dest(track, "JAZZ")))
+        self.assertEqual(row.created_at, track.created_at)
         self.assertFalse(os.path.lexists(track.filepath))
 
     def test_choosing_the_folders_category_no_longer_fails(self):

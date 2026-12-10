@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load tz %}
 
 {% block title %}{{ track.title }} — IsadoraAir{% endblock %}
 
@@ -718,6 +719,10 @@
     <div class="field-row">
       <label>Filename</label>
       <span class="field-muted" style="word-break:break-all;white-space:normal;">{{ track_source_filename }}</span>
+    </div>
+    <div class="field-row">
+      <label>Date Added</label>
+      <time class="field-static" datetime="{{ track.created_at|localtime|date:'c' }}">{{ track.created_at|localtime|date:"Y-m-d H:i" }}</time>
     </div>
     <div class="field-row">
       <label>Play Count</label>

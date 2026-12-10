@@ -237,6 +237,7 @@ class MarkerProtectionTests(_Reanalyze):
                          (first["cue_marker_state"], first["cue_marker_revision"]))
         self.assertEqual(len(again["cue_marker_state"][CUE_IN]["approval_history"]), 1)
         self.assertEqual(again["cue_marker_state"][CUE_IN]["protection"], "locked")
+        self.assertEqual(Track.objects.get(pk=track.pk).created_at, track.created_at)
 
     def test_an_unreadable_file_is_reported_as_not_regenerated(self):
         track = self.track()

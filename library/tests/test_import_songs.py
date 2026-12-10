@@ -124,6 +124,7 @@ class ImportSongsCategoryOverrideTests(TestCase):
 
         refreshed = Track.objects.get(filepath=str(path))
         self.assertEqual(refreshed.id, original_id)
+        self.assertEqual(refreshed.created_at, original.created_at)
         self.assertEqual(Track.objects.filter(filepath=str(path)).count(), 1)
         self.assertEqual(refreshed.category_id, self.local_news.id)
         self.assertEqual(refreshed.title, "Fresh Bulletin")
