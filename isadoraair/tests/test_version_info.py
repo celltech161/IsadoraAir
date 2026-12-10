@@ -53,7 +53,7 @@ class RunGitTests(_ResetModuleStateMixin, SimpleTestCase):
             result = version_info._run_git("rev-parse", "HEAD")
         self.assertEqual(result, "abc")
         mock_run.assert_called_once_with(
-            ["git", "-C", str(version_info.PROJECT_ROOT), "rev-parse", "HEAD"],
+            ["git", "--no-optional-locks", "-C", str(version_info.PROJECT_ROOT), "rev-parse", "HEAD"],
             capture_output=True, text=True, timeout=version_info.GIT_TIMEOUT_SECONDS, check=False,
         )
 

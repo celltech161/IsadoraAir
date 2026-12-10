@@ -73,9 +73,13 @@ def nginx_unservable(root: Path) -> list[str]:
     if mode(root) & 0o005 != 0o005:
         problems.append(str(root))
     for directory, dirnames, filenames in os.walk(root):
-        if os.path.basename(directory) == static_storage.GENERATIONS_DIRECTORY:
-            # r0157: the web processes' generation leases are private on purpose.
-            dirnames[:] = [name for name in dirnames if name != static_storage.PRIVATE_LEASES_DIRECTORY]
+        relative = Path(directory).relative_to(root).parts
+        if relative == (static_storage.GENERATIONS_DIRECTORY,):
+            dirnames[:] = [name for name in dirnames if name not in (
+                static_storage.PRIVATE_LEASES_DIRECTORY, static_storage.PRIVATE_STAGING)]
+            filenames = [name for name in filenames if name != static_storage.PRIVATE_HISTORY]
+        elif len(relative) == 2 and relative[0] == static_storage.GENERATIONS_DIRECTORY:
+            filenames = [name for name in filenames if name != static_storage.GENERATION_RECORD]
         for name in dirnames:
             path = os.path.join(directory, name)
             if not os.path.islink(path) and mode(path) & 0o005 != 0o005:
@@ -1045,6 +1049,9 @@ class GenerationFixtureMixin:
     def versions(self) -> Path:
         return self.static_root / static_storage.GENERATIONS_DIRECTORY
 
+    def staging(self):
+        return self.versions() / static_storage.PRIVATE_STAGING
+
     def published(self):
         """Published generations (an interrupted build's hidden temporary is not one)."""
         return static_storage.published_generations(str(self.static_root))
@@ -1220,7 +1227,7 @@ class StaticGenerationFailureTests(GenerationFixtureMixin, SimpleTestCase):
         self.assertEqual(self.published(), [self.first])
 
     def test_an_interrupted_build_left_behind_is_removed_only_when_stale(self):
-        versions = self.versions()
+        versions = self.staging()
         stale = versions / f"{static_storage.TEMP_PREFIX}deadbeef"
         (stale / "admin").mkdir(parents=True)
         (stale / "admin" / "partial.js").write_text("partial")
@@ -1304,8 +1311,7 @@ class StaticGenerationFailureTests(GenerationFixtureMixin, SimpleTestCase):
     def test_wsgi_module_primes_the_generation(self):
         source = (Path(settings.BASE_DIR) / "isadoraair" / "wsgi.py").read_text()
         self.assertIn("prime_process_generation()", source)
-        self.assertLess(source.index("application = get_wsgi_application()"),
-                        source.index("prime_process_generation()"))
+        self.assertLess(source.index("django.setup(set_prefix=False)"), source.index("prime_process_generation()"))
 
 
 class StaticGenerationConfinementTests(GenerationFixtureMixin, SimpleTestCase):
@@ -1350,7 +1356,7 @@ class StaticGenerationConfinementTests(GenerationFixtureMixin, SimpleTestCase):
     def test_a_stale_temporary_that_is_a_symlink_is_removed_as_an_entry(self):
         collect()
         self.write_source("app.js", "window.fixture = 6;\n")
-        link = self.versions() / f"{static_storage.TEMP_PREFIX}0badc0de"
+        link = self.staging() / f"{static_storage.TEMP_PREFIX}0badc0de"
         os.symlink(self.external, link)
         os.utime(link, (1, 1), follow_symlinks=False)
         collect()
@@ -1360,7 +1366,7 @@ class StaticGenerationConfinementTests(GenerationFixtureMixin, SimpleTestCase):
     def test_a_stale_temporary_with_a_symlink_inside_never_reaches_its_target(self):
         collect()
         self.write_source("app.js", "window.fixture = 7;\n")
-        stale = self.versions() / f"{static_storage.TEMP_PREFIX}feedface"
+        stale = self.staging() / f"{static_storage.TEMP_PREFIX}feedface"
         stale.mkdir()
         os.symlink(self.external, stale / "escape")
         os.symlink(self.external / "secret.txt", stale / "file")

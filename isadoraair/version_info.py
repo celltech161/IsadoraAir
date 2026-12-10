@@ -100,7 +100,7 @@ def _run_git(*args):
     that should ever be allowed to propagate to a caller."""
     try:
         result = subprocess.run(
-            ["git", "-C", str(PROJECT_ROOT), *args],
+            ["git", "--no-optional-locks", "-C", str(PROJECT_ROOT), *args],
             capture_output=True, text=True, timeout=GIT_TIMEOUT_SECONDS, check=False,
         )
     except Exception:

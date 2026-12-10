@@ -27,7 +27,7 @@ r0157 makes two changes:
 | Manifest | A mutable `staticfiles.json` must be published atomically and read by every worker. | No manifest. The identity is computed from the sources, and the published tree carries its own record. |
 | Unchanged files | Keep their URLs across releases (best cache reuse). | Every URL changes when any file changes. That is about 2.7 MB per generation, and the browser cache is refilled once per release. |
 | Retention | Per-file. Deciding which superseded files a cached page still needs is hard. | Per generation. A page needs exactly one tree. |
-| Failure recovery | A partial manifest or a missing hashed file breaks individual assets. | A generation becomes visible only after it is complete and verified. Anything else falls back explicitly to the unversioned URL. |
+| Failure recovery | A partial manifest or a missing hashed file breaks individual assets. | A generation becomes visible only after it is complete and verified. An unavailable generation pauses release page serving. |
 
 The collected tree is small (158 files, about 2.7 MB at KOGR), so B's extra
 storage and cache use is negligible. B also keeps every r0108 property with far
@@ -56,12 +56,12 @@ SHA-256 of that list's canonical JSON.
 2. **Generation.** If `versions/<id>/` already exists, it is verified byte for
    byte against the sources and never rewritten. A mismatch is a hard
    `StaticGenerationError`, because a published URL must never change contents.
-   Otherwise the tree is built in a private `versions/.isadoraair-static-<random>`
+   Otherwise the tree is built beneath the 0700 `versions/.isadoraair-private/`
    directory:
    - every file is created `O_EXCL|O_NOFOLLOW`, written and fsynced, then
      `fchmod`ed to 0644 (directories 0755);
    - every byte is re-read and verified, together with a record
-     (`.isadoraair-generation.json`, listing names, digests and sizes);
+     (`.isadoraair-generation.json`, mode 0600, listing names, digests and sizes);
    - one `renameat` makes it visible.
 
    An interruption leaves only a hidden temporary, which housekeeping removes
@@ -78,28 +78,23 @@ and has no pathname fallback (r0108; see `UPDATE_CENTER.md`).
 
 ## Which generation a page names
 
-- **Binding.** Each web worker binds its generation when it loads its code:
-  `wsgi.py` calls `prime_process_generation()`, and Gunicorn has no `--preload`.
-  `{% static %}` and Admin `Media` then return
-  `/static/versions/<that id>/<name>`.
-- **Old workers keep their own generation.** An old worker still running during
-  an installation keeps naming the generation of the code it loaded, and that
-  generation stays published. A worker never names a generation that a later
-  collection published for different code.
-- **Fallback.** If the process's generation is not published, or its record or a
-  file fails the check, the URL falls back to the unversioned path and the reason
-  is logged:
-  - WARNING when not yet published (development, tests, before the first
-    collection);
-  - ERROR when present but inconsistent.
+Each production Gunicorn worker captures its release revision and static
+inventory at startup. Before serving generated HTML it verifies the complete
+published generation and writes a lease under the generation lock. It reuses
+that lease and inventory for subsequent pages.
 
-  An unpublished generation is checked again every 10 seconds. `DEBUG` always
-  uses unversioned URLs.
-- **Leases.** Before first naming its generation, a worker records a lease (see
-  Retention).
+The protected updater advances the tracked checkout before collecting static.
+Workers check the captured Git revision and index boundary before and after
+Django renders HTML. If source advancement overlaps rendering, the worker
+discards the result and returns a short, non-cacheable 503. An incumbent
+continues returning 503 for rendered pages after advancement, including if
+collection fails. A new worker serves HTML once its own revision and published
+generation are ready. API responses that do not render HTML remain available
+through their existing paths. DEBUG continues to use unversioned URLs.
 
-Station media (logos, the PWA icon under `/media/ui_theme/`) is not static and is
-untouched by any of this.
+The fence covers the supported Git source advance and restore lifecycle.
+Operators should continue to use the supported installation and recovery
+procedures for the live checkout.
 
 ## Retention and housekeeping
 
@@ -122,14 +117,28 @@ allows it:
   unreadable lease, or a generation unknown to the history (its clock starts
   now) means it is **kept, with the reason reported**.
 
-**When it runs.** Housekeeping runs after every successful publication, under an
-exclusive `flock` on the `versions/` descriptor (60 s timeout). Its failures are
-logged and never undo the publication. Its steps are: activate the history, clear
-stale temporaries, remove dead leases, prune.
+**When it runs.** Publication and activation, manual housekeeping, and a worker's
+verification and lease creation share an exclusive flock on the pinned
+`versions/` descriptor. A worker unable to acquire the lock or record a lease
+temporarily returns 503 for rendered pages. An ordinary collection that
+cannot obtain the lock can be retried through the normal collection/recovery
+path. Once publication succeeds, cleanup failures are reported separately.
 
-**How pruning is safe against workers.** Pruning renames the generation aside,
-then re-reads the leases. A worker that leased the generation in the meantime
-gets it back, because workers lease first and then re-check.
+**Pruning.** With the lock held, only generations that meet all retention
+criteria are detached. Removal remnants stay in the private directory under
+a separate name from incomplete builds. Removal never moves a leased
+generation. Later housekeeping retries private cleanup. The public tree
+contains readable static assets. Verification records and history use 0600,
+and the 0700 lease and staging directories are excluded from public mode
+reconciliation.
+
+**Clock limitation.** The ten most recently superseded generations are kept by
+recorded activation order, even when wall time steps backward or two events
+have the same timestamp. The 180-day threshold uses ordinary wall time. An
+exceptional forward clock step can shorten that age window for an older,
+unleased generation outside the most recent ten. Current and leased trees
+stay protected. Missing or inconsistent history is retained conservatively
+until a successful collection records a current generation.
 
 **Manual use.**
 - `manage.py static_generations` lists generations read-only, with their keep
@@ -142,11 +151,12 @@ At about 2.7 MB per generation, the policy normally keeps a few tens of MB.
 ## Interruption, recovery and compatibility boundaries
 
 - **Collection fails or is interrupted.** No new generation becomes visible. The
-  current generation and every retained one stay intact and are what running
-  workers name. The Update Center stops at COLLECTSTATIC_FAILED (manual) as
-  before. Rerunning the collection resumes cleanly.
-- **Collected, but Gunicorn not yet restarted.** Old workers keep naming their
-  own (retained) generation. New workers name the new one.
+  current generation and every retained one stay intact. Once the source has
+  advanced, incumbent generation-aware workers pause rendered pages. The
+  Update Center stops at COLLECTSTATIC_FAILED (manual) as before. Rerunning
+  the collection resumes cleanly.
+- **Collected, but Gunicorn not yet restarted.** Incumbent generation-aware
+  workers pause rendered pages until Gunicorn starts on the new source.
 - **Restore or fresh installation.** Both run collectstatic, which publishes the
   generation for the restored sources. A browser page from before a
   clean-environment restore may name a generation that no longer exists; it gets

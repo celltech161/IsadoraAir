@@ -5,7 +5,7 @@ generation, the ten most recently superseded, anything superseded less than
 180 days ago, and anything a live process has leased; prune only when every
 criterion allows it; when unsure, keep and say why.
 """
-import fcntl
+import errno
 import json
 import os
 import stat
@@ -20,7 +20,7 @@ from django.test import SimpleTestCase
 from isadoraair import static_generations as sg
 from isadoraair import static_storage
 from isadoraair.tests.test_static_permissions import (
-    ASSET, CONFINEMENT, GenerationFixtureMixin, collect, mode, nginx_unservable, snapshot, tree_bytes,
+    ASSET, CONFINEMENT, FIXTURE_PREFIX, GenerationFixtureMixin, collect, mode, nginx_unservable, snapshot, tree_bytes,
 )
 
 DAY = 86400.0
@@ -110,6 +110,25 @@ class RetentionPolicyTests(RetentionFixture, SimpleTestCase):
         self.assertEqual(tree_bytes(self.versions() / old), old_tree)
 
 
+    def test_activation_order_ignores_equal_and_backward_wall_timestamps(self):
+        ids = [self.publish(i, T0 + (0 if i < 6 else -i) * DAY) for i in range(14)]
+        self.assertEqual(self.history()["previous"], ids[:-1])
+        report = self.run_housekeeping(T0 + 200 * DAY)
+        self.assertEqual(set(report.pruned), set(ids[:3]))
+        self.assertEqual(set(self.published()), set(ids[3:]))
+
+    def test_invalid_history_cannot_authorize_pruning(self):
+        ids = [self.publish(i, T0 + i * DAY) for i in range(12)]
+        valid = self.history()
+        for field, bad_value in (("superseded_at", float("nan")), ("first_published", -1),
+                                 ("last_activated", True)):
+            history = json.loads(json.dumps(valid))
+            history["generations"][ids[0]][field] = bad_value
+            (self.versions() / sg.HISTORY_NAME).write_text(json.dumps(history))
+            self.assertEqual(self.run_housekeeping(T0 + 400 * DAY).pruned, [])
+            self.assertEqual(set(self.published()), set(ids))
+
+
 class LeaseProtectionTests(RetentionFixture, SimpleTestCase):
     def setUp(self):
         super().setUp()
@@ -155,21 +174,44 @@ class LeaseProtectionTests(RetentionFixture, SimpleTestCase):
         report = self.run_housekeeping(T0 + 400 * DAY)
         self.assertEqual(report.pruned, [])
 
-    def test_a_lease_taken_while_pruning_puts_the_generation_back(self):
-        real = sg._read_leases
-        calls = []
+    def test_lease_cannot_be_admitted_between_eligibility_and_pruning(self):
+        self.write_source("app.js", "window.fixture = 0;\n")
+        worker = static_storage._ProcessGeneration()
+        self.assertEqual(worker.prime(str(self.static_root)), self.oldest)
+        path = self.versions() / self.oldest / FIXTURE_PREFIX / "app.js"
+        evaluate = sg.evaluate
 
-        def leases(versions_fd, label):
-            calls.append(1)
-            found = real(versions_fd, label)
-            if len(calls) == 3:                                     # the re-read after renaming aside
-                found["late.lease"] = dict(sg.process_identity(), generation=self.oldest)
-            return found
-        with mock.patch.object(sg, "_read_leases", leases):
+        def attempt_late_lease(*args, **kwargs):
+            statuses = evaluate(*args, **kwargs)
+            self.assertTrue(next(status for status in statuses if status.name == self.oldest).prunable)
+            self.assertEqual(path.read_bytes(), b"window.fixture = 0;\n")
+            with self.assertLogs("isadoraair.static_storage", "ERROR"):
+                self.assertIsNone(worker.lookup(str(self.static_root)))
+            self.assertEqual(path.read_bytes(), b"window.fixture = 0;\n")
+            print("PRUNE_LOCK: serving path intact during eligibility; late binding failed closed")
+            return statuses
+
+        with mock.patch.object(sg, "evaluate", side_effect=attempt_late_lease):
             report = self.run_housekeeping(T0 + 400 * DAY)
-        self.assertIn(self.oldest, self.published())
-        self.assertTrue(tree_bytes(self.versions() / self.oldest))
-        self.assertIn((self.oldest, ["leased while it was being pruned"]), report.kept)
+        self.assertEqual(report.pruned, [self.oldest])
+        self.assertFalse(path.exists())
+
+    def test_existing_lease_keeps_serving_path_during_housekeeping(self):
+        self.write_source("app.js", "window.fixture = 0;\n")
+        worker = static_storage._ProcessGeneration()
+        self.assertEqual(worker.lookup(str(self.static_root))[0], self.oldest)
+        path = self.versions() / self.oldest / FIXTURE_PREFIX / "app.js"
+        evaluate = sg.evaluate
+
+        def check_serving_path(*args, **kwargs):
+            statuses = evaluate(*args, **kwargs)
+            self.assertFalse(next(status for status in statuses if status.name == self.oldest).prunable)
+            self.assertEqual(path.read_bytes(), b"window.fixture = 0;\n")
+            return statuses
+
+        with mock.patch.object(sg, "evaluate", side_effect=check_serving_path):
+            self.assertEqual(self.run_housekeeping(T0 + 400 * DAY).pruned, [])
+        self.assertEqual(path.read_bytes(), b"window.fixture = 0;\n")
 
     def test_web_process_lease_is_written_before_the_generation_is_named(self):
         collect()
@@ -187,12 +229,13 @@ class LeaseProtectionTests(RetentionFixture, SimpleTestCase):
         self.assertEqual(mode(directory), 0o700)
         self.assertEqual(nginx_unservable(self.static_root), [])
 
-    def test_a_lease_failure_never_breaks_page_rendering(self):
+    def test_a_lease_failure_never_admits_an_immutable_url(self):
         collect()
         static_storage.PROCESS_GENERATION.reset()
         with mock.patch.object(sg, "write_lease", side_effect=OSError(28, "No space left on device")), \
-                self.assertLogs("isadoraair.static_storage", "WARNING"):
-            self.assertIn("/versions/", staticfiles_storage.url(ASSET))
+                self.assertLogs("isadoraair.static_storage", "ERROR"):
+            self.assertFalse(static_storage.process_generation_ready())
+            self.assertNotIn("/versions/", staticfiles_storage.url(ASSET))
 
     def _versions_fd(self):
         root_fd = static_storage.open_static_root(str(self.static_root))
@@ -209,7 +252,8 @@ class HousekeepingSafetyTests(RetentionFixture, SimpleTestCase):
         report = self.run_housekeeping(T0 + 1000 * DAY)
         self.assertEqual(report.pruned, [])
         self.assertTrue(report.problems)
-        self.assertTrue(any(p.name.startswith(sg.HISTORY_NAME + ".untrusted-") for p in self.versions().iterdir()))
+        self.assertTrue(any(p.name.startswith(f"{static_storage.TEMP_PREFIX}untrusted-history-")
+                            for p in self.staging().iterdir()))
         # The new history starts every clock at the time it was rebuilt.
         report = self.run_housekeeping(T0 + 1100 * DAY)
         self.assertEqual(report.pruned, [])
@@ -231,28 +275,55 @@ class HousekeepingSafetyTests(RetentionFixture, SimpleTestCase):
         static_storage.PROCESS_GENERATION.reset()
         self.assertIn(f"/versions/{self.identity()}/", staticfiles_storage.url(ASSET))
 
-    def test_concurrent_housekeeping_waits_for_the_lock_then_gives_up(self):
+    def test_concurrent_collection_and_manual_prune_use_the_same_lock(self):
         collect()
-        fd = os.open(self.versions(), os.O_RDONLY | os.O_DIRECTORY)
-        self.addCleanup(os.close, fd)
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        with mock.patch.object(sg, "LOCK_TIMEOUT_SECONDS", 0.3):
-            with self.assertRaises(static_storage.StaticGenerationError):
-                self.run_housekeeping(T0)
-            # Inside collectstatic the same contention is contained.
-            self.write_source("app.js", "window.fixture = 42;\n")
-            with self.assertLogs("isadoraair.static_storage", "WARNING"):
-                collect()
+        self.write_source("app.js", "window.fixture = 42;\n")
+        old_generations = self.published()
+        with sg.GenerationLock(self.static_root):
+            with mock.patch.object(sg, "LOCK_TIMEOUT_SECONDS", 0):
+                with self.assertRaises(static_storage.StaticGenerationError) as prune_error:
+                    self.run_housekeeping(T0)
+                self.assertEqual(prune_error.exception.errno, errno.EAGAIN)
+                with self.assertRaises(static_storage.StaticGenerationError) as collection_error:
+                    collect()
+                self.assertEqual(collection_error.exception.errno, errno.EAGAIN)
+                self.assertEqual(self.published(), old_generations)
+        collect()
         self.assertIn(self.identity(), self.published())
-        fcntl.flock(fd, fcntl.LOCK_UN)
         self.assertEqual(self.run_housekeeping(T0).pruned, [])
 
-    def test_a_removal_failure_is_reported_and_the_generation_kept(self):
-        ids = [self.publish(i, T0 + i * DAY) for i in range(12)]
+    def test_interrupted_removal_only_leaves_private_eligible_remnants(self):
+        ids = [self.publish(i, T0 + i * DAY) for i in range(13)]
+        kept = ids[0]
+        sg.write_lease(self.static_root, kept)
+        kept_bytes = tree_bytes(self.versions() / kept)
         with mock.patch.object(static_storage, "_remove_tree", side_effect=OSError(16, "busy")):
             report = self.run_housekeeping(T0 + 400 * DAY)
-        self.assertEqual(report.pruned, [])
+        self.assertEqual(report.pruned, [ids[1]])
         self.assertTrue(report.problems)
+        self.assertFalse((self.versions() / ids[1]).exists())
+        aside, = [p for p in self.staging().iterdir() if p.name.startswith(sg.PRUNE_PREFIX)]
+        self.assertEqual(mode(self.staging()), 0o700)
+        self.run_housekeeping(T0 + 401 * DAY)
+        self.assertFalse(aside.exists())
+        self.assertEqual(tree_bytes(self.versions() / kept), kept_bytes)
+
+    def test_private_artifacts_remain_private_across_permission_repair(self):
+        collect()
+        identity = self.identity()
+        static_storage.PROCESS_GENERATION.reset()
+        self.assertTrue(static_storage.process_generation_ready())
+        pending = self.staging() / f"{static_storage.TEMP_PREFIX}unfinished"
+        pending.mkdir(mode=0o700)
+        (pending / "unfinished.js").write_text("pending")
+        collect()
+        self.assertEqual(mode(self.staging()), 0o700)
+        self.assertEqual(mode(pending), 0o700)
+        self.assertEqual(mode(pending / "unfinished.js"), 0o600)
+        self.assertEqual(mode(self.versions() / sg.HISTORY_NAME), 0o600)
+        self.assertEqual(mode(self.versions() / identity / static_storage.GENERATION_RECORD), 0o600)
+        self.assertEqual(mode(self.versions() / identity / ASSET), 0o644)
+        self.assertEqual(nginx_unservable(self.static_root), [])
 
 
 class PruneConfinementTests(RetentionFixture, SimpleTestCase):
