@@ -17,10 +17,14 @@ unchanged. A path-operation audit proves no destination pathname is used.
 """
 import builtins
 import contextlib
+import errno
 import hashlib
 import os
+import re
 import stat
+import sys
 import tempfile
+import time
 from io import StringIO
 from pathlib import Path
 from unittest import mock
@@ -44,6 +48,18 @@ SOURCE_ASSET = Path(settings.BASE_DIR) / "production" / "static" / ASSET
 # untouched private tree.
 REFUSED = (OSError, ImproperlyConfigured, SuspiciousFileOperation, CommandError)
 CONFINEMENT = getattr(static_storage, "StaticConfinementError", OSError)
+GUARD_SOURCE = os.path.join(settings.BASE_DIR, "isadoraair", "test_isolation.py")
+
+
+def called_by_guard():
+    """True when the current call happens inside the test-isolation guard's
+    own audit hook (any frame of isadoraair/test_isolation.py)."""
+    frame = sys._getframe(2)
+    while frame is not None:
+        if frame.f_code.co_filename == GUARD_SOURCE:
+            return True
+        frame = frame.f_back
+    return False
 
 
 def mode(path) -> int:
@@ -57,6 +73,9 @@ def nginx_unservable(root: Path) -> list[str]:
     if mode(root) & 0o005 != 0o005:
         problems.append(str(root))
     for directory, dirnames, filenames in os.walk(root):
+        if os.path.basename(directory) == static_storage.GENERATIONS_DIRECTORY:
+            # r0157: the web processes' generation leases are private on purpose.
+            dirnames[:] = [name for name in dirnames if name != static_storage.PRIVATE_LEASES_DIRECTORY]
         for name in dirnames:
             path = os.path.join(directory, name)
             if not os.path.islink(path) and mode(path) & 0o005 != 0o005:
@@ -895,6 +914,14 @@ class PathOperationAuditTests(SimpleTestCase):
                 continue
 
             def wrapper(*args, _name=name, _original=original, **kwargs):
+                if called_by_guard():
+                    # The test-isolation guard (isadoraair/test_isolation.py,
+                    # r0121) resolves every call it audits -- os.stat of
+                    # /proc/self/fd/N's target, os.path.realpath -- from inside
+                    # its audit hook. That is the test harness observing, not
+                    # collectstatic: before r0157 these calls made this test
+                    # fail on every run.
+                    return _original(*args, **kwargs)
                 by_fd = kwargs.get("dir_fd") is not None or kwargs.get("src_dir_fd") is not None
                 named = [arg for arg in args[:2] if self.destination(arg)]
                 if named and not by_fd:
@@ -964,3 +991,404 @@ class StaticCreationTests(SimpleTestCase):
         self.assertEqual(nginx_unservable(self.static_root), [])
         self.assertEqual(mode(self.static_root / "production" / "iportal"), 0o755)
         self.assertEqual(mode(self.static_root / ASSET), 0o644)
+
+
+# ----------------------------------------------------------------------------------------------
+# r0157 (roadmap 1.29): content-addressed static generations.
+# ----------------------------------------------------------------------------------------------
+FIXTURE_PREFIX = "r0157fixture"
+
+
+def tree_bytes(root: Path) -> dict:
+    """{relative path: bytes} for every regular file under ``root``."""
+    return {str(path.relative_to(root)): path.read_bytes()
+            for path in sorted(root.rglob("*")) if path.is_file() and not path.is_symlink()}
+
+
+class GenerationFixtureMixin:
+    """A STATIC_ROOT under umask 0077 plus one extra, test-owned source
+    directory (prefix ``r0157fixture/``) whose bytes and times the test
+    controls; every other source is the release's real static tree."""
+
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory(prefix="static-generation-")
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        (self.base / "app").mkdir()
+        self.static_root = self.base / "app" / "staticfiles"
+        self.source = self.base / "source"
+        (self.source / "img").mkdir(parents=True)
+        self.write_source("app.js", "window.fixture = 1;\n")
+        self.write_source("style.css", 'body { background: url("img/dot.svg"); }\n@import url("more.css");\n')
+        self.write_source("more.css", "p { color: red; }\n")
+        self.write_source("img/dot.svg", "<svg/>\n")
+        override = override_settings(STATIC_ROOT=str(self.static_root),
+                                     STATICFILES_DIRS=[(FIXTURE_PREFIX, str(self.source))], DEBUG=False)
+        override.enable()
+        self.addCleanup(override.disable)
+        old = os.umask(0o077)
+        self.addCleanup(os.umask, old)
+        static_storage.PROCESS_GENERATION.reset()
+        self.addCleanup(static_storage.PROCESS_GENERATION.reset)
+
+    def write_source(self, name, text, *, mtime=None):
+        path = self.source / name
+        path.write_text(text)
+        if mtime is not None:
+            os.utime(path, (mtime, mtime))
+        return path
+
+    def identity(self):
+        return static_storage.generation_identity(static_storage.generation_entries(static_storage.static_sources()))
+
+    def versions(self) -> Path:
+        return self.static_root / static_storage.GENERATIONS_DIRECTORY
+
+    def published(self):
+        """Published generations (an interrupted build's hidden temporary is not one)."""
+        return static_storage.published_generations(str(self.static_root))
+
+
+class StaticGenerationPublicationTests(GenerationFixtureMixin, SimpleTestCase):
+    def test_a_fresh_collection_publishes_a_complete_verified_servable_generation(self):
+        collect()
+        identity = self.identity()
+        self.assertEqual(self.published(), [identity])
+        generation = self.versions() / identity
+        # Every collected name, byte for byte, in its original relative layout.
+        for name, (storage, path) in static_storage.static_sources().items():
+            with self.subTest(name=name), storage.open(path, "rb") as handle:
+                self.assertEqual((generation / name).read_bytes(), handle.read())
+        self.assertEqual((generation / FIXTURE_PREFIX / "img" / "dot.svg").read_text(), "<svg/>\n")
+        self.assertEqual(nginx_unservable(self.static_root), [])
+        self.assertEqual(mode(generation), 0o755)
+        self.assertEqual(mode(generation / ASSET), 0o644)
+        # The unversioned compatibility tree is still collected.
+        self.assertEqual((self.static_root / ASSET).read_bytes(), SOURCE_ASSET.read_bytes())
+        self.assertIsNone(static_storage.check_published_generation(
+            str(self.static_root), identity, static_storage.generation_entries(static_storage.static_sources()),
+            contents=True))
+
+    def test_url_names_the_published_generation_only_for_collected_files(self):
+        self.assertEqual(staticfiles_storage.url(ASSET), f"/static/{ASSET}")      # nothing published yet
+        collect()
+        identity = self.identity()
+        self.assertEqual(staticfiles_storage.url(ASSET), f"/static/versions/{identity}/{ASSET}")
+        self.assertEqual(staticfiles_storage.url("admin/css/base.css"),
+                         f"/static/versions/{identity}/admin/css/base.css")
+        self.assertEqual(staticfiles_storage.url("not/collected.js"), "/static/not/collected.js")
+        with override_settings(DEBUG=True):
+            self.assertEqual(staticfiles_storage.url(ASSET), f"/static/{ASSET}")
+
+    def test_repeated_identical_collection_reuses_and_never_rewrites_the_generation(self):
+        collect()
+        identity = self.identity()
+        generation = self.versions() / identity
+        before = {path: os.stat(path).st_ino for path in generation.rglob("*")}
+        collect()
+        collect()
+        self.assertEqual(self.published(), [identity])
+        self.assertEqual({path: os.stat(path).st_ino for path in generation.rglob("*")}, before)
+
+    def test_identity_depends_on_content_and_name_never_on_time(self):
+        first = self.identity()
+        os.utime(self.source / "app.js", (1, 1))
+        self.assertEqual(self.identity(), first)
+        self.write_source("app.js", "window.fixture = 2;\n")
+        changed = self.identity()
+        self.assertNotEqual(changed, first)
+        self.write_source("app.js", "window.fixture = 1;\n")
+        self.assertEqual(self.identity(), first)
+        (self.source / "app.js").rename(self.source / "renamed.js")
+        self.assertNotIn(self.identity(), (first, changed))
+
+    def test_changed_content_with_a_misleading_time_gets_a_new_url_and_is_rewritten(self):
+        collect()
+        old_identity = self.identity()
+        old_tree = tree_bytes(self.versions() / old_identity)
+        # Same size, older mtime than the destination: collectstatic itself skips it.
+        self.write_source("app.js", "window.fixture = 9;\n", mtime=1)
+        collect()
+        new_identity = self.identity()
+        self.assertNotEqual(new_identity, old_identity)
+        self.assertEqual((self.static_root / FIXTURE_PREFIX / "app.js").read_text(), "window.fixture = 9;\n")
+        self.assertEqual((self.versions() / new_identity / FIXTURE_PREFIX / "app.js").read_text(),
+                         "window.fixture = 9;\n")
+        # The earlier generation is retained, unchanged, still at its own URL.
+        self.assertEqual(tree_bytes(self.versions() / old_identity), old_tree)
+        self.assertEqual(staticfiles_storage.url(f"{FIXTURE_PREFIX}/app.js"),
+                         f"/static/versions/{new_identity}/{FIXTURE_PREFIX}/app.js")
+
+    def test_deleted_and_renamed_assets(self):
+        collect()
+        old_identity = self.identity()
+        (self.source / "more.css").rename(self.source / "renamed.css")
+        collect()
+        new = self.versions() / self.identity()
+        self.assertFalse((new / FIXTURE_PREFIX / "more.css").exists())
+        self.assertTrue((new / FIXTURE_PREFIX / "renamed.css").exists())
+        self.assertTrue((self.versions() / old_identity / FIXTURE_PREFIX / "more.css").exists())
+        # Not part of the current sources: an unversioned URL, as before r0157.
+        self.assertEqual(staticfiles_storage.url(f"{FIXTURE_PREFIX}/more.css"), f"/static/{FIXTURE_PREFIX}/more.css")
+
+    def test_relative_css_references_resolve_inside_every_generation(self):
+        collect()
+        generation = self.versions() / self.identity()
+        css = (generation / FIXTURE_PREFIX / "style.css").read_text()
+        self.assertIn('url("img/dot.svg")', css)                  # bytes are never rewritten
+        self.assertTrue((generation / FIXTURE_PREFIX / "img" / "dot.svg").is_file())
+        self.assertTrue((generation / FIXTURE_PREFIX / "more.css").is_file())
+
+    def test_a_dry_run_publishes_nothing(self):
+        collect("--dry-run")
+        self.assertFalse(self.versions().exists())
+
+    def test_clear_keeps_every_retained_generation(self):
+        collect()
+        first = self.identity()
+        self.write_source("app.js", "window.fixture = 3;\n")
+        collect("--clear")
+        self.assertEqual(sorted(self.published()), sorted([first, self.identity()]))
+        self.assertEqual(nginx_unservable(self.static_root), [])
+
+    def test_the_reserved_namespace_is_refused_as_a_source(self):
+        (self.source / "x").mkdir()
+        with override_settings(STATICFILES_DIRS=[(FIXTURE_PREFIX, str(self.source)),
+                                                 (static_storage.GENERATIONS_DIRECTORY, str(self.source / "x"))]):
+            (self.source / "x" / "a.js").write_text("1")
+            with self.assertRaises(static_storage.StaticGenerationError):
+                collect()
+
+
+class StaticGenerationFailureTests(GenerationFixtureMixin, SimpleTestCase):
+    def setUp(self):
+        super().setUp()
+        collect()
+        self.first = self.identity()
+        self.first_tree = tree_bytes(self.versions() / self.first)
+        self.write_source("app.js", "window.fixture = 4;\n")
+
+    def assert_first_intact(self):
+        self.assertEqual(tree_bytes(self.versions() / self.first), self.first_tree)
+
+    def test_a_failure_while_building_publishes_nothing_and_leaves_no_temporary(self):
+        real = static_storage._write_new_file
+        calls = []
+
+        def failing(dir_fd, name, chunks, label):
+            calls.append(name)
+            if len(calls) == 25:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real(dir_fd, name, chunks, label)
+        with mock.patch.object(static_storage, "_write_new_file", failing):
+            with self.assertRaises(OSError):
+                collect()
+        self.assertEqual(self.published(), [self.first])
+        self.assert_first_intact()
+        # The old process generation keeps working.
+        static_storage.PROCESS_GENERATION.reset()
+        self.assertEqual(staticfiles_storage.url(ASSET), f"/static/{ASSET}")    # new sources: unpublished
+        collect()                                                               # a retry completes it
+        self.assertEqual(sorted(self.published()), sorted([self.first, self.identity()]))
+
+    def test_a_failed_rename_publishes_nothing(self):
+        real_rename = os.rename
+
+        def rename(src, dst, *args, **kwargs):
+            if str(src).startswith(static_storage.TEMP_PREFIX):
+                raise OSError(errno.EIO, "I/O error")
+            return real_rename(src, dst, *args, **kwargs)
+        # The stand-in keeps the real function's descriptor support.
+        with mock.patch.object(os, "rename", rename), \
+                mock.patch.object(os, "supports_dir_fd", os.supports_dir_fd | {rename}):
+            with self.assertRaises(OSError) as raised:
+                collect()
+        self.assertEqual(raised.exception.errno, errno.EIO)
+        self.assertEqual(self.published(), [self.first])
+        self.assert_first_intact()
+
+    def test_a_source_that_changes_during_the_copy_is_never_published(self):
+        real_chunks = static_storage._source_chunks
+
+        def chunks(storage, path):
+            data = b"".join(real_chunks(storage, path))
+            yield (data + b"/* changed mid-copy */") if path.endswith("app.js") else data
+        with mock.patch.object(static_storage, "_source_chunks", chunks):
+            with self.assertRaises(static_storage.StaticGenerationError):
+                collect()
+        self.assertEqual(self.published(), [self.first])
+
+    def test_an_interrupted_build_left_behind_is_removed_only_when_stale(self):
+        versions = self.versions()
+        stale = versions / f"{static_storage.TEMP_PREFIX}deadbeef"
+        (stale / "admin").mkdir(parents=True)
+        (stale / "admin" / "partial.js").write_text("partial")
+        os.utime(stale, (1, 1))
+        fresh = versions / f"{static_storage.TEMP_PREFIX}cafef00d"
+        fresh.mkdir()
+        collect()
+        self.assertFalse(stale.exists())
+        self.assertTrue(fresh.exists())                       # may belong to a concurrent run
+        self.assertEqual(sorted(self.published()), sorted([self.first, self.identity()]))
+
+    def test_a_corrupted_published_generation_fails_loudly_and_is_never_rewritten(self):
+        self.write_source("app.js", "window.fixture = 1;\n")       # back to the first sources
+        victim = self.versions() / self.first / ASSET
+        victim.write_text("tampered")
+        with self.assertRaises(static_storage.StaticGenerationError):
+            collect()
+        self.assertEqual(victim.read_text(), "tampered")
+        # A record mismatch is caught by the web process's quick check too.
+        record = self.versions() / self.first / static_storage.GENERATION_RECORD
+        record.write_text("{}")
+        static_storage.PROCESS_GENERATION.reset()
+        with self.assertLogs("isadoraair.static_storage", "ERROR"):
+            self.assertEqual(staticfiles_storage.url(ASSET), f"/static/{ASSET}")
+
+    def test_a_missing_file_in_a_published_generation_disables_it_for_url(self):
+        self.write_source("app.js", "window.fixture = 1;\n")
+        (self.versions() / self.first / ASSET).unlink()
+        static_storage.PROCESS_GENERATION.reset()
+        with self.assertLogs("isadoraair.static_storage", "ERROR"):
+            self.assertEqual(staticfiles_storage.url(ASSET), f"/static/{ASSET}")
+
+    def test_an_unpublished_generation_is_looked_for_again(self):
+        static_storage.PROCESS_GENERATION.reset()
+        with self.assertLogs("isadoraair.static_storage", "WARNING"):
+            self.assertEqual(staticfiles_storage.url(ASSET), f"/static/{ASSET}")
+        static_storage.publish_generation(str(self.static_root), static_storage.static_sources())
+        self.assertEqual(staticfiles_storage.url(ASSET), f"/static/{ASSET}")        # within the recheck interval
+        with mock.patch.object(static_storage.time, "monotonic",
+                               return_value=time.monotonic() + static_storage.GENERATION_RECHECK_SECONDS + 1):
+            self.assertEqual(staticfiles_storage.url(ASSET), f"/static/versions/{self.identity()}/{ASSET}")
+
+    def test_a_running_process_keeps_the_generation_of_the_sources_it_loaded(self):
+        """Old Gunicorn workers during an install: their pages keep naming the
+        generation that matches the code they loaded, which stays published."""
+        self.write_source("app.js", "window.fixture = 1;\n")
+        old_process = static_storage._ProcessGeneration()
+        self.assertEqual(old_process.lookup(str(self.static_root))[0], self.first)
+        self.write_source("app.js", "window.fixture = 5;\n")
+        collect()                                            # the new release's collection
+        self.assertEqual(old_process.lookup(str(self.static_root))[0], self.first)
+        self.assert_first_intact()
+
+
+class StaticGenerationConfinementTests(GenerationFixtureMixin, SimpleTestCase):
+    """The generation layer under the r0108 attack model: symlinked or
+    substituted ``versions/`` entries are never followed, and nothing outside
+    STATIC_ROOT is created, written or deleted."""
+
+    def setUp(self):
+        super().setUp()
+        self.external = self.base / "private"
+        (self.external / "nested").mkdir(parents=True)
+        (self.external / "secret.txt").write_text("secret")
+        (self.external / "nested" / "key").write_text("key")
+        os.chmod(self.external, 0o700)
+        self.external_before = snapshot(self.external)
+
+    def assert_external_untouched(self):
+        self.assertEqual(snapshot(self.external), self.external_before)
+
+    def test_a_symlinked_versions_directory_is_refused(self):
+        collect("--no-post-process")
+        os.symlink(self.external, self.versions())
+        self.assertIsInstance(try_collect(), CONFINEMENT)
+        self.assert_external_untouched()
+
+    def test_a_symlinked_generation_is_refused_not_followed(self):
+        collect()
+        identity = self.identity()
+        generation = self.versions() / identity
+        shutil_tree = tree_bytes(generation)
+        for path in sorted(generation.rglob("*"), reverse=True):
+            path.unlink() if path.is_file() else path.rmdir()
+        generation.rmdir()
+        os.symlink(self.external, generation)
+        self.assertIsInstance(try_collect(), CONFINEMENT)
+        self.assert_external_untouched()
+        static_storage.PROCESS_GENERATION.reset()
+        with self.assertLogs("isadoraair.static_storage", "ERROR"):
+            self.assertEqual(staticfiles_storage.url(ASSET), f"/static/{ASSET}")
+        self.assertTrue(shutil_tree)
+
+    def test_a_stale_temporary_that_is_a_symlink_is_removed_as_an_entry(self):
+        collect()
+        self.write_source("app.js", "window.fixture = 6;\n")
+        link = self.versions() / f"{static_storage.TEMP_PREFIX}0badc0de"
+        os.symlink(self.external, link)
+        os.utime(link, (1, 1), follow_symlinks=False)
+        collect()
+        self.assertFalse(os.path.lexists(link))
+        self.assert_external_untouched()
+
+    def test_a_stale_temporary_with_a_symlink_inside_never_reaches_its_target(self):
+        collect()
+        self.write_source("app.js", "window.fixture = 7;\n")
+        stale = self.versions() / f"{static_storage.TEMP_PREFIX}feedface"
+        stale.mkdir()
+        os.symlink(self.external, stale / "escape")
+        os.symlink(self.external / "secret.txt", stale / "file")
+        os.utime(stale, (1, 1))
+        collect()
+        self.assertFalse(stale.exists())
+        self.assert_external_untouched()
+
+    def test_generation_publication_names_no_destination_path(self):
+        audit = PathOperationAuditTests(methodName="test_collectstatic_never_names_a_destination_path")
+        audit.static_root = self.static_root
+        with audit.audited() as (calls, relative):
+            collect()
+            self.write_source("app.js", "window.fixture = 8;\n", mtime=1)
+            collect()
+            static_storage.PROCESS_GENERATION.reset()
+            staticfiles_storage.url(ASSET)
+        self.assertEqual(calls, [])
+        self.assertGreater(len(relative), 100)
+        self.assertEqual(len(self.published()), 2)
+
+
+class StaticGenerationReferenceAuditTests(GenerationFixtureMixin, SimpleTestCase):
+    """Every relative reference inside collected CSS and JavaScript (Admin's
+    @import and images, adminsortable2's icons, source maps, the fixture's
+    own) resolves inside the generation exactly as it does in the unversioned
+    tree: a generation is the same tree under another prefix."""
+
+    CSS_REFERENCE = re.compile(r"""(?:url\(\s*['"]?|@import\s+['"])([^'")\s]+)""")
+    SOURCE_MAP = re.compile(r"[#@]\s*sourceMappingURL=(\S+)")
+
+    def references(self, path: Path):
+        text = path.read_text(errors="replace")
+        found = self.CSS_REFERENCE.findall(text) if path.suffix == ".css" else []
+        found += self.SOURCE_MAP.findall(text)
+        return [ref.split("?")[0].split("#")[0] for ref in found
+                if ref and not ref.startswith(("data:", "http:", "https:", "//", "/", "#", "about:"))]
+
+    def test_relative_references_resolve_identically(self):
+        collect()
+        generation = self.versions() / self.identity()
+        checked, missing_in_both = 0, []
+        for path in sorted(generation.rglob("*")):
+            if path.suffix not in (".css", ".js") or not path.is_file():
+                continue
+            relative = path.relative_to(generation)
+            for ref in self.references(path):
+                in_generation = (path.parent / ref).resolve()
+                in_tree = ((self.static_root / relative).parent / ref).resolve()
+                with self.subTest(file=str(relative), ref=ref):
+                    self.assertTrue(str(in_generation).startswith(str(generation.resolve()) + "/")
+                                    or not in_tree.exists(), "a reference escapes its generation")
+                    self.assertEqual(in_generation.is_file(), in_tree.is_file())
+                if not in_tree.is_file():
+                    missing_in_both.append(f"{relative} -> {ref}")
+                checked += 1
+        self.assertGreater(checked, 20)                       # Admin CSS alone has dozens
+        names = static_storage.static_sources()
+        self.assertTrue(any(name.startswith("adminsortable2/") for name in names))
+        self.assertIn("admin/css/base.css", names)
+        # Report (not fail on) third-party references that were already
+        # unresolvable before r0157.
+        print(f"\n[reference audit] {checked} relative references checked; "
+              f"unresolvable in both trees: {missing_in_both or 'none'}")
