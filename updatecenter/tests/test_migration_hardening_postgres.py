@@ -281,8 +281,14 @@ class RealGraphReconstructionTests(TransactionTestCase):
             # 2.22D2B: and active_messages.0002, which depends on library.0089.
             # 2.22D3A: and produced_content.0001 (on library.0089) with active_messages.0003/0004.
             # 2.22D3C: and produced_content.0002/0003/0004 (on spoken.0001).
+            # Aircheck.0003/0006 depend on later Library migrations, and
+            # Aircheck.0004/0005 follow 0003.
             self.assertTrue(all((ref.startswith("library.") and ref > "library.0088")
                                 or ref in ("spoken.0001_initial", "active_messages.0002_playout_correlation",
+                                           "aircheck.0003_manual_recording_authority",
+                                           "aircheck.0004_manual_aircheck_config",
+                                           "aircheck.0005_manualaircheckconfig_max_duration_minutes",
+                                           "aircheck.0006_scheduled_recording",
                                            "produced_content.0001_initial",
                                            "active_messages.0003_message_content_type",
                                            "active_messages.0004_message_content_type_identity",
