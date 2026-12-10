@@ -61,14 +61,15 @@ class SourceRevision:
 
 
 class ReleaseWSGIHandler(WSGIHandler):
-    def __init__(self, revision, started, assets_ready):
+    def __init__(self, revision, generation_bound, assets_ready):
         super().__init__()
         self.revision = revision
-        self.started = started
+        self.generation_bound = generation_bound
         self.assets_ready = assets_ready
 
     def get_response(self, request):
-        before = self.revision.checkpoint() if self.started else None
+        # Retry transient checkout uncertainty against the original revision.
+        before = self.revision.checkpoint() if self.generation_bound else None
         ready = before is not None and self.assets_ready()
         response = super().get_response(request)
         content_type = response.headers.get("Content-Type", "").split(";", 1)[0]

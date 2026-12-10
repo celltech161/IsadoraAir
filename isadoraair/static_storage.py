@@ -631,12 +631,12 @@ def published_generations(root):
 
 
 class GenerationUnavailable(str):
-    """A reason a generation cannot be used; ``absent`` distinguishes "not
-    published (yet)" from a published generation that fails verification."""
+    """Classify an unavailable generation for diagnostics."""
 
-    def __new__(cls, reason, *, absent):
+    def __new__(cls, reason, *, absent, contended=False):
         value = super().__new__(cls, reason)
         value.absent = absent
+        value.contended = contended
         return value
 
 
@@ -733,7 +733,8 @@ class _ProcessGeneration:
             except FileNotFoundError as exc:
                 reason = GenerationUnavailable(str(exc), absent=True)
             except (OSError, ValueError, ImproperlyConfigured) as exc:
-                reason = GenerationUnavailable(str(exc), absent=False)
+                contended = isinstance(exc, OSError) and exc.errno == errno.EAGAIN
+                reason = GenerationUnavailable(str(exc), absent=False, contended=contended)
             if reason is None:
                 self._published = True
                 return self._identity, self._names
@@ -743,10 +744,8 @@ class _ProcessGeneration:
     def _report(self, reason):
         if reason != self._reported:
             self._reported = reason
-            # Not yet published is expected in development, in tests and
-            # before collectstatic; a published generation that fails its
-            # check, or an unreadable tree, is an error.
-            logger.log(logging.WARNING if reason.absent else logging.ERROR,
+            # A busy lifecycle lock and an unpublished generation can clear on retry.
+            logger.log(logging.WARNING if reason.absent or reason.contended else logging.ERROR,
                        "static generation unavailable: %s", reason)
 
 

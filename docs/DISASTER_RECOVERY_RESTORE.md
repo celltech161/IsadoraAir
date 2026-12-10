@@ -986,6 +986,12 @@ order of preference:
 
 ## Service bring-up order
 
+For a same-boot restore to an older metadata writer, clear only
+`/run/isadoraair/now_playing_v2.json` and `/run/isadoraair/now_playing.json`
+during the stopped-service window, before starting the restored engine and
+readers. Keep the encoder LKG and all other runtime state. A reboot already
+clears these files. See [Now Playing restoration](NOW_PLAYING_METADATA.md#mixed-versions-and-the-update-order).
+
 Derived from the actual `After=` dependencies declared in `deploy/`'s
 unit files (not assumed) plus each companion timer's real runtime
 dependency on IsadoraAir's own DB/venv:

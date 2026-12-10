@@ -185,8 +185,9 @@ class LeaseProtectionTests(RetentionFixture, SimpleTestCase):
             statuses = evaluate(*args, **kwargs)
             self.assertTrue(next(status for status in statuses if status.name == self.oldest).prunable)
             self.assertEqual(path.read_bytes(), b"window.fixture = 0;\n")
-            with self.assertLogs("isadoraair.static_storage", "ERROR"):
+            with self.assertLogs("isadoraair.static_storage", "WARNING") as logs:
                 self.assertIsNone(worker.lookup(str(self.static_root)))
+            self.assertEqual([record.levelname for record in logs.records], ["WARNING"])
             self.assertEqual(path.read_bytes(), b"window.fixture = 0;\n")
             print("PRUNE_LOCK: serving path intact during eligibility; late binding failed closed")
             return statuses

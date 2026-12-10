@@ -10,9 +10,8 @@ from isadoraair.web_release import ReleaseWSGIHandler, SourceRevision
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "isadoraair.settings")
 
-# Detect source advancement even while Django is importing application code.
+# Pin the revision before Django imports application code. Requests revalidate it.
 revision = None if settings.DEBUG else SourceRevision(Path(__file__).resolve().parents[1])
-starting = revision.checkpoint() if revision is not None else None
 django.setup(set_prefix=False)
 
 from isadoraair.static_storage import prime_process_generation, process_generation_ready  # noqa: E402
@@ -24,5 +23,4 @@ generation = prime_process_generation()
 if revision is None:
     application = WSGIHandler()
 else:
-    started = generation is not None and starting is not None and revision.checkpoint() == starting
-    application = ReleaseWSGIHandler(revision, started, process_generation_ready)
+    application = ReleaseWSGIHandler(revision, generation is not None, process_generation_ready)

@@ -1,9 +1,11 @@
 """Exercise the real Django render path over controlled Git source advancement."""
 import errno
 import re
+import runpy
 import subprocess
 from unittest import mock
 
+import django
 from django.conf import settings
 from django.http import JsonResponse
 from django.template import engines
@@ -12,8 +14,9 @@ from django.test import RequestFactory, SimpleTestCase
 from django.urls import path
 
 from isadoraair import static_generations, static_storage
+from isadoraair.health import healthz
 from isadoraair.tests.test_static_permissions import FIXTURE_PREFIX, GenerationFixtureMixin, collect
-from isadoraair.web_release import ReleaseWSGIHandler, SourceRevision
+from isadoraair.web_release import SourceRevision
 
 
 def page(request):
@@ -26,10 +29,13 @@ def page(request):
 urlpatterns = [
     path("", page),
     path("api/", lambda request: JsonResponse({"ok": True})),
+    path("healthz/", healthz),
 ]
 
 
 class ReleaseRenderingTests(GenerationFixtureMixin, SimpleTestCase):
+    databases = {"default"}
+
     def setUp(self):
         super().setUp()
         self.repo = self.base / "checkout"
@@ -69,17 +75,33 @@ class ReleaseRenderingTests(GenerationFixtureMixin, SimpleTestCase):
     def advance(self):
         self.git("merge", "--ff-only", self.target)
 
-    def start_worker(self):
-        # A newly forked Gunicorn process gets a fresh Django template cache.
+    def start_worker(self, during_setup=None):
+        # Model each worker's private cache and static binding. Execute the
+        # actual WSGI module, with a real Git checkout and Django setup.
         for loader in engines["django"].engine.template_loaders:
             loader.reset()
-        revision = SourceRevision(self.repo)
-        self.assertIsNotNone(revision.checkpoint())
         worker = static_storage._ProcessGeneration()
-        worker.prime(str(self.static_root))
-        with mock.patch.object(static_storage, "PROCESS_GENERATION", worker):
-            handler = ReleaseWSGIHandler(revision, True, static_storage.process_generation_ready)
+        setup = django.setup
+
+        def setup_with_hook(*args, **kwargs):
+            if during_setup is not None:
+                during_setup()
+            return setup(*args, **kwargs)
+
+        with (
+            mock.patch("isadoraair.web_release.SourceRevision", side_effect=lambda _: SourceRevision(self.repo)),
+            mock.patch("isadoraair.version_info.capture_web_runtime_commit"),
+            mock.patch.object(django, "setup", side_effect=setup_with_hook),
+            mock.patch.object(static_storage, "PROCESS_GENERATION", worker),
+        ):
+            handler = runpy.run_module("isadoraair.wsgi")["application"]
         return handler, worker
+
+    def updater_status(self):
+        return subprocess.check_output(
+            ["git", "-C", str(self.repo), "-c", "core.hooksPath=/dev/null", "status", "--porcelain"],
+            text=True, timeout=5,
+        ).strip()
 
     def request(self, worker, url="/"):
         handler, generation = worker
@@ -98,6 +120,67 @@ class ReleaseRenderingTests(GenerationFixtureMixin, SimpleTestCase):
         script = (self.static_root / path.removeprefix("/static/")).read_text()
         self.assertIn(f'getElementById("{name}")', script)
         print(f"COHERENT_RENDER {name} {path}")
+
+    def test_quiet_wsgi_startup_serves_coherent_html(self):
+        self.assert_coherent_page(self.request(self.start_worker()), "old")
+
+    def test_wsgi_startup_recovers_after_updater_status(self):
+        git_dir = self.repo / ".git"
+        stamp = git_dir.stat().st_mtime_ns
+
+        def status_during_setup():
+            self.assertEqual(self.updater_status(), "")
+            self.assertNotEqual(git_dir.stat().st_mtime_ns, stamp)
+            self.assertEqual(self.git("rev-parse", "HEAD"), self.old)
+
+        worker = self.start_worker(during_setup=status_during_setup)
+        for _ in range(3):
+            self.assert_coherent_page(self.request(worker), "old")
+
+    def test_wsgi_startup_recovers_after_index_lock_releases(self):
+        lock = self.repo / ".git" / "index.lock"
+        lock.touch()
+        try:
+            worker = self.start_worker()
+            self.assert_safe_interruption(self.request(worker))
+            self.assertEqual(self.request(worker, "/api/").status_code, 200)
+            health = self.request(worker, "/healthz/")
+            self.assertEqual(health.status_code, 200)
+            self.assertTrue(health.headers["Content-Type"].startswith("text/plain"))
+        finally:
+            lock.unlink()
+        self.assert_coherent_page(self.request(worker), "old")
+        self.assert_coherent_page(self.request(worker), "old")
+
+    def test_wsgi_startup_during_source_advance_stays_fenced(self):
+        def advance_and_collect():
+            self.advance()
+            collect()
+
+        incumbent = self.start_worker(during_setup=advance_and_collect)
+        self.assertEqual(incumbent[0].revision.commit, self.old)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.target)
+        self.assert_safe_interruption(self.request(incumbent))
+        self.assert_coherent_page(self.request(self.start_worker()), "new")
+        self.assert_safe_interruption(self.request(incumbent))
+
+    def test_releasing_startup_lock_does_not_admit_invalid_assets(self):
+        path = self.versions() / self.identity() / FIXTURE_PREFIX / "page.js"
+        path.write_bytes(path.read_bytes().replace(b'"old"', b'"NEW"'))
+        lock = self.repo / ".git" / "index.lock"
+        lock.touch()
+        try:
+            worker = self.start_worker()
+            self.assertIsNone(worker[0].revision.checkpoint())
+        finally:
+            lock.unlink()
+        with self.assertLogs("isadoraair.static_storage", "ERROR"):
+            self.assert_safe_interruption(self.request(worker))
+
+    def test_unbound_generation_does_not_allow_delayed_binding(self):
+        with mock.patch.object(static_storage, "prime_process_generation", return_value=None):
+            worker = self.start_worker()
+        self.assert_safe_interruption(self.request(worker))
 
     def test_cold_and_warm_incumbents_fail_closed_after_source_advance(self):
         cold = self.start_worker()
