@@ -705,20 +705,35 @@ class _ProcessGeneration:
         with self._lock:
             self.__init__()
 
+    def _bind(self, location):
+        """Hash this process's static sources once for ``location`` (lock held)."""
+        if self._key == location:
+            return
+        self.__init__()
+        self._key = location
+        try:
+            self._entries = generation_entries(static_sources())
+        except Exception as exc:                      # never break page rendering
+            self._report(GenerationUnavailable(f"static sources could not be read: {exc}", absent=False))
+            self._entries = None
+            return
+        self._identity = generation_identity(self._entries)
+        self._names = frozenset(name for name, _digest, _size in self._entries)
+
+    def prime(self, location):
+        """Bind the identity now, from the sources as the process loads its
+        code (wsgi.py, at worker start). Without this a worker that serves
+        only API requests until after a source advance would hash the NEW
+        sources at its first page render and name the new generation from
+        old code."""
+        with self._lock:
+            self._bind(location)
+            return self._identity
+
     def lookup(self, location):
         """(identity, names) when published for ``location``, else None."""
         with self._lock:
-            if self._key != location:
-                self.__init__()
-                self._key = location
-                try:
-                    self._entries = generation_entries(static_sources())
-                except Exception as exc:              # never break page rendering
-                    self._report(GenerationUnavailable(f"static sources could not be read: {exc}", absent=False))
-                    self._entries = None
-                    return None
-                self._identity = generation_identity(self._entries)
-                self._names = frozenset(name for name, _digest, _size in self._entries)
+            self._bind(location)
             if self._entries is None:
                 return None
             if self._published:
@@ -756,6 +771,23 @@ class _ProcessGeneration:
 
 
 PROCESS_GENERATION = _ProcessGeneration()
+
+
+def prime_process_generation():
+    """Called once by each web worker at start-up (isadoraair/wsgi.py; no
+    --preload, so each worker binds to the code it imported). Never raises:
+    a failure leaves the lazy binding in place and is logged."""
+    if settings.DEBUG:
+        return None
+    try:
+        from django.contrib.staticfiles.storage import staticfiles_storage
+
+        if not isinstance(staticfiles_storage, StaticRootStorage):   # LazyObject proxies __class__
+            return None
+        return PROCESS_GENERATION.prime(staticfiles_storage.location)
+    except Exception as exc:                          # never block worker start-up
+        logger.warning("static generation not bound at start-up (%s); binding at first use", exc)
+        return None
 
 
 class StaticRootStorage(Storage):

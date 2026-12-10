@@ -30,3 +30,11 @@ application = get_wsgi_application()
 from isadoraair.version_info import capture_web_runtime_commit  # noqa: E402
 
 capture_web_runtime_commit()
+
+# r0157 (1.29): bind this worker's static content generation to the static
+# sources it loaded, now -- not at its first page render, which may come
+# after a later source advance (isadoraair/static_storage.py,
+# prime_process_generation). Never raises.
+from isadoraair.static_storage import prime_process_generation  # noqa: E402
+
+prime_process_generation()

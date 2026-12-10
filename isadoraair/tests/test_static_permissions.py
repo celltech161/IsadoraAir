@@ -1275,6 +1275,39 @@ class StaticGenerationFailureTests(GenerationFixtureMixin, SimpleTestCase):
         self.assert_first_intact()
 
 
+    def test_a_worker_bound_at_start_up_ignores_a_later_source_advance(self):
+        """wsgi.py primes each worker's generation when it loads its code. A
+        worker that serves only API requests until after the source advance
+        (and the new collection) must still name its own generation, not the
+        one hashed from the new sources at its first page render."""
+        self.write_source("app.js", "window.fixture = 1;\n")
+        static_storage.PROCESS_GENERATION.reset()
+        self.assertEqual(static_storage.prime_process_generation(), self.first)   # worker start-up
+        self.write_source("app.js", "window.fixture = 6;\n")                     # source advance
+        # The new release's collectstatic runs in its own process; its reset of
+        # ITS OWN binding never reaches this worker.
+        with mock.patch.object(static_storage.PROCESS_GENERATION, "reset"):
+            collect()
+        self.assertNotEqual(self.identity(), self.first)
+        self.assertEqual(staticfiles_storage.url(ASSET), f"/static/versions/{self.first}/{ASSET}")
+        self.assert_first_intact()
+
+    def test_start_up_binding_never_raises_and_is_skipped_in_debug(self):
+        static_storage.PROCESS_GENERATION.reset()
+        with mock.patch.object(static_storage, "static_sources", side_effect=OSError("unreadable")), \
+             self.assertLogs("isadoraair.static_storage", "ERROR"):
+            self.assertIsNone(static_storage.prime_process_generation())
+        with override_settings(DEBUG=True):
+            static_storage.PROCESS_GENERATION.reset()
+            self.assertIsNone(static_storage.prime_process_generation())
+
+    def test_wsgi_module_primes_the_generation(self):
+        source = (Path(settings.BASE_DIR) / "isadoraair" / "wsgi.py").read_text()
+        self.assertIn("prime_process_generation()", source)
+        self.assertLess(source.index("application = get_wsgi_application()"),
+                        source.index("prime_process_generation()"))
+
+
 class StaticGenerationConfinementTests(GenerationFixtureMixin, SimpleTestCase):
     """The generation layer under the r0108 attack model: symlinked or
     substituted ``versions/`` entries are never followed, and nothing outside
