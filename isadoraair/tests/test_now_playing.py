@@ -73,17 +73,30 @@ class ReadAndSelectTests(RuntimeDirMixin, SimpleTestCase):
                                       ensure_ascii=False), encoding="utf-8")
         self.assertEqual(now_playing.read(self.v2)["title"], "Señor — “Live”")
 
-    def test_selection_policy(self):
-        a = {"title": "A", "artist": "", "timestamp": "100.5"}
-        same = {"title": "C", "artist": "", "timestamp": "100.5"}
-        newer = {"title": "C", "artist": "", "timestamp": "100.6"}
-        older = {"title": "C", "artist": "", "timestamp": "99"}
-        self.assertEqual(now_playing.select(None, None), (None, None))
-        self.assertEqual(now_playing.select(a, None), (a, "authoritative"))
-        self.assertEqual(now_playing.select(None, older), (older, "compatibility"))
-        self.assertEqual(now_playing.select(a, same), (a, "authoritative"))        # tie -> authoritative
-        self.assertEqual(now_playing.select(a, older), (a, "authoritative"))
-        self.assertEqual(now_playing.select(a, newer), (newer, "compatibility"))   # only when strictly newer
+    def test_legacy_is_used_only_while_v2_is_absent(self):
+        self.assertEqual(now_playing.read_current(self.v2, self.legacy), (None, None))
+        legacy = now_playing.make_snapshot("Legacy", "Artist", now=1000)
+        now_playing.publish_legacy(legacy, self.legacy)
+        self.assertEqual(now_playing.read_current(self.v2, self.legacy), (legacy, "compatibility"))
+        for stamp in (1000, 1100, 10):
+            current = now_playing.make_snapshot("Current", "Artist", now=stamp)
+            now_playing.publish_authoritative(current, self.v2)
+            self.assertEqual(now_playing.read_current(self.v2, self.legacy), (current, "authoritative"))
+        self.v2.write_text("malformed")
+        self.assertEqual(now_playing.read_current(self.v2, self.legacy), (None, None))
+
+    def test_first_authoritative_publication_wins_during_legacy_read(self):
+        legacy = now_playing.make_snapshot("Legacy", "", now=1000)
+        current = now_playing.make_snapshot("Current", "", now=100)
+        now_playing.publish_legacy(legacy, self.legacy)
+
+        def legacy_read(path):
+            self.assertEqual(path, self.legacy)
+            now_playing.publish_authoritative(current, self.v2)
+            return legacy
+
+        with mock.patch.object(now_playing, "read", side_effect=legacy_read):
+            self.assertEqual(now_playing.read_current(self.v2, self.legacy), (current, "authoritative"))
 
 
 class AuthoritativePublicationTests(RuntimeDirMixin, SimpleTestCase):
@@ -124,8 +137,10 @@ class AuthoritativePublicationTests(RuntimeDirMixin, SimpleTestCase):
         self.assertEqual(now_playing.read(self.v2)["title"], "Good")
         self.assertEqual(now_playing.read(self.legacy)["title"], "Lost")
         self.assertEqual(self.temporaries(), [])
-        # The reader contract then takes the strictly newer compatibility copy.
-        self.assertEqual(now_playing.read_current(self.v2, self.legacy), (now_playing.read(self.legacy), "compatibility"))
+        self.assertEqual(now_playing.read_current(self.v2, self.legacy),
+                         (now_playing.read(self.v2), "authoritative"))
+        recovered, _ = self.publish("Recovered", now=9)
+        self.assertEqual(now_playing.read_current(self.v2, self.legacy), (recovered, "authoritative"))
 
     def test_failed_write_preserves_previous_file_and_removes_temporary(self):
         self.publish("Good", now=10)

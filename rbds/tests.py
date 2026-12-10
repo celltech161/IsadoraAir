@@ -2916,13 +2916,17 @@ class RBDSManagerNowPlayingReaderTests(PrivateRuntimeStateMixin, SimpleTestCase)
         self.publish(self.v2, "Limelight", "Rush", "101.0")
         self.assertEqual(self.mgr._read_now_playing()["title"], "Limelight")
 
-    def test_compatibility_is_used_only_when_strictly_newer(self):
+    def test_compatibility_requires_missing_v2(self):
         self.publish(self.v2, "Current", "A", "500.0")
         self.publish(self.legacy, "Same event", "A", "500.0")
         self.assertEqual(self.mgr._read_now_playing()["title"], "Current")
-        self.publish(self.legacy, "Older engine still running", "B", "600.0")
-        self.assertEqual(self.mgr._read_now_playing()["title"], "Older engine still running")
-        self.publish(self.v2, "New engine", "C", "700.0")
+        self.publish(self.legacy, "Older engine", "B", "600.0")
+        self.assertEqual(self.mgr._read_now_playing()["title"], "Current")
+        self.v2.write_text("invalid")
+        self.assertEqual(self.mgr._read_now_playing()["title"], "Current")
+        self.v2.unlink()
+        self.assertEqual(self.mgr._read_now_playing()["title"], "Older engine")
+        self.publish(self.v2, "New engine", "C", "100.0")
         self.assertEqual(self.mgr._read_now_playing()["title"], "New engine")
 
     def test_unicode_is_preserved(self):
@@ -2940,8 +2944,7 @@ class AdminReadCurrentNowPlayingTests(SimpleTestCase):
 
     r0157 (1.27): the preview applies the reader contract
     (isadoraair/now_playing.py) -- authoritative file, compatibility file
-    only when strictly newer, a valid JSON document of the wrong shape is
-    unavailable rather than invented."""
+    only when v2 is absent, and a present invalid v2 is unavailable."""
 
     def setUp(self):
         self.tmpdir = tempfile.mkdtemp(prefix="isadoraair-admin-nowplaying-test-")
@@ -2985,12 +2988,16 @@ class AdminReadCurrentNowPlayingTests(SimpleTestCase):
                 self.v2_path.write_text(document, encoding="utf-8")
                 self.assertIsNone(_read_current_now_playing())
 
-    def test_authoritative_wins_a_tie_and_compatibility_wins_only_when_newer(self):
+    def test_present_authority_wins_without_comparing_timestamps(self):
         from rbds.admin import _read_current_now_playing
         self.v2_path.write_text(self.snapshot("Authoritative", "A", "100.5"), encoding="utf-8")
         self.path.write_text(self.snapshot("Compatibility", "C", "100.5"), encoding="utf-8")
         self.assertEqual(_read_current_now_playing()["title"], "Authoritative")
         self.path.write_text(self.snapshot("Older engine", "C", "200"), encoding="utf-8")
+        self.assertEqual(_read_current_now_playing()["title"], "Authoritative")
+        self.v2_path.write_text("invalid", encoding="utf-8")
+        self.assertIsNone(_read_current_now_playing())
+        self.v2_path.unlink()
         self.assertEqual(_read_current_now_playing()["title"], "Older engine")
 
     def test_never_raises_on_permission_error(self):

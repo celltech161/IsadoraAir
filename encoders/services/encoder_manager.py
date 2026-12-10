@@ -1084,15 +1084,14 @@ def _now_playing_reader_lines():
     """Format v7 (r0157, roadmap 1.27): a periodic, change-aware Now Playing
     reader replacing file.watch().
 
-    * Each poll re-opens both files by pathname (no retained inode or
-      descriptor), so repeated atomic replacement of the authoritative file
-      is always seen.
+    * Each poll re-opens the authoritative file by pathname, so repeated
+      atomic replacement is always seen. Only absence permits legacy input.
     * A snapshot is valid only as ``{title: string, artist: string,
       timestamp: string}`` with a finite, non-negative numeric timestamp;
       anything else (missing, empty, torn, malformed, wrong types, wrong
       top-level shape) contributes nothing.
-    * Of the valid snapshots the greater timestamp wins, the authoritative
-      file on a tie (isadoraair/now_playing.py's reader contract).
+    * A present v2 file is authoritative. On failure keep the last accepted
+      snapshot. Timestamps distinguish occurrences but do not order sources.
     * Metadata is inserted (new_track=true) only for a publication whose
       (timestamp, title, artist) differs from the last one inserted, so an
       unchanged file is never re-inserted and two occurrences with identical
@@ -1117,12 +1116,12 @@ def _now_playing_reader_lines():
         '    let json.parse (np : {title: string, artist: string, timestamp: string}) = content',
         '    stamp = float_of_string(np.timestamp)',
         '    if stamp >= 0. and stamp < infinity then',
-        '      (true, stamp, np.title, np.artist, np.timestamp)',
+        '      (true, np.title, np.artist, np.timestamp)',
         '    else',
-        '      (false, 0., "", "", "")',
+        '      (false, "", "", "")',
         '    end',
         '  catch _ do',
-        '    (false, 0., "", "", "")',
+        '    (false, "", "", "")',
         '  end',
         'end',
         'def now_playing_note(condition, detail) =',
@@ -1131,14 +1130,25 @@ def _now_playing_reader_lines():
         '    print("now_playing: #{condition}#{detail}")',
         '  end',
         'end',
+        'def now_playing_snapshot() =',
+        f'  let (ok, title, artist, stamp) = now_playing_read({authoritative})',
+        '  if ok then',
+        '    (true, false, title, artist, stamp)',
+        f'  elsif not file.exists({authoritative}) then',
+        f'    let (legacy_ok, legacy_title, legacy_artist, legacy_stamp) = now_playing_read({compatibility})',
+        f'    if file.exists({authoritative}) then',
+        f'      let (current, title, artist, stamp) = now_playing_read({authoritative})',
+        '      (current, false, title, artist, stamp)',
+        '    else',
+        '      (legacy_ok, true, legacy_title, legacy_artist, legacy_stamp)',
+        '    end',
+        '  else',
+        '    (false, false, "", "", "")',
+        '  end',
+        'end',
         'def poll_now_playing() =',
-        f'  let (a_ok, a_stamp, a_title, a_artist, a_ts) = now_playing_read({authoritative})',
-        f'  let (c_ok, c_stamp, c_title, c_artist, c_ts) = now_playing_read({compatibility})',
-        '  use_compatibility = c_ok and ((not a_ok) or c_stamp > a_stamp)',
-        '  if a_ok or c_ok then',
-        '    title = if use_compatibility then c_title else a_title end',
-        '    artist = if use_compatibility then c_artist else a_artist end',
-        '    stamp = if use_compatibility then c_ts else a_ts end',
+        '  let (ok, use_compatibility, title, artist, stamp) = now_playing_snapshot()',
+        '  if ok then',
         '    key = "#{stamp}\\n#{title}\\n#{artist}"',
         '    if key != now_playing_delivered() then',
         '      try',

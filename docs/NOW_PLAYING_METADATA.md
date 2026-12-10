@@ -43,33 +43,22 @@ updated atomically together.
 
 ## Reader contract
 
-The v7 encoder script, RBDS and the RBDS admin preview all follow the same
-rule:
+Liquidsoap v7, RBDS and the RBDS Admin preview use the same source policy.
 
-1. Read both files. A file contributes nothing if it is:
-   - missing or unreadable;
-   - empty, torn or malformed;
-   - not a JSON object;
-   - missing a string `title` or `artist`;
-   - missing a finite, non-negative numeric `timestamp` string.
-2. Of the valid snapshots, take the one with the **greater timestamp**. On a
-   tie, take the **authoritative file**.
-3. If neither file is valid, keep the last good snapshot. The admin preview is
-   one-shot, so it reports "unavailable" instead.
+1. A present v2 file is authoritative. Accept it only if the snapshot has
+   string title and artist fields and a finite, non-negative timestamp string.
+2. Read the legacy file only while v2 is absent. If the first v2 publication
+   arrives during that read, prefer v2. The legacy file can be read mid-write,
+   so invalid legacy input is ignored.
+3. If the selected source fails validation or I/O, retain the last good
+   snapshot and retry on the next poll. Admin is a one-shot preview and reports
+   unavailable rather than using cached on-air state.
 
-Under a current engine both files carry the same timestamp, so the
-authoritative file wins. The compatibility file wins only when it is strictly
-newer, which happens only when the authoritative file was not written for that
-event:
-
-- an older engine is the producer. It was restored, or it is still running
-  between source advancement and its restart;
-- the authoritative write failed.
-
-Because of this rule, a stale `now_playing_v2.json` left by an earlier r0157
-engine cannot freeze metadata while an older engine is publishing. No
-coordination service is needed, and the existence of a file is never treated
-as proof that a producer is maintaining it.
+The timestamp distinguishes repeated occurrences of the same title and artist.
+It does not decide which source is current. An atomic write failure leaves the
+previous v2 snapshot authoritative even while v6 consumers continue to receive
+legacy updates. The first successful v2 write advances current readers, including
+after the wall clock has moved backward.
 
 ## Liquidsoap reader (encoder format v7)
 
@@ -79,9 +68,8 @@ as proof that a producer is maintaining it.
 - **Schedule.** The first poll runs at start-up (priming), then once per
   second (`NOW_PLAYING_POLL_SECONDS = 1.0`). The next poll is scheduled only
   after the previous one returns, so polls never overlap or reorder.
-- **Reading.** Each poll reopens both pathnames; no inode or descriptor is
-  retained. It parses with a typed `json.parse` (`{title: string, artist:
-  string, timestamp: string}`) and validates the timestamp.
+- **Reading.** Each poll reopens v2 by pathname and reads legacy only if it
+  is absent. It parses with typed `json.parse` and validates the timestamp.
 - **Insertion.** It calls `insert_metadata(new_track=true, …)` only when the
   selected publication's `(timestamp, title, artist)` differs from the last one
   inserted. An unchanged file is never re-inserted, and two occurrences with
@@ -127,7 +115,7 @@ A v6 last-known-good stays launchable:
   (`script_watches_legacy_now_playing`) gets a placeholder before launch. The
   placeholder is a complete temporary `link()`ed to the path. `link()` refuses
   to replace an existing file, so it can never overwrite or interleave with an
-  engine publication. Its timestamp is `"0"`, so it never outranks one. This
+  engine publication. It contains the legacy empty snapshot. This
   removes the r0156 check-then-write race. A v7 script needs no placeholder.
 - **Diagnostics.** Group state reports `now_playing_reader`: `v7-poll`, or
   `legacy-file-watch` when a v6 script (a fallback or rollback) is running.
@@ -139,12 +127,19 @@ workers, encoders, RBDS.
 
 | State | Behavior |
 |---|---|
-| Source advanced, old engine still running | Old engine writes only the compatibility file. v7 scripts or RBDS started in this window (crash restart) use it, because it is newer than any stale v2 file. |
+| Source advanced, old engine still running | Old engine writes only the compatibility file. v7 scripts or RBDS started in this window (crash restart) use it on the first r0156-to-r0157 transition because v2 is absent. |
 | New engine, old (v6) encoders | v6 `file.watch()` keeps receiving in-place writes. |
 | Update interrupted after the engine restart | Old encoders and RBDS keep working from the compatibility file. |
 | v7 candidate fails | Rollback to the v6 LKG; metadata keeps advancing. |
 | Host reboot (empty `/run`) | v7 scripts start with no file, keep no metadata, and pick up the first publication. A v6 LKG gets the race-safe placeholder. |
-| Restored older release | Its engine writes the compatibility file only, and the newer-timestamp rule ignores the stale v2 file. |
+| Restored older release | Restore on a fresh boot, or clear the volatile Now Playing files as part of a stopped same-boot restore. Current readers can then follow the compatibility publication. |
+
+For a supported same-boot restore to a writer predating r0157, clear
+`/run/isadoraair/now_playing_v2.json` and `/run/isadoraair/now_playing.json`
+during the established stopped-service window, before the restored engine and
+readers start. Keep any persisted encoder LKG and other runtime state. A cold
+restore or reboot already empties this tmpfs. Ordinary current-engine restarts
+keep the last atomic publication until the first successful write.
 
 ## Retiring the compatibility file
 

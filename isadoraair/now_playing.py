@@ -19,23 +19,14 @@ volatile runtime filesystem:
 
 The two files are not updated atomically together.
 
-**Reader contract** (the v7 Liquidsoap reader, RBDS and the RBDS admin
-preview implement the same rule): read both files; a file that is missing,
-unreadable, not a JSON object, or lacks a string ``title``/``artist`` and a
-finite non-negative numeric ``timestamp`` string contributes nothing; of the
-valid ones take the one with the greater timestamp, the authoritative file on
-a tie. Under a current engine both carry the same timestamp, so the
-authoritative file wins. The compatibility file wins only when it is strictly
-newer -- which happens only when the authoritative file was not written for
-that event: an older engine (restored, or still running between source
-advance and its restart) that writes only the compatibility file, or a failed
-authoritative write. A stale authoritative file therefore cannot freeze the
-metadata while a producer is active. When neither is valid, the reader keeps
-its last good snapshot.
+**Reader contract:** a present v2 publication is authoritative, regardless
+of its timestamp. If it cannot be read or validated, keep the last accepted
+snapshot. Only absence of v2 selects the legacy file. On a same-boot restore
+to an older engine the stopped station must clear the volatile Now Playing
+files before starting the restored services (a reboot clears them as well).
 
-The legacy placeholder (``ensure_legacy_placeholder``) is published by
-``link()`` from a complete temporary, so it can never overwrite or interleave
-with an engine publication; its timestamp is ``"0"`` so it never outranks one.
+The legacy placeholder is linked from a complete temporary and cannot
+replace or interleave with a real publication.
 """
 from __future__ import annotations
 
@@ -90,14 +81,9 @@ def validate(data):
     return {name: data[name] for name in FIELDS}
 
 
-def read(path):
-    """A valid snapshot from ``path``, or None (missing, unreadable, torn,
-    oversized, malformed or invalid)."""
-    try:
-        with open(path, "rb") as handle:
-            raw = handle.read(MAX_DOCUMENT_BYTES + 1)
-    except OSError:
-        return None
+def _read_snapshot(path):
+    with open(path, "rb") as handle:
+        raw = handle.read(MAX_DOCUMENT_BYTES + 1)
     if len(raw) > MAX_DOCUMENT_BYTES:
         return None
     try:
@@ -106,23 +92,30 @@ def read(path):
         return None
 
 
-def select(authoritative, legacy):
-    """(snapshot, source) under the reader contract; (None, None) when neither
-    is valid. ``source`` is "authoritative" or "compatibility"."""
-    if authoritative is None and legacy is None:
-        return None, None
-    if legacy is None:
-        return authoritative, "authoritative"
-    if authoritative is None:
-        return legacy, "compatibility"
-    if timestamp_value(legacy["timestamp"]) > timestamp_value(authoritative["timestamp"]):
-        return legacy, "compatibility"
-    return authoritative, "authoritative"
+def read(path):
+    """A valid snapshot from one file, or None on invalid input or I/O failure."""
+    try:
+        return _read_snapshot(path)
+    except OSError:
+        return None
 
 
 def read_current(authoritative_path=AUTHORITATIVE_PATH, legacy_path=LEGACY_PATH):
-    """One consistent snapshot for a reader tick: (snapshot or None, source)."""
-    return select(read(authoritative_path), read(legacy_path))
+    """Return a snapshot and source, or (None, None) to preserve the last good value."""
+    try:
+        snapshot = _read_snapshot(authoritative_path)
+    except FileNotFoundError:
+        legacy = read(legacy_path)
+        # Prefer v2 if its first atomic publication landed during the legacy read.
+        try:
+            snapshot = _read_snapshot(authoritative_path)
+        except FileNotFoundError:
+            return (legacy, "compatibility") if legacy is not None else (None, None)
+        except OSError:
+            return None, None
+    except OSError:
+        return None, None
+    return (snapshot, "authoritative") if snapshot is not None else (None, None)
 
 
 def publish_authoritative(snapshot, path=AUTHORITATIVE_PATH):

@@ -754,10 +754,9 @@ class RBDSManager:
 
     def _read_now_playing(self):
         """One snapshot per tick (r0157, isadoraair/now_playing.py): the
-        authoritative file, or the compatibility file only when it carries a
-        strictly newer valid publication (an older engine is the producer).
-        Missing, unreadable, torn, malformed or wrongly shaped input on both
-        keeps the previous tick's last-good value; the next tick retries."""
+        authoritative file, or the compatibility file only while v2 is absent.
+        Unreadable, malformed or wrongly shaped input keeps the previous tick's
+        last-good value; the next tick retries."""
         snapshot, _source = now_playing.read_current(NOW_PLAYING_V2_PATH, NOW_PLAYING_PATH)
         if snapshot is not None:
             self._last_now_playing = snapshot

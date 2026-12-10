@@ -238,15 +238,17 @@ class NowPlayingStreamTests(TestCase):
         published, _, _ = self.publish("Recovered D")
         latencies.append(self.wait_receipt(client, "Recovered D", since_count=count) - published)
 
-        # A failed authoritative replacement leaves the previous v2 intact and no
-        # temporary; the reader takes the strictly newer compatibility copy.
+        # A failed authoritative replacement leaves the previous v2 intact.
+        # Neither a newer legacy timestamp nor malformed v2 can switch sources.
         count = len(client.chunks())
         with patch("isadoraair.now_playing.os.replace", side_effect=OSError(28, "No space left")):
             published, _, outcome = self.publish("Written only in place E")
         self.assertIsInstance(outcome["authoritative"], OSError)
         self.assertEqual(now_playing.read(self.v2)["title"], "Recovered D")
         self.assertEqual([p.name for p in self.dir.glob(".now_playing_v2.*")], [])
-        self.wait_receipt(client, "Written only in place E", since_count=count)
+        self.assert_no_new_receipt(client, count)
+        self.atomic_write(self.v2, "invalid")
+        self.assert_no_new_receipt(client, count)
         published, _, _ = self.publish("Back to authoritative F")
         self.wait_receipt(client, "Back to authoritative F", since_count=count)
 
@@ -262,8 +264,10 @@ class NowPlayingStreamTests(TestCase):
         self.assertEqual(rapid, sorted(rapid))                          # never reordered
         self.assertEqual(len(rapid), len(set(rapid)))                   # never repeated
 
-        # An older engine writing only the compatibility file (newer timestamp).
+        # A same-boot restore clears volatile state before the older writer starts.
         count = len(client.chunks())
+        self.legacy.unlink()
+        self.v2.unlink()
         now_playing.publish_legacy(now_playing.make_snapshot("Old engine G", "Artist"), self.legacy)
         self.wait_receipt(client, "Old engine G", since_count=count)
 
@@ -276,10 +280,8 @@ class NowPlayingStreamTests(TestCase):
               f"min={min(latencies):.3f} median={statistics.median(latencies):.3f} max={max(latencies):.3f}")
         self.assertLess(max(latencies), 2.5)
 
-    def test_v6_lkg_fallback_keeps_advancing_under_the_v7_engine(self):
-        """B3: a v6 script (file.watch on the in-place compatibility file) run
-        while the r0157 engine publishes both files: metadata keeps advancing
-        across repeated track changes."""
+    def test_v6_lkg_stream_advances_and_v7_stream_recovers(self):
+        """Use the frozen v6 reader and then the v7 reader on the same publications."""
         self.assertTrue(now_playing.ensure_legacy_placeholder(self.legacy))   # what _start_group does
         client, sender = self.start("v6")
         latencies = []
@@ -294,22 +296,54 @@ class NowPlayingStreamTests(TestCase):
         print(f"\nR0157-METRIC v6 fallback publish->client latency s: n={len(latencies)} "
               f"min={min(latencies):.3f} median={statistics.median(latencies):.3f} max={max(latencies):.3f}")
 
-    def test_stale_authoritative_file_with_an_older_engine_then_upgrade(self):
-        """B6: a v2 file left by an earlier r0157 engine must not freeze metadata
-        while an older (restored) engine produces only the compatibility file;
-        once the current engine publishes again the authoritative file rules."""
-        self.atomic_write(self.v2, json.dumps({"title": "Stale v2", "artist": "Artist", "timestamp": "1000.0"}))
-        now_playing.publish_legacy(now_playing.make_snapshot("Restored engine 1", "Artist"), self.legacy)
+        # The manager's separate lifecycle tests verify the exact fallback and
+        # promotion decisions. Here both scripts actually deliver to a receiver.
+        self._stop_all()
+        self.processes.clear()
+        self.port = free_port()
         client, sender = self.start("v7")
-        self.wait_receipt(client, "Restored engine 1")
+        self.wait_receipt(client, "Fallback 5")
         count = len(client.chunks())
-        now_playing.publish_legacy(now_playing.make_snapshot("Restored engine 2", "Artist"), self.legacy)
-        self.wait_receipt(client, "Restored engine 2", since_count=count)
-        self.assertNotIn("Stale v2", [t for _, _, t in client.chunks()])
+        self.publish("Promoted v7")
+        self.wait_receipt(client, "Promoted v7", since_count=count)
+        self.assertIsNone(sender.proc.poll())
+        self.assertEqual(client.feeding_stopped(), [])
+
+    def test_clock_correction_and_restoration_follow_file_authority(self):
+        corrected = time.time()
+        self.publish("Before correction", now=corrected + 3600)
+        client, sender = self.start("v7")
+        self.wait_receipt(client, "Before correction")
         count = len(client.chunks())
-        self.publish("Current engine")
-        self.wait_receipt(client, "Current engine", since_count=count)
-        self.assertIn("now_playing: using the authoritative file", "\n".join(l for _, l in sender.snapshot()))
+        for number in range(3):
+            title = f"Legacy-only track {number}"
+            with patch.object(now_playing, "publish_authoritative", side_effect=OSError(28, "No space left")):
+                _, _, outcome = self.publish(title, now=corrected + number)
+            self.assertIsInstance(outcome["authoritative"], OSError)
+            self.assertEqual(now_playing.read(self.legacy)["title"], title)
+            self.assert_no_new_receipt(client, count, hold=1.3)
+        for number in range(3):
+            title = f"Clock corrected {number}"
+            self.publish(title, now=corrected + 3 + number)
+            self.wait_receipt(client, title, since_count=count)
+            count = len(client.chunks())
+        self.assertIsNone(sender.proc.poll())
+        self.assertEqual(client.feeding_stopped(), [])
+
+        # Start fresh readers with the restored, v2-free runtime and an older engine.
+        self._stop_all()
+        self.processes.clear()
+        self.port = free_port()
+        self.legacy.unlink()
+        self.v2.unlink()
+        now_playing.publish_legacy(now_playing.make_snapshot("Restored engine", "Artist", now=corrected + 4), self.legacy)
+        client, sender = self.start("v7")
+        self.wait_receipt(client, "Restored engine")
+        count = len(client.chunks())
+        self.publish("Authoritative engine", now=corrected + 2)
+        self.wait_receipt(client, "Authoritative engine", since_count=count)
+        self.assertIn("now_playing: using the authoritative file", "\n".join(line for _, line in sender.snapshot()))
+        self.assertEqual(client.feeding_stopped(), [])
 
     def test_reader_overhead(self):
         """Idle CPU of the v7 sender (polling) against the v6 sender (file.watch),

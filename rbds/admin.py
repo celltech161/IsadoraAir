@@ -123,7 +123,7 @@ def _read_current_now_playing():
     perfectly fine, clearly-labeled preview answer that the live engine
     could never accept. Applies the same reader contract as the live tick
     (r0157, isadoraair/now_playing.py: authoritative file, or the
-    compatibility file only when strictly newer) and returns None when
+    compatibility file only when v2 is absent) and returns None when
     neither holds a valid snapshot (missing, torn, malformed or wrongly
     shaped), never raises. Does not instantiate RBDSManager and does not
     touch or weaken its caching behavior in any way."""
