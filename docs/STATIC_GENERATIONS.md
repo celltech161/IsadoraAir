@@ -150,9 +150,10 @@ At about 2.7 MB per generation, the policy normally keeps a few tens of MB.
 
 ## Interruption, recovery and compatibility boundaries
 
-- **Collection fails or is interrupted.** No new generation becomes visible. The
-  current generation and every retained one stay intact. Once the source has
-  advanced, incumbent generation-aware workers pause rendered pages. The
+- **Collection fails or is interrupted.** An incomplete build remains private.
+  If publication already finished, its verified tree may stay in place for
+  the retry. Once the source has advanced, incumbent generation-aware workers
+  pause rendered pages. The
   Update Center stops at COLLECTSTATIC_FAILED (manual) as before. Rerunning
   the collection resumes cleanly.
 - **Collected, but Gunicorn not yet restarted.** Incumbent generation-aware

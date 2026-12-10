@@ -837,13 +837,15 @@ return the static backend to a pathname storage. Regression and attack tests:
 **Content generations (r0157).** The same storage also publishes each
 collection as an immutable `STATIC_ROOT/versions/<content id>/` tree, and pages
 name that tree's URLs. An asset's URL therefore changes whenever its bytes do,
-and no CDN purge or hard refresh is needed. A failed or interrupted
-collectstatic publishes no generation and leaves every earlier one intact.
-Housekeeping keeps the current generation, the 10 most recently superseded,
-anything superseded less than 180 days ago, and anything a live worker has
-leased. The `--clear` option leaves `versions/` alone. All of it uses the
-descriptor-confined primitives above. See `docs/STATIC_GENERATIONS.md`
-(inventory and manual pruning: `manage.py static_generations`).
+and no CDN purge or hard refresh is needed. An interrupted build leaves
+earlier published assets intact. After source advancement, an incumbent
+generation-aware Gunicorn worker returns 503 for rendered pages until its
+replacement can verify and lease the correct generation. Housekeeping keeps
+the current generation, the 10 most recently superseded, anything within the
+ordinary 180-day retention window, and anything a live worker has leased.
+The `--clear` option leaves `versions/` alone. See `docs/STATIC_GENERATIONS.md`
+for the descriptor-confined implementation, the clock limitation, inventory
+and manual pruning.
 
 Systemd input bytes come only from the root-owned immutable staged target.
 Phase B automatically handles only a compiled closed allowlist of core

@@ -171,8 +171,8 @@ BLANK_DETECT_THRESHOLD_DB = -40.0
 # authoritative, atomically replaced snapshot the generated (format v7) script
 # polls once a second; NOW_PLAYING_PATH is the in-place compatibility copy that
 # scripts rendered before r0157 (including a persisted v6 last-known-good)
-# watch with file.watch(). The v7 reader also reads the compatibility copy and
-# uses it only when it is strictly newer (an older engine is running).
+# watch with file.watch(). The v7 reader uses the compatibility copy only
+# while the authoritative file is absent.
 NOW_PLAYING_PATH = "/run/isadoraair/now_playing.json"
 NOW_PLAYING_V2_PATH = "/run/isadoraair/now_playing_v2.json"
 NOW_PLAYING_POLL_SECONDS = 1.0
