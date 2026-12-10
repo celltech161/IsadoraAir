@@ -2216,18 +2216,20 @@ class RestoreManageSharedHelperTests(SimpleTestCase):
             encoding="utf-8",
         )
 
-    def _run(self, function_call: str):
+    def _run(self, function_call: str, *, db_name="isadoraair_restore_test"):
         script = (
             'set -euo pipefail; '
             f'source "{RESTORE_DIR / "lib.sh"}"; '
             f'restore_parse_common_args --staging-root {self.tmpdir}/staging '
-            f'--target-root {self.target} --db-name isadoraair_restore_test --apply >/dev/null 2>&1; '
+            f'--target-root {self.target} --db-name {db_name} --apply >/dev/null 2>&1; '
             f'{function_call}'
         )
         return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
 
     def test_restore_manage_runs_this_checkout_never_the_decoy(self):
-        result = self._run("restore_manage check")
+        # The real manage.py inherits the guard and needs the disposable
+        # development database identity even for a connection-free check.
+        result = self._run("restore_manage check", db_name="isadoraair_dev")
         self.assertNotIn("DECOY-MANAGE-RAN-THIS-MUST-NEVER-HAPPEN", result.stdout + result.stderr)
         self.assertNotEqual(result.returncode, 97)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -4588,18 +4590,12 @@ class BuildOfflineClosureTests(SimpleTestCase):
 
 class OfflineClosureToolingSyntaxTests(SimpleTestCase):
     def test_offline_snap_install_compiles(self):
-        result = subprocess.run(
-            [sys.executable, "-m", "py_compile", str(RESTORE_DIR / "offline_snap_install.py")],
-            capture_output=True, text=True, timeout=15,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        path = RESTORE_DIR / "offline_snap_install.py"
+        compile(path.read_bytes(), str(path), "exec")
 
     def test_build_offline_closure_compiles(self):
-        result = subprocess.run(
-            [sys.executable, "-m", "py_compile", str(RESTORE_DIR / "build_offline_closure.py")],
-            capture_output=True, text=True, timeout=15,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        path = RESTORE_DIR / "build_offline_closure.py"
+        compile(path.read_bytes(), str(path), "exec")
 
     def test_offline_snap_install_is_executable(self):
         self.assertTrue((RESTORE_DIR / "offline_snap_install.py").stat().st_mode & 0o111)
