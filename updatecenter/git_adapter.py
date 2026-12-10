@@ -143,8 +143,12 @@ def run_git(args, cwd: Path, timeout: float = GIT_TIMEOUT_SECONDS) -> GitResult:
         )
     if subcommand not in ALLOWED_SUBCOMMANDS:
         raise ValueError(f"git subcommand {subcommand!r} is not in ALLOWED_SUBCOMMANDS -- refusing")
+    # Read-only adapter: never take Git's optional index lock. A plain
+    # `git status` would refresh the index and change the Git directory the
+    # r0157 page fence (isadoraair/web_release.py) watches, so the Update
+    # Center would reject its own rendered page (R0157-07).
     returncode, stdout_bytes = _run_git_argv(
-        ["git", "-C", str(cwd), *args], timeout,
+        ["git", "--no-optional-locks", "-C", str(cwd), *args], timeout,
     )
     if returncode is None:
         return GitResult(ok=False, stdout="", returncode=None)
