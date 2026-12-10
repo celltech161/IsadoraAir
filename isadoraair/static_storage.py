@@ -491,6 +491,100 @@ def open_private_directory(parent_fd, name, label, *, create=False):
     return fd
 
 
+PRIVATE_DIRECTORY_MODE = 0o700
+PRIVATE_FILE_MODE = 0o600
+
+
+def _restrict_entry(dir_fd, name, label, changed, *, directory_mode=None):
+    """Give one private entry below a pinned directory its exact private mode:
+    a regular file 0600, and -- when ``directory_mode`` is given -- a
+    directory that mode. The entry is opened no-follow, judged by fstat() of
+    what was opened and changed with fchmod() on that descriptor. A symlink,
+    socket or anything else is left alone and never followed."""
+    try:
+        fd = os.open(name, _primitives().entry, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENXIO):
+            return
+        raise StaticPermissionError(exc.errno, f"{label} could not be opened safely: {exc.strerror}") from exc
+    try:
+        info = os.fstat(fd)
+        if stat.S_ISREG(info.st_mode):
+            wanted = PRIVATE_FILE_MODE
+        elif stat.S_ISDIR(info.st_mode) and directory_mode is not None:
+            wanted = directory_mode
+        else:
+            return
+        mode = stat.S_IMODE(info.st_mode)
+        if mode != wanted:
+            try:
+                os.fchmod(fd, wanted)                   # the opened object itself; never a path
+            except OSError as exc:
+                raise StaticPermissionError(
+                    exc.errno, f"{label} is mode {mode:04o}; it must be {wanted:04o} and could not be restored") from exc
+            changed.append(label)
+    finally:
+        os.close(fd)
+
+
+def restore_private_permissions(versions_fd, label) -> list[str]:
+    """Re-establish the private boundary below the pinned ``versions/``
+    descriptor (the caller holds the generation lock) and return the labels
+    changed.
+
+    A release older than r0157 does not know these names: its collectstatic
+    adds 0755/0644 to everything under STATIC_ROOT, widening the lease and
+    staging directories and the private records. open_private_directory()
+    rightly refuses a widened directory, so r0157's collection restores the
+    exact modes before publication or a worker needs them:
+
+    * ``.isadoraair-leases/`` and ``.isadoraair-private/`` -> 0700;
+    * the history, lease files, generation records and the regular files at
+      the top of the staging directory -> 0600;
+    * interrupted builds at the top of the staging directory -> 0700.
+
+    Removal remnants keep their published modes; the 0700 staging directory
+    is their boundary. A private directory that is a symlink or not a
+    directory fails closed (StaticConfinementError); an entry that cannot be
+    restored fails the collection."""
+    changed = []
+    _restrict_entry(versions_fd, PRIVATE_HISTORY, f"{label}/{PRIVATE_HISTORY}", changed)
+    for directory in (PRIVATE_LEASES_DIRECTORY, PRIVATE_STAGING):
+        directory_label = f"{label}/{directory}"
+        fd = _open_directory(versions_fd, directory, directory_label, _primitives(), create=False, static=False)
+        if fd is None:
+            continue
+        try:
+            info = os.fstat(fd)
+            if stat.S_IMODE(info.st_mode) != PRIVATE_DIRECTORY_MODE:
+                try:
+                    os.fchmod(fd, PRIVATE_DIRECTORY_MODE)
+                except OSError as exc:
+                    raise StaticPermissionError(
+                        exc.errno, f"{directory_label} must have mode 0700 and could not be restored") from exc
+                changed.append(directory_label)
+            for name in sorted(os.listdir(fd)):
+                build = directory == PRIVATE_STAGING and name.startswith(TEMP_PREFIX)
+                _restrict_entry(fd, name, f"{directory_label}/{name}", changed,
+                                directory_mode=PRIVATE_DIRECTORY_MODE if build else None)
+        finally:
+            os.close(fd)
+    for name in sorted(os.listdir(versions_fd)):
+        if name.startswith("."):
+            continue
+        try:
+            generation_fd = os.open(name, _primitives().directory, dir_fd=versions_fd)
+        except OSError:
+            continue                                    # not a generation directory; never followed
+        try:
+            _restrict_entry(generation_fd, GENERATION_RECORD, f"{label}/{name}/{GENERATION_RECORD}", changed)
+        finally:
+            os.close(generation_fd)
+    return changed
+
+
 def _write_new_file(dir_fd, name, chunks, label, *, private=False):
     """Write and sync a new regular file opened exclusively and no-follow."""
     fd = os.open(name, _primitives().create, 0o600, dir_fd=dir_fd)
@@ -989,9 +1083,12 @@ class StaticRootStorage(Storage):
         1. rewrite every unversioned destination whose bytes differ from its
            source -- collectstatic skips a destination whose modification time
            is not older than the source's, whatever its contents;
-        2. publish the content generation of the complete source set (built,
+        2. under the generation lock, restore the private lease, staging and
+           record modes an older release's collection may have widened
+           (restore_private_permissions);
+        3. publish the content generation of the complete source set (built,
            verified, then renamed into place; an existing one is verified);
-        3. repair the whole STATIC_ROOT tree's permissions, as before.
+        4. repair the whole STATIC_ROOT tree's permissions, as before.
 
         Yields one ``(name, name, True)`` per rewritten destination. Any
         failure is raised: collectstatic (and the updater's
@@ -1014,6 +1111,12 @@ class StaticRootStorage(Storage):
         from .static_generations import GenerationLock, housekeeping
 
         with GenerationLock(self.location, create=True) as lock:
+            # Before anything opens a private directory (R0157-08): an older
+            # release's collection may have widened them.
+            restored = restore_private_permissions(lock.versions_fd, lock.label)
+            if restored:
+                logger.warning("static generations: restored private modes widened outside r0157: %s",
+                               ", ".join(restored))
             identity, created = publish_generation(self.location, sources, entries=entries, lock=lock)
             PROCESS_GENERATION.reset()
             logger.info("static generation %s %s (%d files)", identity,

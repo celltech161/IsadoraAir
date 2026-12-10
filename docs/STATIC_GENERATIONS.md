@@ -133,7 +133,8 @@ a separate name from incomplete builds. Removal never moves a leased
 generation. Later housekeeping retries private cleanup. The public tree
 contains readable static assets. Verification records and history use 0600,
 and the 0700 lease and staging directories are excluded from public mode
-reconciliation.
+reconciliation. Collection restores those private modes if an older release
+widened them (see compatibility boundaries below).
 
 **Clock limitation.** The ten most recently superseded generations are kept by
 recorded activation order, even when wall time steps backward or two events
@@ -165,6 +166,22 @@ At about 2.7 MB per generation, the policy normally keeps a few tens of MB.
   generation for the restored sources. A browser page from before a
   clean-environment restore may name a generation that no longer exists; it gets
   404s until reloaded. That is the supported boundary.
+- **An older release ran collectstatic over an r0157 static root.** Releases
+  before r0157 do not know the private names below `versions/`. Their
+  permission repair adds 0755 and 0644 to everything, widening the lease and
+  staging directories and the private records. This happens when r0156 is
+  restored on the same host, or in the recovery route after a failed r0157 job.
+  r0157 workers refuse a widened lease directory, so rendered pages return 503
+  while `/healthz/` still passes. The next r0157 collectstatic, which a
+  reinstall always runs, repairs this first. Under the generation lock it
+  restores 0700 on the lease and staging directories and on interrupted builds,
+  and 0600 on the history, leases, generation records and staging files. It
+  does this before publishing or reusing a generation, through pinned
+  descriptors, and it logs what it changed. Workers then admit the generation
+  without a restart. A private directory replaced by a symlink, or one whose
+  mode cannot be restored, fails the collection. The older release itself is
+  not changed, and while it runs the widened private records are readable by
+  nginx. They hold internal bookkeeping only.
 - **The r0156→r0157 transition itself.** r0156 workers serve unversioned URLs,
   so until Gunicorn restarts their pages behave as before. The r0157
   `manual_console.js` defines no `manualAircheckTick`, so an r0156 page's

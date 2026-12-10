@@ -1389,6 +1389,147 @@ class StaticGenerationConfinementTests(GenerationFixtureMixin, SimpleTestCase):
         self.assertEqual(len(self.published()), 2)
 
 
+def widen_like_an_older_release(root: Path):
+    """What a pre-r0157 collectstatic does to STATIC_ROOT: add 0755 to every
+    directory and 0644 to every regular file, never following a symlink. It
+    does not know r0157's private names."""
+    for directory, dirnames, filenames in os.walk(root):
+        os.chmod(directory, mode(directory) | 0o755)
+        for name in filenames:
+            path = os.path.join(directory, name)
+            if not os.path.islink(path):
+                os.chmod(path, mode(path) | 0o644)
+
+
+class StaticPrivateModeRestorationTests(GenerationFixtureMixin, SimpleTestCase):
+    """R0157-08: an older release's collectstatic widens the private lease
+    and staging directories and the private records. Workers rightly refuse
+    them, so r0157's own collection must restore the exact private modes --
+    through pinned descriptors, never following a substituted entry."""
+
+    def setUp(self):
+        super().setUp()
+        collect()
+        self.first = self.identity()
+        static_storage.PROCESS_GENERATION.reset()
+        self.assertEqual(static_storage.prime_process_generation(), self.first)
+        self.assertTrue(static_storage.process_generation_ready())          # writes this worker's lease
+        self.build = self.staging() / f"{static_storage.TEMP_PREFIX}interrupted"
+        self.build.mkdir(mode=0o700)
+        private_file(self.build / "asset.js")
+        self.external = self.base / "outside"
+        (self.external / "nested").mkdir(parents=True)
+        (self.external / "secret.txt").write_text("secret")
+        os.chmod(self.external / "secret.txt", 0o644)    # a followed fchmod would make these private
+        os.chmod(self.external, 0o755)
+        self.external_before = snapshot(self.external)
+
+    def leases(self):
+        return self.versions() / static_storage.PRIVATE_LEASES_DIRECTORY
+
+    def private_modes(self):
+        versions = self.versions()
+        paths = {self.leases(): 0o700, self.staging(): 0o700, self.build: 0o700,
+                 versions / static_storage.PRIVATE_HISTORY: 0o600}
+        paths.update({lease: 0o600 for lease in self.leases().iterdir() if not lease.is_symlink()})
+        paths.update({versions / name / static_storage.GENERATION_RECORD: 0o600 for name in self.published()})
+        return {str(path.relative_to(self.static_root)): mode(path) for path in paths}, \
+            {str(path.relative_to(self.static_root)): wanted for path, wanted in paths.items()}
+
+    def assert_private(self):
+        found, wanted = self.private_modes()
+        self.assertEqual(found, wanted)
+        self.assertGreaterEqual(len(wanted), 6)
+
+    def assert_admitted(self, identity):
+        static_storage.PROCESS_GENERATION.reset()
+        self.assertEqual(static_storage.prime_process_generation(), identity)
+        self.assertTrue(static_storage.process_generation_ready())
+        self.assertEqual(staticfiles_storage.url(ASSET), f"/static/versions/{identity}/{ASSET}")
+
+    def widen(self):
+        widen_like_an_older_release(self.static_root)
+        found, _wanted = self.private_modes()
+        self.assertEqual(found[str(self.leases().relative_to(self.static_root))], 0o755)
+        self.assertEqual(found[str(self.staging().relative_to(self.static_root))], 0o755)
+        # Fail closed until repaired: a worker refuses the widened lease directory.
+        static_storage.PROCESS_GENERATION.reset()
+        static_storage.prime_process_generation()
+        with self.assertLogs("isadoraair.static_storage", "ERROR") as logs:
+            self.assertFalse(static_storage.process_generation_ready())
+        self.assertIn("must have mode 0700", "\n".join(logs.output))
+
+    def test_reinstall_restores_private_modes_and_reuses_the_generation(self):
+        public_before = tree_bytes(self.versions() / self.first)
+        self.widen()
+        with self.assertLogs("isadoraair.static_storage", "WARNING") as logs:
+            collect()
+        self.assertIn("restored private modes", "\n".join(logs.output))
+        self.assert_private()
+        self.assertEqual(self.published(), [self.first])
+        self.assertEqual(tree_bytes(self.versions() / self.first), public_before)
+        self.assertEqual(nginx_unservable(self.static_root), [])
+        self.assert_admitted(self.first)
+        self.assertEqual(self.private_modes()[0], self.private_modes()[1])   # the new lease is private too
+
+    def test_a_changed_generation_publishes_through_a_widened_staging_directory(self):
+        public_before = tree_bytes(self.versions() / self.first)
+        self.widen()
+        self.write_source("app.js", "window.fixture = 'after restoration';\n")
+        collect()
+        second = self.identity()
+        self.assertNotEqual(second, self.first)
+        self.assertEqual(sorted(self.published()), sorted([self.first, second]))
+        self.assert_private()
+        self.assertEqual(tree_bytes(self.versions() / self.first), public_before)
+        self.assertEqual((self.versions() / second / FIXTURE_PREFIX / "app.js").read_text(),
+                         "window.fixture = 'after restoration';\n")
+        self.assertEqual(nginx_unservable(self.static_root), [])
+        self.assert_admitted(second)
+
+    def test_restoration_never_follows_a_substituted_private_entry(self):
+        self.widen()
+        lease = next(self.leases().iterdir())
+        lease.unlink()
+        os.symlink(self.external / "secret.txt", lease)
+        os.symlink(self.external, self.staging() / f"{static_storage.TEMP_PREFIX}escape")
+        os.symlink(self.external / "secret.txt", self.staging() / "loose-link")
+        collect()
+        self.assert_external_untouched()
+        self.assertEqual(mode(self.leases()), 0o700)
+        self.assertEqual(mode(self.staging()), 0o700)
+        self.assert_admitted(self.first)
+
+    def test_a_substituted_private_directory_fails_closed(self):
+        self.widen()
+        for path in sorted(self.leases().iterdir()):
+            path.unlink()
+        self.leases().rmdir()
+        os.symlink(self.external, self.leases())
+        self.assertIsInstance(try_collect(), CONFINEMENT)
+        self.assert_external_untouched()
+
+    def test_an_unrepairable_private_directory_fails_the_collection(self):
+        self.widen()
+        with mock.patch.object(static_storage.os, "fchmod", side_effect=PermissionError(errno.EPERM, "denied")):
+            failure = try_collect()
+        self.assertIsInstance(failure, static_storage.StaticPermissionError)
+        self.assertIn("could not be restored", str(failure))
+        self.assertEqual(mode(self.leases()), 0o755)
+
+    def test_restoration_names_no_destination_path(self):
+        self.widen()
+        audit = PathOperationAuditTests(methodName="test_collectstatic_never_names_a_destination_path")
+        audit.static_root = self.static_root
+        with audit.audited() as (calls, relative):
+            collect()
+        self.assertEqual(calls, [])
+        self.assert_private()
+
+    def assert_external_untouched(self):
+        self.assertEqual(snapshot(self.external), self.external_before)
+
+
 class StaticGenerationReferenceAuditTests(GenerationFixtureMixin, SimpleTestCase):
     """Every relative reference inside collected CSS and JavaScript (Admin's
     @import and images, adminsortable2's icons, source maps, the fixture's
