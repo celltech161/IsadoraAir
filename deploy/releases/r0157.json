@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "release_id": "r0157",
+  "previous_release_id": "r0156",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Roadmaps 1.27 and 1.29: atomic authoritative Now Playing (now_playing_v2.json) with the legacy file kept for v6 encoder scripts, a once-per-second Liquidsoap reader (encoder format 7) and matching RBDS; content-addressed static generations with versioned URLs, release-bound page rendering, conservative retention and private bookkeeping; isolated Aircheck polling. No migrations; collectstatic; Gunicorn, engine, encoders and RBDS restarts. From r0156 only.",
+  "migrations_required": [],
+  "migration_compatibility": null,
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": true,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-engine",
+    "isadoraair-encoders",
+    "isadoraair-rbds"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0156",
+  "protected_runtime": null
+}
