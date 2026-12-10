@@ -177,7 +177,9 @@ At about 2.7 MB per generation, the policy normally keeps a few tens of MB.
   restores 0700 on the lease and staging directories and on interrupted builds,
   and 0600 on the history, leases, generation records and staging files. It
   does this before publishing or reusing a generation, through pinned
-  descriptors, and it logs what it changed. Workers then admit the generation
+  descriptors, and it logs what it changed. A private file with more than one
+  hard link may share its inode with a file elsewhere, so its mode is left
+  unchanged and logged. Workers then admit the generation
   without a restart. A private directory replaced by a symlink, or one whose
   mode cannot be restored, fails the collection. The older release itself is
   not changed, and while it runs the widened private records are readable by

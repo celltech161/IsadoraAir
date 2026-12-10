@@ -1500,6 +1500,19 @@ class StaticPrivateModeRestorationTests(GenerationFixtureMixin, SimpleTestCase):
         self.assertEqual(mode(self.staging()), 0o700)
         self.assert_admitted(self.first)
 
+    def test_restoration_never_changes_a_hard_linked_outside_file(self):
+        self.widen()
+        lease = next(self.leases().iterdir())
+        lease.unlink()
+        os.link(self.external / "secret.txt", lease)        # same inode as a file outside STATIC_ROOT
+        with self.assertLogs("isadoraair.static_storage", "WARNING") as logs:
+            collect()
+        self.assertIn("hard links; its mode was not changed", "\n".join(logs.output))
+        self.assert_external_untouched()                    # still 0644, same bytes
+        self.assertEqual(mode(self.external / "secret.txt"), 0o644)
+        self.assertEqual(mode(self.leases()), 0o700)
+        self.assertEqual(mode(self.staging()), 0o700)
+
     def test_a_substituted_private_directory_fails_closed(self):
         self.widen()
         for path in sorted(self.leases().iterdir()):

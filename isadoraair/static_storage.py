@@ -500,7 +500,9 @@ def _restrict_entry(dir_fd, name, label, changed, *, directory_mode=None):
     a regular file 0600, and -- when ``directory_mode`` is given -- a
     directory that mode. The entry is opened no-follow, judged by fstat() of
     what was opened and changed with fchmod() on that descriptor. A symlink,
-    socket or anything else is left alone and never followed."""
+    socket or anything else is left alone and never followed. A regular file
+    with more than one hard link may share its inode with a file outside
+    STATIC_ROOT, so its mode is never changed (logged instead)."""
     try:
         fd = os.open(name, _primitives().entry, dir_fd=dir_fd)
     except FileNotFoundError:
@@ -512,6 +514,10 @@ def _restrict_entry(dir_fd, name, label, changed, *, directory_mode=None):
     try:
         info = os.fstat(fd)
         if stat.S_ISREG(info.st_mode):
+            if info.st_nlink != 1:
+                logger.warning("static generations: %s has %d hard links; its mode was not changed",
+                               label, info.st_nlink)
+                return
             wanted = PRIVATE_FILE_MODE
         elif stat.S_ISDIR(info.st_mode) and directory_mode is not None:
             wanted = directory_mode
