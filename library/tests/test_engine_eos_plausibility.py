@@ -964,23 +964,35 @@ class AcceptedUnconfirmedTests(TransactionTestCase):
         self.engine._create_deck("A", self.log_item, resume_position_ns=0)
         self.assertTrue(_pump_engine(self.engine, lambda: self.engine.decks["A"].media_buffer_count > 0))
 
-        self.engine._seek_deck("A", 3.0)
-        deck = self.engine.decks["A"]
-        # Overridden immediately -- see the same race note in
-        # GatedSeekRejectionTests: _dispatch_gated_seek_call fires the
-        # instant the initial readiness observer's first hit is seen, which can
-        # happen before a test-side wait for a later phase would ever
-        # get scheduled.
-        deck.pipeline.seek_simple = lambda *a, **kw: True  # accepts, but performs no real seek
+        dispatch = self.engine._dispatch_gated_seek_call
+        fake_installed = threading.Event()
+        fake_called = threading.Event()
+
+        def accept_without_seeking(_format, _flags, _target):
+            if not fake_installed.is_set():
+                raise AssertionError("seek dispatched before the fixture was installed")
+            fake_called.set()
+            return True
+
+        def dispatch_with_fake_seek(deck):
+            # Install the accepting no-op before the real dispatcher can
+            # start its worker, even if preroll finishes during _seek_deck.
+            deck.pipeline.seek_simple = accept_without_seeking
+            fake_installed.set()
+            dispatch(deck)
 
         with (
+            patch.object(self.engine, "_dispatch_gated_seek_call", side_effect=dispatch_with_fake_seek),
             patch.object(eng_module, "DECK_SEEK_POST_SEEK_CONFIRM_TIMEOUT_SECONDS", 0.3),
             patch.object(eng_module, "emit_event") as mock_emit,
             patch("builtins.print"),
         ):
+            self.engine._seek_deck("A", 3.0)
+            deck = self.engine.decks["A"]
             resolved = _pump_until_seek_resolved(self.engine, deck, timeout=3.0)
 
         # Bounded timeout -- no hang, no stale gated-seek record.
+        self.assertTrue(fake_called.is_set(), "the real seek worker did not use the accepting fixture")
         self.assertTrue(resolved)
         self.assertIsNone(deck.gated_seek)
         # No target falsely reported as reached.
