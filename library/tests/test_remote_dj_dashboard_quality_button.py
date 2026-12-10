@@ -17,7 +17,7 @@ class RemoteDJDashboardQualityButtonTests(SimpleTestCase):
             Path(__file__).parents[1] / "templates/library/dashboard.html"
         ).read_text(encoding="utf-8")
         cls.control_row = cls.template[
-            cls.template.index('<div class="playnow-bar">'):
+            cls.template.index('<div class="playnow-bar'):
             cls.template.index('<audio id="remoteMonitorAudio"')
         ]
         cls.renderer = cls.template[
@@ -26,7 +26,7 @@ class RemoteDJDashboardQualityButtonTests(SimpleTestCase):
         ]
         cls.toggle = cls.template[
             cls.template.index("async function toggleRemoteDjConnect"):
-            cls.template.index("function rdjDisconnect")
+            cls.template.index("async function rdjStartConnection")
         ]
 
     def test_standalone_r0073_quality_indicator_is_fully_removed(self):
@@ -141,7 +141,7 @@ class RemoteDJDashboardQualityButtonTests(SimpleTestCase):
         self.assertIn('aria-live="polite"', self.control_row)
         self.assertIn("btn.setAttribute('aria-label', ariaLabel);", self.template)
         self.assertIn("'Disconnect Remote DJ'", self.renderer)
-        self.assertIn("' — link quality ' + presentedQuality[0]", self.renderer)
+        self.assertIn("ariaAction + ident.ariaDetail + ' — link quality ' + presentedQuality[0]", self.renderer)
 
     def test_status_typography_is_compact_but_literal(self):
         status_css = self.template[
