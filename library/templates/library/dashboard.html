@@ -1816,8 +1816,7 @@
 <div class="rdj-admin-msg" id="rdjAdminMsg" role="status" aria-live="polite"></div>
 {% endif %}{% endif %}
 <audio id="remoteMonitorAudio" autoplay style="display: none;"></audio>
-{# Roadmap 2.17 Package B: shown before a same-tab navigation would drop this #}
-{# page's live Remote DJ connection (rdjConfirmLeave).                        #}
+{# The existing explicit leave prompt still handles form submissions. #}
 <dialog id="rdjLeaveDialog" class="rdj-leave-dialog" aria-labelledby="rdjLeaveTitle" aria-describedby="rdjLeaveText"
         oncancel="rdjLeaveStay()">
   <h2 id="rdjLeaveTitle">Leave this page?</h2>
@@ -1826,6 +1825,15 @@
   <div class="rdj-leave-actions">
     <button type="button" id="rdjLeaveStay" onclick="rdjLeaveStay()">Stay on this page</button>
     <button type="button" id="rdjLeaveGo" onclick="rdjLeaveAndDisconnect()">Leave and disconnect</button>
+  </div>
+</dialog>
+<dialog id="rdjLinkDialog" class="rdj-leave-dialog" aria-labelledby="rdjLinkTitle" aria-describedby="rdjLinkText"
+        oncancel="rdjStayForLink()" onclose="if (!this.open) rdjLinkUrl = null">
+  <h2 id="rdjLinkTitle">Remote DJ session active</h2>
+  <p id="rdjLinkText">Open the requested page in another tab to keep your broadcast connected.</p>
+  <div class="rdj-leave-actions">
+    <button type="button" autofocus onclick="rdjStayForLink()">Stay on this page</button>
+    <button type="button" id="rdjLinkOpen" onclick="rdjOpenLink()">Open in new tab</button>
   </div>
 </dialog>
 
@@ -2787,6 +2795,7 @@ let rdjRetryNotice = null;    // {text, cls, until}: why the last sequence stopp
 let rdjLastSequence = null;   // {used, establishedAt} of the last successful replacement
 let rdjSequenceStarts = [];   // performance.now() of recent sequence starts (rate bound)
 let rdjLeaveConfirmed = false; // the operator chose to leave this page
+const rdjOriginalTitle = document.title;
 // Reviewed bounds (see docs/REMOTE_DJ_AUTO_RECONNECT.md):
 const RDJ_RETRY_MAX_ATTEMPTS = 3;                 // fresh-session attempts per qualifying loss
 const RDJ_RETRY_BACKOFF_MS = [1000, 2000, 4000];  // before attempt 1, 2, 3
@@ -3537,6 +3546,7 @@ function rdjRetryOnStatus(data) {
   clearTimeout(retry.timer);
   rdjLastSequence = {used: retry.used, establishedAt: performance.now()};
   rdjRetryNotice = null;
+  rdjUpdateTabTitle(data);
   return true;
 }
 
@@ -3595,14 +3605,35 @@ function rdjRetryPresentation() {
 //
 // While THIS page owns an active or establishing Remote DJ connection (or an
 // automatic reconnect sequence), leaving it would drop the DJ's microphone and
-// station monitor. Same-tab navigations the page can see (link clicks and form
-// submissions nothing else handled) get an explicit Stay / Leave dialog; every
+// station monitor. Same-tab links can open separately, and forms keep their
+// explicit Stay / Leave dialog. Every
 // other exit (Back, Reload, closing the tab, typed URLs, script navigation)
 // gets the browser's own generic leave-page prompt via a beforeunload handler
 // installed ONLY while the page owns a connection. Browsers show their own
 // wording there, and some mobile exits show nothing at all.
 function rdjOwnsLiveSession() {
   return !!(rdjPc || rdjWs || rdjConnecting || rdjRetry);
+}
+
+function rdjHasActiveRetry() {
+  return rdjRetry !== null && !rdjRetryExpired(rdjRetry);
+}
+
+function rdjUpdateTabTitle(data) {
+  let title = rdjOriginalTitle;
+  if (!rdjLeaveConfirmed) {
+    if (rdjHasActiveRetry()) {
+      title = 'RECONNECTING — IsadoraAir';
+    } else if (rdjLocalLink(data) === 'owner') {
+      if (rdjReconnecting || data.remote_dj_reconnecting) {
+        title = 'RECONNECTING — IsadoraAir';
+      } else if (rdjEstablished) {
+        title = data.remote_dj_live === true && !data.remote_dj_owner.emergency_mute
+          ? 'MIC LIVE — IsadoraAir' : 'CONNECTED — IsadoraAir';
+      }
+    }
+  }
+  if (document.title !== title) document.title = title;
 }
 
 function rdjBeforeUnload(event) {
@@ -3656,7 +3687,23 @@ function rdjLeaveAndDisconnect() {
 }
 
 function rdjNavigationTargetIsSameTab(target) {
-  return !target || target === '_self';
+  return !target || target.toLowerCase() === '_self';
+}
+
+let rdjLinkUrl = null;
+
+function rdjStayForLink() {
+  rdjLinkUrl = null;
+  document.getElementById('rdjLinkDialog').close();
+}
+
+function rdjOpenLink() {
+  if (!document.getElementById('rdjLinkDialog').open) return;
+  const url = rdjLinkUrl;
+  rdjStayForLink();
+  // With noopener Firefox and Chromium can return null even on success.
+  // Either outcome leaves this page, its peer and its retry state intact.
+  if (url) window.open(url, '_blank', 'noopener,noreferrer');
 }
 
 document.addEventListener('click', (event) => {
@@ -3664,16 +3711,20 @@ document.addEventListener('click', (event) => {
   // a navigation.
   if (event.defaultPrevented || event.button !== 0
       || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-  if (!rdjOwnsLiveSession() || rdjLeaveConfirmed) return;
+  if (rdjLeaveConfirmed || !(rdjConnecting || rdjHasActiveRetry()
+      || rdjLocalLink(window.__rdjLastEngineState) === 'owner')) return;
   const anchor = event.target && event.target.closest ? event.target.closest('a[href]') : null;
   if (!anchor || anchor.hasAttribute('download') || !rdjNavigationTargetIsSameTab(anchor.target)) return;
   let url;
   try { url = new URL(anchor.href, location.href); } catch (e) { return; }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
   if (url.origin === location.origin && url.pathname === location.pathname
-      && url.search === location.search && url.hash) return;   // in-page anchor
+      && url.search === location.search && url.href.includes('#')) return;   // in-page anchor
+  const dialog = document.getElementById('rdjLinkDialog');
+  if (!dialog || typeof dialog.showModal !== 'function') return; // native unload prompt
   event.preventDefault();
-  rdjConfirmLeave(() => { location.assign(url.href); });
+  rdjLinkUrl = url.href;
+  if (!dialog.open) dialog.showModal();
 });
 
 document.addEventListener('submit', (event) => {
@@ -3912,6 +3963,7 @@ function rdjOwnerPresentation(data, weAreConnected, link) {
 }
 
 function renderRemoteDjConnect(data) {
+  rdjUpdateTabTitle(data);
   const btn = document.getElementById('remoteDjConnectBtn');
   if (!btn) return;
   data = data || {};

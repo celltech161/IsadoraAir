@@ -1,15 +1,14 @@
 """Real-browser check of the Remote DJ connection, automatic fresh-session reconnect and
 leave-page protection (roadmap 2.17 Package B). Not a Django test module (no ``test_``
-prefix, no Django import): it runs on a host with Playwright's Chromium, OUTSIDE the
-validation sandbox (where Playwright cannot launch a browser), against the pages the sandbox
+prefix, no Django import): it runs with Playwright's Chromium or Firefox against pages
 rendered with library.tests.render_remote_dj_console_artifact:
 
     run_with_validation_service.sh <python> manage.py test library.tests.render_remote_dj_console_artifact
     # extract REMOTE_DJ_PAGE / CONSOLE_PAGE from its stdout into <dir>/remote_dj_page.html, console_page.html
-    <python with playwright> -I library/tests/browser_remote_dj_reconnect_check.py <dir>
+    <python with playwright> -I library/tests/browser_remote_dj_reconnect_check.py <dir> [scenario] [page] [engine]
 
 Every request is intercepted (no server, database or station). The page's real script runs in a
-real Chromium; WebSocket, RTCPeerConnection, getUserMedia and AudioContext are replaced by
+real browser; WebSocket, RTCPeerConnection, getUserMedia and AudioContext are replaced by
 recording fakes so every resource the page creates or releases is counted, and a scripted
 "engine" answers /api/engine/status/, /api/remote-dj/token/ and /api/remote-dj/reconnect-policy/.
 Playwright's fake clock drives the page's timers, so backoff, establishment timeouts and the
@@ -28,6 +27,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
@@ -139,6 +139,9 @@ class Engine:
     def __init__(self, viewer_is_owner=True):
         self.seq = 0
         self.connected = False
+        self.mic_live = False
+        self.reconnecting = False
+        self.status_available = True
         self.owner_attempt = None
         self.connection = None
         self.slot = "available"
@@ -158,6 +161,7 @@ class Engine:
 
     def admit(self, attempt):
         self.connected, self.owner_attempt, self.slot = True, attempt, "occupied"
+        self.mic_live = False
         self.connection = {"attempt_id": attempt, "status": "connected", "end_reason": None,
                            "emergency_mute_at_end": False, "failure": None}
 
@@ -178,7 +182,7 @@ class Engine:
         return {"transport": "STOPPED", "decks": {"A": None, "B": None}, "queue": [], "fx_fires": [],
                 "timestamp": 0, "state_revision": {"instance": self.instance, "seq": self.seq},
                 "remote_dj_configured": True, "remote_dj_connected": self.connected or bool(self.other_owner),
-                "remote_dj_live": False, "remote_dj_reconnecting": False,
+                "remote_dj_live": self.mic_live, "remote_dj_reconnecting": self.reconnecting,
                 "remote_dj_quality": {"overall": "good"} if self.connected else None,
                 "remote_dj_connection": self.connection, "remote_dj_slot": self.slot,
                 "remote_dj_owner_supported": True, "remote_dj_owner": owner,
@@ -199,13 +203,14 @@ class Page:
         self.page.on("pageerror", lambda e: self.errors.append(str(e)))
         self.page.on("dialog", self._dialog)
         self.dismiss_native = True
-        self.page.add_init_script(FAKES)
-        self.page.route("**/*", lambda route, request: self._route(route, request, html))
+        self.context.add_init_script(FAKES)
+        self.context.route("**/*", lambda route, request: self._route(route, request, html))
         # A PAUSED fake clock: page timers advance only through advance() (run_for), so the short real-time
         # waits used to let fetches settle can never fire a backoff or timeout early.
         self.page.clock.install(time=1_800_000_000_000)
         self.page.clock.pause_at(1_800_000_000_500)
         self.page.goto(f"{BASE}/remote-dj/")
+        self.original_title = self.page.title()
         self.settle()
         self.advance(1100)                       # first status poll enables the Connect button
 
@@ -219,6 +224,8 @@ class Page:
         if path in ("/remote-dj/", "/"):
             return route.fulfill(status=200, content_type="text/html", body=html)
         if path == "/api/engine/status/":
+            if not self.engine.status_available:
+                return route.fulfill(status=503, content_type="application/json", body="{}")
             return route.fulfill(status=200, content_type="application/json", body=json.dumps(self.engine.status()))
         if path == "/api/remote-dj/token/":
             if self.hold_tokens:
@@ -300,11 +307,27 @@ class Page:
           const box = document.createElement('div'); box.id = 'testLinks';
           box.innerHTML = '<a id="navSame" href="/library/">Library</a>'
             + '<a id="navBlank" href="/library/" target="_blank">New tab</a>'
+            + '<a id="navConsole" href="/">Console</a><a id="navRemote" href="/remote-dj/">Remote DJ</a>'
             + '<a id="navHash" href="#queueSection">Anchor</a>'
+            + '<a id="navEmptyHash" href="#">Top</a>'
+            + '<a id="navDownload" download href="/fixture.txt">Download</a>'
+            + '<a id="navMail" href="mailto:fixture@example.invalid">Mail</a>'
             + '<a id="navHandled" href="/library/" onclick="event.preventDefault(); window.__handled = 1">JS</a>'
-            + '<form id="navForm" method="get" action="/search/"><button id="navSubmit">Go</button></form>';
+            + '<form id="navForm" method="get" action="/search/"><input type="hidden" name="q" value="fixture">'
+            + '<button id="navSubmit">Go</button></form>';
           document.body.appendChild(box);
         }""")
+
+    def link_prompt(self):
+        return self.page.locator("#rdjLinkDialog").evaluate("(dialog) => dialog.open")
+
+    def open_link(self, selector):
+        self.page.click(selector)
+        with self.context.expect_page() as opened:
+            self.page.click("#rdjLinkOpen")
+        popup = opened.value
+        popup.wait_for_load_state()
+        return popup
 
     def release_policy(self, answer):
         held, self.held_policy = self.held_policy, []
@@ -360,46 +383,116 @@ def scenario_manual_connect_and_leave_page(browser, html):
     p.click_connect()
     check(name, "one token request", len(engine.tokens) == 1)
     check(name, "guard installed while establishing", p.guard() and p.owns())
+    p.add_test_links()
+    p.page.click("#navSame")
+    check(name, "connecting page offers to keep the pending attempt", p.link_prompt())
+    p.page.keyboard.press("Escape")
     p.establish(0)
     check(name, "connected presentation after authoritative ownership", p.button()["action"] == "Disconnect",
           p.button())
-    p.add_test_links()
+    check(name, "owned, confirmed Mic Off title", p.page.title() == "CONNECTED — IsadoraAir", p.page.title())
     p.page.click("#navSame")
     p.settle()
-    check(name, "same-tab link opens the leave dialog", p.js("document.getElementById('rdjLeaveDialog').open"))
-    check(name, "dialog wording", "live Remote DJ audio session" in p.js(
-        "document.getElementById('rdjLeaveText').textContent"))
-    check(name, "Stay is focused", p.js("document.activeElement && document.activeElement.id") == "rdjLeaveStay")
-    p.page.click("#rdjLeaveStay")
+    check(name, "same-tab link opens the session dialog", p.link_prompt())
+    check(name, "dialog identifies the active session",
+          p.page.get_by_role("dialog", name="Remote DJ session active").is_visible())
+    check(name, "Stay is focused", p.js("document.activeElement.textContent") == "Stay on this page")
+    p.page.get_by_role("button", name="Stay on this page").click()
     p.settle()
     f = p.fake()
     check(name, "Stay keeps socket, peer and microphone", f["ws"][0]["readyState"] == 1 and not f["pcs"][0]["closed"]
           and f["liveTracks"] >= 1, f)
     check(name, "Stay keeps the same attempt", p.js("rdjAttemptId") == engine.tokens[0])
     check(name, "Stay did not navigate", p.page.url.endswith("/remote-dj/"))
-    p.page.keyboard.press("Escape")
     p.page.click("#navSame")
     p.settle()
     p.page.keyboard.press("Escape")             # Esc = Stay
     p.settle()
-    check(name, "Escape keeps the session", p.owns() and not p.js("document.getElementById('rdjLeaveDialog').open"))
-    for target in ("#navBlank", "#navHash", "#navHandled"):
-        p.page.click(target, modifiers=[]) if target != "#navBlank" else p.page.evaluate(
-            "document.getElementById('navBlank').dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}))")
-        p.settle()
-        check(name, f"{target} does not prompt", not p.js("document.getElementById('rdjLeaveDialog').open"))
+    check(name, "Escape keeps the session", p.owns() and not p.link_prompt())
+    p.page.click("#navSame")
+    p.js("document.getElementById('rdjLinkDialog').close()")
+    check(name, "dialog dismissal keeps the session", p.owns() and not p.link_prompt())
+    for target in ("#navHash", "#navEmptyHash", "#navHandled"):
+        p.page.click(target)
+        check(name, f"{target} does not prompt", not p.link_prompt())
+    for target in ("#navDownload", "#navMail"):
+        prevented = p.js("""selector => {
+          let prevented;
+          document.addEventListener('click', event => {
+            prevented = event.defaultPrevented;
+            event.preventDefault();  // keep this test in the browser
+          }, {once: true});
+          document.querySelector(selector).click();
+          return prevented;
+        }""", target)
+        check(name, f"{target} retains its default action", prevented is False and not p.link_prompt())
+    for selector, options in (
+        ("#navBlank", {}), ("#navSame", {"modifiers": ["Control"]}), ("#navSame", {"button": "middle"}),
+    ):
+        with p.context.expect_page() as opened:
+            p.page.click(selector, **options)
+        opened.value.wait_for_url("**/library/")
+        check(name, f"ordinary new-tab link {selector} {options}", not p.link_prompt())
+        opened.value.close()
+    meta_prevented = p.js("""() => {
+      let prevented;
+      document.addEventListener('click', event => {
+        prevented = event.defaultPrevented;
+        event.preventDefault();
+      }, {once: true});
+      document.querySelector('#navSame').dispatchEvent(
+        new MouseEvent('click', {metaKey: true, bubbles: true, cancelable: true}));
+      return prevented;
+    }""")
+    check(name, "Cmd modifier is left to the browser", meta_prevented is False and not p.link_prompt())
     check(name, "session intact after non-navigating clicks", p.owns() and "/remote-dj/" in p.page.url
           and p.fake()["ws"][0]["readyState"] == 1, p.page.url)
+    engine.mic_live = True
+    p.advance(1100)
+    check(name, "confirmed owner Mic On title", p.page.title() == "MIC LIVE — IsadoraAir")
+    popup = p.open_link("#navRemote" if p.original_title.startswith("Remote DJ") else "#navConsole")
+    check(name, "new player tab has no opener", popup.evaluate("window.opener === null"))
+    check(name, "new player tab starts without local ownership or a live title",
+          popup.title() == p.original_title and popup.evaluate("!rdjOwnsLiveSession()"))
+    popup.bring_to_front()
+    p.advance(1200)
+    check(name, "new tab and background poll keep the original local session and title",
+          p.page.title() == "MIC LIVE — IsadoraAir" and p.js("rdjAttemptId") == engine.tokens[0]
+          and not p.fake()["pcs"][0]["closed"] and p.fake()["ws"][0]["readyState"] == 1
+          and p.fake()["liveMic"] == 1 and len(engine.tokens) == 1)
+    print(f"INFO [{name}] original visibility with new tab foregrounded: {p.js('document.visibilityState')}", flush=True)
+    popup.close()
+    p.page.bring_to_front()
+
+    p.js("window.open = () => null")
+    p.page.click("#navSame")
+    p.page.click("#rdjLinkOpen")
+    check(name, "blocked popup leaves original link, mic state and attempt intact",
+          len(p.context.pages) == 1 and not p.link_prompt() and p.page.title() == "MIC LIVE — IsadoraAir"
+          and p.js("rdjAttemptId") == engine.tokens[0] and not p.fake()["pcs"][0]["closed"])
+    engine.reconnecting = True
+    p.advance(1100)
+    check(name, "recovery never shows a live title", p.page.title() == "RECONNECTING — IsadoraAir")
+    engine.reconnecting = False
+    engine.status_available = False
+    p.advance(1100)
+    check(name, "failed status verification removes the live title", p.page.title() == p.original_title)
+    engine.status_available = True
+    engine.other_owner = "anotherBrowser"
+    p.advance(1100)
+    check(name, "stale local peer loses its live title despite station mic on", p.page.title() == p.original_title)
+
     p.page.click("#navSubmit")
     p.settle()
     check(name, "same-tab form submission prompts", p.js("document.getElementById('rdjLeaveDialog').open"))
     p.page.click("#rdjLeaveStay")
-    p.page.click("#navSame")
+    p.page.click("#navSubmit")
     p.settle()
     policy_before = len(engine.policy_calls)
     p.page.click("#rdjLeaveGo")
-    p.page.wait_for_url("**/library/")
-    check(name, "Leave navigates", p.page.url.endswith("/library/"))
+    p.page.wait_for_url(lambda url: urlsplit(url).path == "/search/")
+    check(name, "Leave submits the original form with its original data",
+          urlsplit(p.page.url).query == "q=fixture" and p.navigated.count("/search/") == 1)
     check(name, "no native prompt after confirming", p.dialogs == [], p.dialogs)
     check(name, "leaving never starts a reconnect", len(engine.policy_calls) == policy_before)
     check(name, "no page errors", not p.errors, p.errors)
@@ -431,6 +524,7 @@ def scenario_native_prompt_and_disconnect(browser, html):
     check(name, "explicit cleanup ends BOTH the microphone and the Web Audio destination tracks",
           f["liveMic"] == 0 and f["liveOutput"] == 0 and f["tracks"] >= 2, f)
     check(name, "guard removed after Disconnect", not p.guard())
+    check(name, "Disconnect restores the original title", p.page.title() == p.original_title)
     check(name, "Disconnect never reconnects", engine.policy_calls == [] and len(engine.tokens) == 1)
     dialogs = len(p.dialogs)
     p.page.reload()
@@ -458,6 +552,7 @@ def scenario_auto_reconnect_success(browser, html):
     p.establish(0)
     lost = engine.tokens[0]
     p.lose_established(0)
+    check(name, "automatic retry has reconnect title", p.page.title() == "RECONNECTING — IsadoraAir")
     f = p.fake()
     check(name, "old peer, microphone and AudioContext released at once", f["pcs"][0]["closed"]
           and f["liveTracks"] == 0 and f["openCtxs"] == 0, f)
@@ -478,6 +573,7 @@ def scenario_auto_reconnect_success(browser, html):
     check(name, "retrying presentation", p.button()["status"].startswith("Retrying 1 of 3"), p.button())
     check(name, "a new socket and a new peer connection", len(p.fake()["ws"]) == 2)
     p.establish(1)
+    check(name, "replacement starts Mic Off with connected title", p.page.title() == "CONNECTED — IsadoraAir")
     f = p.fake()
     check(name, "a new PeerConnection (old one stays closed)", len(f["pcs"]) == 2 and f["pcs"][0]["closed"]
           and not f["pcs"][1]["closed"], f)
@@ -737,10 +833,12 @@ def scenario_observer_and_tabs(browser, html):
     name = "observer"
     engine = Engine(viewer_is_owner=False)
     engine.connected, engine.other_owner, engine.slot = True, "otherBrowserAttempt000001", "occupied"
+    engine.mic_live = True
     p = Page(browser, html, engine, name)
     p.advance(2200)
     p.add_test_links()
     check(name, "observer page has no guard", not p.guard() and not p.owns())
+    check(name, "observer keeps the original title when the station mic is live", p.page.title() == p.original_title)
     p.page.click("#navSame")
     p.page.wait_for_url("**/library/")
     check(name, "observer navigates freely", p.page.url.endswith("/library/") and p.dialogs == [])
@@ -764,9 +862,12 @@ def scenario_lifecycle(browser, html):
     p = Page(browser, html, engine, name)
     p.click_connect()
     p.establish(0)
+    engine.mic_live = True
     p.js("""() => { Object.defineProperty(document, 'visibilityState', {value: 'hidden', configurable: true});
                     document.dispatchEvent(new Event('visibilitychange')); }""")
     p.advance(3000)
+    check(name, "hidden-page polling keeps the verified live title and peer",
+          p.page.title() == "MIC LIVE — IsadoraAir" and not p.fake()["pcs"][0]["closed"])
     p.js("""() => { Object.defineProperty(document, 'visibilityState', {value: 'visible', configurable: true});
                     document.dispatchEvent(new Event('visibilitychange')); }""")
     p.advance(1200)
@@ -787,12 +888,18 @@ def scenario_lifecycle(browser, html):
     p.lose_established(0)
     p.advance(1100)
     p.add_test_links()
-    p.page.click("#navSame")
-    p.settle()
-    check(name, "a pending reconnect is protected too", p.js("document.getElementById('rdjLeaveDialog').open"))
+    generation = p.js("rdjRetry.gen")
+    popup = p.open_link("#navSame")
+    check(name, "a pending reconnect opens separately and keeps its generation",
+          popup.url.endswith("/library/") and p.js("rdjRetry.gen") == generation
+          and p.page.title() == "RECONNECTING — IsadoraAir")
+    popup.close()
+    p.page.click("#navSubmit")
+    check(name, "pending reconnect still protects an intentional form leave",
+          p.js("document.getElementById('rdjLeaveDialog').open"))
     calls = len(engine.policy_calls)
     p.page.click("#rdjLeaveGo")
-    p.page.wait_for_url("**/library/")
+    p.page.wait_for_url(lambda url: urlsplit(url).path == "/search/")
     check(name, "leaving invalidates the reconnect", len(engine.policy_calls) == calls and engine.tokens == [engine.tokens[0]])
     p.close()
 
@@ -1146,11 +1253,12 @@ def deadline_engine_turnover(browser, html):
 
 
 def main():
-    """argv: <render dir> [scenario-name filter] [page filter: remote_dj|console]"""
+    """argv: <render dir> [scenario filter] [page filter] [chromium|firefox]"""
     import time as _time
     render = Path(sys.argv[1])
     only = sys.argv[2] if len(sys.argv) > 2 else ""
     only_page = sys.argv[3] if len(sys.argv) > 3 else ""
+    engine = sys.argv[4] if len(sys.argv) > 4 else "chromium"
     pages = {"remote_dj": (render / "remote_dj_page.html").read_text(),
              "console": (render / "console_page.html").read_text()}
     scenarios = [scenario_manual_connect_and_leave_page, scenario_native_prompt_and_disconnect,
@@ -1160,12 +1268,13 @@ def main():
                  scenario_observer_and_tabs, scenario_lifecycle, scenario_calibration,
                  scenario_setup_failures, scenario_stale_setup_failure, scenario_deadline]
     with sync_playwright() as pw:
-        browser = pw.chromium.launch()
+        browser = getattr(pw, engine).launch()
+        print(f"{engine} {browser.version}", flush=True)
         for page_name, html in pages.items():
             if only_page and page_name != only_page:
                 continue
             for scenario in scenarios:
-                if only and only not in scenario.__name__:
+                if only and not any(fragment in scenario.__name__ for fragment in only.split(",")):
                     continue
                 started = _time.monotonic()
                 try:

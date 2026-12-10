@@ -154,6 +154,41 @@ class _RemoteMicBindingCases(_RemoteMicHarness):
         self.press(page)
         self.assertEqual(self.gate_bodies(), [self.expected_body(True, 1)])
 
+    def test_remote_dj_navigation_opens_both_player_views_without_transferring_ownership(self):
+        page = self.owner_page(user=self.superuser, path="/")
+        page.evaluate("rdjEstablished = true")
+        self.poll_now(page, **self.connected_state(remote_dj_live=True))
+        self.assertEqual(page.title(), "MIC LIVE — IsadoraAir")
+        page.context.route("**/api/engine/status/", self._route)
+        page.evaluate("""() => {
+          const link = document.createElement('a');
+          link.id = 'rdj-player-link';
+          link.textContent = 'Player view';
+          document.body.prepend(link);
+        }""")
+        for path, title in (("/remote-dj/", "Remote DJ — IsadoraAir"), ("/", "Dashboard — IsadoraAir")):
+            with self.subTest(path=path):
+                url = self.live_server_url + path
+                page.locator("#rdj-player-link").evaluate("(link, url) => link.href = url", url)
+                page.locator("#rdj-player-link").click()
+                with page.context.expect_page() as opened:
+                    page.get_by_role("button", name="Open in new tab").click()
+                popup = opened.value
+                try:
+                    popup.wait_for_url(url)
+                    popup.wait_for_function(
+                        "() => window.__rdjLastEngineState && window.__rdjLastEngineState.remote_dj_live"
+                    )
+                    self.assertEqual(popup.title(), title)
+                    self.assertTrue(popup.evaluate("window.opener === null && !rdjOwnsLiveSession()"))
+                    self.assertEqual(self.gate_ui(popup)["state"], "on")
+                    self.assertFalse(popup.evaluate("rdjMayGate(window.__rdjLastEngineState)"))
+                    self.assertEqual(page.title(), "MIC LIVE — IsadoraAir")
+                    self.assertEqual(page.evaluate("rdjAttemptId"), ATTEMPT)
+                finally:
+                    popup.close()
+        self.assertEqual(self.posts, [])
+
     def test_off_during_unpublished_recovery_generation_uses_the_observed_binding(self):
         page = self.owner_page()
         # The engine may already have advanced internally, but until its next
