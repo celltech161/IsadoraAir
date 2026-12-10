@@ -1368,7 +1368,18 @@ async function loadRecentEvents() {
 
 // Aircheck card: the independent recorder's own status API
 // (aircheck/manual_monitor.js) is polled every 3s while the UI is open.
-function pollAircheck() { window.pollManualAircheckMonitor?.(); }
+// r0157 (1.29): contained, so a failure there (or in a stale cached copy of the
+// script) never surfaces as an uncaught error beside the other cards' polls.
+function pollAircheck() {
+  try {
+    const pending = window.pollManualAircheckMonitor?.();
+    if (pending && typeof pending.catch === 'function') {
+      pending.catch(error => console.error('Aircheck card: status refresh failed', error));
+    }
+  } catch (error) {
+    console.error('Aircheck card: status refresh failed', error);
+  }
+}
 
 pollStatus();
 loadRecentLogins();

@@ -1,10 +1,45 @@
 (() => {
+  // r0157 (1.29): the Aircheck control runs on its own guarded timer. It is no
+  // longer called from the Console's engine poll, so nothing here -- a thrown
+  // render, a rejected request, a missing element, or an incompatible cached
+  // copy of this script -- can stop deck/queue rendering or the connection
+  // staleness fence.
   const button = document.getElementById('manualAircheckBtn');
-  if (!button) return;
+  if (!button || window.__manualAircheckStarted) return;
+  window.__manualAircheckStarted = true;
+  // Optional display elements: a page without one still gets a working control.
   const caption = document.getElementById('manualAircheckState');
   const background = document.getElementById('manualAircheckBackground');
   const time = document.getElementById('manualAircheckTime');
-  const storageKey = `manual-aircheck.command.${button.dataset.operator}`;
+  const DISPLAY_MS = 1000;
+  const DIAGNOSTIC_MS = 30000;
+  let diagnosticAt = -Infinity;
+  let suppressed = 0;
+  // Set while the last render failed: the control refuses commands until a
+  // render succeeds again (it never acts on a state it could not display).
+  let faulted = false;
+
+  function report(where, error) {
+    const now = performance.now();
+    if (now - diagnosticAt < DIAGNOSTIC_MS) {
+      suppressed += 1;
+      return;
+    }
+    console.error(`Aircheck control: ${where} failed${suppressed ? ` (${suppressed} similar suppressed)` : ''}`, error);
+    diagnosticAt = now;
+    suppressed = 0;
+  }
+
+  // Required wiring: without the status/command endpoints and the operator the
+  // control cannot act safely, so it stays disabled and never polls or sends.
+  const {statusUrl, commandUrl, operator} = button.dataset;
+  if (!statusUrl || !commandUrl || !operator) {
+    button.disabled = true;
+    button.setAttribute('aria-disabled', 'true');
+    report('initialization', new Error('missing status, command or operator data'));
+    return;
+  }
+  const storageKey = `manual-aircheck.command.${operator}`;
   const POLL_MS = 2500;
   const STALE_MS = 6500;
   // 2.1-B Release D (D2): exact hover text; the accessible name adds the state.
@@ -79,10 +114,11 @@
   }
 
   function setText(node, value) {
-    if (node.textContent !== value) node.textContent = value;
+    if (node && node.textContent !== value) node.textContent = value;
   }
 
   function notice(node, text, transient, key = text) {
+    if (!node) return;
     const now = performance.now();
     let entry = notices.get(node);
     if (!entry || entry.key !== key) {
@@ -165,11 +201,11 @@
     notice(caption, `Aircheck · ${message}${phase === 'recording' ? scheduledText : ''}${refusal ? ` · ${refusal}` : ''}`,
            ['ready', 'starting'].includes(phase) && !pending, `${phase}|${message}|${startKey}`);
     button.dataset.scheduled = String(phase === 'recording' && scheduled.some(item => item.role !== 'manual'));
-    caption.dataset.warning = String(['uncertain', 'unavailable', 'waiting'].includes(phase));
+    if (caption) caption.dataset.warning = String(['uncertain', 'unavailable', 'waiting'].includes(phase));
     const newest = snapshot?.latest;
     const latest = snapshot?.available && !snapshot.authority_uncertain
       ? (newest && newest.state !== 'writing' ? newest : snapshot.last_published) : null;
-    background.dataset.recordingId = latest?.recording_id || '';
+    if (background) background.dataset.recordingId = latest?.recording_id || '';
     const older = snapshot?.intent && latest?.recording_id !== snapshot.intent.id;
     const localFailure = !['recording', 'starting', 'waiting'].includes(phase) &&
                          ['failed', 'interrupted'].includes(snapshot?.state);
@@ -191,6 +227,24 @@
     // D2.1: a publication notice belongs to its physical file (leg), so a second file of the same recording
     // gets its own full display; a refusal or cancellation notice belongs to its own event.
     notice(background, detail, transientDetail, rejection ? `${detail}|event:${rejectionEvent}` : `${detail}|${latest?.id || ''}`);
+  }
+
+  // Every render goes through here: a failure leaves the control disabled
+  // (with an explanation when the caption exists) and is retried next tick.
+  function safeRender() {
+    try {
+      render();
+      if (faulted) {
+        faulted = false;
+        button.removeAttribute('data-fault');
+      }
+    } catch (error) {
+      faulted = true;
+      button.disabled = true;
+      button.dataset.fault = 'render';
+      try { setText(caption, 'Aircheck · Display error · Reload the page'); } catch (_) { /* nothing more to do */ }
+      report('render', error);
+    }
   }
 
   function acceptReceipt(receipt) {
@@ -252,12 +306,12 @@
     } finally {
       clearTimeout(timeout);
       if (flight === active) flight = null;
-      render();
+      safeRender();
     }
   }
 
   button.addEventListener('click', async () => {
-    if (sending || button.disabled || button.getAttribute('aria-disabled') === 'true') return;
+    if (faulted || sending || button.disabled || button.getAttribute('aria-disabled') === 'true') return;
     const retry = Boolean(pending);
     if (!pending) {
       const target = expected?.action === 'start' ? expected.root : snapshot?.intent?.id;
@@ -269,7 +323,7 @@
     }
     sending = true;
     reject('');
-    render();
+    safeRender();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4000);
     try {
@@ -321,13 +375,22 @@
       clearTimeout(timer);
       sending = false;
       nextPoll = 0;
-      render();
-      poll(performance.now());
+      tick();
     }
   });
 
-  window.manualAircheckTick = () => {
-    render();
-    poll(performance.now());
-  };
+  // About once a second: refresh the display (elapsed time, notices) and start a
+  // status request when one is due (every 2.5 s, single flight). Synchronous
+  // exceptions and rejected promises are contained here.
+  function tick() {
+    safeRender();
+    try {
+      poll(performance.now()).catch(error => report('status request', error));
+    } catch (error) {
+      report('status request', error);
+    }
+  }
+
+  setInterval(tick, DISPLAY_MS);
+  tick();
 })();

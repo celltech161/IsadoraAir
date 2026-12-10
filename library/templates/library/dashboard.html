@@ -6065,7 +6065,10 @@ function rdjRenderUnconfirmed() {
 }
 
 async function poll() {
-  window.manualAircheckTick?.();
+  // r0157 (1.29): nothing ancillary runs here before the staleness check. The
+  // Aircheck control (aircheck/manual_console.js) has its own guarded timer; an
+  // exception there -- or in a stale cached copy of it -- cannot stop engine
+  // status polling, deck/queue rendering or the stale-connection fence.
   // Evaluated BEFORE the fetch, from elapsed wall-clock time, so a
   // hung/blackholed request (which never resolves and so never lets
   // this tick reach any code after the await) still gets checked --
