@@ -15,6 +15,7 @@ from pathlib import Path
 from django.core.management import call_command
 from django.test import SimpleTestCase, TestCase
 
+from .historical_release_identity import optional_release_commit
 from .phase_b_helpers import RUNTIME_ROOT, config_dict  # noqa: F401  (protected runtime on sys.path)
 from .test_phase_b_systemd_daemon import FakeSystemRunner
 from isadoraair_updater.config import validate_config_dict
@@ -98,9 +99,7 @@ def _introducing() -> list[str]:
 
 def _release_commit() -> str | None:
     commits = _introducing()
-    if len(commits) > 1:
-        raise AssertionError(f"r0128 manifest introduced more than once: {commits!r}")
-    return commits[0] if commits else None
+    return optional_release_commit(_git, PROJECT_ROOT, MANIFEST_PATH, commits)
 
 
 def _require_release(test) -> str:

@@ -34,6 +34,7 @@ from django.db.migrations.loader import MigrationLoader
 from django.db.migrations.recorder import MigrationRecorder
 from django.test import SimpleTestCase, TestCase
 
+from .historical_release_identity import optional_release_commit
 from .phase_b_helpers import RUNTIME_ROOT, config_dict  # noqa: F401  (protected runtime on sys.path)
 from .test_phase_b_systemd_daemon import FakeSystemRunner
 from isadoraair_updater import MANIFEST_PROTOCOL_VERSION
@@ -146,9 +147,7 @@ def _introducing(path: str) -> list[str]:
 
 def _release_commit() -> str | None:
     commits = _introducing(MANIFEST_PATH)
-    if len(commits) > 1:
-        raise AssertionError(f"r0125 manifest introduced more than once: {commits!r}")
-    return commits[0] if commits else None
+    return optional_release_commit(_git, PROJECT_ROOT, MANIFEST_PATH, commits)
 
 
 def _artifact(path: str) -> bytes:

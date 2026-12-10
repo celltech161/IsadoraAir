@@ -15,6 +15,7 @@ from pathlib import Path
 from django.core.management import call_command
 from django.test import SimpleTestCase
 
+from .historical_release_identity import optional_release_commit
 from .phase_b_helpers import RUNTIME_ROOT  # noqa: F401  (protected runtime on sys.path)
 from isadoraair_updater.migration_authorization import validate_release_companion
 from isadoraair_updater.process import CommandRunner
@@ -82,9 +83,7 @@ def _introducing(path: str) -> list[str]:
 
 def _release_commit() -> str | None:
     commits = _introducing(MANIFEST_PATH)
-    if len(commits) > 1:
-        raise AssertionError(f"r0124 manifest introduced more than once: {commits!r}")
-    return commits[0] if commits else None
+    return optional_release_commit(_git, PROJECT_ROOT, MANIFEST_PATH, commits)
 
 
 def _artifact(path: str) -> bytes:
