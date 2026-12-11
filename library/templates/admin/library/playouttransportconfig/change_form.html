@@ -1,4 +1,12 @@
 {% extends "admin/change_form.html" %}
+{% block extrastyle %}
+{{ block.super }}
+<style>
+  #playouttransportconfig_form input[type="range"],
+  #playouttransportconfig_form output { vertical-align: middle; }
+  #playouttransportconfig_form output { margin-inline-start: 0.5rem; }
+</style>
+{% endblock %}
 {% block admin_change_form_document_ready %}
 {{ block.super }}
 <script>
@@ -12,7 +20,7 @@
         const slider = document.getElementById(id);
         const readout = document.createElement('output');
         readout.htmlFor.add(id);
-        slider.after(' ', readout);
+        slider.after(readout);
         const update = () => { readout.value = `${slider.value} ${unit}`; };
         slider.addEventListener('input', update);
         update();
