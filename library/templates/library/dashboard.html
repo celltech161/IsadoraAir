@@ -415,6 +415,21 @@
     gap: 0.35rem;
     width: 4.875rem;
   }
+  .start-next-slot.with-fade-stop {
+    contain: size;
+  }
+  .start-next-slot.with-fade-stop .start-next-btn {
+    flex: 1 1 0;
+    padding: 0.1rem 0.18rem;
+    gap: 0.05rem;
+  }
+  .start-next-slot.with-fade-stop .start-next-icon svg {
+    width: 1.125rem;
+    height: 1.125rem;
+  }
+  .start-next-slot.with-fade-stop .start-next-label { font-size: 0.83rem; }
+  .start-next-slot.with-fade-stop .start-next-route { font-size: 0.62rem; }
+  .start-next-btn[hidden], #keepManualBtn[hidden] { display: none; }
 
   /* Roadmap 2.23 Phase 3 -- Start Next: the soft, engine-faded transition.
      Deliberately unlike the small square Eject transport icon: a large
@@ -459,13 +474,15 @@
     cursor: not-allowed;
   }
   .start-next-btn[data-sn-state="busy"],
-  .start-next-btn[data-sn-state="queued"] { border-style: dashed; }
+  .start-next-btn[data-sn-state="queued"],
+  .start-next-btn[data-sn-state="fading"] { border-style: dashed; }
   .start-next-icon svg { width: 1.5rem; height: 1.5rem; display: block; }
   .start-next-label { font-size: 0.9rem; line-height: 1.1; }
   .start-next-route { font-size: 0.72rem; font-weight: 600; color: inherit; opacity: 0.85; }
   .start-next-progress {
-    width: 100%;
+    width: min(12rem, 100%);
     height: 4px;
+    margin: 0.25rem auto 0;
     border-radius: 2px;
     background: var(--border-subtle);
     overflow: hidden;
@@ -478,14 +495,14 @@
     transition: width 1s linear;
   }
   .start-next-status {
-    min-height: 1.1em;
     font-size: 0.72rem;
     line-height: 1.2;
     text-align: center;
     color: var(--text-muted);
     overflow-wrap: anywhere;
   }
-  .start-next-status[data-sn-tone="error"] { color: var(--danger); }
+  .start-next-status:has(.transport-message:not(:empty)) { margin: -0.8rem auto 1.25rem; }
+  .transport-message[data-sn-tone="error"] { color: var(--danger); }
 
   @media (max-width: 700px) {
     .decks-row,
@@ -493,25 +510,21 @@
     .decks-row.has-start-next > #deck-A,
     .decks-row.has-start-next > .start-next-slot,
     .decks-row.has-start-next > #deck-B { grid-column: 1; }
-    /* Stacked decks: Start Next is its own compact row between them. */
+    /* Keep the transport controls between the stacked decks. */
     .start-next-slot {
-      flex-direction: row;
-      flex-wrap: wrap;
       width: 100%;
-      justify-content: center;
     }
-    .start-next-btn {
+    .start-next-slot.with-fade-stop { contain: none; }
+    .start-next-btn, .start-next-slot.with-fade-stop .start-next-btn {
       flex-direction: row;
       flex: 0 0 auto;
       gap: 0.5rem;
       width: auto;
-      min-width: 12rem;
+      min-width: min(12rem, 100%);
       min-height: 2.75rem;
       height: auto;
       padding: 0.4rem 1.2rem;
     }
-    .start-next-progress { width: 12rem; flex-basis: 100%; max-width: 12rem; }
-    .start-next-status { flex-basis: 100%; }
   }
 
   /* Remote DJ console, mobile portrait: strip Deck B (Up Next preview)
@@ -1790,6 +1803,9 @@
   {% endif %}
   <button class="playnow-btn ops-btn" id="manualModeBtn" onclick="toggleManualMode()"
           title="Manual stops automatic playlist advancement.">Auto</button>
+  <button type="button" class="playnow-btn ops-btn" id="keepManualBtn" hidden
+          onclick="sendFadeStop('fade_to_stop_manual')"
+          title="End Fade to Stop recovery and keep ordinary Manual mode">Keep Manual</button>
   <button type="button" class="playnow-btn ops-btn ops-icon-btn" id="remoteDjGateBtn" onclick="toggleRemoteDjGate()" disabled
           data-mic-state="unavailable" aria-label="Remote Mic: —"
           title="Opens/closes the currently-connected remote DJ's mic into the on-air mix. Disabled when no remote DJ is connected.">
@@ -1850,14 +1866,41 @@
       <span class="start-next-label">Start Next</span>
       <span class="start-next-route" id="startNextRoute"></span>
     </button>
-    <div class="start-next-progress" id="startNextProgressWrap" aria-hidden="true" hidden><div id="startNextProgress"></div></div>
-    <div class="start-next-status" id="startNextStatus" role="status" aria-live="polite"></div>
+    <button type="button" class="start-next-btn" id="fadeToStopBtn" hidden disabled data-sn-state="unavailable"
+            aria-describedby="fadeToStopStatus"
+            title="Fade the playing decks, enter Manual mode and hold the next scheduled item">
+      <span class="start-next-icon" aria-hidden="true">
+        <svg viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+          <path d="M15 3H33L45 15V33L33 45H15L3 33V15Z" fill="none" stroke="currentColor"
+                stroke-width="2.4" stroke-linejoin="round"/>
+          <g fill="currentColor">
+            <rect x="10" y="11" width="3" height="24" rx=".5"/>
+            <rect x="15" y="15" width="3" height="20" rx=".5"/>
+            <rect x="20" y="19" width="3" height="16" rx=".5"/>
+            <rect x="25" y="23" width="3" height="12" rx=".5"/>
+            <rect x="30" y="27" width="3" height="8" rx=".5"/>
+            <rect x="35" y="31" width="3" height="4" rx=".5"/>
+          </g>
+        </svg>
+      </span>
+      <span class="start-next-label">Fade to Stop</span>
+    </button>
   </div>
   {% else %}
   <div class="start-next-slot" id="startNextSlot" hidden></div>
   {% endif %}
   <div class="deck-panel" id="deck-B"></div>
 </div>
+{% if console_caps.start_next %}
+<div class="start-next-status">
+  <div id="startNextStatus" class="transport-message" role="status" aria-live="polite"></div>
+  <div class="start-next-progress" id="startNextProgressWrap" aria-hidden="true" hidden><div id="startNextProgress"></div></div>
+</div>
+<div class="start-next-status">
+  <div id="fadeToStopStatus" class="transport-message" role="status" aria-live="polite"></div>
+  <div class="start-next-progress" id="fadeToStopProgressWrap" aria-hidden="true" hidden><div id="fadeToStopProgress"></div></div>
+</div>
+{% endif %}
 
 <div class="queue-panel{% if fx_carts %} has-fx-carts{% endif %}" id="queuePanel">
   {% if fx_carts %}
@@ -2033,11 +2076,12 @@ function setOpsMicButton(btn, state, word, ariaLabel) {
 // so a network failure is reported as an UNCONFIRMED outcome, never "not
 // sent". Only outcomes the server itself states (401/403, our own 503 queue
 // failure, another 4xx before the queue) are reported as definitive.
-async function postEngineCommand(url, body) {
+async function postEngineCommand(url, body, signal) {
   let resp;
   try {
     resp = await fetch(url, {
       method: 'POST',
+      signal,
       headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
       body: JSON.stringify(body),
     });
@@ -4383,6 +4427,10 @@ async function rdjAdminCommand(action) {
 
 async function toggleManualMode() {
   if (connectionStale) return;  // [P1] 1.7 -- live engine mutation gate
+  if (fadeStopLocked()) {
+    await sendFadeStop('fade_to_stop_auto');
+    return;
+  }
   const btn = document.getElementById('manualModeBtn');
   const desiredActive = !btn.classList.contains('active');
   const id = beginControlCommand('manualModeBtn');
@@ -4417,6 +4465,7 @@ function renderManualMode(data) {
   // PTT-driven Manual, so it stays truthful whether or not the station lets
   // PTT change Auto/Manual (r0083). The visible text carries the mode.
   btn.title = 'Manual stops automatic playlist advancement.';
+  if (fadeStopBlock(data)?.active) btn.title = 'Return to Auto and release this Fade to Stop hold';
 }
 
 // [P1] 1.7 -- browser-side stale-connection guardrail (Fix B). Uses
@@ -4449,6 +4498,7 @@ function renderConnectionStale(stale) {
   renderRemoteDjConnect(window.__rdjLastEngineState || {});
   const root = document.getElementById('consoleRoot');
   if (root) root.classList.toggle('connection-stale', stale);
+  renderFadeStop(null);
   renderStartNext(null);
   if (swapCtx) swapRender();   // [P1] 1.7 -- a stale console never commits a Swap
 }
@@ -5169,6 +5219,216 @@ function startNextOutcomeText(record) {
   }
 }
 
+const fadeStopUi = { data: null, hold: null, pending: null, shown: null };
+const FADE_STOP = 'fade_to_stop';
+const BOUND_START_NEXT = 'fade_to_stop_start_next';
+const FADE_STOP_LABELS = {
+  fade_to_stop: 'Fade to Stop', fade_to_stop_auto: 'Return to Auto',
+  fade_to_stop_manual: 'Keep Manual', fade_to_stop_start_next: 'Start Next',
+};
+const FADE_STOP_REASONS = {
+  ...START_NEXT_REASONS,
+  nothing_playing: 'no playing decks',
+  not_current_session: 'this Remote DJ session no longer owns the connection',
+  not_interruption_owner: 'another session owns the hold',
+  interruption_changed: 'the hold already changed',
+  live_mic_or_reconnecting: 'a microphone is live or Remote DJ is reconnecting',
+  busy_voice_transition: 'a protected voice transition is in progress',
+  busy_reload: 'the log is changing',
+  paused_deck: 'a deck is paused',
+  deck_not_audible: 'a deck has not finished starting',
+  protected_program: 'the playing item is protected',
+  interruption_active: 'a Fade to Stop hold is active',
+  interruption_busy: 'the hold is still settling',
+  invalid_recovery_policy: 'the saved silence recovery settings are invalid',
+  restart_fence_unavailable: 'the engine could not save the restart protection',
+  superseded: 'replaced by a newer mode selection',
+};
+
+function fadeStopBlock(data) {
+  const block = data?.fade_to_stop;
+  return block?.version === 1 && Array.isArray(block.recent) ? block : null;
+}
+
+function fadeStopLocked() {
+  return !!(fadeStopUi.pending || fadeStopUi.hold || fadeStopBlock(fadeStopUi.data)?.active);
+}
+
+function fadeStopBinding(action) {
+  const data = fadeStopUi.data;
+  const block = fadeStopBlock(data);
+  const scope = IS_REMOTE_DJ ? 'remote_dj' : 'studio';
+  if (!latestStatusOk || !latestSnapshotTrusted || connectionStale || data?.transport !== 'PLAYING'
+      || data.fade_to_stop_authority?.[scope] !== true || !block) return null;
+  const binding = startNextBinding(data);
+  if (!binding || (IS_REMOTE_DJ && (!rdjMayGate(data) || !rdjAttemptId || !rdjControlKey))) return null;
+  if (action === FADE_STOP) {
+    if (!block.available || block.active) return null;
+  } else {
+    const hold = block.active;
+    if (!hold || !/^[0-9a-f]{32}$/.test(hold.request_id) || hold.engine_instance !== binding.engine_instance
+        || (IS_REMOTE_DJ && (hold.owner_scope !== 'remote_dj' || hold.owner_browser_key !== rdjBrowserKey))
+        || (action === BOUND_START_NEXT && hold.phase !== 'holding')) return null;
+    binding.interruption_id = hold.request_id;
+  }
+  if (IS_REMOTE_DJ) Object.assign(binding, { attempt_id: rdjAttemptId, control_key: rdjControlKey });
+  return binding;
+}
+
+function fadeStopShow(text, tone = 'info', state = '') {
+  fadeStopUi.shown = { text, tone, state, until: Date.now() + START_NEXT_OUTCOME_MS };
+}
+
+function fadeStopResult(record, action) {
+  if (action === BOUND_START_NEXT && record.action !== action) {
+    const view = startNextOutcomeText(record);
+    return fadeStopShow(view.text, view.tone);
+  }
+  if (record.outcome === 'released') {
+    const how = { session_loss: 'owning Remote DJ session ended', silence_timeout: 'continuous silence' };
+    return fadeStopShow(how[record.reason] ? 'Hold released — ' + how[record.reason] : 'Hold released', 'info', 'released');
+  }
+  if (record.outcome === 'completed') {
+    const message = {
+      fade_to_stop: 'Completed — Manual hold', fade_to_stop_auto: 'Hold released — Auto',
+      fade_to_stop_manual: 'Hold released — remaining in Manual',
+    };
+    return fadeStopShow(message[action], 'info', action === FADE_STOP ? 'completed' : 'released');
+  }
+  if (record.outcome === 'unconfirmed') return fadeStopShow('Fade outcome unconfirmed — check the decks', 'error', 'unconfirmed');
+  const why = FADE_STOP_REASONS[record.reason];
+  fadeStopShow(`${FADE_STOP_LABELS[action]} ${record.outcome === 'cancelled' ? 'cancelled' : 'refused'}${why ? ': ' + why : ''}`,
+    'error', record.outcome === 'cancelled' ? 'cancelled' : 'refused');
+}
+
+function fadeStopReconcile(data, block) {
+  const p = fadeStopUi.pending;
+  const byPress = record => (p.requestId && record.request_id === p.requestId) || record.client_request_id === p.clientId;
+  if (p && latestSnapshotTrusted && !connectionStale) {
+    const instance = startNextInstance(data);
+    if (instance !== p.instance) {
+      fadeStopUi.pending = null;
+      fadeStopShow('Outcome unconfirmed — the engine restarted', 'error', 'unconfirmed');
+      return;
+    }
+    const records = block?.recent || [];
+    const sn = p.action === BOUND_START_NEXT ? startNextBlock(data) : null;
+    const result = records.find(byPress) || sn?.recent.find(byPress);
+    if (result) {
+      fadeStopUi.pending = null;
+      fadeStopResult(result, p.action);
+    } else {
+      p.engineSeen = !!((block?.active && byPress(block.active)) || (sn?.active && byPress(sn.active))
+        || (p.requestId && block?.active?.pending_request_id === p.requestId));
+    }
+  }
+  if (fadeStopUi.pending && !p.engineSeen && Date.now() - p.sentAt >= START_NEXT_CONFIRM_MS) {
+    fadeStopUi.pending = null;
+    fadeStopShow('Outcome unconfirmed by the engine — check the decks', 'error', 'unconfirmed');
+  }
+}
+
+function renderFadeStop(data) {
+  if (data) {
+    fadeStopUi.data = data;
+    if (latestSnapshotTrusted) {
+      const block = fadeStopBlock(data);
+      const previous = fadeStopUi.hold;
+      fadeStopUi.hold = block?.active || null;
+      if (previous && !fadeStopUi.hold) {
+        const result = block?.recent.find(r => r.request_id === previous.request_id && r.outcome === 'released');
+        if (result) fadeStopResult(result, FADE_STOP);
+      }
+    }
+  }
+  data = fadeStopUi.data;
+  const block = fadeStopBlock(data);
+  fadeStopReconcile(data, block);
+  const shown = fadeStopUi.shown?.until > Date.now() ? fadeStopUi.shown : null;
+  const active = block?.active;
+  const pending = fadeStopUi.pending;
+  const mode = document.getElementById('manualModeBtn');
+  const keep = document.getElementById('keepManualBtn');
+  const modeBound = !!fadeStopBinding('fade_to_stop_auto');
+  mode.disabled = fadeStopLocked() && (!modeBound || !!pending);
+  keep.hidden = !active || !modeBound;
+  keep.disabled = !!pending;
+
+  const btn = document.getElementById('fadeToStopBtn');
+  if (!btn) return;
+  const slot = btn.parentElement;
+  const status = document.getElementById('fadeToStopStatus');
+  btn.hidden = !block;
+  slot.classList.toggle('with-fade-stop', !btn.hidden);
+  const ready = !!fadeStopBinding(FADE_STOP) && !pending && !startNextUi.pending;
+  let message = '';
+  let state = ready ? 'ready' : 'unavailable';
+  let tone = 'info';
+  const fresh = latestSnapshotTrusted && !connectionStale;
+  const fading = fresh && active?.phase === 'fading';
+  if (pending && (!fading || pending.action !== FADE_STOP)) {
+    state = 'queued';
+    message = `${FADE_STOP_LABELS[pending.action]} ${pending.engineSeen ? 'in progress' : 'queued — waiting for the engine'}…`;
+  } else if (fading) {
+    state = 'fading';
+    message = 'Fading playing decks…';
+  } else if (shown) {
+    ({ text: message, tone } = shown);
+    if (shown.state) state = shown.state;
+  } else if (fresh && active?.phase === 'holding') {
+    const complete = active.outcome === 'completed';
+    state = complete ? 'completed' : 'unconfirmed';
+    message = complete ? 'Completed — Manual hold' : 'Fade outcome unconfirmed — Manual hold';
+    tone = complete ? 'info' : 'error';
+  } else if (block && !ready) {
+    const why = !latestSnapshotTrusted || connectionStale ? 'fresh engine status required'
+      : data.fade_to_stop_authority?.[IS_REMOTE_DJ ? 'remote_dj' : 'studio'] !== true ? 'permission or schedule'
+        : IS_REMOTE_DJ && !rdjMayGate(data) ? 'connect as the owning Remote DJ'
+          : FADE_STOP_REASONS[block.reason];
+    message = why ? 'Fade to Stop unavailable: ' + why : 'Fade to Stop unavailable';
+  }
+  btn.disabled = !ready;
+  btn.dataset.snState = state;
+  btn.setAttribute('aria-busy', String(state === 'queued' || state === 'fading'));
+  btn.title = 'Fade the playing decks, enter Manual mode and hold the next scheduled item'
+    + (ready || !message ? '' : ' · ' + message);
+  if (status.textContent !== message) status.textContent = message;
+  status.dataset.snTone = tone;
+  const span = fading && active.fade_ends_at - active.accepted_at;
+  document.getElementById('fadeToStopProgressWrap').hidden = !(span > 0);
+  if (span > 0) {
+    const percent = 100 * Math.max(0, Math.min(1, (data.timestamp - active.accepted_at) / span));
+    document.getElementById('fadeToStopProgress').style.width = `${percent}%`;
+  }
+}
+
+async function sendFadeStop(action) {
+  if (fadeStopUi.pending || startNextUi.pending) return;
+  const binding = fadeStopBinding(action);
+  if (!binding) return;
+  const body = { action, client_request_id: startNextClientId(), ...binding };
+  const p = { action, clientId: body.client_request_id, instance: binding.engine_instance, sentAt: Date.now() };
+  fadeStopUi.pending = p;
+  fadeStopUi.shown = null;
+  renderFadeStop(null);
+  renderStartNext(null);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), START_NEXT_CONFIRM_MS);
+  const outcome = await postEngineCommand('/api/engine/start-next/', body, controller.signal);
+  clearTimeout(timer);
+  if (fadeStopUi.pending !== p) return;
+  if (outcome.kind === 'accepted' && outcome.payload?.outcome === 'queued') {
+    p.requestId = outcome.payload.request_id;
+  } else if (outcome.kind !== 'accepted' && outcome.kind !== 'unconfirmed') {
+    fadeStopUi.pending = null;
+    const why = FADE_STOP_REASONS[outcome.payload?.reason];
+    fadeStopShow(FADE_STOP_LABELS[action] + (why ? ' refused: ' + why : ' ' + outcome.text), 'error', 'refused');
+  }
+  renderFadeStop(null);
+  renderStartNext(null);
+  poll();
+}
+
 function startNextShow(text, tone) {
   startNextUi.shown = { text, tone, until: Date.now() + START_NEXT_OUTCOME_MS };
 }
@@ -5247,6 +5507,8 @@ function renderStartNext(data) {
     state = 'unavailable'; message = 'Unavailable: engine status is incomplete';
   } else if (active) {
     state = 'busy';
+  } else if (fadeStopLocked() && (fadeStopUi.pending || !fadeStopBinding(BOUND_START_NEXT))) {
+    state = 'unavailable';
   } else if (!live.length && !anyDeck && !queued) {
     state = 'unavailable'; message = 'Nothing to start';
   }
@@ -5296,6 +5558,10 @@ async function startNext() {
   const data = startNextUi.lastData;
   const btn = document.getElementById('startNextBtn');
   if (!data || !latestStatusOk || !btn || btn.disabled) return;
+  if (fadeStopLocked()) {
+    await sendFadeStop(BOUND_START_NEXT);
+    return;
+  }
   // Every field is mandatory and comes from the same fresh snapshot; the
   // engine refuses the request (target_changed / engine_restarted) if what
   // is on air has moved on, so a delayed or repeated press can never skip a
@@ -5307,6 +5573,7 @@ async function startNext() {
                     acceptedAt: null, engineSeen: false };
   startNextUi.pending = pending;
   startNextUi.shown = null;
+  renderFadeStop(null);
   renderStartNext(null);
   let outcome = await postEngineCommand('/api/engine/start-next/', body);
   if (startNextUi.pending !== pending) return;
@@ -5326,6 +5593,7 @@ async function startNext() {
       ? 'Start Next: unexpected server response — outcome unconfirmed'
       : `Start Next ${outcome.text}`, 'error');
   }
+  renderFadeStop(null);
   renderStartNext(null);
   poll();
 }
@@ -5333,6 +5601,7 @@ async function startNext() {
 if (CAN_START_NEXT) {
   const btn = document.getElementById('startNextBtn');
   if (btn) btn.addEventListener('click', startNext);
+  document.getElementById('fadeToStopBtn')?.addEventListener('click', () => sendFadeStop(FADE_STOP));
 }
 
 let currentLogId = null;
@@ -6114,6 +6383,8 @@ function rdjRenderUnconfirmed() {
   const last = window.__rdjLastEngineState || {};
   renderRemoteDjConnect(last);
   renderRemoteDjGate(last);
+  renderFadeStop(null);
+  renderStartNext(null);
 }
 
 async function poll() {
@@ -6152,6 +6423,7 @@ async function poll() {
   const decks = data.decks || {};
   const queue = data.queue || [];
   SLOTS.forEach(slot => renderDeck(slot, decks[slot], data.transport, queue, data.timestamp));
+  renderFadeStop(data);
   renderStartNext(data);
   renderQueue(data);
   renderMicPtt(data);

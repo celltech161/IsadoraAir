@@ -4375,6 +4375,22 @@ def api_engine_status(request):
             data["transport"] = "STALE"
         if stale or "fade_to_stop" not in data:
             data["fade_to_stop"] = unavailable
+        if not stale and data["fade_to_stop"] is not unavailable:
+            from library.services.fade_to_stop_identity import capabilities
+
+            granted = {}
+            for scope, attempt in (("studio", None), ("remote_dj", True)):
+                allowed = True
+                for cap in capabilities(attempt):
+                    if cap not in granted:
+                        try:
+                            granted[cap] = bool(authorize(request.user, cap))
+                        except ValueError:
+                            granted[cap] = False
+                    if not granted[cap]:
+                        allowed = False
+                        break
+                data.setdefault("fade_to_stop_authority", {})[scope] = allowed
         # The raw owner block never leaves the server. A stale state file
         # can't prove the session is still active, so no identity then.
         # remote_dj_owner_supported tells the page whether this engine
