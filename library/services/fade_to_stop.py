@@ -316,8 +316,11 @@ class FadeToStopTransport:
                 or self.remote_dj_session is not None):
             return
         try:
+            # The selector is asked to switch before detaching the branch.
+            # Its active pad can lag that write on the streaming thread.
+            # The closed gate and unlinked remote input prove isolation now.
             isolated = (slot is not None and slot.session is session and slot.remote_gate.get_property("volume") == 0.0
-                        and slot.selector.get_property("active-pad") == slot.silence_pad)
+                        and slot.webrtc_pad.get_peer() is None)
         except Exception:
             isolated = False
         if not isolated:
@@ -418,7 +421,8 @@ class FadeToStopTransport:
                     self._remote_dj_force_gate_off(
                         session, stop.attempt_id, reason="fade_to_stop_silence", user_id=stop.user_id,
                     )
-                if slot.remote_gate.get_property("volume") != 0.0 or session.gate_desired:
+                if (self.remote_dj_session is not session or slot.session is not session
+                        or slot.remote_gate.get_property("volume") != 0.0 or session.gate_desired):
                     raise ValueError("Remote Mic is not muted")
             except Exception:
                 self._fade_to_stop_recovery_event(stop, "unconfirmed", "remote_mic_mute")
