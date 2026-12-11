@@ -155,6 +155,16 @@ GroupRole edit made through the web (gunicorn) process's admin fires
 Django signals only in *that* process, so the engine process's cached
 copy would otherwise never see the change short of an engine restart.
 
+**`authorize_many(user, capability_slugs, *, now=None,
+schedule_policy="enforce", bypass_cache=False)`** (r0159) returns
+`{slug: AuthzResult}` with exactly the decision `authorize()` gives each
+slug, but reads the shared facts (Capability rows, granted capabilities,
+`ScheduleAccessConfig`, TalentAssignments) at most once per call. Nothing
+is kept between calls. It is for advisory presentation only: the Console
+status poll uses it for the Fade to Stop control flags. Command admission
+and the engine keep calling `authorize()` for every capability they
+enforce, so a status flag never admits a command.
+
 View-side convenience: `authz.evaluator.forbidden_response(result, *,
 user=None, capability_slug=None)` turns a denied `AuthzResult` into the
 right `JsonResponse` (401 if never authenticated, 403 otherwise). When

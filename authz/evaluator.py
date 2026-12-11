@@ -120,7 +120,7 @@ from zoneinfo import ZoneInfo
 from django.db.models.signals import post_delete, post_save
 from django.utils import timezone as dj_timezone
 
-from authz.models import Capability, GroupRole, ScheduleAccessConfig, TalentAssignment
+from authz.models import Capability, GroupRole, RoleCapability, ScheduleAccessConfig, TalentAssignment
 
 
 # ---------------------------------------------------------------
@@ -293,6 +293,13 @@ def _check_schedule(user, capability_slug, *, now=None):
     cfg = ScheduleAccessConfig.load()
 
     assignments = list(TalentAssignment.objects.filter(user=user))
+    return _schedule_decision(capability_slug, station_now, cfg, assignments)
+
+
+def _schedule_decision(capability_slug, station_now, cfg, assignments):
+    """The schedule-window decision over already loaded facts. Shared by
+    _check_schedule (authorize) and authorize_many so both apply exactly
+    the same rules."""
     if not assignments:
         return _denied(
             CODE_NO_ASSIGNMENT,
@@ -416,6 +423,90 @@ def authorize(
     # because an assignment exists (checked above, in that order, on
     # purpose).
     return _check_schedule(user, capability_slug, now=now)
+
+
+def authorize_many(user, capability_slugs, *, now=None, schedule_policy=SCHEDULE_POLICY_ENFORCE, bypass_cache=False):
+    """Return {slug: AuthzResult} for several capabilities of one user.
+
+    Each decision is the one authorize() returns for the same arguments
+    (authz/tests/test_authorize_many.py compares them), evaluated at one
+    instant. The shared facts -- the Capability rows, the Group ->
+    capability map, the user's groups, ScheduleAccessConfig and the user's
+    TalentAssignments -- are each read at most once per call instead of
+    once per capability. Nothing is kept between calls: with
+    bypass_cache=True every fact is read fresh from the database, and the
+    user's granted capabilities come from one query over the same
+    Group -> GroupRole -> Role -> RoleCapability chain instead of the
+    whole Group -> capability map.
+
+    Intended for advisory presentation, such as the Console status flags.
+    Command admission and engine execution keep calling authorize() for
+    each capability they enforce.
+    """
+    slugs = tuple(dict.fromkeys(capability_slugs))
+    capabilities = {c.slug: c for c in Capability.objects.filter(slug__in=slugs)}
+    for slug in slugs:
+        if slug not in capabilities:
+            raise ValueError(f"authorize_many() called with unknown capability slug {slug!r}")
+
+    if user is None or not getattr(user, "is_authenticated", False):
+        return {slug: _denied(CODE_UNAUTHENTICATED, "Not authenticated.") for slug in slugs}
+    if not user.is_active:
+        return {slug: _denied(CODE_DISABLED_ACCOUNT, "This account is disabled.") for slug in slugs}
+
+    loaded = {}
+
+    def once(key, load):
+        if key not in loaded:
+            loaded[key] = load()
+        return loaded[key]
+
+    def granted(fresh):
+        if fresh:
+            # The same Group -> GroupRole -> Role -> RoleCapability chain that
+            # _load_group_capability_map walks, restricted to this user's
+            # groups: one query instead of the whole map plus the groups.
+            return once("fresh_granted", lambda: frozenset(
+                RoleCapability.objects.filter(role__group_bindings__group__user=user)
+                .values_list("capability__slug", flat=True)
+            ))
+        capability_map = once("cached_map", get_group_capability_map)
+        user_group_names = once("groups", lambda: set(user.groups.values_list("name", flat=True)))
+        return frozenset().union(
+            *(capability_map.get(name, frozenset()) for name in user_group_names)
+        ) if user_group_names else frozenset()
+
+    results = {}
+    for slug in slugs:
+        # The same ladder, in the same order, as authorize().
+        if user.is_superuser:
+            results[slug] = _allowed("Authorized: superuser break-glass authority.")
+        elif user.is_staff and slug not in STAFF_ROLE_REQUIRED_CAPABILITIES:
+            results[slug] = _allowed("Authorized: staff compatibility bypass (see docs/AUTHORIZATION.md).")
+        elif slug not in granted(bypass_cache or slug in STAFF_ROLE_REQUIRED_CAPABILITIES):
+            results[slug] = _denied(CODE_CAPABILITY_MISSING, f"Account lacks the {slug!r} capability.")
+        elif not capabilities[slug].requires_schedule:
+            results[slug] = _allowed(f"Authorized via Role-granted capability {slug!r}.")
+        elif schedule_policy == SCHEDULE_POLICY_IGNORE:
+            results[slug] = _allowed(
+                f"Authorized via Role-granted capability {slug!r} "
+                "(schedule check explicitly skipped by the caller)."
+            )
+        elif (schedule_policy == SCHEDULE_POLICY_ENFORCE
+              and not once("config", ScheduleAccessConfig.load).scheduled_enforcement_enabled):
+            results[slug] = _allowed(
+                f"Authorized via Role-granted capability {slug!r} "
+                "(scheduled enforcement is currently disabled station-wide -- "
+                "compatibility policy)."
+            )
+        else:
+            results[slug] = _schedule_decision(
+                slug,
+                once("station_now", lambda: _station_local_now(now)),
+                once("config", ScheduleAccessConfig.load),
+                once("assignments", lambda: list(TalentAssignment.objects.filter(user=user))),
+            )
+    return results
 
 
 def forbidden_response(result, *, user=None, capability_slug=None):
