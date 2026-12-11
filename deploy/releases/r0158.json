@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "release_id": "r0158",
+  "previous_release_id": "r0157",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Remote DJ navigation protection and tab status, Dynamic PS Mode 4, Track Date Added, Aircheck database startup readiness, iPortal expiry deferral, Gunicorn startup diagnostics, and test and documentation fixes. Apply additive rbds.0015. Restart Gunicorn, the spoken render worker and RBDS. Reuse the existing static generation. Aircheck recorder restart is optional and operator-controlled. From r0157.",
+  "migrations_required": [
+    "rbds.0015_alter_rbdsconfig_dynamic_ps_mode"
+  ],
+  "migration_compatibility": "additive",
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-spoken-render-worker",
+    "isadoraair-rbds"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0157",
+  "protected_runtime": null
+}
