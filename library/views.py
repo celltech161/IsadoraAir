@@ -3906,6 +3906,13 @@ def api_engine_start_next(request):
     if not isinstance(body, dict):
         return JsonResponse({"error": "body must be a JSON object"}, status=400)
 
+    from library.services import fade_to_stop_identity
+
+    if "action" in body:
+        if body["action"] not in fade_to_stop_identity.ACTIONS:
+            return JsonResponse({"error": "unknown transport action"}, status=400)
+        return _queue_fade_to_stop(request, body)
+
     client_request_id = body.get("client_request_id")
     if not identity.valid_client_request_id(client_request_id):
         return JsonResponse(
@@ -3950,6 +3957,51 @@ def api_engine_start_next(request):
         },
         status=202,
     )
+
+
+def _queue_fade_to_stop(request, body):
+    """New actions share Start Next's CSRF and GroupAccess route."""
+    from library.models import PlayoutTransportConfig
+    from library.services import fade_to_stop_identity as identity
+    from library.services import remote_dj_gate_identity
+
+    try:
+        identity.parse_request(body)
+    except ValueError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+
+    attempt_id = body.get("attempt_id")
+    for cap in identity.capabilities(attempt_id)[1:]:
+        result = authorize(request.user, cap)
+        if not result:
+            return forbidden_response(result, user=request.user, capability_slug=cap)
+    if attempt_id is not None and not remote_dj_gate_identity.verify_control_key(
+            request.user.pk, attempt_id, body["control_key"]):
+        return JsonResponse({"reason": "not_owner"}, status=403)
+    state = _read_fresh_engine_state(REMOTE_DJ_GATE_STATE_MAX_AGE_SECONDS)
+    if state is None or not isinstance(state.get("fade_to_stop"), dict):
+        return JsonResponse({"reason": "engine_unavailable"}, status=409)
+    revision = state.get("state_revision")
+    if not isinstance(revision, dict) or revision.get("instance") != body["engine_instance"]:
+        return JsonResponse({"reason": "engine_restarted"}, status=409)
+    if attempt_id is not None:
+        owner = state.get("remote_dj_owner") if state.get("remote_dj_connected") else None
+        if not isinstance(owner, dict) or (owner.get("attempt_id"), owner.get("user_id")) != (attempt_id, request.user.pk):
+            return JsonResponse({"reason": "not_current_session"}, status=409)
+
+    config = PlayoutTransportConfig.load()
+    command = identity.build_command(
+        body, user_id=request.user.pk, issued_at_ms=int(time_mod.time() * 1000),
+        fade_ms=config.start_next_fade_ms, release_manual=config.start_next_releases_manual,
+    )
+    error = _enqueue_engine_command_response(command)
+    if error is not None:
+        return error
+    return JsonResponse({
+        "ok": True, "accepted": True, "executed": False, "outcome": "queued",
+        "request_id": command["request_id"], "client_request_id": command["client_request_id"],
+        "fade_ms": command["fade_ms"], "issued_at_ms": command["issued_at_ms"],
+    }, status=202)
 
 
 @csrf_exempt
@@ -4305,13 +4357,17 @@ def _public_remote_dj_owner(raw_owner, viewer):
 @require_http_methods(["GET"])
 def api_engine_status(request):
     state_path = ENGINE_STATE_PATH
+    unavailable = {"version": 1, "available": False, "reason": "engine_unavailable", "active": None, "recent": []}
     if not state_path.is_file():
-        return JsonResponse({"transport": "OFFLINE", "decks": {"A": None, "B": None}, "queue": [], "fx_fires": []})
+        return JsonResponse({"transport": "OFFLINE", "decks": {"A": None, "B": None}, "queue": [], "fx_fires": [],
+                             "fade_to_stop": unavailable})
     try:
         data = json.loads(state_path.read_text(encoding="utf-8"))
         stale = time_mod.time() - data.get("timestamp", 0) > 10
         if stale:
             data["transport"] = "STALE"
+        if stale or "fade_to_stop" not in data:
+            data["fade_to_stop"] = unavailable
         # The raw owner block never leaves the server. A stale state file
         # can't prove the session is still active, so no identity then.
         # remote_dj_owner_supported tells the page whether this engine
@@ -4329,7 +4385,8 @@ def api_engine_status(request):
         )
         return JsonResponse(data)
     except Exception:
-        return JsonResponse({"transport": "ERROR", "decks": {"A": None, "B": None}, "queue": [], "fx_fires": []})
+        return JsonResponse({"transport": "ERROR", "decks": {"A": None, "B": None}, "queue": [], "fx_fires": [],
+                             "fade_to_stop": unavailable})
 
 
 @require_http_methods(["GET"])
