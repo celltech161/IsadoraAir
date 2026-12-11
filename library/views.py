@@ -4384,7 +4384,7 @@ def api_engine_status(request):
                 for cap in capabilities(attempt):
                     if cap not in granted:
                         try:
-                            granted[cap] = bool(authorize(request.user, cap))
+                            granted[cap] = bool(authorize(request.user, cap, bypass_cache=True))
                         except ValueError:
                             granted[cap] = False
                     if not granted[cap]:

@@ -2965,9 +2965,9 @@ class PlayoutTransportConfig(models.Model):
             MinValueValidator(START_NEXT_FADE_MS_MIN),
             MaxValueValidator(START_NEXT_FADE_MS_MAX),
         ],
-        verbose_name="Start Next / Fade to Stop duration (ms)",
+        verbose_name="Start Next fade (ms)",
         help_text=(
-            f"Fade duration for Start Next and Fade to Stop "
+            f"How long Start Next fades the outgoing deck "
             f"({START_NEXT_FADE_MS_MIN}-{START_NEXT_FADE_MS_MAX} ms). The next item "
             "is started so its cue-in lands at the end of the fade."
         ),

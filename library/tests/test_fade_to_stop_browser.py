@@ -219,6 +219,12 @@ class _FadeToStopBrowserBase(_StartNextBrowserBase):
         self.assertTrue(page.locator("#fadeToStopBtn").is_disabled())
 
     def test_actual_admin_sliders_persistence_and_server_validation(self):
+        from active_messages.services import CONTROL
+        from authz.models import Capability
+
+        # TransactionTestCase flushes migration seeds between browsers. The
+        # real Admin sidebar consults Active Messages' seeded capability.
+        Capability.objects.get_or_create(slug=CONTROL, defaults={"label": CONTROL})
         config = PlayoutTransportConfig.load()
         config.start_next_fade_ms = 3000
         config.save()

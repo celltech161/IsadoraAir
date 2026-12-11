@@ -6,16 +6,6 @@ class Migration(migrations.Migration):
     dependencies = [("library", "0105_logitem_playback_reclaimed_at")]
 
     operations = [
-        migrations.AlterField(
-            model_name="playouttransportconfig",
-            name="start_next_fade_ms",
-            field=models.PositiveIntegerField(
-                default=2000,
-                help_text="Fade duration for Start Next and Fade to Stop (250-10000 ms). The next item is started so its cue-in lands at the end of the fade.",
-                validators=[django.core.validators.MinValueValidator(250), django.core.validators.MaxValueValidator(10000)],
-                verbose_name="Start Next / Fade to Stop duration (ms)",
-            ),
-        ),
         migrations.AddField(
             model_name="playouttransportconfig",
             name="fade_stop_silence_enabled",

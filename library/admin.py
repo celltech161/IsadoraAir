@@ -2246,6 +2246,8 @@ class PlayoutTransportConfigForm(forms.ModelForm):
     class Meta:
         model = PlayoutTransportConfig
         fields = "__all__"
+        labels = {"start_next_fade_ms": "Start Next / Fade to Stop duration (ms)"}
+        help_texts = {"start_next_fade_ms": "Shared fade duration, from 250 to 10,000 milliseconds."}
         widgets = {
             "fade_stop_silence_timeout_s": TransportRangeInput(attrs={
                 "min": fade_to_stop_policy.TIMEOUT_MIN, "max": fade_to_stop_policy.TIMEOUT_MAX,
