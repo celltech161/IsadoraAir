@@ -95,6 +95,7 @@ class PadVolumeControl:
         self.pipeline = pipeline
         self.anchor_ns = None
         self.end_ns = None
+        self.anchor_gain = None
         self.anchored_from = None    # "last_sync" | "clock"
         self._armed_sync = None
         self._source = GstController.InterpolationControlSource()
@@ -151,6 +152,7 @@ class PadVolumeControl:
         self._armed_sync = self._last_sync()
         self.anchor_ns = None
         self.end_ns = None
+        self.anchor_gain = None
         self.anchored_from = None
 
     def anchor_fade(self, duration_ns, *, fallback_to_clock=False):
@@ -167,6 +169,7 @@ class PadVolumeControl:
         gain = self.current_volume()
         self.anchor_ns = start
         self.end_ns = start + int(duration_ns)
+        self.anchor_gain = gain
         self._source.unset_all()
         for index in range(FADE_CONTROL_POINTS):
             fraction = index / (FADE_CONTROL_POINTS - 1)
@@ -176,15 +179,23 @@ class PadVolumeControl:
     def ramp_to_unity(self, duration_ns):
         """Restore: a linear ramp from the current gain back to 1.0, which the
         source then holds for the pad's remaining life."""
+        return self.ramp_to_gain(duration_ns, 1.0)
+
+    def ramp_to_gain(self, duration_ns, gain):
         start = self._now()
         if start is None:
             return False
         self._source.unset_all()
         self._source.set(start, self.current_volume())
-        self._source.set(start + int(duration_ns), 1.0)
+        self._source.set(start + int(duration_ns), gain)
         self.anchor_ns = None
         self.end_ns = None
         return True
+
+    def at_silence(self):
+        synced = self._last_sync()
+        return (self.end_ns is not None and synced is not None and synced >= self.end_ns
+                and self.current_volume() <= 0.0001)
 
     def control_points(self):
         """(time, value) pairs currently programmed -- for tests and evidence."""
