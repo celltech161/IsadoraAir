@@ -4,12 +4,13 @@ import uuid
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.core.validators import MaxValueValidator, MinValueValidator, URLValidator
+from django.core.validators import MaxValueValidator, MinValueValidator, StepValueValidator, URLValidator
 from django.db import models, router, transaction
 from django.contrib.postgres.fields import ArrayField
 from django.contrib.postgres.indexes import GinIndex
 
 from library.storage import royalty_report_storage
+from library.services import fade_to_stop_policy
 from rbds.services.rbds_pty import CATEGORY_PTY_OVERRIDE_CHOICES
 
 
@@ -2954,11 +2955,9 @@ START_NEXT_FADE_MS_MAX = 10000
 class PlayoutTransportConfig(models.Model):
     """Console transport policy. Singleton (Config > Playout Transport).
 
-    Saved versus Running: the Start Next endpoint reads this row when it
-    accepts a click and puts the values into that one engine command, so a
-    save applies to the NEXT Start Next press. A transition already running
-    keeps the values it was accepted with. No reload command and no engine
-    restart are needed."""
+    The transport endpoint snapshots this policy when it accepts a Start
+    Next or Fade to Stop press. Running transitions and holds keep that
+    snapshot."""
 
     start_next_fade_ms = models.PositiveIntegerField(
         default=START_NEXT_FADE_MS_DEFAULT,
@@ -2966,9 +2965,9 @@ class PlayoutTransportConfig(models.Model):
             MinValueValidator(START_NEXT_FADE_MS_MIN),
             MaxValueValidator(START_NEXT_FADE_MS_MAX),
         ],
-        verbose_name="Start Next fade (ms)",
+        verbose_name="Start Next / Fade to Stop duration (ms)",
         help_text=(
-            f"How long Start Next fades the outgoing deck "
+            f"Fade duration for Start Next and Fade to Stop "
             f"({START_NEXT_FADE_MS_MIN}-{START_NEXT_FADE_MS_MAX} ms). The next item "
             "is started so its cue-in lands at the end of the fade."
         ),
@@ -2982,6 +2981,34 @@ class PlayoutTransportConfig(models.Model):
             "Remote Mic holds Manual, and never during a Remote DJ reconnect grace."
         ),
     )
+    fade_stop_silence_enabled = models.BooleanField(
+        default=fade_to_stop_policy.SilenceRecovery.enabled,
+        verbose_name="Enable Fade to Stop silence recovery",
+    )
+    fade_stop_silence_timeout_s = models.PositiveSmallIntegerField(
+        default=fade_to_stop_policy.SilenceRecovery.timeout_s,
+        validators=[
+            MinValueValidator(fade_to_stop_policy.TIMEOUT_MIN),
+            MaxValueValidator(fade_to_stop_policy.TIMEOUT_MAX),
+            StepValueValidator(fade_to_stop_policy.TIMEOUT_STEP),
+        ],
+        verbose_name="Continuous silence timeout",
+    )
+    fade_stop_silence_threshold_dbfs = models.SmallIntegerField(
+        default=fade_to_stop_policy.SilenceRecovery.threshold_dbfs,
+        validators=[
+            MinValueValidator(fade_to_stop_policy.THRESHOLD_MIN),
+            MaxValueValidator(fade_to_stop_policy.THRESHOLD_MAX),
+        ],
+        verbose_name="Silence threshold",
+    )
+
+    def fade_stop_silence_policy(self):
+        return fade_to_stop_policy.SilenceRecovery(
+            self.fade_stop_silence_enabled,
+            self.fade_stop_silence_timeout_s,
+            self.fade_stop_silence_threshold_dbfs,
+        )
 
     class Meta:
         verbose_name = "Playout Transport Config"

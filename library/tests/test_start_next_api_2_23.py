@@ -335,6 +335,8 @@ class PlayoutTransportConfigTests(TestCase):
         PlayoutTransportConfig.load()
         response = self.client.post("/admin/library/playouttransportconfig/1/change/", {
             "start_next_fade_ms": "3000", "start_next_releases_manual": "on",
+            "fade_stop_silence_enabled": "on",
+            "fade_stop_silence_timeout_s": "30", "fade_stop_silence_threshold_dbfs": "-55",
         })
         self.assertEqual(response.status_code, 302)
         kwargs = emit.call_args.kwargs

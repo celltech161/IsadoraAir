@@ -21,6 +21,7 @@ from django.utils.safestring import mark_safe
 from authz.admin import TalentAssignmentInline
 from hardware.signals import _write_engine_command
 from isadoraair import env_admin, env_config
+from library.services import fade_to_stop_policy
 from monitoring.services.config_audit import emit_config_change_event
 
 from .models import (
@@ -103,12 +104,16 @@ _FX_BUS_APPLY_MODES = {
 }
 _PLAYOUT_TRANSPORT_CONFIG_AUDIT_FIELDS = (
     "start_next_fade_ms", "start_next_releases_manual",
+    "fade_stop_silence_enabled", "fade_stop_silence_timeout_s", "fade_stop_silence_threshold_dbfs",
 )
 _PLAYOUT_TRANSPORT_APPLY_MODES = {
     # api_engine_start_next reads the saved row per click and carries the
     # values in that command; a running transition keeps its own values.
     "start_next_fade_ms": "next_start_next_command",
     "start_next_releases_manual": "next_start_next_command",
+    "fade_stop_silence_enabled": "next_fade_to_stop_command",
+    "fade_stop_silence_timeout_s": "next_fade_to_stop_command",
+    "fade_stop_silence_threshold_dbfs": "next_fade_to_stop_command",
 }
 _VOICE_TRACK_CONFIG_AUDIT_FIELDS = (
     "program_duck_db", "duck_ramp_ms", "min_gap_ms",
@@ -2228,10 +2233,36 @@ class VoiceTrackAdmin(admin.ModelAdmin):
         return format_html('<span title="File OK" style="color:#6c6;">&#9679;</span>')
 
 
+class TransportRangeInput(forms.NumberInput):
+    input_type = "range"
+
+
+class PlayoutTransportConfigForm(forms.ModelForm):
+    recover_owning_session = forms.BooleanField(
+        label="Recover Auto after owning Remote DJ session terminates",
+        initial=True, disabled=True, required=False,
+    )
+
+    class Meta:
+        model = PlayoutTransportConfig
+        fields = "__all__"
+        widgets = {
+            "fade_stop_silence_timeout_s": TransportRangeInput(attrs={
+                "min": fade_to_stop_policy.TIMEOUT_MIN, "max": fade_to_stop_policy.TIMEOUT_MAX,
+                "step": fade_to_stop_policy.TIMEOUT_STEP,
+            }),
+            "fade_stop_silence_threshold_dbfs": TransportRangeInput(attrs={
+                "min": fade_to_stop_policy.THRESHOLD_MIN, "max": fade_to_stop_policy.THRESHOLD_MAX, "step": 1,
+            }),
+        }
+
+
 @admin.register(PlayoutTransportConfig)
 class PlayoutTransportConfigAdmin(admin.ModelAdmin):
     """Singleton (Config > Playout Transport Config). Roadmap 2.23 D1/D8."""
 
+    form = PlayoutTransportConfigForm
+    change_form_template = "admin/library/playouttransportconfig/change_form.html"
     fieldsets = [
         (None, {
             "fields": ["start_next_fade_ms", "start_next_releases_manual"],
@@ -2239,10 +2270,15 @@ class PlayoutTransportConfigAdmin(admin.ModelAdmin):
                 "Start Next fades the outgoing deck on its own mixer input (the "
                 "microphone, FX, Voice Track and program gains are never touched) "
                 "and starts the next item so its cue-in lands at the end of the "
-                "fade. Saved values apply to the next Start Next press; a "
-                "transition already running keeps the values it started with. "
-                "No restart is needed."
+                "fade. Fade to Stop fades the playing decks and holds the next "
+                "scheduled item in Manual. The shared duration and Manual release "
+                "setting apply to the next Start Next press."
             ),
+        }),
+        ("Fade to Stop recovery", {
+            "fields": ["recover_owning_session", "fade_stop_silence_enabled",
+                       "fade_stop_silence_timeout_s", "fade_stop_silence_threshold_dbfs"],
+            "description": "Changes apply to the next Fade to Stop press. An existing hold keeps its accepted settings.",
         }),
     ]
 

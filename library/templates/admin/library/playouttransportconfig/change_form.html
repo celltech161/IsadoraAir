@@ -1,0 +1,28 @@
+{% extends "admin/change_form.html" %}
+{% block admin_change_form_document_ready %}
+{{ block.super }}
+<script>
+(() => {
+    const enabled = document.getElementById('id_fade_stop_silence_enabled');
+    if (!enabled || enabled.type !== 'checkbox') return;
+    const ranges = [
+        ['id_fade_stop_silence_timeout_s', 's'],
+        ['id_fade_stop_silence_threshold_dbfs', 'dBFS'],
+    ].map(([id, unit]) => {
+        const slider = document.getElementById(id);
+        const readout = document.createElement('output');
+        readout.htmlFor.add(id);
+        slider.after(' ', readout);
+        const update = () => { readout.value = `${slider.value} ${unit}`; };
+        slider.addEventListener('input', update);
+        update();
+        return slider.closest('.form-row');
+    });
+    const updateVisibility = () => {
+        ranges.forEach(row => { row.hidden = !enabled.checked && !row.classList.contains('errors'); });
+    };
+    enabled.addEventListener('change', updateVisibility);
+    updateVisibility();
+})();
+</script>
+{% endblock %}
