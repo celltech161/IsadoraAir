@@ -73,6 +73,8 @@ from library.services import audio_recovery
 from library.services import dst_fallback
 from library.services import wx_alert_playout
 from library.services import deck_fade
+from library.services.fade_to_stop import FadeToStopTransport
+from library.services import fade_to_stop_identity
 from library.services import start_next_identity
 from library.services import remote_dj_gate_identity
 from library.services import vt_audio
@@ -2191,7 +2193,7 @@ class Deck:
             return True
 
 
-class PlaybackEngine:
+class PlaybackEngine(FadeToStopTransport):
     def __init__(self):
         # Release/version-skew visibility (1.7 roadmap item): captured
         # exactly ONCE, here, at process construction -- fixed for this
@@ -2569,6 +2571,7 @@ class PlaybackEngine:
         if start_next is not None:
             self._start_next_terminal(start_next, "cancelled", "engine_stopped")
         self._start_next_clear_restore()
+        self._fade_to_stop_shutdown()
         # Roadmap 2.25: VT state is not persisted (contract section 8); live
         # speech is detached at once and the lookup worker is released.
         self._vtt_shutdown()
@@ -7453,6 +7456,9 @@ class PlaybackEngine:
     def _start_next_track(self, slot=None):
         """Load the next queued item into `slot` (or whichever slot is
         free, preferring A) and start it playing right away."""
+        interruption = self._fade_to_stop_active()
+        if interruption is not None and getattr(self, "_fade_to_stop_starting", None) != interruption.request_id:
+            return
         if (
             slot is None
             or self.decks.get(slot) is not None
@@ -9655,7 +9661,7 @@ class PlaybackEngine:
             deck.mark_milestone("O_NULL_TRANSITION_DEFERRED_FOR_SEEK")
         else:
             self._schedule_deck_null(deck)
-        self._persist_deck_duration(
+        deck.terminal_duration_persisted = self._persist_deck_duration(
             deck,
             close_segment=True,
             occurrence_terminal=occurrence_terminal,
@@ -9840,7 +9846,7 @@ class PlaybackEngine:
         entries = []
         for slot in SLOTS:
             deck = decks.get(slot)
-            if not deck or deck.get("paused") or not deck.get("track_id"):
+            if not deck or deck.get("paused") or deck.get("resume_excluded") or not deck.get("track_id"):
                 continue
             try:
                 log_item_id = int(deck.get("log_item_id"))
@@ -13439,7 +13445,7 @@ class PlaybackEngine:
             )
         return None
 
-    def _start_next_command(self, data):
+    def _start_next_command(self, data, *, fade_to_stop_id=None):
         """Validate one start_next command (contract 3.1), then accept it in
         exactly one mode (3.2) or record a refusal that changed nothing."""
         request_id = data.get("request_id")
@@ -13495,6 +13501,12 @@ class PlaybackEngine:
         age = time.time() - float(issued_at)
         if age > START_NEXT_MAX_COMMAND_AGE_SECONDS or age < -START_NEXT_MAX_FUTURE_SKEW_SECONDS:
             self._start_next_reject(record, "stale_command")
+            return
+        interruption = self._fade_to_stop_active()
+        if interruption is not None and (
+            interruption.request_id != fade_to_stop_id or not self._fade_to_stop_can_release(interruption)
+        ):
+            self._start_next_reject(record, "busy_fade_to_stop")
             return
         if getattr(self, "_start_next_active", None) is not None:
             self._start_next_reject(record, "busy_start_next")
@@ -13603,6 +13615,7 @@ class PlaybackEngine:
             "mode": mode,
             "phase": "advancing" if mode in ("overlap", "vt_admit") else "fading",
             "release_manual": release_manual,
+            "fade_to_stop_id": fade_to_stop_id,
             "accepted_monotonic": time.monotonic(),
             "fade_ends_at": record["accepted_at"] + (fade_ms / 1000.0 if outgoing else 0.0),
             "outgoing": self._start_next_deck_identity(outgoing),
@@ -13720,7 +13733,11 @@ class PlaybackEngine:
         active["incoming_attempted"] = True
         before = {id(deck) for deck in self.decks.values() if deck is not None}
         failures = getattr(self, "_deck_open_failures", 0)
-        self._start_next_track(slot=slot)
+        self._fade_to_stop_starting = active.get("fade_to_stop_id")
+        try:
+            self._start_next_track(slot=slot)
+        finally:
+            self._fade_to_stop_starting = None
         started = [
             deck for deck in self.decks.values()
             if deck is not None and id(deck) not in before
@@ -13857,6 +13874,8 @@ class PlaybackEngine:
     def _start_next_terminal(self, active, outcome, reason=None, **extra):
         self._start_next_clear_timers(active)
         self._start_next_active = None
+        if active.get("fade_to_stop_id") and self._fade_to_stop_active() is not None:
+            self._manual_hold_pending = not self._live_decks()
         self._start_next_record({
             "request_id": active["request_id"],
             "client_request_id": active.get("client_request_id"),
@@ -13877,6 +13896,8 @@ class PlaybackEngine:
             return
         self._next_triggered = False
         to_silence = active["phase"] == "to_silence"
+        if not to_silence and active.get("fade_to_stop_id"):
+            self._fade_to_stop_release(active["fade_to_stop_id"], "start_next", resume=False)
         manual_released = False
         if (
             not to_silence
@@ -14152,6 +14173,14 @@ class PlaybackEngine:
         """Apply one decoded command, independent of its IPC transport."""
 
         cmd = data.get("command")
+        if cmd in fade_to_stop_identity.ACTIONS:
+            self._fade_to_stop_command(data)
+            return
+        if self._fade_to_stop_active() is not None and cmd in (
+            "seek", "deck_pause", "deck_resume", "deck_eject", "reload_current_log", "set_manual_mode",
+        ):
+            print(f"  {cmd} refused while Fade to Stop owns transport")
+            return
         if cmd == "seek":
             position = float(data.get("position", 0))
             slot = data.get("slot")
@@ -19126,6 +19155,7 @@ class PlaybackEngine:
             if record["state"] == "pending":
                 self._first_audio_retry_discard(item_id, "explicit_reload")
         self._start_next_cancel_for_reload()
+        self._fade_to_stop_reload_pending = True
         with self._lock:
             decks_to_remove = [d for d in self.decks.values() if d]
 
@@ -19144,6 +19174,7 @@ class PlaybackEngine:
             self._retire_deck_respecting_gated_seek(deck, on_retired=_on_one_retired)
 
     def _finish_reload_and_restart_current_log(self):
+        self._fade_to_stop_reload_pending = False
         self._next_triggered = False
         now = timezone.localtime()
         self._load_log_for(now.date(), now.hour)
@@ -19518,6 +19549,9 @@ class PlaybackEngine:
         self._sweep_active_message_queue()
         if getattr(self, "_start_next_active", None) is not None:
             self._start_next_watchdog()
+        if self._fade_to_stop_active() is not None:
+            self._write_state()
+            return True
 
         leading = self._leading_deck()
         if not leading or leading.finished:
@@ -19942,6 +19976,11 @@ class PlaybackEngine:
         start_next = getattr(self, "_start_next_active", None)
         if start_next is not None and start_next.get("outgoing_deck") is deck:
             self._start_next_outgoing_ended(deck)
+            return
+        interruption = self._fade_to_stop_active()
+        entry = self._fade_to_stop_deck(deck) if interruption is not None and interruption.phase == "fading" else None
+        if entry is not None:
+            self._fade_to_stop_retire(interruption, entry)
             return
 
         def _finish_handle_deck_finished(slot=slot):
@@ -20435,7 +20474,7 @@ class PlaybackEngine:
         """
         candidates = [
             deck for deck in decks_out.values()
-            if deck and deck.get("actually_playing")
+            if deck and deck.get("actually_playing") and not deck.get("resume_excluded")
         ]
         if not candidates:
             return None
@@ -20560,6 +20599,7 @@ class PlaybackEngine:
                     "log_item_id": log_item.id if log_item else None,
                     "log_position": log_item.position if log_item else None,
                     "generation": getattr(deck, "generation", None),
+                    "resume_excluded": self._fade_to_stop_deck(deck) is not None,
                     "air_started_at": (
                         log_item.played_at.timestamp()
                         if log_item is not None and log_item.played_at is not None
@@ -20718,6 +20758,7 @@ class PlaybackEngine:
                 # the active transition (if any) and the last terminal
                 # outcomes. The Console never infers execution from HTTP.
                 "start_next": self._start_next_state(),
+                "fade_to_stop": self._fade_to_stop_state(),
                 # Roadmap 2.25 B6: the occurrence-owned VT lifecycle (additive).
                 "vt_transition": self._vtt_state_safe(),
                 # 1.7 release/version-skew visibility -- fixed at process
@@ -20729,5 +20770,7 @@ class PlaybackEngine:
             tmp = STATE_PATH.with_suffix(".tmp")
             tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
             tmp.rename(STATE_PATH)
+            return True
         except Exception as exc:
             print(f"Failed to write state: {exc}")
+            return False
