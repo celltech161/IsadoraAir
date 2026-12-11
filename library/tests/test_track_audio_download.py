@@ -13,6 +13,7 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone as station_time
 from django.utils.http import parse_header_parameters
+from django.utils.translation import override as language_override
 
 from library.models import Artist, Track
 
@@ -60,11 +61,24 @@ class TrackAudioDownloadTests(TestCase):
         self.assertEqual(track.title, "Updated metadata")
         self.assertEqual(track.created_at, created)
 
-        with station_time.override("America/Chicago"):
+        with station_time.override("America/Chicago"), language_override("en-us"):
             page = self.client.get(reverse("library:track-detail", args=[track.pk]))
-        self.assertContains(page, "Date Added")
+            self.assertContains(
+                page, '<div class="field-row"><label>Last Played</label><span class="field-static">Never</span></div>',
+                html=True,
+            )
+            Track.objects.filter(pk=track.pk).update(last_played_at=created)
+            page = self.client.get(reverse("library:track-detail", args=[track.pk]))
+
+        display = "July 3, 2026, 9:15 p.m."
         self.assertContains(
-            page, '<time class="field-static" datetime="2026-07-03T21:15:00-05:00">2026-07-03 21:15</time>',
+            page, '<div class="field-row"><label>Date Added</label>'
+            f'<time class="field-static" datetime="2026-07-03T21:15:00-05:00">{display}</time></div>',
+            html=True,
+        )
+        self.assertContains(
+            page, '<div class="field-row"><label>Last Played</label>'
+            f'<span class="field-static">{display}</span></div>',
             html=True,
         )
 
