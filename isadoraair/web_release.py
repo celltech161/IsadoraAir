@@ -1,9 +1,13 @@
 """Fence rendered pages against a protected Git source advance."""
+import logging
 import subprocess
 from pathlib import Path
 
 from django.core.handlers.wsgi import WSGIHandler
 from django.http import HttpResponse
+
+
+log = logging.getLogger(__name__)
 
 
 class SourceRevision:
@@ -22,6 +26,12 @@ class SourceRevision:
         self.paths = (Path(index).parent, Path(index), Path(head)) if index and head else ()
         self.commit = self._git("rev-parse", "--verify", "HEAD")
         self.validated = None
+        missing = [name for name, value in (
+            ("Git index path", index), ("Git HEAD path", head), ("initial Git commit", self.commit),
+        ) if not value]
+        if missing:
+            log.error("Cannot establish initial source revision (missing %s). "
+                      "Release-bound HTML remains unavailable in this worker.", ", ".join(missing))
 
     def _git(self, *args):
         try:

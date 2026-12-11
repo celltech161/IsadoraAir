@@ -111,6 +111,7 @@ class ReleaseRenderingTests(GenerationFixtureMixin, SimpleTestCase):
     def assert_safe_interruption(self, response):
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(response.headers["Retry-After"], "10")
         self.assertNotIn(b"/static/", response.content)
 
     def assert_coherent_page(self, response, name):
@@ -122,7 +123,31 @@ class ReleaseRenderingTests(GenerationFixtureMixin, SimpleTestCase):
         print(f"COHERENT_RENDER {name} {path}")
 
     def test_quiet_wsgi_startup_serves_coherent_html(self):
-        self.assert_coherent_page(self.request(self.start_worker()), "old")
+        with self.assertNoLogs("isadoraair.web_release", "ERROR"):
+            self.assert_coherent_page(self.request(self.start_worker()), "old")
+
+    def test_initial_identity_failure_is_logged_once_and_remains_fenced(self):
+        git = SourceRevision._git
+
+        def fail_initial_commit(revision, *args):
+            if args == ("rev-parse", "--verify", "HEAD"):
+                return None
+            return git(revision, *args)
+
+        with self.assertLogs("isadoraair.web_release", "ERROR") as captured:
+            with mock.patch.object(SourceRevision, "_git", autospec=True, side_effect=fail_initial_commit):
+                worker = self.start_worker()
+                self.assertIsNone(worker[0].revision.commit)
+                self.assert_safe_interruption(self.request(worker))
+            self.assertEqual(self.git("rev-parse", "HEAD"), self.old)
+            for _ in range(3):
+                self.assert_safe_interruption(self.request(worker))
+                self.assertEqual(self.request(worker, "/api/").status_code, 200)
+                self.assertEqual(self.request(worker, "/healthz/").status_code, 200)
+            self.assert_coherent_page(self.request(self.start_worker()), "old")
+        self.assertEqual(len(captured.records), 1)
+        self.assertIn("missing initial Git commit", captured.output[0])
+        self.assertIn("Release-bound HTML remains unavailable", captured.output[0])
 
     def test_wsgi_startup_recovers_after_updater_status(self):
         git_dir = self.repo / ".git"
@@ -141,7 +166,8 @@ class ReleaseRenderingTests(GenerationFixtureMixin, SimpleTestCase):
         lock = self.repo / ".git" / "index.lock"
         lock.touch()
         try:
-            worker = self.start_worker()
+            with self.assertNoLogs("isadoraair.web_release", "ERROR"):
+                worker = self.start_worker()
             self.assert_safe_interruption(self.request(worker))
             self.assertEqual(self.request(worker, "/api/").status_code, 200)
             health = self.request(worker, "/healthz/")
@@ -151,6 +177,20 @@ class ReleaseRenderingTests(GenerationFixtureMixin, SimpleTestCase):
             lock.unlink()
         self.assert_coherent_page(self.request(worker), "old")
         self.assert_coherent_page(self.request(worker), "old")
+
+    def test_generation_lock_recovers_without_an_initial_revision_failure(self):
+        with (
+            self.assertNoLogs("isadoraair.web_release", "ERROR"),
+            mock.patch.object(static_storage, "time") as clock,
+        ):
+            clock.monotonic.return_value = 100
+            with static_generations.GenerationLock(str(self.static_root)):
+                worker = self.start_worker()
+                self.assertEqual(worker[0].revision.commit, self.old)
+                self.assert_safe_interruption(self.request(worker))
+            self.assert_safe_interruption(self.request(worker))
+            clock.monotonic.return_value += static_storage.GENERATION_RECHECK_SECONDS + 1
+            self.assert_coherent_page(self.request(worker), "old")
 
     def test_wsgi_startup_during_source_advance_stays_fenced(self):
         def advance_and_collect():
