@@ -1,4 +1,5 @@
 """Fade to Stop through the existing native mixer and PostgreSQL ledger."""
+from dataclasses import replace
 import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -111,6 +112,7 @@ class FadeToStopNativeTests(SimpleTestCase):
         self.assertFalse(self.engine._manual_from_mic)
         self.assertTrue(incoming.volume_control.owns_pad_binding())
         self.assertTrue(outgoing.volume_control.owns_pad_binding())
+        controls = {slot: entry.control for slot, entry in stop.decks.items()}
         self.settled()
         pump(0.2)
         after = running_seconds(self.engine)
@@ -118,11 +120,12 @@ class FadeToStopNativeTests(SimpleTestCase):
         self.assertEqual(self.h.claims, [1, 2])
         self.assertEqual(self.h.occupants(), {"A": None, "B": None})
         self.assertEqual(len(self.engine.mixer.sinkpads), 0)
+        self.assertTrue(all(entry.deck is None and entry.control is None for entry in stop.decks.values()))
         self.assertAlmostEqual(self.engine.duck_gain.get_property("volume"), 0.55)
         self.assertAlmostEqual(live.get_property("volume"), 0.15)
         self.assertTrue(self.engine.mic_live)
         for slot, freq, first_gain in (("A", 400, 0.75), ("B", 700, 0.30)):
-            control = stop.decks[slot].control
+            control = controls[slot]
             self.assertAlmostEqual(control.anchor_gain, first_gain, places=5)
             self.assertEqual(control.end_ns - control.anchor_ns, 700 * Gst.MSECOND)
             tone_before = self.h.tone_level(before - 0.16, before - 0.03, freq)
@@ -156,6 +159,7 @@ class FadeToStopNativeTests(SimpleTestCase):
     def test_auto_releases_once_and_old_callback_cannot_affect_new_interruption(self):
         self.start("A")
         first = self.send()
+        original = self.engine._fade_to_stop_active()
         self.engine._dispatch_engine_command(first)
         self.engine._start_next_track()
         self.engine._dispatch_engine_command(start_next_command(self.engine))
@@ -169,8 +173,11 @@ class FadeToStopNativeTests(SimpleTestCase):
         live = self.engine._live_decks()[0]
         self.assertTrue(wait_until(lambda: airborne(self.engine, live.slot), 4.0))
         second = self.send()
-        self.assertFalse(self.engine._fade_to_stop_poll(first["request_id"]))
-        self.assertEqual(self.engine._fade_to_stop_active().request_id, second["request_id"])
+        newer = self.engine._fade_to_stop_active()
+        self.assertFalse(self.engine._fade_to_stop_poll(original))
+        self.assertFalse(self.engine._fade_to_stop_poll(replace(newer)))
+        self.assertFalse(self.engine._fade_to_stop_release(replace(newer), "stale_callback", resume=True))
+        self.assertEqual(newer.request_id, second["request_id"])
         self.settled()
         self.assertEqual(self.h.claims, [1, 2])
 
@@ -270,12 +277,12 @@ class FadeToStopNativeTests(SimpleTestCase):
     def test_unconfirmed_controller_never_retired_a_non_silent_deck(self):
         deck = self.start("A")
         deck.mixer_pad.set_property("volume", 0.4)
-        data = self.send(fade_ms=1000)
+        self.send(fade_ms=1000)
         stop = self.engine._fade_to_stop_active()
         control = stop.decks["A"].control
         with patch.object(control, "anchor_fade", return_value=False):
             stop.started -= 3
-            self.assertFalse(self.engine._fade_to_stop_poll(data["request_id"]))
+            self.assertFalse(self.engine._fade_to_stop_poll(stop))
         self.assertEqual((stop.outcome, stop.reason), ("unconfirmed", "fade_deadline"))
         self.assertEqual(self.h.claims, [1])
         self.assertFalse(self.h.duration_closes)

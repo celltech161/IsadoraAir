@@ -20,9 +20,10 @@ SEEN_LIMIT = 256
 
 @dataclass
 class FadeDeck:
-    deck: object
+    log_item_id: int
     generation: int
-    control: deck_fade.PadVolumeControl
+    deck: object | None
+    control: deck_fade.PadVolumeControl | None
     retirement: str | None = None
 
 
@@ -53,7 +54,10 @@ class FadeToStopTransport:
     def _fade_to_stop_deck(self, deck):
         stop = self._fade_to_stop_active()
         entry = stop.decks.get(deck.slot) if stop else None
-        return entry if entry and entry.deck is deck and entry.generation == deck.generation else None
+        if (entry is not None and entry.generation == deck.generation and entry.log_item_id == deck.log_item.id
+                and (entry.deck is None or entry.deck is deck)):
+            return entry
+        return None
 
     def _fade_to_stop_remember(self, command, outcome, reason=None, **extra):
         recent = self.__dict__.setdefault("_fade_to_stop_recent", deque(maxlen=RECENT_LIMIT))
@@ -165,7 +169,7 @@ class FadeToStopTransport:
                 return
         try:
             for deck in live:
-                decks[deck.slot] = FadeDeck(deck, deck.generation, self._deck_volume_control(deck))
+                decks[deck.slot] = FadeDeck(deck.log_item.id, deck.generation, deck, self._deck_volume_control(deck))
         except deck_fade.ControlConflict:
             # An unused new binding keeps the pad's existing gain.
             self._fade_to_stop_remember(command, "refused", "fade_unsupported")
@@ -190,7 +194,7 @@ class FadeToStopTransport:
             for entry in decks.values():
                 entry.control.arm()
             stop.started = time.monotonic()
-            stop.source_id = GLib.timeout_add(POLL_MS, self._fade_to_stop_poll, stop.request_id)
+            stop.source_id = GLib.timeout_add(POLL_MS, self._fade_to_stop_poll, stop)
         except Exception as exc:
             print(f"  Fade to Stop could not arm: {type(exc).__name__}")
             self._fade_to_stop_finish(stop, "unconfirmed", "fade_error")
@@ -203,7 +207,7 @@ class FadeToStopTransport:
             self._fade_to_stop_remember(command, "refused", "not_interruption_owner")
         elif command["command"] == identity.START_NEXT:
             self._start_next_command({**command, "command": "start_next", "issued_at": command["issued_at_ms"] / 1000.0},
-                                     fade_to_stop_id=stop.request_id)
+                                     fade_to_stop=stop)
         elif stop.phase == "fading":
             if stop.pending_mode is not None:
                 self._fade_to_stop_remember(stop.pending_mode, "cancelled", "superseded")
@@ -217,15 +221,14 @@ class FadeToStopTransport:
         if auto and reason is None and (self._any_mic_live() or self._remote_dj_reconnecting()):
             reason = "live_mic_or_reconnecting"
         if reason is None and not self._fade_to_stop_release(
-                stop.request_id, "explicit_auto" if auto else "manual_reasserted", resume=auto):
+                stop, "explicit_auto" if auto else "manual_reasserted", resume=auto):
             reason = "interruption_busy"
         self._fade_to_stop_remember(command, "refused" if reason else "completed", reason,
                                     interruption_id=stop.request_id)
 
-    def _fade_to_stop_release(self, request_id, reason, *, resume):
+    def _fade_to_stop_release(self, stop, reason, *, resume):
         """Exact hold settlement, also for future session-loss/silence recovery."""
-        stop = self._fade_to_stop_active()
-        if stop is None or stop.request_id != request_id or not self._fade_to_stop_can_release(stop):
+        if stop is None or self._fade_to_stop_active() is not stop or not self._fade_to_stop_can_release(stop):
             return False
         if resume and (self._any_mic_live() or self._remote_dj_reconnecting()):
             return False
@@ -243,9 +246,8 @@ class FadeToStopTransport:
         return (stop.phase == "holding" and time.monotonic() >= stop.restore_until
                 and not any(d.retirement in {"retiring", "isolation_failed"} for d in stop.decks.values()))
 
-    def _fade_to_stop_poll(self, request_id):
-        stop = self._fade_to_stop_active()
-        if stop is None or stop.request_id != request_id or stop.phase != "fading":
+    def _fade_to_stop_poll(self, stop):
+        if stop is None or self._fade_to_stop_active() is not stop or stop.phase != "fading":
             return False
         elapsed = time.monotonic() - stop.started
         try:
@@ -322,6 +324,11 @@ class FadeToStopTransport:
                     except Exception as exc:
                         print(f"  Fade to Stop could not restore pad gain: {type(exc).__name__}")
                         entry.retirement = "isolation_failed"
+        # A long Manual hold needs only evidence identities. In particular it
+        # must not retain a detached mixer pad and its controller or decoder.
+        for entry in stop.decks.values():
+            entry.deck = None
+            entry.control = None
         self._fade_to_stop_record(stop, outcome, reason)
         pending, stop.pending_mode = stop.pending_mode, None
         if pending is not None:
@@ -331,7 +338,7 @@ class FadeToStopTransport:
         self._fade_to_stop_remember(
             {"request_id": stop.request_id, "client_request_id": stop.client_request_id, "command": identity.STOP},
             outcome, reason, decks=[
-                {"slot": slot, "log_item_id": entry.deck.log_item.id, "generation": entry.generation,
+                {"slot": slot, "log_item_id": entry.log_item_id, "generation": entry.generation,
                  "termination": entry.retirement}
                 for slot, entry in stop.decks.items()
             ],

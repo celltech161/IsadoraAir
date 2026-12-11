@@ -7457,7 +7457,7 @@ class PlaybackEngine(FadeToStopTransport):
         """Load the next queued item into `slot` (or whichever slot is
         free, preferring A) and start it playing right away."""
         interruption = self._fade_to_stop_active()
-        if interruption is not None and getattr(self, "_fade_to_stop_starting", None) != interruption.request_id:
+        if interruption is not None and getattr(self, "_fade_to_stop_starting", None) is not interruption:
             return
         if (
             slot is None
@@ -13445,7 +13445,7 @@ class PlaybackEngine(FadeToStopTransport):
             )
         return None
 
-    def _start_next_command(self, data, *, fade_to_stop_id=None):
+    def _start_next_command(self, data, *, fade_to_stop=None):
         """Validate one start_next command (contract 3.1), then accept it in
         exactly one mode (3.2) or record a refusal that changed nothing."""
         request_id = data.get("request_id")
@@ -13504,7 +13504,7 @@ class PlaybackEngine(FadeToStopTransport):
             return
         interruption = self._fade_to_stop_active()
         if interruption is not None and (
-            interruption.request_id != fade_to_stop_id or not self._fade_to_stop_can_release(interruption)
+            interruption is not fade_to_stop or not self._fade_to_stop_can_release(interruption)
         ):
             self._start_next_reject(record, "busy_fade_to_stop")
             return
@@ -13615,7 +13615,7 @@ class PlaybackEngine(FadeToStopTransport):
             "mode": mode,
             "phase": "advancing" if mode in ("overlap", "vt_admit") else "fading",
             "release_manual": release_manual,
-            "fade_to_stop_id": fade_to_stop_id,
+            "fade_to_stop": fade_to_stop,
             "accepted_monotonic": time.monotonic(),
             "fade_ends_at": record["accepted_at"] + (fade_ms / 1000.0 if outgoing else 0.0),
             "outgoing": self._start_next_deck_identity(outgoing),
@@ -13733,7 +13733,7 @@ class PlaybackEngine(FadeToStopTransport):
         active["incoming_attempted"] = True
         before = {id(deck) for deck in self.decks.values() if deck is not None}
         failures = getattr(self, "_deck_open_failures", 0)
-        self._fade_to_stop_starting = active.get("fade_to_stop_id")
+        self._fade_to_stop_starting = active.get("fade_to_stop")
         try:
             self._start_next_track(slot=slot)
         finally:
@@ -13874,7 +13874,8 @@ class PlaybackEngine(FadeToStopTransport):
     def _start_next_terminal(self, active, outcome, reason=None, **extra):
         self._start_next_clear_timers(active)
         self._start_next_active = None
-        if active.get("fade_to_stop_id") and self._fade_to_stop_active() is not None:
+        interruption = self._fade_to_stop_active()
+        if interruption is not None and interruption is active.get("fade_to_stop"):
             self._manual_hold_pending = not self._live_decks()
         self._start_next_record({
             "request_id": active["request_id"],
@@ -13896,8 +13897,8 @@ class PlaybackEngine(FadeToStopTransport):
             return
         self._next_triggered = False
         to_silence = active["phase"] == "to_silence"
-        if not to_silence and active.get("fade_to_stop_id"):
-            self._fade_to_stop_release(active["fade_to_stop_id"], "start_next", resume=False)
+        if not to_silence and active.get("fade_to_stop") is not None:
+            self._fade_to_stop_release(active["fade_to_stop"], "start_next", resume=False)
         manual_released = False
         if (
             not to_silence
