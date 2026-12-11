@@ -347,8 +347,12 @@ All of the following must hold:
 | `preset`, `pre_roll_seconds`, `post_roll_seconds`, `duration_limit.configured_minutes` | Equal to the Admin values printed under `admin` |
 | `storage_issue`, `configuration_issue`, `encoder_issue`, `unavailable`, `cancellation_witness_issue` | `null` |
 | `reserve_ok` | `true` |
-| `authority_uncertain`, `intent_active`, `pending_finalization` | `false` |
+| `authority_uncertain` | Absent or `null` is valid. `true` reports uncertainty and fails readiness. |
+| `intent_active`, `pending_finalization` | `false` |
 | Scheduler | `fault` `null`, `recorder_unreachable_since` `null`, `tick_age_seconds` below 5, `ticks` higher in `scheduler_now` than in `scheduler_then` |
+
+Evaluate the complete status above. The absence of an authority warning alone
+does not establish recorder or scheduler readiness.
 
 Then check in the browser:
 - Monitoring shows **r0156**, the recorder as ready and no Aircheck fault.
