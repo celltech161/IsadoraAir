@@ -78,7 +78,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from django.db import transaction
-from django.db.models import Max
+from django.db.models import Exists, Max, OuterRef
 from django.utils import timezone
 
 from production.errors import MediaAiringProhibited, MediaInconsistent, MediaNotValidated, MediaPurged
@@ -652,8 +652,11 @@ def expire_due(*, limit=200) -> list:
     lifetime ended, oldest first, each in its own transaction. Deterministic
     and idempotent (an item already ended, or no longer due, is skipped)."""
     now = timezone.now()
+    # A durable transition barrier may survive many worker passes. Keep
+    # those items out of the batch budget until reconciliation clears it.
+    transitioning = SpokenAsset.objects.filter(current_item_id=OuterRef("pk"), state=AssetState.RETIRING)
     due = list(SpokenItem.objects.filter(state__in=(S.DELIVERED, S.SUPERSEDED), expires_at__isnull=False,
-                                         expires_at__lte=now).order_by("expires_at", "pk")
+                                         expires_at__lte=now).filter(~Exists(transitioning)).order_by("expires_at", "pk")
                .values_list("pk", flat=True)[:limit])
     expired = []
     for pk in due:
@@ -661,6 +664,12 @@ def expire_due(*, limit=200) -> list:
             expired.append(expire_item(pk))
         except transitions.InvalidTransition:
             continue
+        except ProjectionError as exc:
+            # A barrier may have appeared after selection. _end_locked
+            # has already unwound its transaction before we continue.
+            if exc.code != "projection_in_transition" or not exc.retryable:
+                raise
+            log.info("spoken projection: deferring expiry of item %s during projection transition", pk)
     return expired
 
 

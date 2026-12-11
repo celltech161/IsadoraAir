@@ -104,6 +104,89 @@ class RecallTests(ProjectionFixtures):
 
 @unittest.skipUnless(FFMPEG, "ffmpeg not available")
 class ExpiryTests(ProjectionFixtures):
+    def abandon_replacement(self, ctype):
+        replacement = self.processed(ctype)
+
+        def crash(point):
+            if point == "barrier_committed":
+                raise delivery.SimulatedCrash
+
+        with mock.patch.object(delivery, "_fault", side_effect=crash), self.assertRaises(delivery.SimulatedCrash):
+            delivery.deliver_item(replacement)
+        return replacement
+
+    def assert_preserved_barrier(self, item, result, replacement):
+        asset = SpokenAsset.objects.get(pk=result.asset_id)
+        self.assertEqual((asset.state, asset.current_item_id, asset.generation, asset.track_id),
+                         (AssetState.RETIRING, item.pk, result.generation, result.track_id))
+        self.assertEqual(asset.current_rendition_id, item.rendition_media_id)
+        self.assertEqual(self.sha_on_disk(asset.library_relpath), item.rendition_media.sha256)
+        self.assertEqual((state(item), state(replacement)), (S.DELIVERED, S.PROCESSED))
+        self.assertFalse(Track.objects.get(pk=asset.track_id).ready2air)
+        self.assertEqual(SpokenAssetEdition.objects.get(pk=result.edition_id).state, EditionState.ACTIVE)
+
+    def test_persistent_barriers_do_not_spend_the_batch_limit_and_are_reconsidered(self):
+        lifetime = timedelta(minutes=5)
+        first_type = self.make_type(default_lifetime=lifetime)
+        first, first_delivery = self.delivered(first_type)
+        first_replacement = self.abandon_replacement(first_type)
+        second_type = self.make_type(default_lifetime=lifetime)
+        second, second_delivery = self.delivered(second_type)
+        second_replacement = self.abandon_replacement(second_type)
+        later, later_delivery = self.delivered(self.make_type(default_lifetime=lifetime))
+        deadlines = [SpokenItem.objects.get(pk=item.pk).expires_at for item in (first, second, later)]
+        self.assertLess(deadlines[0], deadlines[1])
+        self.assertLess(deadlines[1], deadlines[2])
+        with mock.patch(NOW, return_value=timezone.now() + timedelta(minutes=10)):
+            self.assertEqual([item.pk for item in delivery.expire_due(limit=1)], [later.pk])
+            self.assertEqual(delivery.expire_due(limit=1), [])
+            self.assert_preserved_barrier(first, first_delivery, first_replacement)
+            self.assert_preserved_barrier(second, second_delivery, second_replacement)
+            later_asset = SpokenAsset.objects.get(pk=later_delivery.asset_id)
+            self.assertEqual(later_asset.state, AssetState.PENDING)
+            self.assertIsNone(self.sha_on_disk(later_asset.library_relpath))
+            self.assertEqual(sum(row["action"] == "restored_previous" for row in delivery.reconcile()), 2)
+            self.assertEqual([item.pk for item in delivery.expire_due()], [first.pk, second.pk])
+            self.assertEqual(delivery.expire_due(), [])
+
+    def test_barrier_committed_after_selection_does_not_interrupt_the_transaction_or_the_batch(self):
+        lifetime = timedelta(minutes=5)
+        first_type = self.make_type(default_lifetime=lifetime)
+        first, first_delivery = self.delivered(first_type)
+        later, _ = self.delivered(self.make_type(default_lifetime=lifetime))
+        expire_item = delivery.expire_item
+        replacements = []
+
+        def expire_after_selection(pk):
+            if pk == first.pk:
+                replacements.append(self.abandon_replacement(first_type))
+            return expire_item(pk)
+
+        with mock.patch(NOW, return_value=timezone.now() + timedelta(minutes=10)):
+            with (
+                mock.patch.object(delivery, "expire_item", side_effect=expire_after_selection),
+                self.assertLogs("spoken.delivery", "INFO") as captured,
+            ):
+                self.assertEqual([item.pk for item in delivery.expire_due()], [later.pk])
+            self.assertEqual(len(captured.records), 1)
+            self.assertIn(str(first.pk), captured.output[0])
+            self.assert_preserved_barrier(first, first_delivery, replacements[0])
+            self.assertEqual(state(later), S.EXPIRED)
+
+    def test_unrelated_or_nonretryable_projection_errors_remain_visible(self):
+        item, _ = self.delivered(self.make_type(default_lifetime=timedelta(minutes=5)))
+        for code, retryable in (("unrelated", True), ("projection_in_transition", False)):
+            failure = delivery.ProjectionError("fixture failure", code=code, retryable=retryable)
+            with (
+                self.subTest(code=code),
+                mock.patch(NOW, return_value=timezone.now() + timedelta(minutes=10)),
+                mock.patch.object(delivery, "expire_item", side_effect=failure),
+                self.assertRaises(delivery.ProjectionError) as raised,
+            ):
+                delivery.expire_due()
+            self.assertIs(raised.exception, failure)
+            self.assertEqual(state(item), S.DELIVERED)
+
     def test_a_stale_expiry_never_retires_the_newer_edition_and_nothing_comes_back(self):
         ctype = self.make_type(default_lifetime=timedelta(minutes=5))
         a, _ = self.delivered(ctype)
