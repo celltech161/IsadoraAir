@@ -3990,9 +3990,16 @@ def _queue_fade_to_stop(request, body):
             return JsonResponse({"reason": "not_current_session"}, status=409)
 
     config = PlayoutTransportConfig.load()
+    policy = config.fade_stop_silence_policy()
+    try:
+        if body["action"] == identity.STOP:
+            policy = identity.SilenceRecovery.parse(policy.payload())
+    except ValueError:
+        return JsonResponse({"reason": "invalid_recovery_policy"}, status=409)
     command = identity.build_command(
         body, user_id=request.user.pk, issued_at_ms=int(time_mod.time() * 1000),
         fade_ms=config.start_next_fade_ms, release_manual=config.start_next_releases_manual,
+        silence_recovery=policy,
     )
     error = _enqueue_engine_command_response(command)
     if error is not None:

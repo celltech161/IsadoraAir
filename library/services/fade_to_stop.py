@@ -1,7 +1,8 @@
 """Fade to Stop on the engine's GLib thread, using its existing deck authority."""
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
+import math
 import time
 
 from gi.repository import GLib, Gst
@@ -9,6 +10,8 @@ from gi.repository import GLib, Gst
 from library.models import START_NEXT_FADE_MS_MAX, START_NEXT_FADE_MS_MIN
 from library.services import deck_fade, fade_to_stop_identity as identity, remote_dj_gate_identity
 from library.services import start_next_identity, vt_transition
+from library.services.fade_to_stop_policy import SilenceRecovery
+from monitoring.models import emit_event
 
 POLL_MS = 10
 ANCHOR_WAIT_SECONDS = 0.2
@@ -16,6 +19,10 @@ COMPLETION_EXTRA_SECONDS = 1.5
 RESTORE_MS = 250
 RECENT_LIMIT = 8
 SEEN_LIMIT = 256
+# The program meter reports every 50 ms. Allow GLib scheduling latency up to
+# five periods, but independently reject a gap in native meter coverage.
+MAX_SAMPLE_AGE_S = 0.25
+METER_CONTINUITY_NS = Gst.MSECOND
 
 
 @dataclass
@@ -38,6 +45,8 @@ class Interruption:
     accepted_at: float
     started: float
     decks: dict
+    silence_policy: SilenceRecovery
+    owner_session: object | None = None
     phase: str = "fading"
     outcome: str | None = None
     reason: str | None = None
@@ -45,6 +54,11 @@ class Interruption:
     source_id: int | None = None
     restore_until: float = 0.0
     fade_ends_at: float | None = None
+    session_loss_pending: bool = False
+    meter_after: float = 0.0
+    meter_last: tuple[float, int] | None = None
+    silent_since: float | None = None
+    recovery_events: set = field(default_factory=set)
 
 
 class FadeToStopTransport:
@@ -177,6 +191,8 @@ class FadeToStopTransport:
         stop = Interruption(
             command["request_id"], command["client_request_id"], command["user_id"], command["engine_instance"],
             command["attempt_id"], command["fade_ms"], time.time(), time.monotonic(), decks,
+            SilenceRecovery.parse(command["silence_recovery"]),
+            owner_session=self.remote_dj_session if command["attempt_id"] else None,
         )
         previous = self.manual_mode, self._manual_from_mic, self._manual_hold_pending, self._next_triggered
         self._fade_to_stop_interruption = stop
@@ -203,7 +219,10 @@ class FadeToStopTransport:
         stop = self._fade_to_stop_active()
         if stop is None or stop.request_id != command["interruption_id"]:
             self._fade_to_stop_remember(command, "refused", "interruption_changed")
-        elif command["attempt_id"] is not None and (command["attempt_id"], command["user_id"]) != (stop.attempt_id, stop.user_id):
+        elif command["attempt_id"] is not None and (
+            (command["attempt_id"], command["user_id"]) != (stop.attempt_id, stop.user_id)
+            or self.remote_dj_session is not stop.owner_session
+        ):
             self._fade_to_stop_remember(command, "refused", "not_interruption_owner")
         elif command["command"] == identity.START_NEXT:
             self._start_next_command({**command, "command": "start_next", "issued_at": command["issued_at_ms"] / 1000.0},
@@ -220,20 +239,22 @@ class FadeToStopTransport:
         auto = command["command"] == identity.AUTO
         if auto and reason is None and (self._any_mic_live() or self._remote_dj_reconnecting()):
             reason = "live_mic_or_reconnecting"
+        release_reason = "explicit_auto" if auto else "manual_reasserted"
         if reason is None and not self._fade_to_stop_release(
-                stop, "explicit_auto" if auto else "manual_reasserted", resume=auto):
+                stop, release_reason, resume=auto, superseded=command["user_id"] != stop.user_id):
             reason = "interruption_busy"
         self._fade_to_stop_remember(command, "refused" if reason else "completed", reason,
                                     interruption_id=stop.request_id)
 
-    def _fade_to_stop_release(self, stop, reason, *, resume):
-        """Exact hold settlement, also for future session-loss/silence recovery."""
+    def _fade_to_stop_release(self, stop, reason, *, resume, superseded=False):
+        """Settle the exact hold through the existing transport authority."""
         if stop is None or self._fade_to_stop_active() is not stop or not self._fade_to_stop_can_release(stop):
             return False
         if resume and (self._any_mic_live() or self._remote_dj_reconnecting()):
             return False
         self._fade_to_stop_interruption = None
         self._fade_to_stop_record(stop, "released", reason)
+        self._fade_to_stop_recovery_event(stop, "superseded" if superseded else "released", reason)
         # Start Next already owns the newly started occurrence. Explicit
         # Auto uses the existing withheld handoff, including log exhaustion.
         if resume:
@@ -245,6 +266,164 @@ class FadeToStopTransport:
     def _fade_to_stop_can_release(stop):
         return (stop.phase == "holding" and time.monotonic() >= stop.restore_until
                 and not any(d.retirement in {"retiring", "isolation_failed"} for d in stop.decks.values()))
+
+    def _fade_to_stop_recovery_event(self, stop, disposition, reason):
+        event = (disposition, reason)
+        if event in stop.recovery_events:
+            return
+        stop.recovery_events.add(event)
+        detail = {"request_id": stop.request_id, "disposition": disposition, "reason": reason,
+                  "owner_scope": "remote_dj" if stop.attempt_id else "studio"}
+        print(f"  Fade to Stop [{stop.request_id}]: {disposition} ({reason})")
+
+        def record():
+            emit_event(
+                category="engine", title="Fade to Stop " + {
+                    "released": {
+                        "session_loss": "recovered after session loss",
+                        "silence_timeout": "recovered after silence",
+                    }.get(reason, "released by operator"),
+                    "superseded": "superseded by operator",
+                    "deferred": "recovery deferred",
+                    "unconfirmed": "recovery unconfirmed",
+                }[disposition],
+                level="warning" if disposition == "unconfirmed" else "info", detail=detail,
+                dedupe_key=f"engine|fade_to_stop|{stop.request_id}|{disposition}|{reason}",
+            )
+            return False
+
+        # Persist only meaningful transitions, away from meter processing.
+        GLib.idle_add(record)
+
+    def _fade_to_stop_reset_meter(self):
+        stop = self._fade_to_stop_active()
+        if stop is not None:
+            stop.meter_after = time.monotonic()
+            stop.meter_last = stop.silent_since = None
+
+    def _fade_to_stop_recovery_ready(self, stop):
+        return (
+            getattr(self, "running", False) and self._fade_to_stop_active() is stop
+            and self.manual_mode and stop.outcome == "completed"
+            and self._fade_to_stop_can_release(stop)
+            and getattr(self, "_start_next_active", None) is None
+        )
+
+    def _fade_to_stop_session_finalized(self, session, attempt_id, slot):
+        stop = self._fade_to_stop_active()
+        if (stop is None or not getattr(self, "running", False) or stop.attempt_id != attempt_id
+                or stop.owner_session is not session or stop.user_id != session.user_id
+                or self.remote_dj_session is not None):
+            return
+        try:
+            isolated = (slot is not None and slot.session is session and slot.remote_gate.get_property("volume") == 0.0
+                        and slot.selector.get_property("active-pad") == slot.silence_pad)
+        except Exception:
+            isolated = False
+        if not isolated:
+            self._fade_to_stop_recovery_event(stop, "unconfirmed", "session_isolation")
+            return
+        stop.owner_session = None
+        stop.session_loss_pending = True
+        # Let the existing teardown path schedule native cleanup first.
+        GLib.idle_add(self._fade_to_stop_recover_session_loss, stop)
+
+    def _fade_to_stop_recover_session_loss(self, stop):
+        if self._fade_to_stop_active() is not stop or not stop.session_loss_pending:
+            return False
+        if stop.outcome == "unconfirmed":
+            self._fade_to_stop_recovery_event(stop, "unconfirmed", "deck_retirement")
+        if self._fade_to_stop_recovery_ready(stop):
+            if self._any_mic_live() or self._remote_dj_reconnecting():
+                self._fade_to_stop_recovery_event(stop, "deferred", "independent_live_authority")
+            else:
+                self._fade_to_stop_release(stop, "session_loss", resume=True)
+        return False
+
+    def _fade_to_stop_recovery_tick(self, stop):
+        if stop.session_loss_pending:
+            self._fade_to_stop_recover_session_loss(stop)
+        elif self._fade_to_stop_recovery_ready(stop) and stop.silence_policy.enabled:
+            last = stop.meter_last[0] if stop.meter_last else stop.meter_after
+            if time.monotonic() - last > MAX_SAMPLE_AGE_S and not self._remote_dj_reconnecting():
+                self._fade_to_stop_recovery_event(stop, "unconfirmed", "meter_evidence")
+
+    def _fade_to_stop_meter(self, structure, rms, interval_ns):
+        stop = self._fade_to_stop_active()
+        if (stop is None or stop.session_loss_pending or not stop.silence_policy.enabled
+                or not self._fade_to_stop_recovery_ready(stop) or self._remote_dj_reconnecting()):
+            if stop is not None and stop.meter_last is not None:
+                self._fade_to_stop_reset_meter()
+            return
+        now = time.monotonic()
+        try:
+            start = structure.get_value("running-time")
+            duration = structure.get_value("duration")
+            clock = self.main_pipeline.get_clock()
+            running = clock.get_time() - self.main_pipeline.get_base_time()
+            end = start + duration
+            age = (running - end) / Gst.SECOND
+            valid = (
+                len(rms) == 2 and all(type(value) in (float, int) and math.isfinite(value) for value in rms)
+                and 0 <= start < Gst.CLOCK_TIME_NONE and interval_ns // 2 <= duration <= interval_ns * 3 // 2
+                and -interval_ns / Gst.SECOND <= age <= MAX_SAMPLE_AGE_S
+            )
+        except (AttributeError, KeyError, OverflowError, TypeError, ValueError):
+            valid = False
+        if not valid:
+            stop.meter_last = stop.silent_since = None
+            self._fade_to_stop_recovery_event(stop, "unconfirmed", "meter_evidence")
+            return
+        if now - age - duration / Gst.SECOND < stop.meter_after:
+            return
+        previous = stop.meter_last
+        if previous is None or abs(start - previous[1]) > METER_CONTINUITY_NS or now - previous[0] > MAX_SAMPLE_AGE_S:
+            if previous is not None:
+                self._fade_to_stop_recovery_event(stop, "unconfirmed", "meter_evidence")
+            stop.silent_since = None
+        stop.meter_last = now, end
+        if max(rms) >= stop.silence_policy.threshold_dbfs:
+            stop.silent_since = None
+            return
+        if stop.silent_since is None:
+            stop.silent_since = now, end
+        first_time, first_end = stop.silent_since
+        timeout = stop.silence_policy.timeout_s
+        if now - first_time >= timeout and end - first_end >= timeout * Gst.SECOND:
+            stop.silent_since = None
+            self._fade_to_stop_recover_silence(stop)
+
+    def _fade_to_stop_recover_silence(self, stop):
+        if not self._fade_to_stop_recovery_ready(stop) or self._remote_dj_reconnecting():
+            return
+        session = self.remote_dj_session
+        if self.mic_live or (self._remote_dj_gate_open() and session is not stop.owner_session):
+            self._fade_to_stop_recovery_event(stop, "deferred", "independent_live_authority")
+            return
+        if stop.attempt_id:
+            attempt = getattr(session, "connection_attempt", None)
+            if (session is None or session is not stop.owner_session or session.user_id != stop.user_id
+                    or attempt is None or attempt.attempt_id != stop.attempt_id or attempt.status != "connected"
+                    or session.slot_id is None):
+                self._fade_to_stop_recovery_event(stop, "unconfirmed", "remote_mic_identity")
+                return
+            try:
+                slot = self.dj_slots[session.slot_id]
+                if slot.session is not session:
+                    raise ValueError("Remote Mic slot changed")
+                if slot.remote_gate.get_property("volume") != 0.0 or session.gate_desired:
+                    if not self._remote_dj_user_may_gate(stop.user_id):
+                        self._fade_to_stop_recovery_event(stop, "unconfirmed", "remote_mic_authority")
+                        return
+                    self._remote_dj_force_gate_off(
+                        session, stop.attempt_id, reason="fade_to_stop_silence", user_id=stop.user_id,
+                    )
+                if slot.remote_gate.get_property("volume") != 0.0 or session.gate_desired:
+                    raise ValueError("Remote Mic is not muted")
+            except Exception:
+                self._fade_to_stop_recovery_event(stop, "unconfirmed", "remote_mic_mute")
+                return
+        self._fade_to_stop_release(stop, "silence_timeout", resume=True)
 
     def _fade_to_stop_poll(self, stop):
         if stop is None or self._fade_to_stop_active() is not stop or stop.phase != "fading":
@@ -310,6 +489,7 @@ class FadeToStopTransport:
             return
         self._fade_to_stop_clear_timer(stop)
         stop.phase = "holding"
+        stop.meter_after = time.monotonic()
         stop.outcome, stop.reason = outcome, reason
         self._next_triggered = False
         if outcome != "completed":
@@ -333,6 +513,7 @@ class FadeToStopTransport:
         pending, stop.pending_mode = stop.pending_mode, None
         if pending is not None:
             self._fade_to_stop_apply_mode(stop, pending)
+        self._fade_to_stop_recover_session_loss(stop)
 
     def _fade_to_stop_record(self, stop, outcome, reason):
         self._fade_to_stop_remember(

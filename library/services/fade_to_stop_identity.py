@@ -6,6 +6,7 @@ from django.utils.crypto import constant_time_compare, salted_hmac
 
 from library.services import remote_dj_gate_identity as remote
 from library.services import start_next_identity as transport
+from library.services.fade_to_stop_policy import SilenceRecovery
 
 
 STOP = "fade_to_stop"
@@ -54,7 +55,7 @@ def _proof(command):
     return salted_hmac(_SALT, message, algorithm="sha256").hexdigest()
 
 
-def build_command(body, *, user_id, issued_at_ms, fade_ms, release_manual):
+def build_command(body, *, user_id, issued_at_ms, fade_ms, release_manual, silence_recovery=SilenceRecovery()):
     action = body["action"]
     command = {
         "command": action,
@@ -68,6 +69,7 @@ def build_command(body, *, user_id, issued_at_ms, fade_ms, release_manual):
         "interruption_id": body.get("interruption_id"),
         "fade_ms": fade_ms,
         "release_manual": release_manual,
+        "silence_recovery": silence_recovery.payload() if action == STOP else None,
     }
     return {**command, "proof": _proof(command)}
 
@@ -75,7 +77,7 @@ def build_command(body, *, user_id, issued_at_ms, fade_ms, release_manual):
 def valid_command(data, *, min_fade_ms, max_fade_ms):
     if set(data) != {
         "command", "request_id", "client_request_id", "user_id", "engine_instance", "issued_at_ms",
-        "expected", "attempt_id", "interruption_id", "fade_ms", "release_manual", "proof",
+        "expected", "attempt_id", "interruption_id", "fade_ms", "release_manual", "silence_recovery", "proof",
     }:
         return False
     action, user, client = data["command"], data["user_id"], data["client_request_id"]
@@ -97,6 +99,10 @@ def valid_command(data, *, min_fade_ms, max_fade_ms):
         return False
     try:
         transport.parse_expected_live_decks(data["expected"])
+        if action == STOP:
+            SilenceRecovery.parse(data["silence_recovery"])
+        elif data["silence_recovery"] is not None:
+            return False
     except ValueError:
         return False
     return constant_time_compare(data["proof"], _proof(data))

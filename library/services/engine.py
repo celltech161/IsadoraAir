@@ -3189,6 +3189,11 @@ class PlaybackEngine(FadeToStopTransport):
         # iterable -- list(...) unpacks it to a plain list of floats.
         try:
             rms = list(structure.get_value("rms")) or []
+        except Exception:
+            self._fade_to_stop_meter(structure, None, LEVEL_INTERVAL_MS * Gst.MSECOND)
+            return True
+        self._fade_to_stop_meter(structure, rms, LEVEL_INTERVAL_MS * Gst.MSECOND)
+        try:
             peak = list(structure.get_value("peak")) or []
             decay = list(structure.get_value("decay")) or []
         except Exception:
@@ -13897,8 +13902,9 @@ class PlaybackEngine(FadeToStopTransport):
             return
         self._next_triggered = False
         to_silence = active["phase"] == "to_silence"
-        if not to_silence and active.get("fade_to_stop") is not None:
-            self._fade_to_stop_release(active["fade_to_stop"], "start_next", resume=False)
+        stop = active.get("fade_to_stop")
+        if not to_silence and stop is not None:
+            self._fade_to_stop_release(stop, "start_next", resume=False, superseded=active["user_id"] != stop.user_id)
         manual_released = False
         if (
             not to_silence
@@ -17085,6 +17091,7 @@ class PlaybackEngine(FadeToStopTransport):
 
         if not attempt.mark_reconnecting():
             return False
+        self._fade_to_stop_reset_meter()
         # One advance per recovery episode: a queued pre-recovery press may
         # not create fresh intent after the protective mute. Already-applied
         # gate_desired is deliberately preserved by the accepted B1 contract.
@@ -17150,6 +17157,7 @@ class PlaybackEngine(FadeToStopTransport):
             _dj_diag(session, f"recovery_deadline_cancelled trigger={trigger}")
         if not attempt.mark_recovered():
             return False
+        self._fade_to_stop_reset_meter()
         session.recovery_reason = None
         session.media_recovery_observations = 0
         session.media_recovery_first_monotonic = None
@@ -17755,6 +17763,7 @@ class PlaybackEngine(FadeToStopTransport):
         self._remote_dj_mark(session, "session_stopped")
         if attempt is not None:
             attempt.end(end_reason, emergency_mute=getattr(session, "emergency_latch", None) is not None)
+            self._fade_to_stop_session_finalized(session, attempt_id, slot)
 
         if not elements:
             # Nothing native to wait for: release the slot immediately.
@@ -19550,7 +19559,9 @@ class PlaybackEngine(FadeToStopTransport):
         self._sweep_active_message_queue()
         if getattr(self, "_start_next_active", None) is not None:
             self._start_next_watchdog()
-        if self._fade_to_stop_active() is not None:
+        stop = self._fade_to_stop_active()
+        if stop is not None:
+            self._fade_to_stop_recovery_tick(stop)
             self._write_state()
             return True
 
