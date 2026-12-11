@@ -685,10 +685,6 @@ class Command(BaseCommand):
 
         wave_dir = get_waveforms_dir()
 
-        # Loaded once for the whole run, not once per track -- see
-        # extract_credited_artists's bare '&'/'and' gate.
-        existing_artist_names_casefolded = load_existing_artist_names_casefolded()
-
         qs = Track.objects.filter(filepath__isnull=False)
         if not force:
             # An explicit request, or a Track without a Next Start (never analyzed, or nothing
@@ -709,6 +705,9 @@ class Command(BaseCommand):
             "category__next_start_threshold_db_override",
             "category__cue_in_threshold_db_override",
         ))
+
+        # The bare '&'/'and' credit split uses one shared artist set per nonempty run.
+        existing_artist_names_casefolded = load_existing_artist_names_casefolded() if tracks else None
 
         total = len(tracks)
         self.stdout.write(f"Found {total} tracks to analyze.")
