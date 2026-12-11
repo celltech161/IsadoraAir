@@ -101,6 +101,50 @@ class ReadinessTests(SimpleTestCase):
                 error.__cause__ = DriverError(sqlstate)
                 self.assertEqual(startup._transient(error), expected)
 
+    def test_permanent_errors_win_in_both_address_orderings(self):
+        refused = REFUSED + "\n\tIs the server running on that host and accepting TCP/IP connections?"
+        for permanent in (
+            'connection to server at "private-host" failed: FATAL:  password authentication failed for user "private-user"',
+            'connection to server at "private-host" failed: FATAL:  database "private-db" does not exist',
+            'connection to server at "private-host" failed: FATAL:  permission denied for database "private-db"',
+            'could not translate host name "private-host" to address: Name or service not known',
+        ):
+            for lines in ((refused, permanent), (permanent, refused)):
+                with self.subTest(lines=lines):
+                    error = connection_error("\n".join(lines))
+                    self.assertFalse(startup._transient(error))
+                    self.candidate.reset_mock()
+                    with mock.patch.object(startup, "_check_connection", side_effect=error) as check:
+                        with self.assertRaisesMessage(startup.StartupDatabaseError, startup.PERMANENT_MESSAGE):
+                            startup._probe(self.candidate, 60, self.warn)
+                    check.assert_called_once()
+                    self.candidate.close.assert_called_once()
+        self.assertEqual(self.elapsed, 0)
+        self.warn.assert_not_called()
+
+    def test_multiple_transient_addresses_and_known_driver_continuations_retry(self):
+        error = connection_error(
+            REFUSED + "\n\tIs the server running on that host and accepting TCP/IP connections?\n"
+            'connection to server at "other-host" failed: FATAL:  the database system is starting up\n'
+            "DETAIL:  Consistent recovery state has not been yet reached.\n"
+            'connection to server at "third-host" failed: server closed the connection unexpectedly\n'
+            "\tThis probably means the server terminated abnormally\n"
+            "\tbefore or while processing the request.\n"
+        )
+        self.assertTrue(startup._transient(error))
+
+    def test_unknown_missing_file_and_missing_socket_fail_closed_even_with_a_refusal(self):
+        for reason in (
+            'connection to server at "unknown" failed: an unrecognized driver response',
+            'root certificate file "private-cert" does not exist',
+            'connection to server on socket "/fixture/.s.PGSQL.5432" failed: No such file or directory\n'
+            "\tIs the server running locally and accepting connections on that socket?",
+            'connection to server at "private-host" failed: FATAL:  extension says: connection refused',
+        ):
+            with self.subTest(reason=reason):
+                self.assertFalse(startup._transient(connection_error(reason)))
+                self.assertFalse(startup._transient(connection_error(f"{REFUSED}\n{reason}")))
+
     def test_lightweight_query_and_per_attempt_driver_cap(self):
         for remaining, configured, expected in ((60, None, 5), (3.9, 20, 3), (0.5, 20, 2), (60, 3, 3)):
             with self.subTest(remaining=remaining, configured=configured):

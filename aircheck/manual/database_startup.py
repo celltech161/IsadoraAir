@@ -25,29 +25,39 @@ def _transient(error):
         return False
     if cause.pgcode is not None:
         return cause.pgcode in {"08006", "57P01", "57P02", "57P03"}
-    # libpq connect errors often have no SQLSTATE, including authentication
-    # failures. Match the transport suffix or server reason, never the DSN.
+    # Without SQLSTATE, every address must have a recognized transient
+    # failure. A refusal on one address cannot hide an authentication,
+    # configuration or unrecognized failure on another.
+    transport = {
+        "connection refused", "connection timed out", "operation timed out",
+        "timeout expired", "connection reset by peer", "server closed the connection unexpectedly",
+    }
+    server_startup = {
+        "the database system is starting up",
+        "the database system is shutting down",
+        "the database system is in recovery mode",
+        "the database system is not yet accepting connections",
+    }
+    continuations = {
+        "is the server running on that host and accepting tcp/ip connections?",
+        "is the server running locally and accepting connections on that socket?",
+        "this probably means the server terminated abnormally",
+        "before or while processing the request.",
+    }
+    retryable = False
     for line in str(cause).splitlines():
         reason = line.strip().casefold()
-        if " fatal:" in reason and reason.startswith("connection to server "):
-            reason = reason.partition(" fatal:")[2].strip()
-        elif reason.startswith("fatal:"):
-            reason = reason.removeprefix("fatal:").strip()
-        if reason in {
-            "timeout expired", "server closed the connection unexpectedly",
-            "the database system is starting up",
-            "the database system is shutting down",
-            "the database system is in recovery mode",
-            "the database system is not yet accepting connections",
-        }:
-            return True
-        if reason.startswith("connection to server ") and reason.endswith((
-            ": connection refused", ": connection timed out", ": operation timed out",
-            ": timeout expired", ": connection reset by peer",
-            ": server closed the connection unexpectedly",
-        )):
-            return True
-    return False
+        if not reason or (retryable and (reason in continuations or reason.startswith(("detail:", "hint:")))):
+            continue
+        if reason.startswith("connection to server "):
+            reason = reason.partition(" failed:")[2].strip()
+        if reason.startswith("fatal:"):
+            if reason.removeprefix("fatal:").strip() not in server_startup:
+                return False
+        elif reason not in transport and reason not in server_startup:
+            return False
+        retryable = True
+    return retryable
 
 
 def _check_connection(candidate, remaining):
