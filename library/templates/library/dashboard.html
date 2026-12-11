@@ -5313,7 +5313,9 @@ function fadeStopReconcile(data, block) {
     }
     const records = block?.recent || [];
     const sn = p.action === BOUND_START_NEXT ? startNextBlock(data) : null;
-    const result = records.find(byPress) || sn?.recent.find(byPress);
+    const hold = block?.active;
+    const settled = p.action === FADE_STOP && hold?.phase === 'holding' && hold.outcome && byPress(hold) ? hold : null;
+    const result = records.find(byPress) || sn?.recent.find(byPress) || settled;
     if (result) {
       fadeStopUi.pending = null;
       fadeStopResult(result, p.action);

@@ -11,6 +11,7 @@ from gi.repository import Gst
 
 from library.models import PlayEvent
 from library.services import fade_to_stop_identity as identity
+from library.services.fade_to_stop_policy import SilenceRecovery
 from library.tests._transport_harness import (
     RATE, TransportHarness, live_decks_expected, patch_voicetracks, pump, running_seconds,
     start_next_command, wait_until,
@@ -19,7 +20,7 @@ from library.tests import test_start_next_accounting_2_23 as ledger
 
 
 def command(engine, action=identity.STOP, *, fade_ms=250, release_manual=False, user_id=1,
-            attempt_id=None, issued_at_ms=None, **overrides):
+            attempt_id=None, issued_at_ms=None, silence_recovery=SilenceRecovery(), **overrides):
     stop = engine._fade_to_stop_active()
     body = {
         "action": action, "engine_instance": engine._engine_session_id,
@@ -31,7 +32,7 @@ def command(engine, action=identity.STOP, *, fade_ms=250, release_manual=False, 
     if attempt_id is not None:
         body["attempt_id"] = attempt_id
     return identity.build_command(body, user_id=user_id, issued_at_ms=issued_at_ms or int(time.time() * 1000),
-                                  fade_ms=fade_ms, release_manual=release_manual)
+                                  fade_ms=fade_ms, release_manual=release_manual, silence_recovery=silence_recovery)
 
 
 def airborne(engine, slot):

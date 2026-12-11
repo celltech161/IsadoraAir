@@ -125,3 +125,40 @@ class FadeToStopEndpointTests(TestCase):
                 state.write_text(json.dumps({"timestamp": 1, "fade_to_stop": {"active": {"outcome": "completed"}}}))
                 public = self.client.get(path).json()["fade_to_stop"]
                 self.assertEqual((public["available"], public["active"]), (False, None))
+
+    def test_recovery_policy_is_snapshotted_and_signed_and_invalid_saved_value_refuses(self):
+        saved = PlayoutTransportConfig.load()
+        saved.fade_stop_silence_timeout_s = 45
+        saved.fade_stop_silence_threshold_dbfs = -63
+        saved.fade_stop_silence_enabled = False
+        saved.save()
+        self.assertEqual(self.post(self.studio, self.body()).status_code, 202)
+        first = self.enqueue.call_args.args[0]
+        self.assertEqual(first["silence_recovery"], {"enabled": False, "timeout_s": 45, "threshold_dbfs": -63})
+        saved.fade_stop_silence_timeout_s = 120
+        saved.save()
+        self.assertEqual(self.post(self.studio, self.body(client_request_id="operator-press-0002")).status_code, 202)
+        second = self.enqueue.call_args.args[0]
+        self.assertEqual(second["silence_recovery"]["timeout_s"], 120)
+        self.assertEqual(first["silence_recovery"]["timeout_s"], 45)
+        first["silence_recovery"]["timeout_s"] = 50
+        self.assertFalse(identity.valid_command(first, min_fade_ms=250, max_fade_ms=10000))
+        saved.fade_stop_silence_timeout_s = 7
+        saved.save()
+        refused = self.post(self.studio, self.body(client_request_id="operator-press-0003"))
+        self.assertEqual((refused.status_code, refused.json()["reason"]), (409, "invalid_recovery_policy"))
+        self.assertEqual(self.enqueue.call_count, 2)
+
+    def test_status_only_grants_the_current_account_its_scope(self):
+        with TemporaryDirectory() as tmp:
+            import time
+            state = Path(tmp) / "engine_state.json"
+            state.write_text(json.dumps({**self.state, "timestamp": time.time()}))
+            with patch("library.views.ENGINE_STATE_PATH", state):
+                self.client.force_login(self.remote)
+                path = "/api/engine/status/"
+                flags = self.client.get(path).json()["fade_to_stop_authority"]
+                self.assertEqual(flags, {"studio": False, "remote_dj": True})
+                RoleCapability.objects.filter(role__name="Remote Host", capability__slug="playout.manual_mode").delete()
+                flags = self.client.get(path).json()["fade_to_stop_authority"]
+                self.assertEqual(flags, {"studio": False, "remote_dj": False})

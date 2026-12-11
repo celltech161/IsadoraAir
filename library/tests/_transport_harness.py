@@ -128,7 +128,7 @@ def make_item(track, item_id):
 class TransportHarness:
     """One engine plus its media, queue and recording hooks."""
 
-    def __init__(self, testcase, *, appsink=False, sync=True):
+    def __init__(self, testcase, *, appsink=False, sync=True, program_meter=False):
         self.testcase = testcase
         self.temp_dir = tempfile.TemporaryDirectory(prefix="isadoraair-2.23-transport.")
         testcase.addCleanup(self.temp_dir.cleanup)
@@ -136,7 +136,7 @@ class TransportHarness:
         self.on_log_exhausted_calls = []
         self.program_buffers = []   # (running_seconds, left-channel float samples)
         self.claims = []            # LogItem ids in the order decks claimed them
-        self.engine = self._build_engine(appsink=appsink, sync=sync)
+        self.engine = self._build_engine(appsink=appsink, sync=sync, program_meter=program_meter)
         testcase.addCleanup(self._cleanup)
         self._patches = [
             patch.object(eng_module, "emit_event", new=lambda **_kwargs: None),
@@ -148,7 +148,7 @@ class TransportHarness:
             testcase.addCleanup(mocked.stop)
 
     # -- construction -----------------------------------------------------
-    def _build_engine(self, *, appsink, sync):
+    def _build_engine(self, *, appsink, sync, program_meter):
         engine = object.__new__(PlaybackEngine)
         engine._lock = threading.RLock()
         engine.running = True
@@ -200,11 +200,19 @@ class TransportHarness:
         engine.master_mixer.set_property("output-buffer-duration", 10 * Gst.MSECOND)
         engine.master_mixer.link(convert)
         convert.link(caps)
-        caps.link(sink)
+        if program_meter:
+            engine.output_level = Gst.ElementFactory.make("level", "output_level")
+            engine.output_level.set_property("interval", eng_module.LEVEL_INTERVAL_MS * Gst.MSECOND)
+            engine.main_pipeline.add(engine.output_level)
+            assert caps.link(engine.output_level) and engine.output_level.link(sink)
+        else:
+            caps.link(sink)
 
         bus = engine.main_pipeline.get_bus()
         bus.add_signal_watch()
         bus.connect("message::error", engine._on_main_bus_error)
+        if program_meter:
+            bus.connect("message::element", engine._on_element_message)
         engine.pipeline_sample_rate = RATE
         engine.decks = {"A": None, "B": None}
         engine._deck_bin_map = {}
