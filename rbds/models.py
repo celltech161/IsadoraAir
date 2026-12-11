@@ -36,7 +36,7 @@ DYNAMIC_PS_MODE_CHOICES = [
     (1, "Mode 1 — Scroll by 1 character"),
     (2, "Mode 2 — Word-aligned scrolling"),
     (3, "Mode 3 — Scroll by 1 character, blank spacing at start/end"),
-    (4, "Mode 4 — Pack words and scroll long words"),
+    (4, "Mode 4 — Word-aligned + scroll long words"),
 ]
 # Long PS ([P2] 2.3F2) content source -- deliberately an explicit
 # choices field, not a boolean, so a future source type (e.g. a

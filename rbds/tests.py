@@ -11,7 +11,7 @@ from unittest import mock
 from django.apps import apps as django_apps
 from django.contrib import admin as django_admin
 from django.core.exceptions import ValidationError
-from django.test import SimpleTestCase, TestCase
+from django.test import RequestFactory, SimpleTestCase, TestCase
 
 from rbds.admin import RBDSConfigAdmin
 from rbds.models import RBDSConfig, RBDSMessage, RBDSPSFrame
@@ -2846,6 +2846,11 @@ class RBDSConfigAdminGeneratedPsPreviewTests(TestCase):
         self.assertIn("[ 2]", rendered)
 
     def test_hybrid_choice_validates_persists_and_previews_windowed_frames(self):
+        request = RequestFactory().get("/")
+        request.user = mock.Mock(is_superuser=True)
+        form = self.model_admin.get_form(request, self.config)(instance=self.config)
+        self.assertIn('<option value="4">Mode 4 — Word-aligned + scroll long words</option>',
+                      str(form["dynamic_ps_mode"]))
         self.config.ps_mode = "generated"
         self.config.dynamic_ps_mode = 4
         self.config.dynamic_ps_text = "ON THE AIR BROADCASTING"
