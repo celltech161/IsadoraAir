@@ -18,6 +18,7 @@ nothing here can reach /run/isadoraair/engine_cmd.d.
 """
 import json
 import re
+from html.parser import HTMLParser
 from pathlib import Path
 from unittest.mock import patch
 
@@ -208,19 +209,38 @@ class ConsoleRenderedMarkupTests(TestCase):
         for gone in ('id="rdjEmergencyMuteBtn"', 'id="rdjKickBtn"', 'id="rdjAdminBar"'):
             self.assertNotIn(gone, remote)
 
+    def _assert_keep_manual(self, row):
+        # r0159 Fade to Stop: Keep Manual follows the Auto/Manual control. It
+        # is rendered hidden (the page reveals it only during a Fade to Stop
+        # hold), its accessible name is its visible text, and it sends only
+        # the action-bound fade_to_stop_manual command.
+        tag = re.search(r'<button[^>]*\bid="keepManualBtn"[^>]*>([^<]*)</button>', row)
+        self.assertIsNotNone(tag, "Keep Manual button missing from the operations row")
+        opening = tag.group(0)[:tag.group(0).index(">") + 1]
+        self.assertRegex(opening, r'\shidden[\s>]')
+        self.assertEqual(tag.group(1).strip(), "Keep Manual")
+        self.assertIn('title="End Fade to Stop recovery and keep ordinary Manual mode"', opening)
+        self.assertIn("onclick=\"sendFadeStop('fade_to_stop_manual')\"", opening)
+        self.assertNotIn("aria-hidden", opening)
+
     def test_full_console_ops_row_order(self):
         self.client.force_login(self.superuser)
         row = self._ops_row(self.client.get("/").content.decode("utf-8"))
         ids = re.findall(r'<button[^>]*\bid="([A-Za-z]+Btn)"', row)
         self.assertEqual(
-            ids, ["manualAircheckBtn", "lineInBtn", "micPttBtn", "manualModeBtn", "remoteDjGateBtn", "remoteDjConnectBtn"]
+            ids, ["manualAircheckBtn", "lineInBtn", "micPttBtn", "manualModeBtn", "keepManualBtn",
+                  "remoteDjGateBtn", "remoteDjConnectBtn"]
         )
+        self._assert_keep_manual(row)
 
     def test_remote_dj_ops_row_omits_studio_only_controls(self):
         self.client.force_login(self.remote_host)
         row = self._ops_row(self.client.get("/remote-dj/").content.decode("utf-8"))
         ids = re.findall(r'<button[^>]*\bid="([A-Za-z]+Btn)"', row)
-        self.assertEqual(ids, ["manualModeBtn", "remoteDjGateBtn", "remoteDjConnectBtn"])
+        self.assertEqual(ids, ["manualModeBtn", "keepManualBtn", "remoteDjGateBtn", "remoteDjConnectBtn"])
+        for studio_only in ("manualAircheckBtn", "lineInBtn", "micPttBtn"):
+            self.assertNotIn(f'id="{studio_only}"', row)
+        self._assert_keep_manual(row)
 
     def test_icon_definitions_render_once_on_both_pages(self):
         for user, path in ((self.superuser, "/"), (self.remote_host, "/remote-dj/")):
@@ -229,6 +249,48 @@ class ConsoleRenderedMarkupTests(TestCase):
                 content = self.client.get(path).content.decode("utf-8")
                 self.assertEqual(content.count('class="console-icon-defs"'), 1)
                 self.assertEqual(content.count('<symbol id="icon-mic-remote"'), 1)
+
+
+class _MarkupOutline(HTMLParser):
+    """Element order, nesting and attributes for one template fragment.
+    Django template tags are plain text to the parser, so callers pass a
+    single branch of any conditional."""
+
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+    def __init__(self, source):
+        super().__init__(convert_charrefs=True)
+        self.stack, self.elements, self.closed_at = [], {}, {}
+        self.line_offsets = [0]
+        for line in source.splitlines(keepends=True):
+            self.line_offsets.append(self.line_offsets[-1] + len(line))
+        self.feed(source)
+        self.close()
+
+    def _offset(self):
+        line, column = self.getpos()
+        return self.line_offsets[line - 1] + column
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        node = {"tag": tag, "attrs": attrs,
+                "ancestors": [n["attrs"]["id"] for n in self.stack if n["attrs"].get("id")]}
+        if "id" in attrs:
+            if attrs["id"] in self.elements:
+                raise AssertionError(f"duplicate id {attrs['id']!r} in one template branch")
+            node["order"] = len(self.elements)
+            self.elements[attrs["id"]] = node
+        if tag not in self.VOID:
+            self.stack.append(node)
+
+    def handle_endtag(self, tag):
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index]["tag"] == tag:
+                ident = self.stack[index]["attrs"].get("id")
+                if ident:
+                    self.closed_at[ident] = self._offset()
+                del self.stack[index:]
+                return
 
 
 class ConsoleTemplateContractTests(SimpleTestCase):
@@ -409,10 +471,45 @@ class ConsoleTemplateContractTests(SimpleTestCase):
         self.assertLess(row.rindex('id="startNextSlot"'), row.index('id="deck-B"'))
         self.assertIn('id="startNextBtn"', holder)
         self.assertIn('aria-describedby="startNextStatus"', holder)
-        self.assertIn('role="status" aria-live="polite"', holder)
         self.assertIn('<div class="start-next-slot" id="startNextSlot" hidden></div>', other)
         self.assertIn(".console-remote_dj .start-next-slot { order: 2; }", self.template)
         self.assertIn(".console-remote_dj .deck-panel.deck-mode-preview { order: 3; }", self.template)
+
+        # r0159 Fade to Stop. A holder's view of the page: its branch of the
+        # slot conditional, then everything after the row up to the queue.
+        slot_endif = other.index("{% endif %}")
+        self.assertNotIn("Status", other[:slot_endif])  # the placeholder has no status region
+        holder_view = holder + other[slot_endif + len("{% endif %}"):]
+        outline = _MarkupOutline(holder_view)
+        elements = outline.elements
+        # Start Next above Fade to Stop, both inside the existing central slot
+        # (a column flex box) between the decks.
+        for button in ("startNextBtn", "fadeToStopBtn"):
+            self.assertEqual(elements[button]["ancestors"][-2:], ["decksRow", "startNextSlot"])
+        self.assertLess(elements["deck-A"]["order"], elements["startNextSlot"]["order"])
+        self.assertLess(elements["startNextBtn"]["order"], elements["fadeToStopBtn"]["order"])
+        self.assertLess(elements["fadeToStopBtn"]["order"], elements["deck-B"]["order"])
+        self.assertIn("  .start-next-slot {\n    flex-direction: column;", self.template)
+        # Each button names its own status region.
+        self.assertEqual(elements["startNextBtn"]["attrs"].get("aria-describedby"), "startNextStatus")
+        self.assertEqual(elements["fadeToStopBtn"]["attrs"].get("aria-describedby"), "fadeToStopStatus")
+        # Both regions are unique polite live regions after the deck row, so
+        # their messages never add to the row's height.
+        after_row = holder_view[outline.closed_at["decksRow"]:]
+        for status in ("startNextStatus", "fadeToStopStatus"):
+            with self.subTest(status=status):
+                self.assertEqual(self.template.count(f'id="{status}"'), 1)
+                attrs = elements[status]["attrs"]
+                self.assertEqual((attrs.get("role"), attrs.get("aria-live")), ("status", "polite"))
+                self.assertNotIn("decksRow", elements[status]["ancestors"])
+                self.assertLess(elements["deck-B"]["order"], elements[status]["order"])
+                self.assertIn(f'id="{status}"', after_row)
+        # ...and stay capability-gated: everything between the row and the
+        # queue is one console_caps.start_next conditional.
+        gated = after_row[after_row.index("</div>") + len("</div>"):].strip()
+        self.assertTrue(gated.startswith("{% if console_caps.start_next %}"), gated[:80])
+        self.assertTrue(gated.endswith("{% endif %}"), gated[-80:])
+        self.assertEqual(gated.count("{% if "), 1)
 
     def test_start_next_is_engine_authoritative_with_no_browser_transport_timing(self):
         self.assertIn("const CAN_START_NEXT = CONSOLE_CAPS.start_next === true;", self.template)
@@ -420,8 +517,30 @@ class ConsoleTemplateContractTests(SimpleTestCase):
         # first response was lost (r0117 SN-AUTH-1: the server derives the same
         # request id from the press's client_request_id).
         start_next = self._function("startNext")
-        self.assertEqual(self.template.count("postEngineCommand('/api/engine/start-next/'"), 2)
+        send_fade_stop = self._function("sendFadeStop")
+        # Exactly three callers of the route in the page: Start Next's press and
+        # its single retry, and Fade to Stop's one action-bound request.
+        self.assertEqual(self.template.count("postEngineCommand('/api/engine/start-next/'"), 3)
         self.assertEqual(start_next.count("postEngineCommand('/api/engine/start-next/', body)"), 2)
+        self.assertEqual(send_fade_stop.count("postEngineCommand('/api/engine/start-next/'"), 1)
+        self.assertEqual(
+            send_fade_stop.count("postEngineCommand('/api/engine/start-next/', body, controller.signal)"), 1)
+        # Fade to Stop's request carries its action, a fresh client request id
+        # and the same engine/deck binding, and is not sent without one.
+        self.assertIn("const binding = fadeStopBinding(action);", send_fade_stop)
+        self.assertIn("if (!binding) return;", send_fade_stop)
+        self.assertIn("const body = { action, client_request_id: startNextClientId(), ...binding };", send_fade_stop)
+        self.assertIn("const binding = startNextBinding(data);", self._function("fadeStopBinding"))
+        self.assertIn("if (fadeStopUi.pending || startNextUi.pending) return;", send_fade_stop)
+        # Its only timer bounds the wait for the HTTP response; it never
+        # schedules audio, gain or transport.
+        self.assertEqual(send_fade_stop.count("setTimeout("), 1)
+        self.assertIn("const timer = setTimeout(() => controller.abort(), START_NEXT_CONFIRM_MS);", send_fade_stop)
+        self.assertIn("clearTimeout(timer);", send_fade_stop)
+        for forbidden in ("setInterval", "volume", "gain", "fade_ms", "requestAnimationFrame"):
+            self.assertNotIn(forbidden, send_fade_stop)
+        # 202 only records the request id; completion comes from the engine.
+        self.assertIn("p.requestId = outcome.payload.request_id;", send_fade_stop)
         self.assertIn("if (outcome.kind === 'unconfirmed') {", start_next)
         self.assertIn("const binding = startNextBinding(data);", start_next)
         self.assertIn("if (!binding) return;", start_next)
