@@ -9,6 +9,7 @@ from aircheck.manual import maintenance, protocol, runtime, source, storage
 from aircheck.manual.authority import Authority
 from aircheck.manual.config import RATES
 from aircheck.manual.configuration import LiveConfiguration, native_rate, recording_settings, requested_configuration
+from aircheck.manual.database_startup import StartupDatabaseError, wait_for_database
 from aircheck.manual.recorder import Recorder, boot_identity
 
 
@@ -21,7 +22,11 @@ class Command(BaseCommand):
 
     def handle(self, *args, **opts):
         try:
-            requested = requested_configuration()
+            wait_for_database(warn=self.stderr.write, info=self.stdout.write)
+            try:
+                requested = requested_configuration()
+            except DatabaseError:
+                raise CommandError("Manual Aircheck: could not read recorder configuration from PostgreSQL.") from None
             if not requested.enabled:
                 self.stdout.write("Manual Aircheck is disabled.")
                 return
@@ -52,6 +57,8 @@ class Command(BaseCommand):
 
                 runtime.run(recorder, station, opts["runtime_dir"], worker, reconcile=live.reconcile,
                             coordinator=lambda path: Coordinator(SocketTransport(path)))
+        except StartupDatabaseError as exc:
+            raise CommandError(str(exc)) from None
         except (OSError, ValueError, ValidationError, DatabaseError, source.SourceTopologyError,
                 runtime.ManualServiceError) as exc:
             raise CommandError(str(exc)) from exc
