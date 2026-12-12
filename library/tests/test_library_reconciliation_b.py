@@ -621,6 +621,28 @@ class DuplicateDecisionEndpointTests(_Recon):
         self.assertEqual(list(DuplicateCandidate.objects.filter(track_a=self.b, track_b=self.c)
                               .values_list("resolution", flat=True)), ["keep_both"])
 
+    def test_partial_review_and_closure_follow_completed_scan_reports(self):
+        summary = reverse("library:api-reconciliation-summary")
+        findings = reverse("library:api-reconciliation-findings")
+        self.assertEqual(self.decide(self.a, self.b)[1]["result"], "recorded")
+        updated = reconciliation.run_scan()
+        self.report = updated
+        self.group, = self.of(updated, "duplicate")
+        self.assertEqual(self.group["keep_both_decision_count"], 1)
+        self.assertTrue(self.group["open"])
+        for left, right in ((self.a, self.c), (self.b, self.c)):
+            self.assertEqual(self.decide(left, right)[1]["result"], "recorded")
+
+        self.assertEqual(self.client.get(summary).json()["report"]["counts"]["duplicate_groups_open"], 1)
+        self.assertEqual(self.client.get(findings, {"type": "duplicate", "open": "1"}).json()["total"], 1)
+        completed = reconciliation.run_scan()
+        self.assertEqual(self.client.get(summary).json()["report"]["scan_id"], completed["scan_id"])
+        self.assertEqual(self.client.get(summary).json()["report"]["counts"]["duplicate_groups_open"], 0)
+        self.assertEqual(self.client.get(findings, {"type": "duplicate", "open": "1"}).json()["total"], 0)
+        closed, = self.client.get(findings, {"type": "duplicate"}).json()["items"]
+        self.assertFalse(closed["open"])
+        self.assertEqual((closed["keep_both_decision_count"], closed["pair_count"]), (3, 3))
+
     def test_stale_scans_foreign_pairs_and_non_managers_are_refused(self):
         newer = reconciliation.run_scan()
         self.assertNotEqual(newer["scan_id"], self.report["scan_id"])
