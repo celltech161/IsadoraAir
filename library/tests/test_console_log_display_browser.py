@@ -241,6 +241,34 @@ class _LogDisplayBase(_ConsoleBrowserBase):
                 upcoming = r["state"] == "upcoming"
                 self.assertEqual((r["handle"], r["next"], r["queueRow"]), (upcoming,) * 3)
 
+    def test_dedication_label_distinguishes_same_title_from_the_song(self):
+        self.history[0].update(title="Same title", artist="Same artist", is_dedication_announcement=True)
+        self.history[1].update(title="Same title", artist="Same artist")
+        self.state["queue"][0]["is_dedication_announcement"] = True
+        for user, path in ((self.superuser, "/"), (self.host, "/remote-dj/")):
+            with self.subTest(path=path):
+                page = self.console(user=user, path=path)
+                self.wait_states(page, STANDARD_STATES)
+                rows = {row["id"]: row["cells"] for row in self.rows(page)}
+                self.assertEqual(rows["901"][4:7], ["Same artist", "Same title", "Request/dedication announcement"])
+                self.assertEqual(rows["902"][4:7], ["Same artist", "Same title", "Gold"])
+                self.assertEqual(rows["904"][6], "Request/dedication announcement")
+                self.assertEqual(self.console_errors, [])
+
+    def test_hour_log_labels_the_dedication_from_its_occurrence_category(self):
+        page = self.console(flag=False)
+        page.route("**/api/log/2027-01-15/", lambda route: route.fulfill(json={"logs": []}))
+        page.route("**/api/log/2027-01-15/14/", lambda route: route.fulfill(json={
+            "id": 77, "date": "2027-01-15", "hour": 14, "status": "approved",
+            "items": [{"id": pk, "position": position, "scheduled_time": "2027-01-15T14:00:00Z",
+                       "title": "Same title", "artist": "Same artist", "category": category, "duration": 200}
+                      for position, (pk, category) in enumerate(((901, "Dedications"), (902, "Gold")))],
+        }))
+        page.goto(self.live_server_url + "/logs/?date=2027-01-15&hour=14")
+        page.locator('#logTbody tr[data-item-id="902"]').wait_for()
+        self.assertEqual(page.locator("#logTbody .col-cat").all_text_contents(),
+                         ["Request/dedication announcement", "Gold"])
+
     def test_played_rows_are_darker_with_the_same_hue_and_upcoming_is_untouched(self):
         self.history[1] = hist(902, 2, "Played Two", fill=RED, played=AIRED - 300)
         page = self.console(flag=True)

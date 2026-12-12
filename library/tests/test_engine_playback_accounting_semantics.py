@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stdout
+from io import StringIO
 import tempfile
 import threading
 import inspect
+import time
 from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -240,6 +243,87 @@ class AuthoritativeAirStartTransactionTests(PlaybackAccountingFixture):
 
 
 class DedicationAndContinuationTests(PlaybackAccountingFixture):
+    def test_dedication_retry_and_associated_song_log_distinct_committed_occurrences(self):
+        announcement, intro_item = self.make_occurrence(category=self.dedications)
+        song, song_item = self.make_occurrence()
+        announcement.title = song.title
+        announcement.save(update_fields=["title"])
+        request = SongRequest.objects.create(
+            external_request_id="diagnostic-dedication",
+            track=song,
+            status="scheduled",
+            submitted_at=timezone.now(),
+            log_item=song_item,
+            intro_track=announcement,
+            intro_log_item=intro_item,
+        )
+        engine, _ = self.make_engine_deck(announcement, intro_item)
+        self.assertTrue(engine._claim_playback_occurrence(intro_item))
+        at = timezone.now()
+        output = StringIO()
+        with redirect_stdout(output), patch.object(
+            eng_module, "mark_song_requests_aired", side_effect=RuntimeError("fixture retry"),
+        ), patch.object(GLib, "timeout_add_seconds", return_value=9) as retry, patch.object(eng_module, "emit_event"):
+            engine._record_occurrence_air_start("A", 1, intro_item.id, at)
+        self.assertFalse(PlayEvent.objects.exists())
+        self.assertNotIn("Playing:", output.getvalue())
+        self.assertIn(f"Request/dedication announcement (log_item={intro_item.id} track={announcement.id})",
+                      output.getvalue())
+        retry.assert_called_once()
+        callback, *args = retry.call_args.args[1:]
+        with redirect_stdout(output):
+            callback(*args)
+            callback(*args)
+        request.refresh_from_db()
+        self.assertEqual(request.status, "scheduled")
+        self.assertFalse(PlayEvent.objects.exists())
+
+        engine, _ = self.make_engine_deck(song, song_item)
+        self.assertTrue(engine._claim_playback_occurrence(song_item))
+        song_at = at + timedelta(seconds=7)
+        with redirect_stdout(output):
+            engine._record_occurrence_air_start("A", 1, song_item.id, song_at)
+        played = [line.strip() for line in output.getvalue().splitlines() if "Playing:" in line]
+        self.assertEqual(played, [
+            f"[A] Playing: Request/dedication announcement (log_item={intro_item.id} track={announcement.id})",
+            f"[A] Playing: {self.artist.name} - {song.title} (log_item={song_item.id} track={song.id})",
+        ])
+        for item, track, instant in ((intro_item, announcement, at), (song_item, song, song_at)):
+            item.refresh_from_db()
+            track.refresh_from_db()
+            self.assertEqual(item.played_at, instant)
+            self.assertEqual(track.play_count, 1)
+        request.refresh_from_db()
+        self.assertEqual((request.status, request.fulfilled_at), ("fulfilled", song_at))
+        event = PlayEvent.objects.get()
+        self.assertEqual((event.log_item_id_snapshot, event.track_id, event.track_title),
+                         (song_item.id, song.id, song.title))
+        self.assertEqual(announcement.title, song.title)
+
+    def test_trigger_logs_the_candidate_using_cached_occurrence_authority_without_queries(self):
+        ordinary, item = self.make_occurrence()
+        _, intro_item = self.make_occurrence(category=self.dedications)
+        engine, leading = self.make_engine_deck(ordinary, item)
+        engine.running = True
+        engine.manual_mode = False
+        leading.started_at = time.time() - 10
+        for method in ("_check_commands", "_check_stuck_decks", "_reload_queue_if_changed",
+                       "_sweep_active_message_queue", "_vtt_poll", "_warm_track_cache", "_write_state", "_start_next_track"):
+            setattr(engine, method, MagicMock())
+        engine._leading_deck = lambda: leading
+        engine._get_deck_position = lambda _deck: ordinary.next_start_seconds
+        engine._vtt_owns_next_start = lambda: False
+        for candidate, label in ((intro_item, "Request/dedication announcement"), (item, ordinary.title)):
+            with self.subTest(candidate=candidate.id):
+                engine._peek_playable_at_cursor = lambda: candidate
+                engine._next_triggered = False
+                output = StringIO()
+                with self.assertNumQueries(0), redirect_stdout(output):
+                    self.assertTrue(engine._poll_position())
+                self.assertIn(f"queued candidate {label} (log_item={candidate.id} track={candidate.track_id})",
+                              output.getvalue())
+        self.assertEqual(engine._start_next_track.call_count, 2)
+
     def test_dedication_gets_actual_start_and_track_count_but_no_royalty_event(self):
         track, item = self.make_occurrence(category=self.dedications)
         engine, _deck = self.make_engine_deck(track, item)
@@ -346,6 +430,23 @@ class RealBoundaryAccountingIntegrationTests(PlaybackAccountingFixture):
         self.assertEqual(request.status, "scheduled")
         self.assertIsNone(request.fulfilled_at)
         self.assertFalse(PlayEvent.objects.exists())
+
+    def test_prepared_dedication_uses_its_occurrence_label_before_audio_airs(self):
+        with tempfile.TemporaryDirectory(prefix="isadoraair-dedication-diagnostic.") as folder:
+            media_path = Path(folder) / "intro.wav"
+            _write_wav(media_path, frames=44100)
+            track, item = self.make_occurrence(category=self.dedications)
+            track.filepath = str(media_path)
+            track.save(update_fields=["filepath"])
+            engine = self.make_real_engine()
+            output = StringIO()
+            with redirect_stdout(output):
+                deck = engine._create_deck("A", item)
+            self.assertIsNotNone(deck)
+            self.assertIn(f"Prepared claimed occurrence: Request/dedication announcement "
+                          f"(log_item={item.id} track={track.id})", output.getvalue())
+            self.assertTrue(engine._remove_deck(deck))
+            self.assertFalse(PlayEvent.objects.exists())
 
     def test_claim_precedes_real_output_and_phase_a_boundary_commits_once(self):
         temp_dir = tempfile.TemporaryDirectory(prefix="isadoraair-phase-b-boundary.")

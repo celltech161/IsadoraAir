@@ -4447,6 +4447,7 @@ def api_engine_log_items(request, pk):
             "duration": (track.duration_seconds or 0) if track else 0,
             "category": category.code if category else "",
             "fill_color": category.kind.fill_color if category else None,
+            "is_dedication_announcement": bool(item.category and item.category.code == "Dedications"),
             "intro_until_seconds": track.intro_until_seconds if track else None,
             "played_at": item.played_at.timestamp() if item.played_at else None,
         })

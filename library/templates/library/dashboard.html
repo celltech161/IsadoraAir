@@ -5746,6 +5746,7 @@ function buildQueueRows(data) {
       rows.push({
         state, itemId: h.item_id, trackId: h.track_id, artist: h.artist, title: h.title,
         category: h.category, fillColor: h.fill_color, duration: h.duration,
+        isDedicationAnnouncement: h.is_dedication_announcement === true,
         intro: h.intro_until_seconds,
         timeText: airedAt != null && state !== 'ondeck' ? window.stationFormatTime(new Date(airedAt * 1000)) : '',
       });
@@ -5754,6 +5755,7 @@ function buildQueueRows(data) {
   queue.forEach(q => rows.push({
     state: 'upcoming', itemId: q.item_id, trackId: q.track_id, artist: q.artist, title: q.title,
     category: q.category, fillColor: q.fill_color, duration: q.duration,
+    isDedicationAnnouncement: q.is_dedication_announcement === true,
     intro: q.intro_until_seconds, timeText: fmtEtaClock(data.timestamp, q.eta_seconds),
   }));
   return rows;
@@ -5831,7 +5833,7 @@ function renderQueue(data) {
       <td class="qt-num">${i + 1}</td>
       <td>${artistCell}</td>
       <td>${titleCell}</td>
-      <td class="qt-cat">${esc(r.category)}</td>
+      <td class="qt-cat">${r.isDedicationAnnouncement ? 'Request/dedication announcement' : esc(r.category)}</td>
       <td class="qt-dur">${fmtDur(r.duration)}</td>
       <td class="qt-intro">${fmtIntro(r.intro)}</td>
       <td class="qt-time">${r.timeText}</td>

@@ -60,6 +60,23 @@ class IntroSerializationTests(QueueEtaFixtureMixin, TestCase):
              "format", "fill_color", "eta_seconds", "intro_until_seconds"},
         )
 
+    def test_queue_marks_a_dedication_by_the_materialized_occurrence_category(self):
+        intro = self.make_queued_item(next_start_seconds=20.0, position=1)
+        song = self.make_queued_item(next_start_seconds=180.0, position=2)
+        category, _ = Category.objects.get_or_create(
+            code="Dedications", defaults={"name": "Dedications", "kind": self.kind},
+        )
+        LogItem.objects.filter(pk=intro.pk).update(category=category)
+        Track.objects.filter(pk=song.track_id).update(category=category)
+        stand_in = make_stand_in()
+        stand_in.log_items = list(LogItem.objects.filter(playlist_log=self.log).select_related(
+            "category", "track__artist", "track__category__kind",
+        ).order_by("position"))
+        with self.assertNumQueries(0):
+            announcement, ordinary = stand_in._compute_queue_eta_state(snapshot=stand_in.decks)
+        self.assertIs(announcement["is_dedication_announcement"], True)
+        self.assertNotIn("is_dedication_announcement", ordinary)
+
 
 @override_settings(SECURE_SSL_REDIRECT=False)
 class ActiveLogEndpointTests(QueueEtaFixtureMixin, TestCase):
@@ -113,6 +130,23 @@ class ActiveLogEndpointTests(QueueEtaFixtureMixin, TestCase):
         self.assertEqual((row["title"], row["artist"], row["track_id"]), ("Snapshot Title", "Snapshot Artist", None))
         self.assertIsNone(row["intro_until_seconds"])
         self.assertEqual(row["category"], "QUEUEETA")
+
+    def test_history_distinguishes_dedication_occurrences_without_relabeling_track_metadata(self):
+        intro = self.make_queued_item(next_start_seconds=20.0, position=1)
+        song = self.make_queued_item(next_start_seconds=180.0, position=2)
+        category, _ = Category.objects.get_or_create(
+            code="Dedications", defaults={"name": "Dedications", "kind": self.kind},
+        )
+        LogItem.objects.filter(pk=intro.pk).update(category=category, played_at=timezone.now())
+        LogItem.objects.filter(pk=song.pk).update(played_at=timezone.now(), origin=LogItem.ORIGIN_ENGINE_INSERTED)
+        Track.objects.filter(pk=intro.track_id).update(title=song.track.title)
+        self.write_state(self.log.id)
+        first, second = self.client.get(self.url()).json()["items"]
+        self.assertEqual([row["item_id"] for row in (first, second)], [intro.id, song.id])
+        self.assertEqual([row["title"] for row in (first, second)], [song.track.title, song.track.title])
+        self.assertEqual(first["category"], second["category"])
+        self.assertIs(first["is_dedication_announcement"], True)
+        self.assertIs(second["is_dedication_announcement"], False)
 
     def test_only_the_engines_active_log_is_served(self):
         other = PlaylistLog.objects.create(date=date(2027, 6, 1), hour=11, status="approved")

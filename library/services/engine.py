@@ -193,6 +193,23 @@ def _active_message_candidate(track):
     return playout.is_candidate(track)
 
 
+def _cached_dedication_announcement(item):
+    """Read the occurrence's materialized category without lazy ORM access."""
+    fields = getattr(getattr(item, "_state", None), "fields_cache", {})
+    category = fields.get("category")
+    return category is not None and vars(category).get("code") == "Dedications"
+
+
+def _playback_diagnostic(item, track, *, announcement, include_artist=False):
+    if announcement:
+        label = "Request/dedication announcement"
+    elif include_artist:
+        label = f"{track.artist.name if track.artist else '?'} - {track.title}"
+    else:
+        label = track.title
+    return f"{label} (log_item={item.id} track={track.id})"
+
+
 def _leading_emergency(items):
     """How many not-yet-played Weather/AMBER urgent items lead ``items`` -- a
     native aggregate is placed behind them, never ahead."""
@@ -8200,11 +8217,12 @@ class PlaybackEngine(FadeToStopTransport):
         with deck._air_start_lock:
             deck.air_start_attempts += 1
 
-        if not (
+        dedication_on_deck = bool(
             deck.log_item.category_id
             and deck.log_item.category
             and deck.log_item.category.code == "Dedications"
-        ):
+        )
+        if not dedication_on_deck:
             # Defensive for direct/retried callbacks: production normally
             # activated this in the streaming handoff before scheduling us.
             deck.activate_duration_segment(air_started_at, "fresh_air_start")
@@ -8329,10 +8347,9 @@ class PlaybackEngine(FadeToStopTransport):
                         if isinstance(current.track.play_count, int):
                             current.track.play_count += 1
             if transition_recorded:
-                print(
-                    f"  [{slot}] Playing: "
-                    f"{deck.track.artist.name if deck.track.artist else '?'} - {deck.track.title}"
-                )
+                diagnostic = _playback_diagnostic(deck.log_item, deck.track, announcement=is_dedication_play,
+                                                  include_artist=True)
+                print(f"  [{slot}] Playing: {diagnostic}")
                 if _active_message_candidate(deck.track):
                     # The deck's own committed first-real-buffer evidence -> STARTED.
                     GLib.idle_add(self._sync_active_message_evidence, log_item_id)
@@ -8341,10 +8358,8 @@ class PlaybackEngine(FadeToStopTransport):
             with deck._air_start_lock:
                 deck.air_start_last_error = str(exc)
                 attempts = deck.air_start_attempts
-            print(
-                f"  Authoritative air-start transaction failed for "
-                f"log_item={log_item_id} generation={generation}: {exc}"
-            )
+            diagnostic = _playback_diagnostic(deck.log_item, deck.track, announcement=dedication_on_deck)
+            print(f"  Authoritative air-start transaction failed for {diagnostic} generation={generation}: {exc}")
             try:
                 emit_event(
                     category="engine",
@@ -8354,6 +8369,7 @@ class PlaybackEngine(FadeToStopTransport):
                         "slot": slot,
                         "generation": generation,
                         "log_item_id": log_item_id,
+                        "track_id": deck.track.id,
                         "attempt": attempts,
                         "error": str(exc),
                     },
@@ -9020,19 +9036,17 @@ class PlaybackEngine(FadeToStopTransport):
                 self._vt2_scheduled_deck_readiness_deadline, slot, deck.generation,
             )
 
+        diagnostic = _playback_diagnostic(log_item, track, announcement=_cached_dedication_announcement(log_item),
+                                          include_artist=True)
         if air_start_eligible:
-            print(
-                f"  [{slot}] Prepared claimed occurrence: "
-                f"{track.artist.name if track.artist else '?'} - {track.title}"
-            )
+            print(f"  [{slot}] Prepared claimed occurrence: {diagnostic}")
         else:
             # A continuation generation is never a new logical play. The
             # requested position may still be rejected later; do not report a
             # successful resume or new accounting transition here.
             print(
                 f"  [{slot}] Recreated ({continuation_reason or 'continuation'}): "
-                f"{track.artist.name if track.artist else '?'} - {track.title} "
-                f"for seek to {start_offset:.1f}s"
+                f"{diagnostic} for seek to {start_offset:.1f}s"
             )
 
         return deck
@@ -19651,7 +19665,11 @@ class PlaybackEngine(FadeToStopTransport):
                         # of cutting off the current track early.
                         self._manual_hold_pending = True
                     else:
-                        print(f"  Trigger: pos={pos:.1f}s >= trigger={trigger_point:.1f}s, starting next ({next_item.track.title}) on deck {other_slot}")
+                        candidate = _playback_diagnostic(
+                            next_item, next_item.track, announcement=_cached_dedication_announcement(next_item),
+                        )
+                        print(f"  Trigger: pos={pos:.1f}s >= trigger={trigger_point:.1f}s, "
+                              f"starting next on deck {other_slot}; queued candidate {candidate}")
                         self._next_triggered = True
                         with self._vtt_starting(vt_transition.StartKind.AUTOMATIC):
                             self._start_next_track(slot=other_slot)
@@ -20442,7 +20460,7 @@ class PlaybackEngine(FadeToStopTransport):
             # down from once this track goes live, so the preview
             # deck UI shows the identical figure to prime the DJ.
             q_airtime = effective_airtime_seconds(qt)
-            queue.append({
+            row = {
                 "item_id": qi.id,
                 "track_id": qt.id,
                 "title": qt.title,
@@ -20456,7 +20474,10 @@ class PlaybackEngine(FadeToStopTransport):
                 # Display only (Console "Intro" column): the Track's own
                 # marker, None when unset; 0 is a real, configured value.
                 "intro_until_seconds": qt.intro_until_seconds,
-            })
+            }
+            if _cached_dedication_announcement(qi):
+                row["is_dedication_announcement"] = True
+            queue.append(row)
             eta += q_airtime
         return queue
 

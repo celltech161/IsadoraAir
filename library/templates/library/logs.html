@@ -548,7 +548,7 @@ function renderLog(data) {
             <td class="col-time">${fmtTime(i.scheduled_time)}</td>
             <td>${esc(i.artist)}</td>
             <td>${esc(i.title)}</td>
-            <td class="col-cat">${esc(i.category)}</td>
+            <td class="col-cat">${i.category === 'Dedications' ? 'Request/dedication announcement' : esc(i.category)}</td>
             <td class="col-dur">${fmtDuration(i.duration)}</td>
             ${isDraft ? `<td><button class="swap-btn" onclick="event.stopPropagation(); openSwapModal(${i.id}, ${i.position + 1})">swap</button></td>` : ''}
           </tr>`).join('')}
