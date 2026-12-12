@@ -2865,6 +2865,20 @@ class RBDSConfigAdminGeneratedPsPreviewTests(TestCase):
         for frame in ("|ON THE  |", "|BROADCAS|", "|ROADCAST|", "|DCASTING|"):
             self.assertIn(frame, rendered)
 
+    def test_mode_4_help_text_states_the_one_second_scroll_dwell(self):
+        """R0160-01: every scrolling frame of an overlength word lasts one
+        second; only ordinary packed-word frames use the configured dwell."""
+        description = str(dict(RBDSConfigAdmin.fieldsets)["Program Service (PS)"]["description"])
+        self.assertIn(
+            "Every scrolling frame of a word longer than eight characters lasts 1 second. "
+            "Ordinary packed-word frames use the configured dwell.",
+            description,
+        )
+        self.assertNotIn("first and last frames", description)
+        self.assertNotIn("intermediate frame", description)
+        frames = dynamic_ps.generate_timed_ps_frames("BROADCASTING", 4, 3)
+        self.assertEqual([dwell for _frame, dwell in frames], [1.0] * 5)
+
     def test_preview_shows_concise_status_when_not_generated_mode(self):
         self.config.ps_mode = "static"
         self.config.save()
