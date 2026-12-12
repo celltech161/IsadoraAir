@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "release_id": "r0160",
+  "previous_release_id": "r0159",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Dynamic PS Mode 4 holds every overlength-word scrolling frame for one second. Studio Console, Remote DJ and the hour log identify dedication announcements, and playback diagnostics name the exact occurrence. Library Reconciliation counts only open duplicate groups and labels reviewed ones. No migrations, no new dependencies and no protected-runtime change. Reuse the existing static generation and restart Gunicorn, the engine and RBDS from r0159.",
+  "migrations_required": [],
+  "migration_compatibility": null,
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-engine",
+    "isadoraair-rbds"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0159",
+  "protected_runtime": null
+}
