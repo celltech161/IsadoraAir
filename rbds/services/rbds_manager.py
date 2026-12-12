@@ -518,7 +518,7 @@ class RBDSManager:
         )
         if config.ps_mode == "generated" and config.dynamic_ps_mode == dynamic_ps.MODE_HYBRID:
             # Reuse the frame deadline so normal tick work doesn't get
-            # added to the one-second intermediate dwell.
+            # added to the one-second scrolling dwell.
             remaining = self._ps_rotation.seconds_remaining()
             if remaining is not None:
                 return min(POLL_SECONDS, remaining)

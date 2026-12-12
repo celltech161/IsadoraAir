@@ -128,9 +128,9 @@ def generate_timed_ps_frames(text, mode, dwell_seconds):
     if mode != MODE_HYBRID:
         return [(frame, dwell_seconds) for frame in generate_ps_frames(text, mode)]
     return [
-        (frame, dwell_seconds if index in (0, len(group) - 1) else 1)
+        (frame, 1.0 if len(group) > 1 else dwell_seconds)
         for group in _hybrid_groups(normalize_text(text))
-        for index, frame in enumerate(group)
+        for frame in group
     ]
 
 

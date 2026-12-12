@@ -1093,20 +1093,21 @@ class DynamicPsFrameGeneratorTests(SimpleTestCase):
             second = dynamic_ps.generate_ps_frames("Oak Grove Radio 98.5", mode)
             self.assertEqual(first, second)
 
-    def test_hybrid_packs_complete_words_and_holds_eight_and_nine_character_words(self):
+    def test_hybrid_uses_configured_dwell_for_complete_words_and_one_second_for_nine_characters(self):
         timed = dynamic_ps.generate_timed_ps_frames("ON THE AIR ABCDEFGH COMMUNITY RADIO", 4, 3)
         self.assertEqual(timed, [
             ("ON THE  ", 3), ("AIR     ", 3), ("ABCDEFGH", 3),
-            ("COMMUNIT", 3), ("OMMUNITY", 3), ("RADIO   ", 3),
+            ("COMMUNIT", 1.0), ("OMMUNITY", 1.0), ("RADIO   ", 3),
         ])
 
-    def test_hybrid_resets_the_hold_for_each_long_word(self):
+    def test_hybrid_scrolls_each_long_word_at_one_second_per_frame(self):
         source = "BROADCASTING ANNOUNCEMENT"
         expected = [
-            ("BROADCAS", 4), ("ROADCAST", 1), ("OADCASTI", 1), ("ADCASTIN", 1), ("DCASTING", 4),
-            ("ANNOUNCE", 4), ("NNOUNCEM", 1), ("NOUNCEME", 1), ("OUNCEMEN", 1), ("UNCEMENT", 4),
+            ("BROADCAS", 1.0), ("ROADCAST", 1.0), ("OADCASTI", 1.0), ("ADCASTIN", 1.0), ("DCASTING", 1.0),
+            ("ANNOUNCE", 1.0), ("NNOUNCEM", 1.0), ("NOUNCEME", 1.0), ("OUNCEMEN", 1.0), ("UNCEMENT", 1.0),
         ]
-        self.assertEqual(dynamic_ps.generate_timed_ps_frames(source, 4, 4), expected)
+        self.assertEqual(dynamic_ps.generate_timed_ps_frames(source, 4, 3), expected)
+        self.assertEqual(sum(dwell for _, dwell in dynamic_ps.generate_timed_ps_frames("BROADCASTING", 4, 3)), 5.0)
         self.assertEqual(dynamic_ps.generate_ps_frames(source, 4), [frame for frame, _ in expected])
 
     def test_hybrid_normalizes_before_packing_and_preserves_punctuation(self):
@@ -2471,10 +2472,12 @@ class RBDSManagerTickNowPlayingSnapshotTests(TestCase):
             return state["current_ps"], state["current_rt"], delay
 
         self.assertEqual(tick_at(0), ("BROADCAS", "Program", 1))
-        self.assertEqual(tick_at(2.75), ("BROADCAS", "Program", 0.25))
-        self.assertEqual(tick_at(3), ("ROADCAST", "Oak Grove Radio", 1))
-        self.assertEqual(tick_at(3.75), ("ROADCAST", "Oak Grove Radio", 0.25))
-        self.assertEqual(tick_at(4), ("OADCASTI", "Oak Grove Radio", 1))
+        self.assertEqual(tick_at(0.75), ("BROADCAS", "Program", 0.25))
+        self.assertEqual(tick_at(1), ("ROADCAST", "Program", 1))
+        self.assertEqual(tick_at(2), ("OADCASTI", "Program", 1))
+        self.assertEqual(tick_at(3), ("ADCASTIN", "Oak Grove Radio", 1))
+        self.assertEqual(tick_at(4), ("DCASTING", "Oak Grove Radio", 1))
+        self.assertEqual(tick_at(4.75), ("DCASTING", "Oak Grove Radio", 0.25))
 
         self.config.dynamic_ps_text = "ON THE AIR"
         self.config.save(update_fields=["dynamic_ps_text"])
