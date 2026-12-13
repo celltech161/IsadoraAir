@@ -70,6 +70,15 @@ def stat_source(path) -> dict | None:
         info = os.stat(path, follow_symlinks=False)
     except (OSError, ValueError):
         return None
+    return _source_witness(path, info)
+
+
+def stat_source_fd(fd, path) -> dict | None:
+    """Compare a pinned regular file to a witness naming its original path."""
+    return _source_witness(path, os.fstat(fd))
+
+
+def _source_witness(path, info):
     if not _stat.S_ISREG(info.st_mode):
         return None
     return {"path": str(path), "dev": info.st_dev, "ino": info.st_ino, "size": info.st_size,
@@ -172,12 +181,33 @@ def compute_fd(fd, *, timeout=DEFAULT_TIMEOUT_SECONDS) -> dict:
     return _identify(f"/proc/self/fd/{fd}", (fd,), deadline, timeout)
 
 
+class PCMIdentity:
+    """The strict v1 digest and frame accounting shared by both FFmpeg graphs."""
+
+    def __init__(self, rate):
+        self.rate = rate
+        self.digest = hashlib.sha256(
+            b"isadoraair-audio/v1\n" + f"{rate}\n{CHANNELS}\n{SAMPLE_FORMAT}\n".encode())
+        self.total = 0
+
+    def add(self, chunk):
+        self.digest.update(chunk)
+        self.total += len(chunk)
+
+    def finish(self):
+        if self.total == 0 or self.total % BYTES_PER_FRAME:
+            raise IdentityUnavailable("no complete decoded frames")
+        return {"algorithm": ALGORITHM, "sha256": self.digest.hexdigest(), "sample_rate": self.rate,
+                "channels": CHANNELS, "sample_format": SAMPLE_FORMAT,
+                "frames": self.total // BYTES_PER_FRAME, "decoder": decoder_version()}
+
+
 def _identify(source, pass_fds, deadline, timeout) -> dict:
     rate = _probe_rate(source, deadline, pass_fds)
     cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-i", source,
            "-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", str(CHANNELS), "-ar", str(rate),
            "-c:a", "pcm_s32le", "-f", SAMPLE_FORMAT, "pipe:1"]
-    digest = hashlib.sha256(b"isadoraair-audio/v1\n" + f"{rate}\n{CHANNELS}\n{SAMPLE_FORMAT}\n".encode())
+    identity = PCMIdentity(rate)
     left = _remaining(deadline, "decoding")
     try:
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -195,11 +225,9 @@ def _identify(source, pass_fds, deadline, timeout) -> dict:
     timed_out = threading.Event()
     watchdog = threading.Timer(left, lambda: (timed_out.set(), proc.kill()))
     watchdog.start()
-    total = 0
     try:
         for chunk in iter(lambda: proc.stdout.read(CHUNK_BYTES), b""):
-            digest.update(chunk)
-            total += len(chunk)
+            identity.add(chunk)
         proc.wait()
     finally:
         watchdog.cancel()
@@ -214,10 +242,7 @@ def _identify(source, pass_fds, deadline, timeout) -> dict:
     if proc.returncode != 0 or errors:
         detail = bytes(errors).decode("utf-8", "replace").strip().splitlines()
         raise IdentityUnavailable("the audio does not decode cleanly" + (f": {detail[0][:200]}" if detail else ""))
-    if total == 0 or total % BYTES_PER_FRAME:
-        raise IdentityUnavailable("no complete decoded frames")
-    return {"algorithm": ALGORITHM, "sha256": digest.hexdigest(), "sample_rate": rate, "channels": CHANNELS,
-            "sample_format": SAMPLE_FORMAT, "frames": total // BYTES_PER_FRAME, "decoder": decoder_version()}
+    return identity.finish()
 
 
 def compute_or_none(path, **kwargs) -> tuple[dict | None, str]:

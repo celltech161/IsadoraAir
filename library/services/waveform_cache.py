@@ -57,6 +57,7 @@ from library.services import audio_identity
 
 SCHEMA = "isadoraair.waveform"
 SCHEMA_VERSION = 2
+M2_SCHEMA_VERSION = 3
 MAX_BYTES = 64 * 1024 * 1024
 #: The cache's analysed duration may differ from the stored duration by this much (absolute or relative).
 DURATION_TOLERANCE_SECONDS = 1.0
@@ -213,8 +214,10 @@ def check_payload(payload: dict, track_id: int) -> Verdict | None:
     found = payload.get("track_id")
     if not _int(found) or found != track_id:
         return Verdict(WRONG_TRACK, f"the cache names Track {found!r}, not {track_id}")
+    version = payload.get("schema_version")
     if "schema" in payload or "schema_version" in payload:
-        if payload.get("schema") != SCHEMA or payload.get("schema_version") != SCHEMA_VERSION:
+        if payload.get("schema") != SCHEMA or type(version) is not int or version not in (
+                SCHEMA_VERSION, M2_SCHEMA_VERSION):
             return Verdict(UNSUPPORTED, f"unsupported cache schema {payload.get('schema')!r} "
                                         f"version {payload.get('schema_version')!r}")
         versioned = True
@@ -224,6 +227,15 @@ def check_payload(payload: dict, track_id: int) -> Verdict | None:
     if problem:
         return Verdict(MALFORMED, problem)
     if versioned:
+        from library.services.stereo_analysis import ENVELOPE_METHOD
+
+        method = payload["analysis"].get("envelope_method")
+        if version == M2_SCHEMA_VERSION and method != ENVELOPE_METHOD:
+            return Verdict(UNSUPPORTED, "unknown or missing M2 envelope method")
+        if version == M2_SCHEMA_VERSION and payload.get("audio_identity") is None:
+            return Verdict(MALFORMED, "M2 cache lacks its audio identity")
+        if version == SCHEMA_VERSION and "envelope_method" in payload["analysis"]:
+            return Verdict(MALFORMED, "version-2 cache cannot declare an envelope method")
         identity, window = payload["audio_identity"], payload["analysis"]["window_seconds"]
         if identity is not None and not identity_consistent(identity, payload["analysis_duration"], window):
             return Verdict(INCONSISTENT, f"the identified audio lasts "
@@ -280,10 +292,15 @@ def current_audio_revision(track) -> str | None:
 # ------------------------------------------------------------------ building
 
 def build_payload(track_id, *, identity, source, analysis, writer, started_ns, analysis_duration, times,
-                  envelope_db, samples_left, samples_right) -> dict:
-    """A version-2 payload; the marker snapshot is added at promotion (``promote``)."""
-    return {"schema": SCHEMA, "schema_version": SCHEMA_VERSION, "track_id": int(track_id),
-            "audio_identity": identity, "source": dict(source), "analysis": dict(analysis),
+                  envelope_db, samples_left, samples_right, envelope_method=None) -> dict:
+    """The marker snapshot is added at promotion (``promote``)."""
+    metadata = dict(analysis)
+    version = SCHEMA_VERSION
+    if envelope_method is not None:
+        metadata["envelope_method"] = envelope_method
+        version = M2_SCHEMA_VERSION
+    return {"schema": SCHEMA, "schema_version": version, "track_id": int(track_id),
+            "audio_identity": identity, "source": dict(source), "analysis": metadata,
             "generation": {"writer": writer, "started_ns": int(started_ns)},
             "analysis_duration": analysis_duration, "envelope_times": times, "envelope_db": envelope_db,
             "samples_left": samples_left, "samples_right": samples_right}

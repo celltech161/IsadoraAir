@@ -339,6 +339,7 @@ MUSICBRAINZ_CONTACT = config('MUSICBRAINZ_CONTACT', default='')
 # (non-secret) base URL, poll cadence, and filters.
 
 # --- Audio analysis thresholds ---
+TRACK_ANALYSIS_BACKEND = config("TRACK_ANALYSIS_BACKEND", default="legacy")
 ANALYSIS_SAMPLE_RATE = config('ANALYSIS_SAMPLE_RATE', default=4410, cast=int)
 ANALYSIS_WINDOW_SECONDS = config('ANALYSIS_WINDOW_SECONDS', default=0.05, cast=float)
 ANALYSIS_WAVEFORM_POINTS = config('ANALYSIS_WAVEFORM_POINTS', default=1000, cast=int)

@@ -6,6 +6,7 @@ django-ipware==7.0.1
 gunicorn==26.0.0
 musicbrainzngs==0.7.1
 mutagen==1.47.0
+numpy==2.4.4
 pillow==12.3.0
 psutil==7.2.2
 psycopg2-binary==2.9.12
