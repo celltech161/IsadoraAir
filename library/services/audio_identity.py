@@ -108,6 +108,11 @@ def same_audio(a, b) -> bool:
             and (a["sha256"], a["sample_rate"], a["frames"]) == (b["sha256"], b["sample_rate"], b["frames"]))
 
 
+def duration_matches(identity, duration, window_seconds) -> bool:
+    """Allow two analysis windows plus resampling and container timing slack."""
+    return abs(identity["frames"] / identity["sample_rate"] - duration) <= 2 * window_seconds + 0.05
+
+
 def revision(identity) -> str | None:
     """The short form recorded beside approvals: the digest of a well-formed current identity."""
     return identity["sha256"] if well_formed(identity) and identity["algorithm"] == ALGORITHM else None

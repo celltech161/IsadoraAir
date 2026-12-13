@@ -1,7 +1,9 @@
 """D4-P PCM equivalence, subprocess failure handling and publication ownership."""
 
 import builtins
+from dataclasses import replace
 import hashlib
+from io import StringIO
 import math
 import os
 from pathlib import Path
@@ -13,12 +15,14 @@ import threading
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.management import call_command
 from django.db import DatabaseError, close_old_connections, transaction
 from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
+from authz.models import Capability
 from library.management.commands import analyze_tracks, sync_track_file
-from library.models import Artist, Category, CategoryKind, Track
+from library.models import AnalysisConfig, Artist, Category, CategoryKind, Track
 from library.services import audio_identity, cue_markers, stereo_analysis, waveform_cache
 
 
@@ -112,12 +116,53 @@ class MediaTests(SimpleTestCase):
                 stereo_analysis.AnalysisFailed, "incompatible dependency"):
             stereo_analysis.analyze(short, audio_identity.stat_source(short), *CFG[:3])
 
+    def test_duration_tolerance_uses_all_stereo_frames(self):
+        path = make_audio(self.root / "audio.flac", "-ar", "48000")
+        cfg = (4410, 0.05, 12)
+        witness = audio_identity.stat_source(path)
+        for extra, accepted in ((0, True), (661, True), (-661, True), (662, False), (-662, False)):
+            with self.subTest(extra=extra):
+                def decode(source, fd, sample_rate, stream, windows, deadline, native):
+                    native.add(bytes(48000 * audio_identity.BYTES_PER_FRAME))
+                    windows.add(bytes((4410 + extra) * 4))
+
+                with patch.object(stereo_analysis, "_decode", side_effect=decode):
+                    if not accepted:
+                        with self.assertRaisesRegex(stereo_analysis.AnalysisFailed, "branch lengths disagree"):
+                            stereo_analysis.analyze(path, witness, *cfg)
+                        continue
+                    result = stereo_analysis.analyze(path, witness, *cfg)
+                width = int(cfg[0] * cfg[1])
+                self.assertEqual(result.identity["sample_rate"], 48000)
+                self.assertEqual(result.stereo_frames, 4410 + extra)
+                self.assertNotEqual(result.stereo_frames % width, 0)
+                self.assertEqual(len(result.times), result.stereo_frames // width)
+                end = ((len(result.times) - 1) * width + width / 2.0) / cfg[0]
+                self.assertEqual(result.times[-1], end)
+
+    def test_compatibility_duration_mismatch_is_rejected(self):
+        path = make_audio(self.root / "audio.m4a", "-c:a", "aac", duration=2)
+
+        def short_stereo(source, fd, rate, stream, windows, deadline):
+            windows.add(bytes(rate * 4))
+
+        with patch.object(stereo_analysis, "_decode", side_effect=short_stereo) as decode, (
+                self.assertRaisesRegex(stereo_analysis.AnalysisFailed, "branch lengths disagree")):
+            stereo_analysis.analyze(path, audio_identity.stat_source(path), *CFG[:3])
+        decode.assert_called_once()
+
     def test_fanout_handle_failures_and_no_retry(self):
         path = make_audio(self.root / "audio.flac")
         witness = audio_identity.stat_source(path)
         spawn = subprocess.Popen
 
         for name, body, match, timeout in (
+                ("identity_half", "os.write(out, bytes(176400)); os.write(1, bytes(17640))",
+                 "branch lengths disagree", 3),
+                ("stereo_half", "os.write(out, bytes(352800)); os.write(1, bytes(8820))",
+                 "branch lengths disagree", 3),
+                ("identity_empty", "os.write(1, bytes(17640))", "complete decoded frames", 3),
+                ("stereo_empty", "os.write(out, bytes(352800))", "empty or ends with a partial frame", 3),
                 ("identity_partial", "os.write(1, b'\\0' * 16000); os.write(out, b'123')",
                  "complete decoded frames", 3),
                 ("stereo_partial", "os.write(out, b'\\0' * 16000); os.write(1, b'123')",
@@ -127,7 +172,7 @@ class MediaTests(SimpleTestCase):
                 ("stall", "time.sleep(30)", "time allowed", 0.4),
                 ("hash", "os.write(out, b'native'); time.sleep(30)", "hash interrupted", 3),
                 ("numeric", "os.write(1, b'\\0' * 524288); time.sleep(30)", "numerical failure", 3),
-                ("backpressure", "os.write(out, b'\\0' * 1048576); os.write(1, b'\\0' * 1048576)", "", 3),
+                ("backpressure", "os.write(out, bytes(5242880)); os.write(1, bytes(262144))", "", 5),
                 ("startup", "", "missing binary", 3)):
             with self.subTest(name=name):
                 spawned = []
@@ -148,7 +193,7 @@ class MediaTests(SimpleTestCase):
                         audio_identity, "compute_fd") as fallback:
                     if name == "backpressure":
                         result = stereo_analysis.analyze(path, witness, *CFG[:3], timeout=timeout)
-                        self.assertEqual(result.identity["frames"], 1048576 // 8)
+                        self.assertEqual(result.identity["frames"], 5242880 // 8)
                     elif name == "hash":
                         with patch.object(audio_identity.PCMIdentity, "add", side_effect=RuntimeError(
                                 "hash interrupted")), self.assertRaisesRegex(stereo_analysis.AnalysisFailed, match):
@@ -220,6 +265,114 @@ class PublicationTests(TransactionTestCase):
             self.assertTrue(self.analyze())
         self.track.refresh_from_db()
         self.assertEqual(waveform_cache.validate(self.track).payload["schema_version"], 2)
+
+    @override_settings(SECURE_SSL_REDIRECT=False)
+    def test_operator_repick_writes_markers_from_trusted_m2_cache(self):
+        subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",
+             "aevalsrc='if(lt(t,0.15),0,if(lt(t,0.45),0.10,0.75))*sin(2*PI*440*t)':d=0.8",
+             "-ac", "2", str(self.path)], check=True,
+        )
+        self.assertTrue(self.analyze())
+        self.track.refresh_from_db()
+        initial_cue = self.track.cue_in_seconds
+        state = waveform_cache.validate(self.track)
+        self.assertTrue(state.trusted)
+        self.assertEqual(state.payload["schema_version"], 3)
+        cache_bytes = self.cache.read_bytes()
+        config = AnalysisConfig.load()
+        config.cue_in_threshold_db = -12
+        config.save()
+        Capability.objects.get_or_create(slug="library.manage_tracks", defaults={"label": "Manage tracks"})
+        operator = get_user_model().objects.create_superuser("repick-operator", "repick@example.invalid", "pw")
+        self.client.force_login(operator)
+
+        with patch.object(stereo_analysis, "analyze") as decode:
+            response = self.client.post(f"/api/tracks/{self.track.pk}/repick-cue-points/", data={})
+        self.assertEqual(response.status_code, 200, response.content)
+        decode.assert_not_called()
+        self.track.refresh_from_db()
+        expected = analyze_tracks.detect_cue_in(state.payload["envelope_times"], state.payload["envelope_db"],
+                                                state.payload["analysis_duration"], -12, config.cue_in_min_seconds)
+        self.assertEqual(self.track.cue_in_seconds, expected)
+        self.assertGreater(expected, initial_cue)
+        self.assertEqual(self.cache.read_bytes(), cache_bytes)
+        self.assertEqual(waveform_cache.validate(self.track).status, waveform_cache.TRUSTED_STALE_MARKERS)
+
+    def test_branch_mismatch_and_midpoint_guard_stop_publication(self):
+        result = stereo_analysis.analyze(self.path, audio_identity.stat_source(self.path), *CFG[:3])
+
+        def short_identity(source, fd, rate, stream, windows, deadline, native):
+            native.add(bytes(44100 * 8))
+            windows.add(bytes(2 * rate * 4))
+
+        with (patch.object(cue_markers, "apply_calculation") as apply,
+              patch.object(waveform_cache, "promote") as promote):
+            with patch.object(stereo_analysis, "_decode", side_effect=short_identity):
+                self.assertIn("branch lengths disagree", self.analyze().reason)
+            with patch.object(stereo_analysis, "analyze", return_value=replace(result, times=[0.025])):
+                self.assertIn("analysis lengths disagree", self.analyze().reason)
+            apply.assert_not_called()
+            promote.assert_not_called()
+        self.assertFalse(self.cache.exists())
+
+    def test_relocation_after_selection_preserves_analyzed_tracks_queued_request(self):
+        self.assertTrue(self.analyze())
+        request_time = timezone.now()
+        Track.objects.filter(pk=self.track.pk).update(analysis_requested_at=request_time)
+        before = self.cache.read_bytes()
+        moved = self.root / "relocated.flac"
+        actual_transcode = analyze_tracks.transcode_lossless_to_flac
+
+        def relocate(*args):
+            self.path.rename(moved)
+            Track.objects.filter(pk=self.track.pk).update(filepath=str(moved), filename=moved.name)
+            return actual_transcode(*args)
+
+        with patch.object(analyze_tracks, "transcode_lossless_to_flac", side_effect=relocate):
+            first_poll = StringIO()
+            call_command("analyze_tracks", stdout=first_poll)
+        self.assertIn("Analyzed: 0, skipped: 1", first_poll.getvalue())
+        self.track.refresh_from_db()
+        self.assertEqual(self.track.analysis_requested_at, request_time)
+        self.assertEqual(self.cache.read_bytes(), before)
+        second_poll = StringIO()
+        call_command("analyze_tracks", stdout=second_poll)
+        self.assertIn("Analyzed: 1, skipped: 0", second_poll.getvalue())
+        self.track.refresh_from_db()
+        self.assertIsNone(self.track.analysis_requested_at)
+        self.assertTrue(waveform_cache.validate(self.track).trusted)
+
+    def test_forced_relocation_without_request_needs_new_operator_request(self):
+        self.assertTrue(self.analyze())
+        moved = self.root / "during-decode.flac"
+        actual_decode = stereo_analysis._decode
+
+        def relocate(*args, **kwargs):
+            actual_decode(*args, **kwargs)
+            self.path.rename(moved)
+            Track.objects.filter(pk=self.track.pk).update(filepath=str(moved), filename=moved.name)
+
+        with patch.object(stereo_analysis, "_decode", side_effect=relocate):
+            self.assertIn("source changed", self.analyze().reason)
+        next_poll = StringIO()
+        call_command("analyze_tracks", stdout=next_poll)
+        self.assertIn("Found 0 tracks", next_poll.getvalue())
+        self.track.refresh_from_db()
+        self.assertIsNone(self.track.analysis_requested_at)
+        self.assertIsNotNone(self.track.next_start_seconds)
+
+    def test_stable_invalid_media_without_next_start_stays_eligible_after_request_clears(self):
+        self.path.write_bytes(b"invalid audio")
+        Track.objects.filter(pk=self.track.pk).update(analysis_requested_at=timezone.now())
+        for _ in range(2):
+            output = StringIO()
+            call_command("analyze_tracks", stdout=output)
+            self.assertIn("Analyzed: 0, skipped: 1", output.getvalue())
+            self.track.refresh_from_db()
+            self.assertIsNone(self.track.analysis_requested_at)
+            self.assertIsNone(self.track.next_start_seconds)
+            self.assertFalse(self.cache.exists())
 
     def test_publication_failure_and_database_failure_restore_previous_cache_and_markers(self):
         self.assertTrue(self.analyze())

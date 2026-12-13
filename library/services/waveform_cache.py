@@ -206,7 +206,7 @@ def read(path) -> tuple[dict | None, Verdict | None]:
 
 def identity_consistent(identity, analysis_duration, window_seconds) -> bool:
     """The identified audio lasts as long as the envelope says (within two analysis windows)."""
-    return abs(identity["frames"] / identity["sample_rate"] - analysis_duration) <= 2 * window_seconds + 0.05
+    return audio_identity.duration_matches(identity, analysis_duration, window_seconds)
 
 
 def check_payload(payload: dict, track_id: int) -> Verdict | None:

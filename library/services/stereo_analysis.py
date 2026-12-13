@@ -228,6 +228,10 @@ def analyze(path, witness, rate, window_seconds, target, *, timeout=audio_identi
                 identity = audio_identity.compute_fd(fd, timeout=audio_identity._remaining(deadline, "identifying audio"))
                 _decode(source, fd, rate, streams[0], windows, deadline)
             result = windows.finish(identity, strategy)
+            # Count every received stereo frame, including the tail discarded by
+            # the envelope. The caller also checks the published envelope midpoint.
+            if not audio_identity.duration_matches(identity, result.stereo_frames / rate, window_seconds):
+                raise AnalysisFailed("strict audio identity and stereo branch lengths disagree")
             if not audio_identity.same_witness(witness, audio_identity.stat_source_fd(fd, path)):
                 raise AnalysisFailed("source changed during decoding")
             return result

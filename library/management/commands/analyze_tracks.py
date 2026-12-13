@@ -406,20 +406,21 @@ class AnalysisOutcome:
         return f"AnalysisOutcome(analyzed={self.analyzed!r}, reason={self.reason!r})"
 
 
-def _clear_processed_analysis_request(track_id, basis):
+def _clear_processed_analysis_request(track_id, basis, *, expected_path=None):
     """Clear only the explicit request this analysis actually observed.
 
     A newer click while this run is decoding writes a different timestamp and
     therefore survives for the next timer pass.  Terminal decode/publication
-    outcomes clear their own request so a permanently unreadable Track is not
-    retried every minute; an interrupted process never reaches this helper, so
-    its request remains retryable.
+    outcomes clear only the explicit request. A missing Next Start independently
+    keeps a Track eligible. A D4-P failure can require that the Track still refers
+    to the path it tried, so a relocation does not consume the request.
     """
     requested_at = basis.get("analysis_requested_at")
     if requested_at is not None:
-        Track.objects.filter(
-            id=track_id, analysis_requested_at=requested_at,
-        ).update(analysis_requested_at=None)
+        requested = Track.objects.filter(id=track_id, analysis_requested_at=requested_at)
+        if expected_path is not None:
+            requested = requested.filter(filepath=expected_path)
+        requested.update(analysis_requested_at=None)
 
 
 def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_casefolded=None, *,
@@ -468,14 +469,14 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     # track and let the next analyze pass retry from a clean slate.
     swap = transcode_lossless_to_flac(track_id, filepath, filename)
     if swap is None:
-        _clear_processed_analysis_request(track_id, basis)
+        _clear_processed_analysis_request(track_id, basis, expected_path=filepath if d4p else None)
         return AnalysisOutcome(False, reason="transcode failed")
     filepath, filename = swap
     fp = Path(filepath)
 
     if not fp.is_file():
         print(f"  Missing file for track {track_id}: {filepath}")
-        _clear_processed_analysis_request(track_id, basis)
+        _clear_processed_analysis_request(track_id, basis, expected_path=filepath if d4p else None)
         return AnalysisOutcome(False, reason="missing file")
     started_ns = time.time_ns()
     witness_before = audio_identity.stat_source(fp)
@@ -487,7 +488,7 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
             print(f"  Track {track_id}: D4-P analysis failed: {exc}")
             # As in legacy analysis, consume only the request for the file that failed.
             if audio_identity.same_witness(witness_before, audio_identity.stat_source(fp)):
-                _clear_processed_analysis_request(track_id, basis)
+                _clear_processed_analysis_request(track_id, basis, expected_path=filepath)
             return AnalysisOutcome(False, reason=str(exc), audio_problem=str(exc))
         witness = audio_identity.stat_source(fp)
         if not audio_identity.same_witness(witness_before, witness):
@@ -496,7 +497,7 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
         samples_left, samples_right = result.samples_left, result.samples_right
         identity, identity_problem = result.identity, ""
         if not waveform_cache.identity_consistent(identity, times[-1], window_seconds):
-            _clear_processed_analysis_request(track_id, basis)
+            _clear_processed_analysis_request(track_id, basis, expected_path=filepath)
             return AnalysisOutcome(False, reason="strict audio identity and analysis lengths disagree")
     else:
         raw = decode_audio_to_pcm(fp, sample_rate)
