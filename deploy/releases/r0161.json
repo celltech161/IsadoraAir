@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "release_id": "r0161",
+  "previous_release_id": "r0160",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Adds opt-in D4-P track analysis with one decode for eligible media, strict audio identity and versioned M2 waveform caches. Legacy analysis remains the default. NumPy 2.4.4 requires manual application-venv handling. No migration, static generation change or protected-runtime transition. The manual release sequence reloads Gunicorn only.",
+  "migrations_required": [],
+  "migration_compatibility": null,
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": true,
+  "requirements_sha256": "2dc93f382ee43520faebd8f6d5a40d035788afc8052d28522fa4595183b6149b",
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0160",
+  "protected_runtime": null
+}

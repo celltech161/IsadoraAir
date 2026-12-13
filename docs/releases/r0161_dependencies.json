@@ -1,0 +1,22 @@
+{
+  "release_id": "r0161",
+  "baseline_commit": "3a6ecd2e00e1466f443b790f3ae68668af12bacb",
+  "reviewed_implementation_commit": "6695756790fe74b02ba261a8565274778e39eb07",
+  "accepted_remediation_commit": "e373832e565a9f950adebd5f725e28fd8de4da03",
+  "accepted_remediation_tree": "6c6888654535b86e2c994e40893d938a5b9b59fc",
+  "requirements_sha256": "2dc93f382ee43520faebd8f6d5a40d035788afc8052d28522fa4595183b6149b",
+  "distribution": {
+    "project": "numpy",
+    "version": "2.4.4",
+    "filename": "numpy-2.4.4-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+    "sha256": "27a8d92cd10f1382a67d7cf4db7ce18341b66438bdd9f691d7b0e48d104c2a9d",
+    "bytes": 16637700,
+    "python_tag": "cp314",
+    "abi_tag": "cp314",
+    "architecture": "x86_64",
+    "minimum_glibc": "2.27",
+    "publisher": "PyPI NumPy release files",
+    "publisher_record": "https://pypi.org/project/numpy/2.4.4/#numpy-2.4.4-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+    "url": "https://files.pythonhosted.org/packages/98/7c/21252050676612625449b4807d6b695b9ce8a7c9e1c197ee6216c8a65c7c/numpy-2.4.4-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
+  }
+}
