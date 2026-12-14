@@ -155,7 +155,7 @@ An audio revision is the SHA-256 of a file's **decoded** audio in one canonical 
 * **What it ignores and catches:** tag and container changes keep the identity (FLAC and MP3
   are tested), and so does a lossless WAV→FLAC conversion. A changed signal changes it, even
   at the same size and path.
-* **Never used as identity:** file names, sizes, times, Track ids and `Track.file_hash`.
+* **Never used as identity:** file names, sizes, times and Track ids.
 * **ffmpeg upgrades:** an upgrade that alters a decoder's output changes identities. Caches
   then fail closed until the Track is reanalyzed.
 
@@ -344,7 +344,7 @@ but the stricter decoded-audio identity cannot be established (KOGR Track 35884 
 "invalid sync code"). Their waveform is regenerated and shown, labelled as not verified.
 Protected cue points are unaffected, and trusted-cache features (Reset Cue Points) stay
 unavailable. Reanalyzing again does not change that. The identity rule is deliberately not
-relaxed, and `Track.file_hash` is never used in its place.
+relaxed, and no file hash is used in its place.
 
 ## The incident caches (2026-10-29)
 

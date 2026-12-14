@@ -15,9 +15,7 @@ Phase B workorder.
 | Existing code | Contract | Phase B use |
 |---|---|---|
 | `find_orphaned_tracks` | `--apply` deletes every Track whose path is not a file | **Not used.** Unsafe for an operator workflow: with the Library storage unmounted, every Track is "missing". |
-| `find_duplicate_tracks` | Backfills `Track.file_hash` once and never refreshes it. Pairs exact-hash groups and ready-to-air (title, artist, duration ±2 s) groups into `DuplicateCandidate` rows. | **Not run by Phase B.** Its matching rules (±2 s, title/artist) are reused in the scan, which writes no `Track.file_hash`. |
-| `apply_duplicate_resolutions` | `--apply` deletes the "drop" Track (and its file) for every `keep_a`/`keep_b` row | **Never invoked.** Safety deficiencies for any future integration (left unchanged here): it does not re-check that the pair is still a duplicate, that the kept Track's file exists and is healthy, or that the decision is current; it has no preview or token; a `ProtectedError` aborts the loop; and it uses the ordinary 60-second freshness grace. |
-| `DuplicateCandidate` (`exact`/`probable`, `keep_a`/`keep_b`/`keep_both`) | Admin review records | Phase B shows existing decisions on its groups. It records only **"not a duplicate" (`keep_both`)**, through `get_or_create`, never downgrading or replacing an existing decision. It never records a deletion decision. No choices change, so no migration. |
+| `DuplicateCandidate` (`exact`/`probable`, `keep_a`/`keep_b`/`keep_both`) | Recorded pair decisions | Phase B shows existing decisions on its groups. It records only **"not a duplicate" (`keep_both`)**, through `get_or_create`, never downgrading or replacing an existing decision. It never records a deletion decision. No choices change, so no migration. |
 | `find_category_drift` | `--apply` moves files into `LIBRARY_ROOT/<code>/` | Its folder convention is reused for the read-only **category drift** finding; the scan never moves files. |
 | `import_songs`, `sync_track_file` | Register files (`SUPPORTED_EXT`, `spoken-<hex>.flac` excluded) | `SUPPORTED_EXT` and the spoken-name rule are reused. **Not used to relink:** sync refreshes metadata and analysis, which would overwrite a recovered Track's protected edits. Importing an unregistered file stays the existing explicit Import workflow. |
 | `track_deletion`, `source_paths` | Commit-safe cleanup; per-path transaction-scoped advisory lock, ordered path → Track row → waveform cache | A relink takes the old and new path locks (sorted), then the Track row lock, so it serializes with registration, recall and post-delete cleanup. The lock order is unchanged. |
@@ -25,6 +23,11 @@ Phase B workorder.
 | `waveform_cache` | v2 cache: `audio_identity` and `source` witness of the file it was made from | Read-only evidence of the Track's last identified audio. Never written by Phase B. |
 | Write guards (spoken projection, Active Messages) | Refuse writes to projection-owned or publication-owned paths and columns | A relink is a guarded `TrackQuerySet.update`. The scan also classifies those Tracks and files as **protected**. |
 | Phase A preview/apply lessons | Signed token, revalidation under lock, explicit outcomes | The relink uses the same pattern (see below). |
+
+**Retired:** the persistent whole-file `Track.file_hash`, the `find_duplicate_tracks` and
+`apply_duplicate_resolutions` commands and the `DuplicateCandidate` admin page are gone (migration
+`library.0107_remove_track_file_hash`). The scan computes its own byte and decoded-audio evidence each time.
+`DuplicateCandidate` rows are kept; legacy `keep_a`/`keep_b` rows are shown, and nothing acts on them.
 
 ## Ownership boundaries (protected, never reconciled)
 
@@ -50,7 +53,7 @@ files are judged like any other, and a recently changed file is reported as **in
 An interrupted scan never replaces the last complete report; the page shows it as interrupted. Only one
 scan runs at a time (`flock`).
 
-**Read only.** No Track row, file, cue marker, readiness, waveform cache, `file_hash` or
+**Read only.** No Track row, file, cue marker, readiness, waveform cache or
 `DuplicateCandidate` row is written.
 
 ### Walk
@@ -99,7 +102,7 @@ scan runs at a time (`flock`).
 
 | Confidence | Evidence |
 |---|---|
-| `exact` | Identical SHA-256 of the file bytes, computed in this scan (not `Track.file_hash`) for files of equal size. Hardlinks are `shared_source`, not duplicates. |
+| `exact` | Identical SHA-256 of the file bytes, computed in this scan for files of equal size. Hardlinks are `shared_source`, not duplicates. |
 | `audio_equivalent` | A likely group whose decoded audio is proved identical. For a pair of two Tracks: both files' full decoded-audio identities, recorded with each file's stat witness (`audio_verification`, below). For a larger group: both Tracks' trusted v2 caches carry the same identity (label only, review only). |
 | `likely` | Same normalized title and artist and duration within 2 s, without decoded proof; or the same ISRC with durations within 2 s. A pair records why its audio was not verified. |
 | `uncertain` | ISRC equal but durations differ (an ISRC collision), same metadata but different decoded audio (from the same decoder), or a group larger than 25 Tracks. A large group is reported once. Its pair count is arithmetic; only actual `DuplicateCandidate` rows are read, so nonexistent pairs are never generated. |
@@ -161,13 +164,12 @@ A likely pair of exactly two registered Tracks is upgraded only with recorded pr
 
 Groups of three or more Tracks are never decoded; their trusted caches label them `audio_equivalent` as before,
 and they stay review only.
-`Track.file_hash` is shown as "historical byte hash (may be stale)".
 
 **Existing decisions:**
 * A pair already marked `keep_both` is shown as reviewed "not a duplicate" and is not counted as open; a
   later scan never reopens it.
-* Pending `keep_a`/`keep_b` decisions are shown with a warning that `apply_duplicate_resolutions` would
-  delete a Track.
+* Pending legacy `keep_a`/`keep_b` decisions are shown with a warning. Nothing applies them; deleting
+  either Track removes them.
 * Group size, possible-pair count, recorded-decision count and pending-deletion-decision count remain exact.
   The findings API returns at most 50 members/files/decisions per group and 100 expanded members per response,
   with explicit truncation flags and totals; a large group cannot create an unbounded detail query or response.
@@ -229,8 +231,7 @@ against an independently trusted record, which does not exist yet.
 
 A small workflow over existing mechanisms (`library.services.library_duplicate_resolution`). It deletes a
 Track only after an explicit choice, a preview and a confirmation, and only through the commit-safe
-`track_deletion.delete_track` used by every other Track deletion. It never runs `apply_duplicate_resolutions`
-and never writes a `keep_a`/`keep_b` row that the command could act on later.
+`track_deletion.delete_track` used by every other Track deletion. It never writes a `keep_a`/`keep_b` row.
 
 **Eligible findings.** Only a duplicate finding of the latest **complete** scan with **exactly two registered
 Tracks** and one of two kinds of proof, each with each file's **stat witness** (the device, inode, size, mtime,
@@ -863,8 +864,6 @@ was 31,783 bytes and expanded 50 members while reporting the exact 4,000-member 
   (above); `find_category_drift --apply` is a separate historical command, not the page's authority.
 * **No deletion decisions in Phase B.** Phase B records only "not a duplicate"; deletion of an exact
   two-Track duplicate is the 3.12 workflow above.
-* **`apply_duplicate_resolutions` deficiencies remain** (see B0). The 3.12 workflow does not use it and
-  writes nothing it acts on.
 * **No relink for the unprovable cases:**
   * no cached identity, or a cache made from another path;
   * another format;

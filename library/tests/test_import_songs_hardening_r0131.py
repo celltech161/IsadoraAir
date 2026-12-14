@@ -165,7 +165,7 @@ class ExistingTrackPreservationTests(_ImportFixture):
         # Readiness and editorial state established since (cue markers are guarded and change only through their
         # service; the whole-row snapshot below covers them too).
         Track.objects.filter(pk=self.track.pk).update(
-            waveform_path="/waveforms/x.json", file_hash="abc", analysis_requested_at=self.track.created_at,
+            waveform_path="/waveforms/x.json", analysis_requested_at=self.track.created_at,
             rotation_weight=3, play_count=4, isrc="USABC1234567", title="Operator Title")
         self.track.additional_categories.add(self.news)
         self.before = self.snapshot(self.track)

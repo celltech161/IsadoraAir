@@ -22,7 +22,6 @@ from library.models import (
     Artist,
     Category,
     CategoryKind,
-    DuplicateCandidate,
     Playlist,
     PlaylistItem,
     Track,
@@ -151,26 +150,6 @@ class TrackDeletionWorkflowTests(_DeletionFixture, TestCase):
         })
         self.assertEqual(body["cleanup_warnings"][0]["status"], "pending")
         self.assertFalse(source.exists())
-
-    def test_duplicate_resolution_deletes_source_and_waveform_and_preserves_category(self):
-        keep = self.track("keep.flac")
-        drop = self.track("drop.flac")
-        extra = Category.objects.create(code="EXTRA", name="Extra", kind=self.category.kind)
-        Track.objects.filter(pk=drop.pk).update(category=extra)
-        drop.refresh_from_db()
-        source, wave = self.paths(drop)
-        DuplicateCandidate.objects.create(
-            track_a=keep,
-            track_b=drop,
-            confidence="exact",
-            resolution="keep_a",
-        )
-        with self.captureOnCommitCallbacks(execute=True):
-            call_command("apply_duplicate_resolutions", "--apply", stdout=StringIO(), stderr=StringIO())
-        self.assertFalse(Track.objects.filter(pk=drop.pk).exists())
-        self.assertTrue(Track.objects.get(pk=keep.pk).additional_categories.filter(pk=extra.pk).exists())
-        self.assertFalse(source.exists())
-        self.assertFalse(wave.exists())
 
     def test_orphaned_track_command_removes_waveform(self):
         track = self.track()

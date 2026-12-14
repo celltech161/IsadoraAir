@@ -6,7 +6,7 @@ evidence for missing Tracks, and returns a JSON-serializable report.  ``write_re
 reports under ``REPORTS_ROOT/library-reconciliation/``: written atomically, the last complete one named by
 ``latest.json``; an interrupted or failed scan never replaces it.
 
-Nothing here writes a Track row, a file, a cue marker, readiness, a waveform cache, ``Track.file_hash`` or a
+Nothing here writes a Track row, a file, a cue marker, readiness, a waveform cache or a
 ``DuplicateCandidate``.  The only content reads are the bounded byte hashing of equal-size files (duplicate
 evidence), the bounded decodes of relink candidates (``audio_identity``) and, only when the operator asks for it
 (``verify_audio_pairs``), the bounded decodes that verify likely duplicate pairs -- all done by the
@@ -546,7 +546,7 @@ class Scanner:
         self.path_owner = path_owner
         fields = ("id", "filepath", "filename", "title", "artist__name", "artist_id", "album__title", "category__code",
                   "category_id",
-                  "duration_seconds", "format", "file_hash", "waveform_path", "ready2air", "isrc", "remote_url",
+                  "duration_seconds", "format", "waveform_path", "ready2air", "isrc", "remote_url",
                   "cue_marker_revision", "cue_marker_state", *cue_markers.MARKERS)
         by_inode = defaultdict(list)
         self.missing, self.metadata = [], []
@@ -637,7 +637,7 @@ class Scanner:
         return {"id": row["id"], "title": row["title"], "artist": row["artist__name"] or "",
                 "album": row["album__title"] or "", "category": row["category__code"] or "",
                 "duration": row["duration_seconds"], "format": row["format"], "filepath": row["filepath"],
-                "ready2air": row["ready2air"], "file_hash": row["file_hash"] or "",
+                "ready2air": row["ready2air"],
                 "fingerprint": track_fingerprint(row)}
 
     def check_drift(self, row, summary, entry):

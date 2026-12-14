@@ -24,8 +24,8 @@ digest, the rate and the frame count in the waveform cache.
 
 The source's ``os.stat`` identity (``stat_source``) is the inexpensive race detector around a
 decode and the witness that a file is still the one an identity was computed from; it is never a
-substitute for the decoded identity. ``Track.file_hash``, file names, sizes and times are never
-treated as audio identity.
+substitute for the decoded identity. File names, sizes and times are never treated as audio
+identity.
 
 ``compute`` gives ffprobe and ffmpeg the pathname (each opens it itself); ``compute_fd`` gives them a
 file the caller already holds open (inherited, read through ``/proc/self/fd/N``), so the identity is of

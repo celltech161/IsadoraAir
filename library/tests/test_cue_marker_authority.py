@@ -450,8 +450,7 @@ class WaveformCacheTests(_Fixture):
         verdict = self.verdict(legacy)
         self.assertEqual((verdict.status, verdict.displayable, verdict.trusted), (waveform_cache.LEGACY, True, False))
         # Version 2 is not enough: the identity must exist and belong to the Track's file as it is
-        # now (Package B: its source witness) -- and Track.file_hash is never consulted.
-        Track.objects.filter(pk=self.legacy.pk).update(file_hash="a" * 64)
+        # now (Package B: its source witness).
         self.assertEqual(self.verdict(_v2(self.legacy, identity=None)).status, waveform_cache.UNVERIFIED_AUDIO)
         self.assertTrue(self.verdict(_v2(self.legacy)).trusted)
         stale = _v2(self.legacy)

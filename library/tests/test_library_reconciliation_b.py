@@ -337,11 +337,6 @@ class DuplicateReviewTests(_Recon):
         self.assertEqual({f["rel"] for f in exact[0]["files"]}, {"ROCK/first.flac", "POP/copy-of-first.flac"})
         self.assertEqual(exact[0]["members"], [a.pk])
 
-    def test_a_stale_historical_file_hash_is_not_evidence(self):
-        self.track("ROCK/a.flac", data=b"A" * 1000, file_hash="f" * 64)
-        self.track("ROCK/b.flac", data=b"B" * 1001, file_hash="f" * 64)
-        self.assertEqual(self.duplicate_groups(self.scan()), [])
-
     def test_metadata_groups_need_close_durations_and_isrc_collisions_stay_uncertain(self):
         a = self.track("ROCK/a.flac", title="Same Song", duration=200.0)
         b = self.track("POP/b.flac", title="  same   SONG ", duration=201.5)

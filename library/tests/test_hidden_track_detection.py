@@ -1195,7 +1195,7 @@ class BatchedScanTests(TestCase):
         "next_start_seconds", "intro_until_seconds", "sweep_start_seconds",
         "outro_starts_seconds", "hook_in_seconds", "hook_out_seconds",
         "ready2air", "play_count", "last_played_at", "waveform_path",
-        "related_artists", "file_hash",
+        "related_artists",
     )
 
     def test_no_track_fields_change_across_multi_batch_view_scan(self):

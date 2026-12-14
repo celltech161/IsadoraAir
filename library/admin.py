@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 
 from adminsortable2.admin import SortableAdminBase, SortableAdminMixin, SortableTabularInline
 from django import forms
@@ -31,7 +30,6 @@ from .models import (
     RecencyConfig,
     Category,
     CategoryKind,
-    DuplicateCandidate,
     EmailLog,
     GroupAccess,
     Holiday,
@@ -579,59 +577,6 @@ class TrackAdmin(admin.ModelAdmin):
                 f"({type(exc).__name__}); operator cleanup is required.",
             ),
         )
-
-
-@admin.register(DuplicateCandidate)
-class DuplicateCandidateAdmin(admin.ModelAdmin):
-    """Review-only: setting `resolution` here just records the decision --
-    nothing gets deleted until `apply_duplicate_resolutions` is run
-    separately (dry-run by default, needs --apply to actually touch
-    anything). See find_duplicate_tracks for how these get populated."""
-    list_display = ["track_a", "track_b", "confidence", "resolution", "applied", "created_at"]
-    list_editable = ["resolution"]
-    list_filter = ["confidence", "resolution", "applied"]
-    search_fields = ["track_a__title", "track_a__artist__name", "track_b__title", "track_b__artist__name"]
-    list_select_related = ["track_a", "track_a__artist", "track_b", "track_b__artist"]
-    readonly_fields = ["applied", "created_at", "resolved_at", "track_a_file_info", "track_b_file_info"]
-    # Without this, Django's default FK widget renders every Track (~29k)
-    # as a <select> option for both track_a and track_b -- confirmed live,
-    # this made the change page take 27s and return a 4.2MB response.
-    raw_id_fields = ["track_a", "track_b"]
-    fields = [
-        "track_a", "track_a_file_info",
-        "track_b", "track_b_file_info",
-        "confidence", "resolution", "applied", "created_at", "resolved_at",
-    ]
-
-    @admin.display(description="Track A directory / file size")
-    def track_a_file_info(self, obj):
-        return self._file_info(obj.track_a)
-
-    @admin.display(description="Track B directory / file size")
-    def track_b_file_info(self, obj):
-        return self._file_info(obj.track_b)
-
-    def _file_info(self, track):
-        # Real directory + size on disk, not just the DB's category
-        # assignment -- lets you tell at a glance whether two candidates
-        # are the literal same file (identical size) or different
-        # versions/encodes of the same song (different size), per the
-        # user's actual question.
-        import os
-        from pathlib import Path
-
-        if not track or not track.filepath:
-            return "(no filepath)"
-        fp = Path(track.filepath)
-        if not fp.is_file():
-            return f"{fp.parent} -- file missing on disk"
-        size = os.path.getsize(fp)
-        for unit in ("B", "KB", "MB", "GB"):
-            if size < 1024 or unit == "GB":
-                size_str = f"{size:.1f} {unit}" if unit != "B" else f"{size} {unit}"
-                break
-            size /= 1024
-        return f"{fp.parent} -- {size_str}"
 
 
 class RotationSlotInline(SortableTabularInline):

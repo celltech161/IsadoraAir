@@ -501,11 +501,6 @@ class Track(models.Model):
     last_played_at = models.DateTimeField(null=True, blank=True)
     waveform_path = models.CharField(max_length=1024, blank=True)
     related_artists = models.CharField(max_length=500, blank=True)  # extracted feat./ft. credits
-    file_hash = models.CharField(
-        max_length=64, blank=True, db_index=True,
-        help_text="SHA-256 of the audio file's bytes, computed once by find_duplicate_tracks "
-                   "-- used to detect byte-identical copies filed under different categories.",
-    )
     remote_url = models.URLField(blank=True)  # for syndicated/remote-hosted audio, not stored locally
 
     # --- Album art cache ---
@@ -747,15 +742,14 @@ class MediaPlaybackIncident(models.Model):
 
 
 # ---------------------------------------------------------------
-# DuplicateCandidate - review-only de-dup findings from find_duplicate_tracks
+# DuplicateCandidate - recorded operator decisions about pairs of Tracks
 # ---------------------------------------------------------------
 
 class DuplicateCandidate(models.Model):
-    """A possible duplicate pair found by find_duplicate_tracks. Never
-    deletes anything by itself -- resolution here is just a human decision
-    recorded for apply_duplicate_resolutions to act on separately (that
-    command has its own --apply flag; without it, it only reports what it
-    WOULD do)."""
+    """A recorded review of a pair of Tracks. Library Reconciliation writes
+    only ``keep_both`` ("not a duplicate"). Other rows are records left by the
+    retired whole-file-hash workflow: Reconciliation shows them, nothing acts
+    on them, and deleting either Track removes them."""
     CONFIDENCE_CHOICES = [
         ("exact", "Exact (identical file bytes)"),
         ("probable", "Probable (same title/artist/duration)"),

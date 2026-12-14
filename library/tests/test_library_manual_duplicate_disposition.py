@@ -550,11 +550,8 @@ class LegacyAndKeepBothTests(_Manual):
         self.assertEqual(result[0]["outcome"], "already_decided")
         candidate = DuplicateCandidate.objects.get()
         self.assertEqual((candidate.resolution, candidate.applied), ("keep_b", False))
-        from library.management.commands import apply_duplicate_resolutions
-        with mock.patch.object(apply_duplicate_resolutions.Command, "handle") as legacy:
-            _s, body = self.preview(self.manual(finding, a, b))             # the operator's own choice: keep a
-            self.assertEqual(self.manual_apply(self.token(body))[1]["item"]["outcome"], "deleted")
-        legacy.assert_not_called()
+        _s, body = self.preview(self.manual(finding, a, b))                 # the operator's own choice: keep a
+        self.assertEqual(self.manual_apply(self.token(body))[1]["item"]["outcome"], "deleted")
         self.assertFalse(DuplicateCandidate.objects.exists())               # removed with the deleted Track
         self.assertEqual(self.alive(a, b), [True, False])
 

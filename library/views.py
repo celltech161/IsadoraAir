@@ -1835,7 +1835,7 @@ def _track_review_details(track_ids, *, limit=100):
             "filepath": t.filepath, "directory": os.path.dirname(t.filepath), "filename": t.filename,
             "size": size, "file_present": present, "category": t.category.code if t.category_id else "",
             "additional_categories": sorted(additional.get(t.pk, [])), "ready2air": t.ready2air,
-            "isrc": t.isrc, "historical_file_hash": t.file_hash, "play_count": t.play_count,
+            "isrc": t.isrc, "play_count": t.play_count,
             "playlist_refs": t.playlist_refs, "rotation_refs": t.rotation_refs,
             "upcoming_log_items": t.upcoming_log_items, "voicetracks": t.voicetrack_count,
         }
@@ -1978,8 +1978,8 @@ def api_reconciliation_findings(request):
 @require_http_methods(["POST"])
 def api_reconciliation_not_duplicate(request):
     """Record an operator's review that two Tracks of a duplicate group are *not* duplicates
-    (DuplicateCandidate ``keep_both``). The only decision Phase B records: it deletes nothing, never feeds
-    apply_duplicate_resolutions a deletion, and never changes a decision already made."""
+    (DuplicateCandidate ``keep_both``). The only decision Phase B records: it deletes nothing, never records
+    a deletion decision, and never changes a decision already made."""
     denied = _require_track_manager(request)
     if denied is not None:
         return denied

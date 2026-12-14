@@ -17,7 +17,7 @@ duplicate-management subsystem:
   its decoded-audio evidence; a title, artist, ISRC or duration never stands in for either.
 * **Decisions.**  Per pair: keep A and delete B, keep B and delete A, keep both (the existing non-destructive
   ``DuplicateCandidate`` ``keep_both`` record, unchanged), or nothing.  No ``keep_a`` / ``keep_b`` row is ever
-  written, so ``apply_duplicate_resolutions`` has nothing new to act on; deleting a Track removes its legacy
+  written; such rows are legacy records that nothing acts on.  Deleting a Track removes its
   ``DuplicateCandidate`` rows (CASCADE), including a pending legacy decision.
 * **Preview.**  Writes nothing.  For each selection it reports both Tracks, the survivor's suggested additional
   categories, the discarded Track's references and whether the deletion is eligible, needs an explicit
@@ -848,7 +848,7 @@ def preview(scan_id, raw_selections, *, user) -> dict:
             item.update(status=ELIGIBLE, track_a=pair[0], track_b=pair[1], legacy_decision=decision)
             if decision and decision.get("resolution") in ("keep_a", "keep_b") and not decision.get("applied"):
                 item["warnings"] = [f"A legacy decision ({decision['resolution']}) is recorded for this pair and is "
-                                    "left unchanged; apply_duplicate_resolutions could still act on it."]
+                                    "left unchanged; nothing applies it."]
             item["token"] = _token(user, scan_id, {"f": sel["finding_id"], "a": KEEP_BOTH, "t": pair})
             planned.append(item)
             continue

@@ -393,7 +393,6 @@ function renderTrack(card, track) {
     ['Duration', t => fmtDuration(t.duration)], ['Format', t => t.format], ['Ready', t => t.ready2air ? 'yes' : 'no'],
   ]));
   card.append(el('p', 'File: ' + (track.filepath || '(none)'), 'rc-code'));
-  if (track.file_hash) card.append(el('p', 'Historical byte hash (may be stale): ' + track.file_hash.slice(0, 16) + '…', 'rc-muted'));
 }
 
 function renderCandidates(card, finding) {
@@ -559,7 +558,6 @@ function renderDuplicate(card, finding) {
       ['Size', t => t.file_present ? fmtSize(t.size) : 'missing'], ['Directory', t => t.directory],
       ['Categories', t => [t.category, ...(t.additional_categories || [])].filter(Boolean).join(', ')],
       ['References', t => `${t.playlist_refs} playlist, ${t.rotation_refs} rotation, ${t.upcoming_log_items} upcoming log, ${t.voicetracks} voice track, ${t.play_count} plays`],
-      ['Hash (historical)', t => t.historical_file_hash ? t.historical_file_hash.slice(0, 12) + '…' : '—'],
     ]));
   }
   const decisions = Object.entries(finding.decisions || {});
@@ -569,12 +567,12 @@ function renderDuplicate(card, finding) {
     `Showing ${finding.decisions_returned.toLocaleString()} of ${finding.decision_count.toLocaleString()} recorded decisions.`, 'rc-warn'));
   if ((finding.pending_deletion_decisions || []).length) {
     card.append(el('p', 'A recorded keep/delete decision exists for ' + finding.pending_deletion_decisions.join(', ') +
-      '. Applying it with apply_duplicate_resolutions would delete a Track. This page never applies it; deleting ' +
+      '. It is a legacy record and nothing applies it. Deleting ' +
       'a Track here (after your own choice and confirmation) removes that Track\'s recorded decisions.', 'rc-warn'));
   }
   if (finding.pending_deletion_decision_count > (finding.pending_deletion_decisions || []).length) {
     card.append(el('p', `${finding.pending_deletion_decision_count.toLocaleString()} pending keep/delete decisions ` +
-      'exist in this group; the response lists only a bounded sample. This page never applies them.', 'rc-warn'));
+      'exist in this group; the response lists only a bounded sample. Nothing applies them.', 'rc-warn'));
   }
   const resolution = finding.resolution || {};
   if (resolution.deletable && (finding.members || []).length === 2) {
