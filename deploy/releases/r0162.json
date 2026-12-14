@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "release_id": "r0162",
+  "previous_release_id": "r0161",
+  "minimum_updater_protocol_version": 5,
+  "summary": "MANUAL MAINTENANCE-WINDOW INSTALL. Destructive migration library.0107 drops the retired Track.file_hash column; legacy duplicate commands and their admin page are removed. Update Center cannot install this release, or any later one from a station that has not crossed it. Qualified start: r0161. Follow docs/releases/r0162_installation.md with every IsadoraAir process and timer stopped.",
+  "migrations_required": [
+    "library.0107_remove_track_file_hash"
+  ],
+  "migration_compatibility": "destructive",
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-engine",
+    "isadoraair-monitoring",
+    "isadoraair-spoken-render-worker",
+    "isadoraair-active-message-worker",
+    "isadoraair-encoders",
+    "isadoraair-rbds"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0161",
+  "protected_runtime": null
+}
