@@ -190,10 +190,12 @@
 
   // Release D (D5): one entry per published file (continuation and recovered legs are separate files).
   // Buttons are offered from the server's own action flags; the server re-checks every request.
-  const AVAILABILITY = {
+  // The file's presentation (aircheck.manual.acknowledge): the same answer the History views select by.
+  const PRESENTATION = {
     available: null, unverified: 'File needs verification', missing: 'File missing',
     replaced: 'File replaced by another file',
     deleted: 'File deleted', deleting: 'Deletion not finished', unknown: 'File location unknown',
+    unconfirmed: 'Deletion not confirmed', unconfirmed_storage: 'Recording storage not confirmed',
   };
   const KEPT = {
     retained_recent: 'the file changed within the last minute', retained_busy: 'another operation held the file',
@@ -269,7 +271,8 @@
 
   function deletedText(file) {
     const deleted = file.deleted;
-    const parts = [`Deleted by ${deleted.by || 'an operator'}${deleted.at ? ` on ${when(deleted.at)}` : ''}`];
+    const claimed = file.presentation === 'unconfirmed' && ['removed', 'absent'].includes(deleted.file);
+    const parts = [`${claimed ? 'Deletion recorded by' : 'Deleted by'} ${deleted.by || 'an operator'}${deleted.at ? ` on ${when(deleted.at)}` : ''}`];
     if (deleted.file === 'retained' || deleted.file === 'failed') {
       if (deleted.track_deleted) parts.push('Library entry deleted');
       parts.push(`File kept: ${KEPT[deleted.cleanup] || 'its removal was refused'}`);
@@ -297,8 +300,8 @@
     const facts = [];
     if (file.state !== 'published') facts.push(`Not published (${file.state})`);
     if (file.duration_seconds) facts.push(minutes(file.duration_seconds));
-    const availability = AVAILABILITY[file.availability];
-    if (file.state === 'published' && availability) facts.push(el('span', {class: `file-state f-${file.availability}`}, availability));
+    const presentation = PRESENTATION[file.presentation];
+    if (file.state === 'published' && presentation) facts.push(el('span', {class: `file-state f-${file.presentation}`}, presentation));
     if (file.state === 'published') {
       facts.push(el('span', {class: `file-state l-${file.library}`}, LIBRARY[file.library] || `Library: ${file.library}`));
     }

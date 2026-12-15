@@ -8,6 +8,7 @@ import os
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from uuid import uuid4
 
 from django.apps import apps
 from django.conf import settings
@@ -17,6 +18,7 @@ from django.db.migrations.operations import RunPython
 from django.urls import reverse
 
 import authz.migrations
+from aircheck.manual.acknowledge import PRIVATE_DIRECTORY
 from aircheck.models import ManualRecordingIssueAcknowledgement as Acknowledgement
 from aircheck.models import ManualRecordingLeg
 from aircheck.tests.test_issue_acknowledgment import FAILURE, AcknowledgmentFixture
@@ -120,6 +122,50 @@ class R0163BrowserTests(AcknowledgmentFixture, StaticLiveServerTestCase):
 
         self.browse(work)
         self.assertEqual(Acknowledgement.objects.count(), 0)
+
+    def test_history_labels_agree_with_the_view_they_are_listed_in(self):
+        """Every file appears in each view under the label that view stands for, and nowhere else."""
+        elsewhere = self.library_root / "AIR2"
+        elsewhere.mkdir()
+        legs = {}
+        for index, name in enumerate(("Good", "Gone", "Still there", "Uncertain", "Claimed", "Vanished", "Other disk")):
+            folder = elsewhere if name == "Other disk" else self.folder
+            root = self.recording(self.occurrence(name, minutes_ago=60 * (index + 1)), folder=folder)
+            legs[name] = self.leg(root, f"{name}.flac", folder=folder)
+        for name, marker in (("Gone", {}), ("Still there", {}), ("Uncertain", {"original_unlink_uncertain": True}),
+                             ("Claimed", {})):
+            ManualRecordingLeg.objects.filter(pk=legs[name].pk).update(
+                publication=dict(legs[name].publication, deletion={"file": "removed", "by": "op", **marker}))
+        ManualRecordingLeg.objects.filter(pk=legs["Claimed"].pk).update(claim=uuid4())
+        for name in ("Gone", "Uncertain", "Claimed", "Vanished"):
+            (self.folder / f"{name}.flac").unlink()
+        (elsewhere / PRIVATE_DIRECTORY).rename(elsewhere / "parked")             # readable, not the recorded scope
+        unconfirmed = "Deletion not confirmed"
+        expected = {
+            "available": {"Good": None},
+            "gone": {"Gone": "File deleted", "Vanished": "File missing"},
+            "attention": {"Still there": unconfirmed, "Uncertain": unconfirmed, "Claimed": unconfirmed,
+                          "Vanished": "File missing", "Other disk": "Recording storage not confirmed"},
+        }
+        expected["all"] = {**expected["available"], **expected["gone"], **expected["attention"]}
+
+        def work(page):
+            page.goto(self.live_server_url + reverse("aircheck:recording"))
+            page.locator("#tab-history").click()
+            for view, rows in expected.items():
+                page.get_by_label("Show", exact=True).select_option(view)
+                page.wait_for_function("n => document.querySelectorAll('#list-history > .rec-row').length === n",
+                                       arg=len(rows))
+                for name, label in rows.items():
+                    row = page.locator("#list-history > .rec-row").filter(has_text=f"{name}.flac")
+                    self.assertEqual(row.locator(".file-state[class*='f-']").all_inner_texts(),
+                                     [label] if label else [], (view, name))
+                    self.assertEqual("Deleted by" in row.inner_text(), name == "Gone", (view, name))
+            other = page.locator("#list-history > .rec-row").filter(has_text="Other disk.flac")
+            self.assertEqual(other.locator("audio").count(), 1)                  # Preview is as it was
+            self.shot(page.locator("#panel-history"), "history-labels")
+
+        self.browse(work)
 
     def test_an_unsupported_identity_is_not_explained_as_a_moved_file(self):
         leg = self.leg(self.recording(), "wave.flac")

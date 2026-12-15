@@ -132,9 +132,63 @@ class CorrectedHistoryTests(HistoryFixture):
         self.deleted(leg)
         self.assertEqual((self.labels("attention"), self.labels("gone"), self.labels("available")),
                          (["Still there"], [], []))
-        rows = self.view()["history"][0]["files"][0]
-        self.assertEqual(rows["availability"], "deleted")                    # the existing row is unchanged
-        self.assertFalse(rows["actions"]["delete"])                            # and so is eligibility
+        for view in ("all", "attention"):
+            row = self.view(view)["history"][0]["files"][0]
+            self.assertEqual(row["presentation"], "unconfirmed")
+            self.assertEqual(row["availability"], "deleted")                 # what the actions go by is unchanged
+            self.assertEqual((row["actions"]["delete"], row["url"], row["deletion_retry"]), (False, None, False))
+
+    def test_a_readable_file_on_unconfirmed_storage_is_attention_and_keeps_its_actions(self):
+        _, leg = self.program("Unconfirmed scope", 60)
+        before = self.view()["history"][0]["files"][0]
+        self.assertEqual((before["presentation"], self.labels("available")), ("available", ["Unconfirmed scope"]))
+        (self.folder / acks.PRIVATE_DIRECTORY).rename(self.folder / "parked")
+        self.assertEqual((self.labels("attention"), self.labels("gone"), self.labels("available")),
+                         (["Unconfirmed scope"], [], []))
+        after = self.view("attention")["history"][0]["files"][0]
+        self.assertEqual(after, dict(before, presentation="unconfirmed_storage"))
+
+    def test_a_marked_deletion_the_recorder_still_works_on_is_attention_only(self):
+        from uuid import uuid4
+
+        _, leg = self.program("Claimed", 60)
+        self.deleted(leg)
+        (self.folder / "Claimed.flac").unlink()
+        self.assertEqual((self.labels("attention"), self.labels("gone")), ([], ["Claimed"]))
+        ManualRecordingLeg.objects.filter(pk=leg.pk).update(claim=uuid4())
+        self.assertEqual((self.labels("attention"), self.labels("gone")), (["Claimed"], []))
+        self.assertEqual(self.view("attention")["history"][0]["files"][0]["presentation"], "unconfirmed")
+
+    def test_label_and_view_agree_for_every_kind_of_file(self):
+        self.make_mixed()
+        _, uncertain = self.program("Uncertain", 540)
+        self.deleted(uncertain, original_unlink_uncertain=True)
+        (self.folder / "Uncertain.flac").unlink()
+        _, kept = self.program("Kept", 600)
+        self.deleted(kept)
+        views_of = {"available": {"available"}, "deleted": {"gone"}, "missing": {"gone", "attention"}}
+        listed = {name: set(self.labels(name)) for name in ("available", "gone", "attention")}
+        for item in self.view()["history"]:
+            for file in item["files"]:
+                expected = set(views_of.get(file["presentation"], {"attention"}))
+                if file["presentation"] == "available" and file["problem"]:
+                    expected.add("attention")
+                self.assertEqual({name for name in listed if item["label"] in listed[name]}, expected, item["label"])
+
+    def test_one_look_decides_both_the_label_and_the_view(self):
+        """The folder goes away between classifying the window and building the rows: the answer is not mixed."""
+        self.program("Once", 60)
+        real, looks = acks._look, []
+
+        def look(leg):
+            looks.append(leg.pk)
+            found = real(leg)
+            (self.folder / acks.PRIVATE_DIRECTORY).rename(self.folder / "parked")
+            return found
+
+        with patch.object(acks, "_look", look):
+            item, = self.view("available")["history"]
+        self.assertEqual((item["files"][0]["presentation"], len(looks)), ("available", 1))
 
     def test_a_vanished_folder_is_attention_not_missing_and_does_not_keep_an_acknowledgment(self):
         _, leg = self.program("Moved", 60, library_state="failed")

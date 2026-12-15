@@ -362,6 +362,11 @@ def _unique_members(pairs):
     return dict(pairs)
 
 
+def _no_constant(name):
+    """NaN and Infinity are not JSON; the decoder would accept them."""
+    raise ValueError(name)
+
+
 @require_POST
 @csrf_protect
 @never_cache
@@ -372,7 +377,7 @@ def acknowledge_issue(request):
     try:
         if len(request.body) > 512:
             raise ValueError
-        fields = json.loads(request.body, object_pairs_hook=_unique_members)
+        fields = json.loads(request.body, object_pairs_hook=_unique_members, parse_constant=_no_constant)
         if not isinstance(fields, dict) or set(fields) != {"leg", "revision"}:
             raise ValueError
         leg = str(UUID(fields["leg"]))

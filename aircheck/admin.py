@@ -227,10 +227,10 @@ class ManualRecordingLegAdmin(AircheckLabels):
 
     @admin.display(description="Acknowledged")
     def issue_acknowledged(self, obj):
-        from .manual.acknowledge import current_for
+        from .manual.acknowledge import statuses_of
 
-        found = current_for([obj.pk]).get(str(obj.pk))
-        return f"by {found['by']}" if found else None
+        _leg, status = statuses_of([obj.pk]).get(str(obj.pk), (None, None))
+        return f"by {status.acknowledged['by']}" if status and status.acknowledged else None
 
     @admin.display(description="Stop")
     def stop_time(self, obj):

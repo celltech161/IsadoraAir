@@ -141,7 +141,11 @@ def file_availability(leg):
         return "missing"
     except OSError:
         return "unknown"
-    publication = leg.publication or {}
+    return entry_availability(leg.publication or {}, info)
+
+
+def entry_availability(publication, info):
+    """What the entry found under the published name is, against the publication's witness."""
     if not stat.S_ISREG(info.st_mode) or (publication.get("inode") not in (None, info.st_ino)) or (
             publication.get("bytes") not in (None, info.st_size)):
         return "replaced"
@@ -206,6 +210,8 @@ def file_dict(leg, *, tracks, facts, can_library, opens=lambda path: False, occu
             "library_track": leg.library_track_id if library == "registered" else None,
             "track_url": track_url,
             "availability": availability,
+            # What the row says and the History views select by; ``availability`` is what the actions go by.
+            "presentation": facts.get("presentation"),
             "deleted": {k: deletion.get(k) for k in ("at", "by", "file", "cleanup", "track_deleted", "library_track_id",
                                                      "completed_at", "original_unlink_uncertain")} if deletion else None,
             "deletion_retry": bool(deletion) and files.resumable(deletion) and can_library,
@@ -250,6 +256,7 @@ def _legs_for(occurrences):
     A file is listed under each program it holds or may hold (membership ``member`` or ``unknown``), never
     under one it is known not to hold (``absent``, or only ``incidental`` handle audio). A file that holds none of its recording's programs (only handle
     audio) stays reachable under the recording's opening program, marked as such."""
+    from aircheck.manual.acknowledge import observed
     from aircheck.scheduling.membership import NOT_HELD, UNKNOWN, memberships, ordered_associations
 
     coverage = RecordingCoverage.objects.filter(occurrence__in=occurrences, recording__isnull=False)
@@ -257,8 +264,7 @@ def _legs_for(occurrences):
     all_roots = set(coverage.values_list("recording_id", flat=True))
     legs, facts = {}, {}
     order = {}
-    for leg in ManualRecordingLeg.objects.filter(recording_id__in=all_roots).select_related("recording").order_by(
-            "started_at"):
+    for leg in observed(ManualRecordingLeg.objects.filter(recording_id__in=all_roots)).order_by("started_at"):
         if leg.recording_id not in order:
             order[leg.recording_id] = ordered_associations(leg.recording)
         decisions = memberships(leg, order[leg.recording_id])
@@ -276,54 +282,52 @@ def _legs_for(occurrences):
     return legs, facts
 
 
-def file_views(leg, tracks, acknowledged=False, memo=None):
-    """Which History views this file belongs to, from the same availability and Library classification the
-    rows show, corrected by the web side's current evidence (aircheck.manual.acknowledge): a deletion is "gone"
-    only when its marker is complete, its unlink is not uncertain and the original is absent from the recorded
-    storage; a file that is merely not there is both gone and worth attention; anything claimed but not shown
-    (an unconfirmed or uncertain deletion, a file still present after one, a folder that is not the recorded
-    storage) is attention only. ``acknowledged`` must be an acknowledgment that still applies."""
-    from aircheck.manual import acknowledge
-
-    availability = acknowledge.current_availability(leg, memo)
+def file_views(leg, tracks, status):
+    """Which History views this file belongs to, from the same ``status`` (aircheck.manual.acknowledge) its row
+    shows: "available" and confirmed "deleted" are what they say; a file that is merely not there is both gone
+    and worth attention; everything unconfirmed, unfinished or unidentified is attention only."""
     views = set()
-    if availability == "available":
+    if status.presentation == "available":
         views.add("available")
-    if availability in ("deleted", "missing"):
+    if status.presentation in ("deleted", "missing"):
         views.add("gone")
-    if leg.state != "published" or availability in ("missing", "replaced", "unverified", "unknown", "deleting",
-                                                    "unconfirmed"):
+    if leg.state != "published" or status.presentation not in ("available", "deleted"):
         views.add("attention")
-    elif availability != "deleted" and not acknowledged and (
+    elif status.presentation == "available" and not status.acknowledged and (
             leg.problem or library_status(leg, tracks) in ("failed", "stale", "review", "pending")):
         views.add("attention")
     return views
 
 
-def _acknowledged(legs, memo=None):
-    """{leg id: {"by", "at"}} for issues acknowledged as they stand and still settled on the recorded storage.
-    Imported here: the recorder imports this module too and must not need the web-only acknowledgment code."""
-    from aircheck.manual.acknowledge import current_for
+def _classify(legs, known):
+    """Classify into ``known`` ({leg pk: (row version, status)}) the files not yet there as they now are. A
+    request looks at each file once, so a row's label and the view it is listed in cannot disagree. Imported
+    here: the recorder imports this module too and must not need the web-only acknowledgment code."""
+    from aircheck.manual.acknowledge import statuses
 
-    return current_for([leg.pk for leg in legs], memo)
+    new = {leg.pk: leg for leg in legs if known.get(leg.pk, (None, None))[0] != leg.row_xid}
+    known.update({pk: (new[pk].row_xid, status) for pk, status in statuses(new.values()).items()})
 
 
-def _filtered_history(base, wanted):
-    """(occurrences, legs, facts, number searched, whether older occurrences exist beyond the window): the newest HISTORY_LIMIT of the newest
-    HISTORY_FILTER_WINDOW occurrences that belong to the ``wanted`` view. Files are classified first (one
-    query, one lstat each); program membership is worked out only for occurrences that could match."""
+def _filtered_history(base, wanted, known):
+    """(occurrences, legs, facts, number searched, whether older occurrences exist beyond the window): the newest
+    HISTORY_LIMIT of the newest HISTORY_FILTER_WINDOW occurrences that belong to the ``wanted`` view. Files are
+    classified first, into ``known``; program membership is worked out only for occurrences that could match."""
+    from aircheck.manual.acknowledge import observed
+
     window = list(base[:HISTORY_FILTER_WINDOW + 1])         # one more than is searched: tells whether older exist
     older = len(window) > HISTORY_FILTER_WINDOW
     window = window[:HISTORY_FILTER_WINDOW]
     covered = list(RecordingCoverage.objects.filter(occurrence__in=window, recording__isnull=False)
                    .values_list("occurrence_id", "recording_id"))
-    candidates = list(ManualRecordingLeg.objects.filter(recording_id__in={root for _o, root in covered})
-                      .select_related("recording"))
+    candidates = list(observed(ManualRecordingLeg.objects.filter(recording_id__in={root for _o, root in covered})))
     tracks = _file_context({None: candidates})
-    memo = {}                                                # one storage check per destination, not per file
-    acknowledged = _acknowledged(candidates, memo)
-    matching_roots = {leg.recording_id for leg in candidates
-                      if wanted in file_views(leg, tracks, str(leg.pk) in acknowledged, memo)}
+    _classify(candidates, known)
+
+    def in_view(leg):
+        return wanted in file_views(leg, tracks, known[leg.pk][1])
+
+    matching_roots = {leg.recording_id for leg in candidates if in_view(leg)}
     possible = {occurrence for occurrence, root in covered if root in matching_roots}
 
     def by_state(occurrence):
@@ -334,10 +338,10 @@ def _filtered_history(base, wanted):
     for start in range(0, len(possible_rows), HISTORY_LIMIT):
         chunk = possible_rows[start:start + HISTORY_LIMIT]
         chunk_legs, chunk_facts = _legs_for(chunk)
+        _classify([leg for held in chunk_legs.values() for leg in held], known)
         for occurrence in chunk:
             held = chunk_legs.get(occurrence.pk, [])
-            if by_state(occurrence) or any(
-                    wanted in file_views(leg, tracks, str(leg.pk) in acknowledged, memo) for leg in held):
+            if by_state(occurrence) or any(in_view(leg) for leg in held):
                 found.append(occurrence)
                 legs[occurrence.pk] = held
                 facts.update({leg.pk: chunk_facts[leg.pk] for leg in held})
@@ -399,19 +403,23 @@ def overview(request):
                   .exclude(state="scheduled").select_related("cancelled_by").order_by("nominal_start"))
     past = (RecordingOccurrence.objects.exclude(state__in=RecordingOccurrence.ACTIVE_STATES)
             .exclude(state="superseded").select_related("cancelled_by").order_by("-nominal_start"))
+    known = {}
     if wanted == "all":
         rows = list(past[:HISTORY_LIMIT + 1])               # one more than shown: tells whether older exist
         history, older = rows[:HISTORY_LIMIT], len(rows) > HISTORY_LIMIT
         searched = len(history)
         legs, facts = _legs_for(active + history)
     else:
-        history, legs, facts, searched, older = _filtered_history(past, wanted)
+        history, legs, facts, searched, older = _filtered_history(past, wanted, known)
         active_legs, active_facts = _legs_for(active)
         legs.update(active_legs)
         facts.update(active_facts)
     tracks = _file_context(legs)
-    for leg_id, ack in _acknowledged([leg for values in legs.values() for leg in values]).items():
-        facts.setdefault(uuid.UUID(leg_id), {})["acknowledged"] = ack
+    shown = [leg for values in legs.values() for leg in values]
+    _classify(shown, known)
+    for leg in shown:
+        _version, status = known[leg.pk]
+        facts[leg.pk].update(presentation=status.presentation, acknowledged=status.acknowledged)
     can_library = _can_manage_library(request.user)
     opens = _opens_for(request.user)
     persisted = {o.key: o for o in RecordingOccurrence.objects.filter(

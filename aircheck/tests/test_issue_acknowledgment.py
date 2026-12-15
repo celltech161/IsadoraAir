@@ -2,17 +2,20 @@
 Disposable fixtures; the recorder's status reply is a stand-in built from the same rows."""
 import json
 import os
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
-from django.db import connections
+from django.db import connection, connections
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
 from aircheck.manual import acknowledge as acks
+from aircheck.manual import storage
 from aircheck.manual.configuration import apply_admin_action
 from aircheck.models import ManualRecording, ManualRecordingLeg
 from aircheck.models import ManualRecordingIssueAcknowledgement as Acknowledgement
@@ -60,7 +63,8 @@ class AcknowledgmentFixture(RealRecorderScope, FileFixture):
     def acknowledge(self, issue, user=None, client=None, **fields):
         client = client or self.client
         client.force_login(user or self.operator)
-        body = {"leg": issue["leg"], "revision": issue["revision"], **fields}
+        # No token is offered for an issue that cannot be acknowledged; the server must refuse one all the same.
+        body = {"leg": issue["leg"], "revision": issue["revision"] or "0" * 64, **fields}
         return client.post(reverse("aircheck:manual-acknowledge"), json.dumps(body), content_type="application/json")
 
     def issue(self, leg):
@@ -380,73 +384,351 @@ class CurrentEvidenceTests(AcknowledgmentFixture):
         private.rmdir()                                                          # folder no longer the bound scope
         self.assertEqual(self.status()["latest_issue"], FAILURE)
 
-    def test_a_missing_file_without_a_marker_on_unconfirmed_storage_is_unknown_not_missing(self):
+    def test_a_file_on_unconfirmed_storage_is_neither_available_nor_missing(self):
         leg = self.failed()
         (self.folder / acks.PRIVATE_DIRECTORY).rmdir()
-        self.assertEqual(self.status()["last_published"]["availability"], "available")   # what is there is shown
+        self.assertEqual(self.status()["last_published"]["availability"], "unconfirmed_storage")   # though readable
         (self.folder / "old.flac").unlink()
-        self.assertEqual(self.status()["last_published"]["availability"], "unknown")
+        self.assertEqual(self.status()["last_published"]["availability"], "unconfirmed_storage")
+
+
+class StorageObservationTests(AcknowledgmentFixture):
+    """R4: the answer about the file comes from the storage that was checked, whatever happens to the names."""
+
+    def marked(self, name="old.flac", **changes):
+        leg = self.failed(name)
+        ManualRecordingLeg.objects.filter(pk=leg.pk).update(
+            publication=dict(leg.publication, deletion={"file": "removed", "by": "rf_operator"}), **changes)
+        return leg
+
+    def after_the_check(self, act):
+        """Run ``act`` once, the moment the folder has been checked and before the file is looked up."""
+        real, done = storage.mount_agrees, []
+
+        def agrees(*args):
+            answer = real(*args)
+            if answer and not done:
+                done.append(act())
+            return answer
+
+        self.addCleanup(lambda: self.assertTrue(done, "the replacement never happened"))
+        return patch.object(storage, "mount_agrees", side_effect=agrees)
+
+    def replace_parent(self):
+        self.folder.rename(self.folder.with_name("parked"))
+        self.folder.mkdir()
+
+    def test_a_replaced_folder_cannot_confirm_a_deletion(self):
+        leg = self.marked()
+        with self.after_the_check(self.replace_parent):
+            data = self.status()
+        self.assertEqual(data["latest_issue"], FAILURE)
+        self.assertTrue((self.folder.with_name("parked") / "old.flac").is_file())
+        self.assertFalse(data["last_published"]["issue_cleared"])
+        self.assertEqual(self.acknowledge(self.issue(leg)).status_code, 409)
+
+    def test_a_replaced_folder_confirms_nothing_even_when_the_file_is_gone_from_both(self):
+        self.marked()
+        (self.folder / "old.flac").unlink()
+        with self.after_the_check(self.replace_parent):
+            issue, = acks.issues([leg.pk for leg in ManualRecordingLeg.objects.all()])
+        self.assertIn("recording folder is not available", issue["why_not"])
+
+    def test_a_replaced_private_directory_confirms_nothing(self):
+        self.marked()
+        (self.folder / "old.flac").unlink()
+        private = self.folder / acks.PRIVATE_DIRECTORY
+
+        def replace_child():
+            private.rename(self.folder / "parked-private")
+            private.mkdir(mode=0o700)
+
+        with self.after_the_check(replace_child):
+            issue, = acks.issues([leg.pk for leg in ManualRecordingLeg.objects.all()])
+        self.assertIn("recording folder is not available", issue["why_not"])
+
+    def test_symbolic_links_to_the_right_directories_confirm_nothing(self):
+        leg = self.marked()
+        (self.folder / "old.flac").unlink()
+        self.assertEqual(acks.issues([leg.pk]), [])                              # a genuine deletion
+        private, parked = self.folder / acks.PRIVATE_DIRECTORY, self.folder / "parked-private"
+        private.rename(parked)
+        private.symlink_to(parked, target_is_directory=True)
+        self.assertEqual(len(acks.issues([leg.pk])), 1)
+        private.unlink()
+        parked.rename(private)
+        self.assertEqual(acks.issues([leg.pk]), [])
+        self.folder.rename(self.folder.with_name("parked"))
+        self.folder.symlink_to(self.folder.with_name("parked"), target_is_directory=True)
+        self.assertEqual(len(acks.issues([leg.pk])), 1)
+
+    def test_an_unsettled_recording_is_never_a_finished_deletion(self):
+        leg = self.marked()
+        (self.folder / "old.flac").unlink()
+        clean = {"claim": None, "due": None, "library_state": "failed", "state": "published"}
+        self.assertEqual(self.status()["issues"], [])
+        for changes in ({"claim": uuid4()}, {"due": timezone.now()}, {"library_state": "pending"},
+                        {"claim": uuid4(), "library_state": "pending"}):
+            ManualRecordingLeg.objects.filter(pk=leg.pk).update(**{**clean, **changes})
+            data = self.status()
+            self.assertEqual((data["latest_issue"], data["last_published"]["availability"],
+                              data["last_published"]["issue_cleared"]), (FAILURE, "unconfirmed", False), changes)
+            self.assertIn("work queued", data["issues"][0]["why_not"])
+            self.assertEqual(data["issues"][0]["revision"], "")
+            self.assertEqual(self.acknowledge(data["issues"][0]).status_code, 409)
+        ManualRecordingLeg.objects.filter(pk=leg.pk).update(**clean)
+        ManualRecording.objects.filter(pk=leg.recording_id).update(open=True)
+        self.assertEqual(self.status()["latest_issue"], FAILURE)
+
+    def test_an_acknowledgment_does_not_cover_a_storage_condition_that_arises_later(self):
+        leg = self.failed()
+        self.assertEqual(self.acknowledge(self.issue(leg)).status_code, 200)
+        path = self.folder / "old.flac"
+        kept = path.with_name("kept")
+        path.rename(kept)                                                        # the file vanishes afterwards
+        data = self.status()
+        self.assertEqual((data["latest_issue"], data["last_published"]["availability"]), (FAILURE, "missing"))
+        path.write_bytes(b"another file")
+        self.assertEqual(self.status()["last_published"]["availability"], "replaced")
+        self.assertEqual(self.status()["latest_issue"], FAILURE)
+
+    def test_a_page_from_before_the_file_vanished_is_stale(self):
+        leg = self.failed()
+        issue = self.issue(leg)
+        (self.folder / "old.flac").unlink()
+        self.assertEqual(self.acknowledge(issue).status_code, 409)
+
+    def test_no_directory_handle_is_left_open(self):
+        leg = self.marked()
+        before = len(os.listdir("/proc/self/fd"))
+        for _ in range(5):
+            acks.issues([leg.pk])
+        (self.folder / acks.PRIVATE_DIRECTORY).rmdir()
+        acks.issues([leg.pk])
+        self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+
+
+class Clock:
+    """The transaction clock, row version and running database the classification reads, set by the test."""
+
+    def __init__(self, *, row_xid, next_xid, oldest_xid=None, database="16384:1"):
+        self.row_xid, self.next_xid, self.oldest_xid, self.database = row_xid, next_xid, oldest_xid, database
+
+    def __enter__(self):
+        real = acks.observed
+
+        def observed(queryset):
+            return _Rows(real(queryset), self)
+
+        self.patch = patch.object(acks, "observed", observed)
+        self.patch.start()
+        return self
+
+    def __exit__(self, *_exc):
+        self.patch.stop()
+
+
+class _Rows:
+    def __init__(self, queryset, clock):
+        self.queryset, self.clock = queryset, clock
+
+    def _set(self, leg):
+        clock = self.clock
+        leg.row_xid, leg.next_xid, leg.database = clock.row_xid, clock.next_xid, clock.database
+        leg.oldest_xid = clock.next_xid if clock.oldest_xid is None else clock.oldest_xid
+        return leg
+
+    def get(self):
+        return self._set(self.queryset.get())
+
+    def __iter__(self):
+        return (self._set(leg) for leg in self.queryset)
 
 
 class RevisionAuthorityTests(AcknowledgmentFixture):
-    """R5: an acknowledgment names one exact state of one recording in one database."""
+    """R5: an acknowledgment names one version of one recording in one run of one database."""
+    WRAP = 2 ** 32
 
-    def planted(self, leg, **changes):
-        """An acknowledgment row as the recorder's row would be keyed after the given changes."""
-        row = acks._with_revision(ManualRecordingLeg.objects.filter(pk=leg.pk)).get()
-        for name, value in changes.items():
-            setattr(row, name, value)
-        database = acks.database_state()
-        return Acknowledgement.objects.create(
-            leg_id=leg.pk, revision=acks.revision_of(row, database), database_xid=database[1], state=row.state,
-            library_state=row.library_state, attempts=row.attempts, problem=FAILURE, acknowledged_by_name="Planted")
+    def retry_cycle(self, leg):
+        """A new attempt that fails again in exactly the same words: different row, identical evidence."""
+        before = self.row(leg)
+        self.assertEqual(apply_admin_action([leg.pk], "retry_library"), 1)
+        ManualRecordingLeg.objects.filter(pk=leg.pk).update(library_state="failed", attempts=4, problem=FAILURE,
+                                                            due=None)
+        self.assertEqual(self.row(leg), before)
 
-    def test_a_new_attempt_with_identical_text_and_a_reused_row_version_does_not_inherit(self):
+    def test_repeated_identical_failures_each_need_their_own_acknowledgment(self):
         leg = self.failed()
-        self.planted(leg, attempts=3)               # same row version, same error, a different attempt
-        issue = self.issue(leg)
-        self.assertIsNone(issue["acknowledged"])
-        self.assertIsNotNone(self.status()["latest_issue"])
-        self.planted(leg, attempts=4)               # exactly this issue: honoured
-        self.assertEqual(self.issue(leg)["acknowledged"]["by"], "Planted")
+        for made in range(1, 4):
+            issue = self.issue(leg)
+            self.assertIsNone(issue["acknowledged"])
+            self.assertEqual(self.acknowledge(issue).status_code, 200)
+            self.assertIsNone(self.status()["latest_issue"])
+            self.assertEqual(Acknowledgement.objects.count(), made)
+            self.retry_cycle(leg)
+            self.assertEqual(self.status()["latest_issue"], FAILURE)
+            self.assertEqual(self.acknowledge(issue).status_code, 409)           # nor does the old page
 
-    def test_changed_result_or_publication_evidence_invalidates(self):
+    def test_a_frozen_row_acknowledged_just_before_its_number_comes_round_again(self):
+        """The reviewed counterexample: an ancient row keeps xmin 100; a later failure is given 100 again."""
         leg = self.failed()
-        self.assertEqual(self.acknowledge(self.issue(leg)).status_code, 200)
-        for changes in ({"result": {"error": "other"}}, {"publication": dict(leg.publication, sha256="0" * 64)},
-                        {"library_state": "disabled"}, {"recovered": True}):
-            ManualRecordingLeg.objects.filter(pk=leg.pk).update(**changes)
-            self.assertIsNone(self.issue(leg)["acknowledged"], changes)
-            ManualRecordingLeg.objects.filter(pk=leg.pk).update(
-                result=leg.result, publication=leg.publication, library_state="failed", recovered=False)
-
-    def test_an_acknowledgment_from_another_database_or_the_future_or_long_ago_is_not_honoured(self):
-        leg = self.failed()
-        self.assertEqual(self.acknowledge(self.issue(leg)).status_code, 200)
-        row = Acknowledgement.objects.get()
-        now = acks.database_state()
-        self.assertIsNotNone(self.issue(leg)["acknowledged"])
-        for xid in (now[1] + 10 ** 6, now[1] - acks.XID_WINDOW - 1):             # a restored clock; a reusable one
-            Acknowledgement.objects.filter(pk=row.pk).update(database_xid=xid)
-            self.assertIsNone(self.issue(leg)["acknowledged"], xid)
-        Acknowledgement.objects.filter(pk=row.pk).update(database_xid=now[1])
-        self.assertIsNotNone(self.issue(leg)["acknowledged"])
-        with patch.object(acks, "database_state", return_value=(now[0] + 1, now[1])):   # a recreated database
+        with Clock(row_xid=100, next_xid=self.WRAP + 80) as clock:
+            page = self.issue(leg)
+            self.assertTrue(page["acknowledgeable"], page["why_not"])
+            self.assertEqual(self.acknowledge(page).status_code, 200)
+            self.assertIsNone(self.status()["latest_issue"])
+            clock.next_xid = self.WRAP + 100                                     # 2**32+100 is not yet finished
+            self.assertIsNone(self.status()["latest_issue"])
+            self.retry_cycle(leg)
+            clock.next_xid = self.WRAP + 101                                     # the first clock that can show it
+            issue = self.issue(leg)
+            self.assertIsNone(issue["acknowledged"])
+            self.assertEqual(self.status()["latest_issue"], FAILURE)
+            self.assertEqual(self.acknowledge(page).status_code, 409)            # the page from before is stale too
+            self.assertEqual(self.acknowledge(issue).status_code, 200)           # and it can be acknowledged afresh
+            clock.next_xid = 2 * self.WRAP + 100
+            self.assertIsNotNone(self.issue(leg)["acknowledged"])
+            clock.next_xid += 1
             self.assertIsNone(self.issue(leg)["acknowledged"])
 
-    def test_rebinding_an_old_row_under_a_reused_key_replaces_it_and_never_inherits_it(self):
+    def test_a_number_already_given_out_but_not_finished_blocks_acknowledgment(self):
+        """Transaction 2**32+100 is running, so it could still rewrite the ancient row that shows xmin 100."""
         leg = self.failed()
-        issue = self.issue(leg)
-        self.assertEqual(self.acknowledge(issue).status_code, 200)
-        row = Acknowledgement.objects.get()
-        stale = acks.database_state()[1] - acks.XID_WINDOW - 5
-        Acknowledgement.objects.filter(pk=row.pk).update(database_xid=stale, acknowledged_by_name="Long ago")
-        self.assertIsNone(self.issue(leg)["acknowledged"])
-        self.assertEqual(self.acknowledge(self.issue(leg)).status_code, 200)      # no IntegrityError, no inheritance
-        rebound = Acknowledgement.objects.get()
-        self.assertEqual((Acknowledgement.objects.count(), rebound.acknowledged_by_name), (1, "rf_operator"))
-        self.assertGreater(rebound.database_xid, stale)
-        self.assertEqual(self.issue(leg)["acknowledged"]["by"], "rf_operator")
+        with Clock(row_xid=100, next_xid=self.WRAP + 150) as clock:
+            settled = self.issue(leg)
+            for oldest in (100, self.WRAP + 60, self.WRAP + 100):
+                clock.oldest_xid = oldest
+                issue = self.issue(leg)
+                self.assertEqual((issue["acknowledgeable"], issue["revision"]), (False, ""), oldest)
+                self.assertIn("finishing earlier work", issue["why_not"])
+                self.assertEqual(self.acknowledge(settled).status_code, 409, oldest)
+            clock.oldest_xid = self.WRAP + 101
+            self.assertTrue(self.issue(leg)["acknowledgeable"])
+        self.assertEqual(Acknowledgement.objects.count(), 0)
+
+    def test_impossible_versions_are_refused(self):
+        leg = self.failed()
+        for row_xid, next_xid in ((2, 500), (1, 500), (0, 500), (600, 500), (500, 500)):
+            with Clock(row_xid=row_xid, next_xid=next_xid):
+                self.assertFalse(self.issue(leg)["acknowledgeable"], row_xid)
+        with Clock(row_xid=499, next_xid=500):
+            self.assertTrue(self.issue(leg)["acknowledgeable"])
+
+    def test_two_versions_that_could_share_a_number_never_share_a_position(self):
+        """Every version visible at a clock is at or below it; scan the points where the number is given out."""
+        class Leg:
+            pass
+
+        leg = Leg()
+        for row_xid in (3, 100, 2 ** 31, self.WRAP - 1):
+            leg.row_xid = row_xid
+            for epoch in range(3):
+                given = epoch * self.WRAP + row_xid
+                leg.next_xid = given + 1
+                self.assertEqual(acks.version_of(leg), given)
+                leg.next_xid = given + self.WRAP
+                self.assertEqual(acks.version_of(leg), given)                    # until the next one can be seen
+                leg.next_xid += 1
+                self.assertEqual(acks.version_of(leg), given + self.WRAP)
+
+    def test_a_running_subtransaction_is_not_mistaken_for_a_finished_one(self):
+        """With real transactions: the writer's row version is a savepoint's number, below the clock."""
+        from django.db import transaction
+
+        leg = self.failed()
+        holding, release = threading.Event(), threading.Event()
+
+        def writer():
+            try:
+                with transaction.atomic():
+                    ManualRecording.objects.filter(pk=leg.recording_id).update(name="held")      # the top number
+                    with transaction.atomic():
+                        ManualRecordingLeg.objects.filter(pk=leg.pk).update(problem="uncommitted")
+                        with connection.cursor() as cursor:
+                            cursor.execute("SELECT xmin::text::bigint FROM aircheck_manualrecordingleg")
+                            numbers.append(cursor.fetchone()[0])
+                    holding.set()
+                    release.wait(20)
+            finally:
+                connections.close_all()
+
+        numbers = []
+        thread = threading.Thread(target=writer)
+        thread.start()
+        try:
+            self.assertTrue(holding.wait(20))
+            get_user_model().objects.create_user("later")                        # moves the clock past the writer
+            seen = acks.observed(ManualRecordingLeg.objects.filter(pk=leg.pk)).get()
+            self.assertLess(numbers[0], seen.next_xid)
+            self.assertLess(seen.oldest_xid, numbers[0])
+            seen.row_xid = numbers[0]                                            # an ancient row with that number
+            self.assertFalse(acks._version_settled(seen))
+        finally:
+            release.set()
+            thread.join(20)
+
+    def test_changed_evidence_invalidates(self):
+        leg = self.failed()
+        version = acks.observed(ManualRecordingLeg.objects.filter(pk=leg.pk)).get()
+        with Clock(row_xid=version.row_xid, next_xid=version.next_xid + 10 ** 6):      # the version does not move
+            self.assertEqual(self.acknowledge(self.issue(leg)).status_code, 200)
+            for changes in ({"result": {"error": "other"}}, {"publication": dict(leg.publication, sha256="0" * 64)},
+                            {"library_state": "disabled"}, {"recovered": True}, {"attempts": 3}):
+                ManualRecordingLeg.objects.filter(pk=leg.pk).update(**changes)
+                self.assertIsNone(self.issue(leg)["acknowledged"], changes)
+                ManualRecordingLeg.objects.filter(pk=leg.pk).update(
+                    result=leg.result, publication=leg.publication, library_state="failed", recovered=False,
+                    attempts=4)
+                self.assertIsNotNone(self.issue(leg)["acknowledged"], changes)
+
+    def test_another_run_of_the_database_accepts_neither_the_page_nor_the_acknowledgment(self):
+        leg = self.failed()
+        page = self.issue(leg)
+        self.assertEqual(self.acknowledge(page).status_code, 200)
+        seen = acks.observed(ManualRecordingLeg.objects.filter(pk=leg.pk)).get()
+        oid, started = seen.database.split(":")
+        self.assertGreater(int(started), 10 ** 15)                               # microseconds, and not null
+        clock = {"row_xid": seen.row_xid, "next_xid": seen.next_xid + 1000}
+        with Clock(**clock, database=seen.database):
+            self.assertIsNotNone(self.issue(leg)["acknowledged"])
+        for database in (f"{oid}:{int(started) + 1}", f"{int(oid) + 1}:{started}"):
+            with Clock(**clock, database=database):
+                issue = self.issue(leg)
+                self.assertIsNone(issue["acknowledged"])
+                self.assertEqual(self.acknowledge(page).status_code, 409)
+                self.assertEqual(self.acknowledge(issue).status_code, 200)       # the obsolete row is no obstacle
+                self.assertIsNotNone(self.issue(leg)["acknowledged"])
+        self.assertEqual(Acknowledgement.objects.count(), 3)
+
+    def test_the_version_is_reread_after_waiting_for_the_row(self):
+        """A retry that commits while the request waits for the recorder's lock: the page is stale."""
+        from aircheck.manual.authority import write_authority
+
+        leg = self.failed()
+        page = self.issue(leg)
+        user_id, codes = self.operator.pk, []
+
+        def post():
+            try:
+                client = Client()
+                client.force_login(get_user_model().objects.get(pk=user_id))
+                started.set()
+                codes.append(self.acknowledge(page, user=get_user_model().objects.get(pk=user_id),
+                                              client=client).status_code)
+            finally:
+                connections.close_all()
+
+        started = threading.Event()
+        thread = threading.Thread(target=post)
+        with write_authority():
+            ManualRecordingLeg.objects.filter(pk=leg.pk).update(attempts=5)
+            ManualRecordingLeg.objects.filter(pk=leg.pk).update(attempts=4)
+            thread.start()
+            started.wait(10)
+            time.sleep(.3)
+        thread.join(20)
+        self.assertEqual(codes, [409])
+        self.assertEqual(Acknowledgement.objects.count(), 0)
 
     def test_ambiguous_json_is_refused(self):
         leg = self.failed()
@@ -455,7 +737,9 @@ class RevisionAuthorityTests(AcknowledgmentFixture):
         url = reverse("aircheck:manual-acknowledge")
         for body in ('{"leg":"nope","leg":"%s","revision":"%s"}' % (issue["leg"], issue["revision"]),
                      '{"leg":"%s","revision":"%s","revision":"%s"}' % (issue["leg"], "0" * 64, issue["revision"]),
-                     '{"leg":"%s","leg":"%s","revision":"%s"}' % (issue["leg"], issue["leg"], issue["revision"])):
+                     '{"leg":"%s","leg":"%s","revision":"%s"}' % (issue["leg"], issue["leg"], issue["revision"]),
+                     '{"leg":"%s","revision":NaN}' % issue["leg"], '{"leg":Infinity,"revision":"%s"}' % issue["revision"],
+                     '[-Infinity]'):
             self.assertEqual(self.client.post(url, body, content_type="application/json").status_code, 400, body)
         self.assertEqual(Acknowledgement.objects.count(), 0)
 

@@ -44,13 +44,14 @@
     const libraryIssue = data.latest_issue?.startsWith('Library registration:');
     const last = data.last_published;
     if (data.latest_issue && !libraryIssue) return 'Recording needs review';
+    if (last?.availability === 'unconfirmed') return 'Last recording file not confirmed deleted';
+    if (last?.availability === 'unconfirmed_storage') return 'Last recording storage not confirmed';
     if (last?.library_state === 'failed' && !last.issue_cleared) {
       return last.availability === 'missing' ? 'Last recording file is missing'
         : 'File saved · Library registration failed';
     }
     if (libraryIssue) return 'Check Library registration';
     if (last?.availability === 'missing' && !last.issue_cleared) return 'Last recording file is missing';
-    if (last?.availability === 'unconfirmed') return 'Last recording file not confirmed deleted';
     if (data.authority_uncertain || ['failed', 'interrupted', 'awaiting_continuation'].includes(data.state)) return '';
     if (!data.capture_ready) return 'Check capture source';
     if (!data.reserve_ok) return 'Verify storage reserve';
@@ -130,8 +131,10 @@
           data.intent && data.timeline?.has_gap ? 'Active after an interruption' : 'None');
     field('Finalize', data.pending_finalization ? 'Background work pending' : 'No pending work');
     const saved = data.last_published;
-    // A deleted or vanished file is said to be so: its name alone would read as a current recording.
-    const gone = {deleted: 'Deleted', missing: 'File missing', unconfirmed: 'Deletion not confirmed'}[saved?.availability];
+    // A file that is not simply there is said to be so: its name alone would read as a current recording.
+    const gone = {deleted: 'Deleted', missing: 'File missing', replaced: 'File replaced',
+      deleting: 'Deletion not finished', unconfirmed: 'Deletion not confirmed',
+      unconfirmed_storage: 'Storage not confirmed'}[saved?.availability];
     field('Published', saved ? `${gone ? `${gone} · ` : ''}${saved.recovered ? 'Recovered · ' : ''}${
       saved.name || 'File verified'}${
       Number.isFinite(saved.duration_seconds) ? ` · ${saved.duration_seconds.toFixed(1)} s` : ''}` : 'None');
@@ -192,7 +195,8 @@
 
   async function acknowledge(item, button) {
     if (!window.confirm('Acknowledge this issue? It stops counting as a current problem. The recording, its ' +
-                        'history and its Library state are not changed.')) return;
+                        'history and its Library state are not changed. It is listed again if the file\'s state ' +
+                        'changes or the database restarts.')) return;
     button.disabled = true;
     const token = card.querySelector('input[name="csrfmiddlewaretoken"]')?.value || '';
     let message = '';
