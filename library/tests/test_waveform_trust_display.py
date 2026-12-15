@@ -1,6 +1,7 @@
 """r0163 (FLAC-J, presentation only): Track Detail tells every waveform verdict apart, keeps the validator's
 own result, and changes nothing by being looked at."""
 import json
+import os
 from pathlib import Path
 from unittest import mock
 
@@ -56,6 +57,42 @@ class WaveformTrustDisplayTests(_Controls):
         cache.unlink()
         self.assertEqual(self.wave(track)["status"], "missing")
         self.assertNotIn(str(Path(track.filepath).parent), json.dumps(self.wave(track)))
+
+    def test_an_unsupported_audio_identity_is_not_explained_as_a_changed_or_moved_file(self):
+        """R9: the independent counterexample, a real cache whose identity names an unsupported algorithm."""
+        track = self.track()
+        self.reanalyze(track)
+        cache = self.cache(track)
+        payload = json.loads(cache.read_text())
+        payload["audio_identity"]["algorithm"] = "SYNTHETIC-UNSUPPORTED-v0"
+        cache.write_text(json.dumps(payload))
+        state = self.wave(track)
+        self.assertEqual((state["status"], state["trusted"]), ("unverified_audio", False))
+        self.assertIn("unsupported algorithm", state["reason"])                 # the validator's own reason, unchanged
+        self.assertNotIn("changed or moved", state["explanation"])
+        self.assertNotIn("changed or moved", state["label"])
+        self.assertIn("method this release does not support", state["explanation"])
+        self.assertEqual(state["label"], "Audio check not supported")
+
+    def test_the_other_unverified_reasons_keep_their_own_explanations(self):
+        track = self.track()
+        self.reanalyze(track)
+        cache = self.cache(track)
+        good = json.loads(cache.read_text())
+        payload = json.loads(json.dumps(good))
+        payload["source"]["path"] = "/somewhere/else.flac"
+        cache.write_text(json.dumps(payload))
+        moved = self.wave(track)
+        self.assertEqual((moved["status"], moved["label"]), ("unverified_audio", "Made from another path"))
+        payload = json.loads(json.dumps(good))
+        payload["audio_identity"] = None
+        cache.write_text(json.dumps(payload))
+        self.assertIn("could not be identified", self.wave(track)["explanation"])
+        cache.write_text(json.dumps(good))
+        os.utime(track.filepath, ns=(1, 1))                                    # the file itself changed
+        changed = self.wave(track)
+        self.assertEqual(changed["status"], "unverified_audio")
+        self.assertIn("changed or moved", changed["explanation"])
 
     def test_looking_changes_nothing_and_decodes_nothing(self):
         track = self.track()

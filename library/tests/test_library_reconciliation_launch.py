@@ -966,6 +966,27 @@ class HashBudgetTests(_Http):
             self.assertEqual((response.status_code, response.json()["code"]), (400, "invalid_choice"), repr(value))
         self.assertEqual(self.calls, [])
 
+    def test_malformed_supplied_json_is_refused_and_launches_nothing(self):
+        raw = (b'{"max_hash_gib": 160', b'{"max_hash_gib": 160,}', b"not json", b'{"max_hash_gib": 160}}', b"\xff\xfe",
+               b"[]", b"[160]", b"160", b"null", b'"20"', b'{"max_hash_gib": 160, "max_hash_gib": 20}',
+               b'{"verify_audio_pairs": 25, "verify_audio_pairs": 0}')
+        for body in raw:
+            with self.fake_popen(FakeProc(exit_code=0)):
+                response = self.client.post(reverse(RUN), data=body, content_type="application/json")
+            self.assertEqual((response.status_code, response.json()["code"]), (400, "invalid_json"), body)
+        self.assertEqual(self.calls, [])
+
+    def test_valid_requests_are_unchanged(self):
+        for payload, tail in ((b"", []), (b"{}", []), (b'{"unrelated": 1}', []),
+                              (b'{"verify_audio_pairs": 25}', ["--verify-audio-pairs", "25"]),
+                              (b'{"max_hash_gib": 20}', ["--max-hash-gb", "20"])):
+            self.calls.clear()
+            with self.fake_popen(FakeProc(exit_code=0)):
+                response = self.client.post(reverse(RUN), data=payload, content_type="application/json")
+            self.assertNotEqual(response.status_code, 400, (payload, response.content))   # accepted and launched
+            (argv, _kwargs), = self.calls
+            self.assertEqual(argv, launcher.scan_command() + tail, payload)
+
     def test_the_budget_is_refused_without_authority(self):
         self.client.logout()
         with self.fake_popen(FakeProc(exit_code=0)):

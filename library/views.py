@@ -933,18 +933,32 @@ def api_track_repick_cue_points(request, pk):
     return JsonResponse({**_track_to_dict(track), "cue_markers": outcome["markers"]})
 
 
-def _waveform_trust_text(verdict):
+def _waveform_trust_text(verdict, track=None):
     """(short label, tone, explanation) for Track Detail. Presentation only: the validator's verdict decides
-    trust, and travels beside this unchanged."""
-    from library.services import waveform_cache
+    trust, and travels beside this unchanged. For unverified audio the validator gives four different reasons;
+    each is explained as what it is, taken from the same cache fields the validator compared."""
+    from library.services import audio_identity, waveform_cache
 
     status = verdict.status
     if status == waveform_cache.UNVERIFIED_AUDIO:
-        if verdict.payload and verdict.payload.get("audio_identity") is None:
+        payload = verdict.payload or {}
+        identity = payload.get("audio_identity")
+        if identity is None:
             return "Audio not verified", "warn", (
                 "Shown for display, not verified: this file's decoded audio could not be identified (for example a "
                 "damaged or nonstandard stream), so Reanalyze Track cannot verify it. Locked cue points are "
                 "unaffected; Reset Cue Points stays unavailable.")
+        if isinstance(identity, dict) and identity.get("algorithm") != audio_identity.ALGORITHM:
+            return "Audio check not supported", "warn", (
+                "Shown for display, not verified: this waveform identifies its audio by a method this release does "
+                "not support. The file has not been shown to differ. Reanalyze Track rebuilds the waveform with the "
+                "current method (locked cue points are kept).")
+        source_path = (payload.get("source") or {}).get("path")
+        if track is not None and source_path != str(track.filepath):
+            return "Made from another path", "warn", (
+                "Shown for display, not verified: this waveform was made from a different file path than the "
+                "Track's present one. Reanalyze Track to verify it against the current file (locked cue points are "
+                "kept).")
         return "Audio not verified", "warn", (
             "Shown for display, not verified: the file changed or moved since this waveform was made. Reanalyze "
             "Track to re-verify it (locked cue points are kept).")
@@ -1012,7 +1026,7 @@ def _cue_marker_state(track):
         if history:
             info["approval_history"] = [named(record) for record in history]
             info["previous_approval"] = info["approval_history"][-1]
-    label, tone, explanation = _waveform_trust_text(verdict)
+    label, tone, explanation = _waveform_trust_text(verdict, track)
     return {
         "track_id": track.pk,
         "markers": {name: row[name] for name in cue_markers.MARKERS},
@@ -1779,6 +1793,14 @@ def api_reconciliation_summary(request):
     return JsonResponse(body)
 
 
+def _unique_json_members(pairs):
+    """A JSON object read one way only: a repeated member name would silently keep the last."""
+    names = [name for name, _value in pairs]
+    if len(names) != len(set(names)):
+        raise ValueError("duplicate member")
+    return dict(pairs)
+
+
 @require_http_methods(["POST"])
 def api_reconciliation_run(request):
     """Run Reconciliation (library.manage_tracks; CSRF-protected): start the read-only ``reconcile_library``
@@ -1792,18 +1814,23 @@ def api_reconciliation_run(request):
     from library.services import library_reconciliation as reconciliation
     from library.services import library_reconciliation_launch as launcher
     body = {}
-    if request.content_type == "application/json":
+    if request.content_type == "application/json" and request.body:
+        # A body that was supplied but cannot be read is refused, never read as "no choices" and run with the
+        # defaults (an empty body still means the defaults).
         try:
-            body = json.loads(request.body or b"{}")
+            body = json.loads(request.body, object_pairs_hook=_unique_json_members)
         except (ValueError, UnicodeDecodeError, RawPostDataException):
-            body = {}
-    pairs = body.get("verify_audio_pairs", 0) if isinstance(body, dict) else 0
+            body = None
+        if not isinstance(body, dict):
+            return JsonResponse({"error": "The request body must be one valid JSON object.",
+                                 "code": "invalid_json"}, status=400)
+    pairs = body.get("verify_audio_pairs", 0)
     if not (type(pairs) is int and (pairs == 0 or pairs in reconciliation.VERIFY_AUDIO_PAIR_CHOICES)):
         choices = ", ".join(str(c) for c in reconciliation.VERIFY_AUDIO_PAIR_CHOICES)
         return JsonResponse({"error": f"verify_audio_pairs must be 0 or one of {choices}.",
                              "code": "invalid_choice"}, status=400)
     options = {}
-    if isinstance(body, dict) and "max_hash_gib" in body:
+    if "max_hash_gib" in body:
         budget = body["max_hash_gib"]
         if not (type(budget) is int and budget in reconciliation.HASH_BUDGET_GIB_CHOICES):
             choices = ", ".join(str(c) for c in reconciliation.HASH_BUDGET_GIB_CHOICES)
