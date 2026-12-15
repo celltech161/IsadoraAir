@@ -2,17 +2,21 @@
 Track Detail waveform trust and the reconciliation hash budget. Disposable fixtures; the recorder's status
 reply is a stand-in and no scan is started."""
 import base64
+import importlib
 import json
 import os
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from django.apps import apps
 from django.conf import settings
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
 from django.db import connections
+from django.db.migrations.operations import RunPython
 from django.urls import reverse
 
+import authz.migrations
 from aircheck.models import ManualRecordingIssueAcknowledgement as Acknowledgement
 from aircheck.models import ManualRecordingLeg
 from aircheck.tests.test_issue_acknowledgment import FAILURE, AcknowledgmentFixture
@@ -20,9 +24,19 @@ from library.services import library_reconciliation as reconciliation
 from library.tests.test_console_browser_2_23 import sync_playwright
 
 
+def seed_capabilities():
+    """Re-run the authz data migrations (they are written to be repeatable)."""
+    for path in sorted(Path(authz.migrations.__path__[0]).glob("0*.py")):
+        for operation in importlib.import_module(f"authz.migrations.{path.stem}").Migration.operations:
+            if isinstance(operation, RunPython):
+                operation.code(apps, None)
+
+
 @unittest.skipIf(sync_playwright is None, "Playwright is not installed")
 class R0163BrowserTests(AcknowledgmentFixture, StaticLiveServerTestCase):
-    serialized_rollback = True            # the pages' menu needs the seeded capabilities a flush removes
+    def setUp(self):
+        super().setUp()
+        seed_capabilities()               # the pages' menu needs them, and an earlier flush removes them
 
     def browse(self, work):
         self.client.force_login(self.admin)

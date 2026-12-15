@@ -342,8 +342,10 @@ function confirmRun() {
     msg.className = '';
     let result;
     try {
-      result = await postJSON('/api/tracks/reconciliation/run/', {
-        verify_audio_pairs: Number(verify.value) || 0, max_hash_gib: Number(budget.value) || 20 });
+      const choice = { verify_audio_pairs: Number(verify.value) || 0 };
+      const gib = Number(budget.value) || 20;
+      if (gib !== 20) choice.max_hash_gib = gib;     // the default run is the same request as before
+      result = await postJSON('/api/tracks/reconciliation/run/', choice);
     } catch (e) {
       result = { resp: { ok: false, status: 0 }, data: {} };
     }
@@ -373,16 +375,16 @@ function confirmRun() {
   });
   showPanel([el('p', 'Run a reconciliation scan now? It only reads the Library: no Track, file or setting is ' +
                      'changed, and it writes a new report. It can take several minutes; you can leave this page.'),
-             budgetRow,
-             el('p', 'Equal-size files are read and compared byte for byte up to this much data. A larger budget ' +
-                     'reads more from disk and can take much longer, especially on spinning disks; the scan still ' +
-                     'stops at its two-hour limit.', 'rc-muted'),
              verifyRow,
              el('p', 'Verifying decodes the audio of likely duplicate pairs (two Tracks, same artist and title or ' +
                      'ISRC) that no trusted waveform already identifies, at most two files per pair, to prove whether ' +
                      'they are the same recording; files are only read. Each decode takes a few seconds, and the ' +
                      'verification stops after 30 minutes in all. Pairs whose decoded audio is identical can then be ' +
                      'resolved here.', 'rc-muted'),
+             budgetRow,
+             el('p', 'Equal-size files are read and compared byte for byte up to this much data. A larger budget ' +
+                     'reads more from disk and can take much longer, especially on spinning disks; the scan still ' +
+                     'stops at its two-hour limit.', 'rc-muted'),
              start, closeButton('Cancel')]);
 }
 document.getElementById('runBtn').addEventListener('click', confirmRun);
