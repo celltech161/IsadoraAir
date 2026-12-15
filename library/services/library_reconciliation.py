@@ -91,6 +91,7 @@ HASH_CHUNK = 1 << 20
 TRACK_CHUNK = 2000
 DEFAULT_MAX_DECODES = 100
 DEFAULT_MAX_HASH_BYTES = 20 * (1 << 30)
+HASH_BUDGET_GIB_CHOICES = (20, 40, 80, 160)    # what the page offers; the command takes --max-hash-gb
 #: Decoded-audio verification of likely duplicate pairs: off unless requested (``--verify-audio-pairs``).
 VERIFY_AUDIO_PAIR_CHOICES = (25, 50, 100)       # what the page offers
 MAX_VERIFY_AUDIO_PAIRS = 100                    # most pairs one scan may decode for (two decodes each at most)
@@ -432,6 +433,7 @@ class Scanner:
         self.samples = defaultdict(list)
         self.decodes = 0
         self.hashed_bytes = 0
+        self.unhashed_files = 0                     # equal-size files the byte budget left uncompared
         self.duplicate_decision_rows = 0
         self.duplicate_decision_group_links = 0
 
@@ -811,9 +813,10 @@ class Scanner:
                                    "files": [dict(e.describe(), track_id=path_track.get(e.path), sha256=digest,
                                                   witness=e.witness())
                                              for e in sorted(entries, key=lambda e: e.rel)]})
+        self.unhashed_files = unhashed
         if unhashed:
             self.errors.append(f"{unhashed} equal-size file(s) were not hashed: byte budget reached "
-                               "(rerun with a larger --max-hash-gb)")
+                               "(rerun with a larger hash budget: the page's choice, or --max-hash-gb)")
         if failed_paths:
             failed_track_ids = {path_track[path] for path in failed_paths if path in path_track}
             self.metadata = [row for row in self.metadata if row[0] not in failed_track_ids]
@@ -1221,6 +1224,7 @@ class Scanner:
             "timings_seconds": timings,
             "budgets": {"decodes": self.decodes, "max_decodes": self.max_decodes,
                         "hashed_bytes": self.hashed_bytes, "max_hash_bytes": self.max_hash_bytes,
+                        "unhashed_files": self.unhashed_files,
                         "duplicate_decision_rows": self.duplicate_decision_rows,
                         "duplicate_decision_group_links": self.duplicate_decision_group_links,
                         "audio_verification": {

@@ -192,6 +192,21 @@ async function loadSummary(gen) {
       box.append(el('p', `${reviewed.toLocaleString()} previously reviewed duplicate group(s).`, 'rc-muted'));
     }
     if (c.unsupported_files) box.append(el('p', `${c.unsupported_files} other file(s) not audio the Library imports.`, 'rc-muted'));
+    // Exact-duplicate hashing is bounded. Running out means the duplicate check is partial, not clean.
+    const budgets = report.budgets || {};
+    const gib = bytes => (bytes / (1 << 30)).toLocaleString(undefined, { maximumFractionDigits: 1 });
+    if (budgets.max_hash_bytes != null && budgets.hashed_bytes != null) {
+      box.append(el('p', `Exact-duplicate hashing read ${gib(budgets.hashed_bytes)} GiB of a ` +
+                         `${gib(budgets.max_hash_bytes)} GiB budget.`, 'rc-muted'));
+    }
+    // Reports from before r0163 carry no count, only the note.
+    const stopped = budgets.unhashed_files > 0 ||
+                    (report.errors || []).some(e => e.includes('byte budget reached'));
+    if (stopped) {
+      const many = budgets.unhashed_files > 0 ? `${budgets.unhashed_files.toLocaleString()} equal-size file(s)` : 'Some equal-size files';
+      box.append(el('p', `Duplicate check incomplete: ${many} were not compared because the hash budget was used up. ` +
+                         'This is not a complete duplicate result; run again with a larger budget.', 'rc-bad'));
+    }
     (report.errors || []).forEach(e => box.append(el('p', 'Note: ' + e, 'rc-warn')));
     const chips = document.getElementById('counts');
     chips.replaceChildren();
@@ -291,6 +306,7 @@ async function refreshRun() {
 
 // The optional decoded-audio verification of likely duplicate pairs: one of the server's fixed choices (the
 // server refuses anything else). Off by default: a normal scan decodes no audio for duplicates.
+const HASH_BUDGET_CHOICES = [[20, '20 GiB (default)'], [40, '40 GiB'], [80, '80 GiB'], [160, '160 GiB']];
 const VERIFY_AUDIO_CHOICES = [[0, 'Off'], [25, 'Up to 25 pairs'], [50, 'Up to 50 pairs'], [100, 'Up to 100 pairs']];
 function confirmRun() {
   const start = el('button', 'Start read-only scan', 'rc-btn');
@@ -303,6 +319,14 @@ function confirmRun() {
   verifyLabel.setAttribute('for', 'verifyAudio');
   const verifyRow = el('p', undefined, 'rc-filters');
   verifyRow.append(verifyLabel, verify);
+  const budget = el('select');
+  budget.id = 'hashBudget';
+  HASH_BUDGET_CHOICES.forEach(([value, text]) => { const o = el('option', text); o.value = String(value); budget.append(o); });
+  budget.value = '20';
+  const budgetLabel = el('label', 'Exact-duplicate hash budget: ');
+  budgetLabel.setAttribute('for', 'hashBudget');
+  const budgetRow = el('p', undefined, 'rc-filters');
+  budgetRow.append(budgetLabel, budget);
   start.addEventListener('click', async () => {
     if (starting) return;                    // one request, however often it is clicked
     starting = true;
@@ -318,7 +342,8 @@ function confirmRun() {
     msg.className = '';
     let result;
     try {
-      result = await postJSON('/api/tracks/reconciliation/run/', { verify_audio_pairs: Number(verify.value) || 0 });
+      result = await postJSON('/api/tracks/reconciliation/run/', {
+        verify_audio_pairs: Number(verify.value) || 0, max_hash_gib: Number(budget.value) || 20 });
     } catch (e) {
       result = { resp: { ok: false, status: 0 }, data: {} };
     }
@@ -348,6 +373,10 @@ function confirmRun() {
   });
   showPanel([el('p', 'Run a reconciliation scan now? It only reads the Library: no Track, file or setting is ' +
                      'changed, and it writes a new report. It can take several minutes; you can leave this page.'),
+             budgetRow,
+             el('p', 'Equal-size files are read and compared byte for byte up to this much data. A larger budget ' +
+                     'reads more from disk and can take much longer, especially on spinning disks; the scan still ' +
+                     'stops at its two-hour limit.', 'rc-muted'),
              verifyRow,
              el('p', 'Verifying decodes the audio of likely duplicate pairs (two Tracks, same artist and title or ' +
                      'ISRC) that no trusted waveform already identifies, at most two files per pair, to prove whether ' +

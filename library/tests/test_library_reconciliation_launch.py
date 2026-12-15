@@ -935,3 +935,55 @@ class LiveLaunchTests(_Live):
         self.assertEqual(st["last_attempt"]["status"], "failed")
         self.assertEqual(st["latest"]["scan_id"], previous)
         self.assertEqual((self.directory / "latest.json").read_bytes(), pointer)
+
+
+class HashBudgetTests(_Http):
+    """r0163: a bounded, fixed-list hash budget per scan."""
+
+    def run_with(self, body):
+        return self.client.post(reverse(RUN), data=json.dumps(body), content_type="application/json")
+
+    def test_omitted_budget_leaves_the_command_as_before(self):
+        with self.fake_popen(FakeProc(exit_code=0)):
+            self.run_with({})
+        (argv, _kwargs), = self.calls
+        self.assertEqual(argv, launcher.scan_command())
+
+    def test_each_choice_is_passed_as_one_explicit_argument(self):
+        for choice in (20, 40, 80, 160):
+            self.calls.clear()
+            with self.fake_popen(FakeProc(exit_code=0)):
+                self.run_with({"max_hash_gib": choice, "verify_audio_pairs": 25})
+            (argv, _kwargs), = self.calls
+            self.assertEqual(argv, launcher.scan_command() + ["--verify-audio-pairs", "25",
+                                                              "--max-hash-gb", str(choice)])
+
+    def test_anything_else_is_refused_and_nothing_starts(self):
+        for value in (True, False, None, 0, -20, 19, 21, 20.0, "20", [20], {"v": 20}, 320, 10 ** 30,
+                      float("nan"), float("inf")):
+            with self.fake_popen(FakeProc(exit_code=0)):
+                response = self.run_with({"max_hash_gib": value})
+            self.assertEqual((response.status_code, response.json()["code"]), (400, "invalid_choice"), repr(value))
+        self.assertEqual(self.calls, [])
+
+    def test_the_budget_is_refused_without_authority(self):
+        self.client.logout()
+        with self.fake_popen(FakeProc(exit_code=0)):
+            self.assertNotEqual(self.run_with({"max_hash_gib": 160}).status_code, 202)
+        self.assertEqual(self.calls, [])
+
+    def test_the_command_refuses_a_budget_that_is_not_finite(self):
+        for value in ("nan", "inf"):
+            with self.assertRaises(CommandError, msg=value):
+                call_command("reconcile_library", "--max-hash-gb", value)
+
+    def test_an_exhausted_budget_is_counted_and_is_not_a_clean_result(self):
+        for name in ("a", "b"):
+            (Path(settings.LIBRARY_ROOT) / "Recon").mkdir(exist_ok=True)
+            (Path(settings.LIBRARY_ROOT) / "Recon" / f"same-{name}.mp3").write_bytes(b"x" * 4096)
+        short = reconciliation.run_scan(max_hash_bytes=1024)
+        self.assertEqual((short["budgets"]["unhashed_files"], short["budgets"]["hashed_bytes"],
+                          short["budgets"]["max_hash_bytes"]), (2, 0, 1024))
+        self.assertTrue(any("byte budget reached" in e for e in short["errors"]))
+        full = reconciliation.run_scan()
+        self.assertEqual((full["budgets"]["unhashed_files"], full["budgets"]["hashed_bytes"]), (0, 8192))

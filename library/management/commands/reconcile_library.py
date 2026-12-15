@@ -1,3 +1,5 @@
+import math
+
 from django.core.management.base import BaseCommand, CommandError
 
 from library.services import library_reconciliation as reconciliation
@@ -19,7 +21,7 @@ class Command(BaseCommand):
                                  f"(default {reconciliation.DEFAULT_MAX_DECODES}).")
         parser.add_argument("--max-hash-gb", type=float,
                             default=reconciliation.DEFAULT_MAX_HASH_BYTES / (1 << 30),
-                            help="Most gigabytes read to compare equal-size files byte for byte (default 20).")
+                            help="Most gigabytes (GiB) read to compare equal-size files byte for byte (default 20).")
         parser.add_argument("--verify-audio-pairs", type=int, default=0,
                             help="Verify the decoded audio of up to this many likely duplicate pairs of two Tracks "
                                  "that need a decode (pairs proven by trusted caches do not count; at most two "
@@ -31,6 +33,8 @@ class Command(BaseCommand):
             if options["verbosity"] >= 2 or done == 0:
                 self.stdout.write(f"  {phase}: {done}")
 
+        if not math.isfinite(options["max_hash_gb"]):
+            raise CommandError("--max-hash-gb must be a finite number")
         pairs = options["verify_audio_pairs"]
         if not 0 <= pairs <= reconciliation.MAX_VERIFY_AUDIO_PAIRS:
             raise CommandError(f"--verify-audio-pairs must be between 0 and {reconciliation.MAX_VERIFY_AUDIO_PAIRS}")

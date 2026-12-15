@@ -708,13 +708,16 @@ running. Review the findings at **Library → Reconciliation** (`/library/reconc
 defaults. It adds no service, job record, queue or state of its own: the scan keeps its lock, progress file,
 reports and status, and the page shows those.
 
-* **The request.** `POST /api/tracks/reconciliation/run/`, CSRF-protected, `library.manage_tracks`. Only one
-  thing in it is used: an optional JSON `verify_audio_pairs`, which must be `0` or one of 25, 50 or 100 (`400
-  invalid_choice` otherwise, and nothing starts). The confirmation offers it as **Verify audio for likely
-  duplicates** (Off by default). A form body is no choice at all.
+* **The request.** `POST /api/tracks/reconciliation/run/`, CSRF-protected, `library.manage_tracks`. Only two
+  things in it are used, both optional and from fixed lists: a JSON `max_hash_gib` (20, 40, 80 or 160 GiB),
+  which becomes `--max-hash-gb`, and a JSON `verify_audio_pairs`, which must be `0` or one of 25, 50 or 100.
+  Anything else is `400 invalid_choice` and nothing starts. The confirmation offers them as **Exact-duplicate
+  hash budget** (20 GiB by default) and **Verify audio for likely duplicates** (Off by default). A form body is
+  no choice at all. A scan that runs out of hash budget says how many equal-size files it did not compare; its
+  duplicate result is partial.
 * **The command.** Fixed: `/usr/bin/nice -n 10 /usr/bin/ionice -c 3 /usr/bin/gnutimeout --signal=KILL 2h
   <venv python> <checkout>/manage.py reconcile_library`, without a shell, plus `--verify-audio-pairs <25|50|100>`
-  only when that choice was made. Verification's 30 minutes fit within the 2 hours. It gets the web
+  only when that choice was made and `--max-hash-gb <20|40|80|160>` when a budget was sent. Verification's 30 minutes fit within the 2 hours. It gets the web
   application's own environment and working directory, as the CD-ripping launcher does
   (`library/cd_ripping.py`).
 * **The time limit.** GNU `timeout` (coreutils) stays as the scan's parent and leads its process group (the

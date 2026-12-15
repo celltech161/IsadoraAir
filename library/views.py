@@ -1748,9 +1748,9 @@ def api_reconciliation_summary(request):
 @require_http_methods(["POST"])
 def api_reconciliation_run(request):
     """Run Reconciliation (library.manage_tracks; CSRF-protected): start the read-only ``reconcile_library``
-    command with its defaults. The only thing taken from the request is the optional ``verify_audio_pairs``
-    choice (0 or one of ``VERIFY_AUDIO_PAIR_CHOICES``; anything else is refused): no other argument, path or
-    budget can be chosen. 202 once this request's own scan process is running (or has already finished); 409 if
+    command with its defaults. The only things taken from the request are the optional ``verify_audio_pairs``
+    choice (0 or one of ``VERIFY_AUDIO_PAIR_CHOICES``) and the optional ``max_hash_gib`` choice (one of
+    ``HASH_BUDGET_GIB_CHOICES``); anything else is refused: no other argument or path can be chosen. 202 once this request's own scan process is running (or has already finished); 409 if
     a scan is running or being started; 500 if it could not start. See library_reconciliation_launch."""
     denied = _require_track_manager(request)
     if denied is not None:
@@ -1768,8 +1768,16 @@ def api_reconciliation_run(request):
         choices = ", ".join(str(c) for c in reconciliation.VERIFY_AUDIO_PAIR_CHOICES)
         return JsonResponse({"error": f"verify_audio_pairs must be 0 or one of {choices}.",
                              "code": "invalid_choice"}, status=400)
+    options = {}
+    if isinstance(body, dict) and "max_hash_gib" in body:
+        budget = body["max_hash_gib"]
+        if not (type(budget) is int and budget in reconciliation.HASH_BUDGET_GIB_CHOICES):
+            choices = ", ".join(str(c) for c in reconciliation.HASH_BUDGET_GIB_CHOICES)
+            return JsonResponse({"error": f"max_hash_gib must be one of {choices}.", "code": "invalid_choice"},
+                                status=400)
+        options["max_hash_gib"] = budget
     try:
-        result = launcher.launch(username=request.user.get_username(), verify_audio_pairs=pairs)
+        result = launcher.launch(username=request.user.get_username(), verify_audio_pairs=pairs, **options)
     except launcher.LaunchRefused as exc:
         return JsonResponse({"error": exc.message, "code": exc.code}, status=exc.status)
     return JsonResponse(result, status=202)
