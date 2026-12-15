@@ -131,6 +131,18 @@ def _read_wav_riff_info_tags(path):
     return tags
 
 
+def encoded_bit_depth(info):
+    """The precision the file's own stream is encoded at, or None where it has none.
+
+    Mutagen reports it for the lossless formats, and nothing for MP3, Ogg Vorbis or Opus. For MP4 it reports
+    the container's sample-size field, which for AAC is a fixed 16 that says nothing about the audio; only
+    ALAC's is a real precision."""
+    codec = getattr(info, "codec", None)
+    if isinstance(codec, str) and codec.startswith("mp4a"):
+        return None
+    return getattr(info, "bits_per_sample", None) or None
+
+
 def parse_tags(path):
     try:
         audio = MutagenFile(str(path), easy=False)
@@ -151,7 +163,7 @@ def parse_tags(path):
             info["duration_seconds"] = None
         info["sample_rate"] = getattr(audio.info, "sample_rate", None)
         info["channels"] = getattr(audio.info, "channels", None)
-        info["bit_depth"] = getattr(audio.info, "bits_per_sample", None)
+        info["bit_depth"] = encoded_bit_depth(audio.info)
 
     def first(tag_names):
         # mutagen's Vorbis __contains__ raises ValueError for non-Vorbis

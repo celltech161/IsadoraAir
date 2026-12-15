@@ -74,6 +74,17 @@ def repick_from_payload(payload, next_start_db, cue_in_db, cue_in_min):
 TRANSCODE_TO_FLAC_EXTS = {".wav", ".aif", ".aiff"}
 
 
+def flac_bit_depth(path):
+    """The precision of a FLAC just converted from another file, from its STREAMINFO (None if unreadable).
+
+    It is not always the source's: ffmpeg writes 32-bit integer and float WAV as 24-bit FLAC."""
+    from mutagen.flac import FLAC
+    try:
+        return FLAC(str(path)).info.bits_per_sample or None
+    except Exception:
+        return None
+
+
 def transcode_lossless_to_flac(track_id, filepath, filename):
     """If `filepath` is a WAV/AIF/AIFF, transcode to sibling .flac,
     copy the current DB row's artist/title/album/genre/year onto the
@@ -144,7 +155,7 @@ def transcode_lossless_to_flac(track_id, filepath, filename):
               f"(non-fatal, DB still authoritative): {exc}")
 
     Track.objects.filter(id=track_id).update(
-        filepath=str(dst), filename=dst.name, format="flac",
+        filepath=str(dst), filename=dst.name, format="flac", bit_depth=flac_bit_depth(dst),
     )
 
     try:

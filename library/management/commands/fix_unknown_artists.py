@@ -4,6 +4,7 @@ from pathlib import Path
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
+from library.management.commands.analyze_tracks import flac_bit_depth
 from library.models import Artist, Track
 from library.services import audio_identity, cue_markers
 # parse_artist_title used to be defined here; it's now the single
@@ -219,7 +220,7 @@ class Command(BaseCommand):
                                 duration_seconds=track.duration_seconds,
                                 sample_rate=track.sample_rate,
                                 channels=track.channels,
-                                bit_depth=track.bit_depth,
+                                bit_depth=flac_bit_depth(flac_path),
                                 category=track.category,
                                 rotation_weight=track.rotation_weight,
                                 ready2air=True,
