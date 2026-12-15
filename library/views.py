@@ -933,6 +933,55 @@ def api_track_repick_cue_points(request, pk):
     return JsonResponse({**_track_to_dict(track), "cue_markers": outcome["markers"]})
 
 
+def _waveform_trust_text(verdict):
+    """(short label, tone, explanation) for Track Detail. Presentation only: the validator's verdict decides
+    trust, and travels beside this unchanged."""
+    from library.services import waveform_cache
+
+    status = verdict.status
+    if status == waveform_cache.UNVERIFIED_AUDIO:
+        if verdict.payload and verdict.payload.get("audio_identity") is None:
+            return "Audio not verified", "warn", (
+                "Shown for display, not verified: this file's decoded audio could not be identified (for example a "
+                "damaged or nonstandard stream), so Reanalyze Track cannot verify it. Locked cue points are "
+                "unaffected; Reset Cue Points stays unavailable.")
+        return "Audio not verified", "warn", (
+            "Shown for display, not verified: the file changed or moved since this waveform was made. Reanalyze "
+            "Track to re-verify it (locked cue points are kept).")
+    return {
+        waveform_cache.TRUSTED: ("Verified", "ok", "Verified for the current audio."),
+        waveform_cache.TRUSTED_STALE_MARKERS: (
+            "Verified, saved cue copy outdated", "note",
+            "Verified for the current audio. Only the copy of the cue points saved with the waveform is older than "
+            "the Track's; the cue points shown here are current, and no reanalysis is needed."),
+        waveform_cache.LEGACY: (
+            "Older format", "note",
+            "Older waveform format: shown for display only. Reanalyze Track to rebuild and verify it (locked cue "
+            "points are kept)."),
+        waveform_cache.INCOMPLETE: (
+            "Incomplete", "warn", "Incomplete waveform (no stereo samples). Reanalyze Track to rebuild it."),
+        waveform_cache.MISSING: ("No waveform", "warn", "No waveform yet. Reanalyze Track makes one."),
+        waveform_cache.MALFORMED: (
+            "Damaged cache", "bad",
+            "The saved waveform is damaged or badly formed, so it is not used. Reanalyze Track rebuilds it; the "
+            "audio file and cue points are not affected."),
+        waveform_cache.UNREADABLE: (
+            "Cache unreadable", "bad",
+            "The saved waveform could not be read. Reanalyze Track rebuilds it; if that fails, the waveform folder "
+            "needs attention."),
+        waveform_cache.INCONSISTENT: (
+            "Does not match this Track", "bad",
+            "The saved waveform contradicts this Track's length or cue points, so it is not trusted. Reanalyze Track "
+            "rebuilds it."),
+        waveform_cache.UNSUPPORTED: (
+            "Unsupported format", "warn",
+            "The saved waveform uses a format this release does not read. Reanalyze Track rebuilds it."),
+        waveform_cache.WRONG_TRACK: (
+            "Wrong Track", "bad",
+            "The saved waveform belongs to a different Track, so it is not used. Reanalyze Track rebuilds it."),
+    }.get(status, ("Unusable", "bad", "Waveform cache is unusable (Reanalyze Track rebuilds it)."))
+
+
 def _cue_marker_state(track):
     """Track Detail's authoritative cue-marker view (Package C): current values and revision, each
     marker's protection/provenance/review state (cue_markers.review) with actor names, and the
@@ -963,21 +1012,7 @@ def _cue_marker_state(track):
         if history:
             info["approval_history"] = [named(record) for record in history]
             info["previous_approval"] = info["approval_history"][-1]
-    explanations = {
-        waveform_cache.TRUSTED: "Verified for the current audio.",
-        waveform_cache.TRUSTED_STALE_MARKERS: "Verified for the current audio (cue points shown are current).",
-        waveform_cache.LEGACY: "Older waveform format: shown for display only. Reanalyze Track to rebuild and "
-                               "verify it (locked cue points are kept).",
-        waveform_cache.UNVERIFIED_AUDIO: (
-            "Shown for display, not verified: this file's decoded audio could not be identified (for example a "
-            "damaged or nonstandard stream), so Reanalyze Track cannot verify it. Locked cue points are unaffected; "
-            "Reset Cue Points stays unavailable."
-            if verdict.payload and verdict.payload.get("audio_identity") is None else
-            "Shown for display, not verified: the file changed or moved since this waveform was made. Reanalyze "
-            "Track to re-verify it (locked cue points are kept)."),
-        waveform_cache.INCOMPLETE: "Incomplete waveform (no stereo samples). Reanalyze Track to rebuild it.",
-        waveform_cache.MISSING: "No waveform yet.",
-    }
+    label, tone, explanation = _waveform_trust_text(verdict)
     return {
         "track_id": track.pk,
         "markers": {name: row[name] for name in cue_markers.MARKERS},
@@ -986,8 +1021,7 @@ def _cue_marker_state(track):
         "audio_verified": current_revision is not None,
         "waveform": {"status": verdict.status, "trusted": verdict.trusted, "markers_current": verdict.markers_current,
                      "displayable": verdict.displayable, "reason": verdict.reason,
-                     "explanation": explanations.get(verdict.status, "Waveform cache is unusable "
-                                                                     "(Reanalyze Track rebuilds it).")},
+                     "label": label, "tone": tone, "explanation": explanation},
         "repick_available": verdict.trusted,
     }
 

@@ -101,6 +101,12 @@
     color: var(--text-main);
   }
 
+  .wave-badge { display: inline-block; border: 1px solid currentColor; border-radius: 4px; padding: 0 .35rem;
+                font-size: .78rem; }
+  .wave-ok { color: #4ade80; }
+  .wave-note { color: var(--text-muted); }
+  .wave-warn { color: #f59e0b; }
+  .wave-bad { color: var(--danger); }
   .field-row .field-muted {
     font-size: 0.78rem;
     color: var(--text-muted);
@@ -1015,8 +1021,7 @@ function renderCueState(data) {
     renderCueDetail(key, info);
   }
   const wave = data.waveform || {};
-  const trust = document.getElementById('waveTrust');
-  if (trust) trust.textContent = 'Waveform: ' + (wave.explanation || wave.status || 'unknown');
+  renderWaveTrust(wave);
   const repick = document.getElementById('repickCueBtn');
   if (repick) {
     repick.disabled = !data.repick_available;
@@ -1030,6 +1035,18 @@ function renderCueState(data) {
   }
 }
 
+// The label is for scanning; the sentence says what it means; the validator's own result stays on hover.
+function renderWaveTrust(wave) {
+  const trust = document.getElementById('waveTrust');
+  if (!trust) return;
+  const label = document.createElement('strong');
+  label.className = 'wave-badge wave-' + (wave.tone || 'note');
+  label.textContent = wave.label || wave.status || 'Unknown';
+  trust.replaceChildren('Waveform: ', label, ' ', wave.explanation || '');
+  trust.dataset.status = wave.status || '';
+  trust.title = wave.status ? `Validator result: ${wave.status}${wave.reason ? ' (' + wave.reason + ')' : ''}` : '';
+}
+
 async function loadCueState() {
   try {
     const resp = await fetch(`/api/tracks/${TRACK_ID}/cue-markers/`, {headers: {'Accept': 'application/json'}});
@@ -1039,7 +1056,11 @@ async function loadCueState() {
     return data;
   } catch (e) {
     const trust = document.getElementById('waveTrust');
-    if (trust) trust.textContent = 'Cue-point protection status is unavailable right now.';
+    if (trust) {
+      trust.textContent = 'Cue-point protection status is unavailable right now.';
+      trust.title = '';
+      delete trust.dataset.status;
+    }
     return null;
   }
 }
