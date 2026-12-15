@@ -40,6 +40,10 @@ from authz.evaluator import authorize, forbidden_response
 
 UPCOMING_DAYS = 7
 HISTORY_LIMIT = 60
+# r0163: History visibility choices. A filtered view looks back over a bounded window, never the whole archive.
+HISTORY_FILTERS = ("all", "available", "attention", "gone")
+HISTORY_FILTER_WINDOW = 300
+ATTENTION_DISPLAYS = ("failed", "missed", "partial", "interrupted")
 CANCEL_CONFIRMATION = "A scheduled recording is in progress! Cancel anyway?"
 LEVELS = {"occurrence": "explicit", "weekly": "explicit", "clock": "explicit", "rotation": "recurring",
           "playlist": "recurring", "date": "explicit"}
@@ -271,6 +275,56 @@ def _legs_for(occurrences):
     return legs, facts
 
 
+def file_views(leg, tracks):
+    """Which History views this file belongs to, from the same availability and Library classification the
+    rows show. An intentional, completed deletion is "gone", not a problem; a file that is merely not there is
+    both."""
+    availability = file_availability(leg)
+    views = set()
+    if availability == "available":
+        views.add("available")
+    if availability in ("deleted", "missing"):
+        views.add("gone")
+    if leg.state != "published" or availability in ("missing", "replaced", "unverified", "unknown", "deleting"):
+        views.add("attention")
+    elif availability != "deleted" and (leg.problem
+                                        or library_status(leg, tracks) in ("failed", "stale", "review", "pending")):
+        views.add("attention")
+    return views
+
+
+def _filtered_history(base, wanted):
+    """(occurrences, legs, facts, number searched): the newest HISTORY_LIMIT of the newest
+    HISTORY_FILTER_WINDOW occurrences that belong to the ``wanted`` view. Files are classified first (one
+    query, one lstat each); program membership is worked out only for occurrences that could match."""
+    window = list(base[:HISTORY_FILTER_WINDOW])
+    covered = list(RecordingCoverage.objects.filter(occurrence__in=window, recording__isnull=False)
+                   .values_list("occurrence_id", "recording_id"))
+    candidates = list(ManualRecordingLeg.objects.filter(recording_id__in={root for _o, root in covered})
+                      .select_related("recording"))
+    tracks = _file_context({None: candidates})
+    matching_roots = {leg.recording_id for leg in candidates if wanted in file_views(leg, tracks)}
+    possible = {occurrence for occurrence, root in covered if root in matching_roots}
+
+    def by_state(occurrence):
+        return wanted == "attention" and display_state(occurrence) in ATTENTION_DISPLAYS
+
+    possible_rows = [o for o in window if o.pk in possible or by_state(o)]
+    found, legs, facts = [], {}, {}
+    for start in range(0, len(possible_rows), HISTORY_LIMIT):
+        chunk = possible_rows[start:start + HISTORY_LIMIT]
+        chunk_legs, chunk_facts = _legs_for(chunk)
+        for occurrence in chunk:
+            held = chunk_legs.get(occurrence.pk, [])
+            if by_state(occurrence) or any(wanted in file_views(leg, tracks) for leg in held):
+                found.append(occurrence)
+                legs[occurrence.pk] = held
+                facts.update({leg.pk: chunk_facts[leg.pk] for leg in held})
+                if len(found) == HISTORY_LIMIT:
+                    return found, legs, facts, len(window)
+    return found, legs, facts, len(window)
+
+
 def _file_context(legs):
     """Live Track paths for the file rows."""
     from library.models import Track
@@ -315,13 +369,25 @@ def workspace(request):
 def overview(request):
     if response := operator_denial(request):
         return response
+    wanted = request.GET.get("history", "all")
+    if wanted not in HISTORY_FILTERS:
+        return JsonResponse({"error": f"history must be one of {', '.join(HISTORY_FILTERS)}."}, status=400)
     zone = station_zone()
     now = timezone.now()
     active = list(RecordingOccurrence.objects.filter(state__in=RecordingOccurrence.ACTIVE_STATES)
                   .exclude(state="scheduled").select_related("cancelled_by").order_by("nominal_start"))
-    history = list(RecordingOccurrence.objects.exclude(state__in=RecordingOccurrence.ACTIVE_STATES)
-                   .exclude(state="superseded").select_related("cancelled_by").order_by("-nominal_start")[:HISTORY_LIMIT])
-    legs, facts = _legs_for(active + history)
+    past = (RecordingOccurrence.objects.exclude(state__in=RecordingOccurrence.ACTIVE_STATES)
+            .exclude(state="superseded").select_related("cancelled_by").order_by("-nominal_start"))
+    total = past.count()
+    if wanted == "all":
+        history = list(past[:HISTORY_LIMIT])
+        searched = len(history)
+        legs, facts = _legs_for(active + history)
+    else:
+        history, legs, facts, searched = _filtered_history(past, wanted)
+        active_legs, active_facts = _legs_for(active)
+        legs.update(active_legs)
+        facts.update(active_facts)
     tracks = _file_context(legs)
     can_library = _can_manage_library(request.user)
     opens = _opens_for(request.user)
@@ -346,6 +412,8 @@ def overview(request):
                                    can_library=can_library, opens=opens) for o in active],
         "history": [occurrence_dict(o, zone, legs=legs.get(o.pk), tracks=tracks, facts=facts,
                                     can_library=can_library, opens=opens) for o in history],
+        "history_view": {"filter": wanted, "shown": len(history), "searched": searched, "total": total,
+                         "limit": HISTORY_LIMIT},
         "can_manage_library": can_library,
         "rules": rules, "can_edit": _can_edit(request.user)})
 

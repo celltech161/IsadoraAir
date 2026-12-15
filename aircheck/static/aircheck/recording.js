@@ -408,7 +408,9 @@
     fill('upcoming', data.upcoming.map(o => cached(`upcoming:${o.key}`, o, () => occurrenceRow(o, {upcoming: true}))),
          'No scheduled recordings in the next 7 days.');
     fill('history', data.history.map(o => cached(`history:${o.id}`, o, () => occurrenceRow(o))),
-         'No scheduled recordings yet.');
+         data.history_view && data.history_view.filter !== 'all'
+           ? 'No scheduled recordings match this view.' : 'No scheduled recordings yet.');
+    document.getElementById('historyNote').textContent = historyNote(data.history_view);
     fill('rules', data.rules.map(r => cached(`rule:${r.id}`, r, () => ruleRow(r))),
          'No recording rules. Use the cassette on the Schedule, or add one here.');
     rowCache.clear();
@@ -429,10 +431,33 @@
     retireFinishedDeletions();
   }
 
+  const historyView = document.getElementById('historyView');
+  try {
+    const saved = sessionStorage.getItem('recording.historyView');
+    if ([...historyView.options].some(o => o.value === saved)) historyView.value = saved;
+  } catch (_) { /* optional */ }
+  historyView.addEventListener('change', () => {
+    try { sessionStorage.setItem('recording.historyView', historyView.value); } catch (_) { /* optional */ }
+    load();
+  });
+
+  // Says how far back the rows reach, so a short list is never read as the whole archive.
+  function historyNote(view) {
+    if (!view) return '';
+    if (view.filter === 'all') {
+      return view.total > view.shown ? `The ${view.shown} most recent of ${view.total} scheduled recordings.` : '';
+    }
+    const reach = view.total > view.searched
+      ? `the ${view.searched} most recent scheduled recordings; older ones are not searched`
+      : `all ${view.searched} scheduled recordings`;
+    return view.shown >= view.limit ? `The first ${view.shown} matches in ${reach}.` : `${view.shown} matching in ${reach}.`;
+  }
+
   async function load() {
     const request = ++overviewRequest;
     try {
-      const response = await fetch(root.dataset.overviewUrl, {cache: 'no-store'});
+      const query = historyView.value === 'all' ? '' : `?history=${encodeURIComponent(historyView.value)}`;
+      const response = await fetch(`${root.dataset.overviewUrl}${query}`, {cache: 'no-store'});
       if (request !== overviewRequest) return;
       if ([401, 403].includes(response.status) || response.redirected) {
         data = {active: [], upcoming: [], history: [], rules: []};
