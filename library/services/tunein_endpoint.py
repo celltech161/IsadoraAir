@@ -13,29 +13,49 @@ DEFAULT_URL = "https://air.radiotime.com/Playing.ashx"
 ALLOWED_HOSTS = ("air.radiotime.com",)
 PATH = "/Playing.ashx"
 
+# Every reason problem() can give, fixed text only: these are what a stored status may repeat, so none of them
+# may contain any part of the value that was rejected.
+NOT_CONFIGURED = "no endpoint is configured"
+BAD_CHARACTERS = "the endpoint contains spaces, control characters or backslashes"
+QUERY_OR_FRAGMENT = "the endpoint must not contain a query string or fragment"
+NOT_A_URL = "the endpoint is not a valid URL"
+NOT_HTTPS = "the endpoint must start with https://"
+USER_INFO = "the endpoint must not contain a user name or password"
+WRONG_HOST = f"the endpoint host must be {' or '.join(ALLOWED_HOSTS)} on the standard HTTPS port"
+WRONG_PATH = f"the endpoint path must be {PATH}"
+REASONS = frozenset({NOT_CONFIGURED, BAD_CHARACTERS, QUERY_OR_FRAGMENT, NOT_A_URL, NOT_HTTPS, USER_INFO,
+                     WRONG_HOST, WRONG_PATH})
+
+
+def resolve(stored):
+    """The endpoint to use for a stored value: the secure default for a database NULL (a row written before
+    the column existed), the stored text otherwise. Anything else, including "", is left for problem() to
+    refuse; a malformed or unauthorized value is never read as a request for the default."""
+    return DEFAULT_URL if stored is None else stored
+
 
 def problem(url) -> str:
     """Why ``url`` may not be used, or "" when it may."""
     if not isinstance(url, str) or not url:
-        return "no endpoint is configured"
+        return NOT_CONFIGURED
     if any(c.isspace() or not c.isprintable() for c in url) or "\\" in url:
-        return "the endpoint contains spaces, control characters or backslashes"
+        return BAD_CHARACTERS
     if "?" in url or "#" in url:
-        return "the endpoint must not contain a query string or fragment"
+        return QUERY_OR_FRAGMENT
     try:
         parts = urlsplit(url)
         port = parts.port
     except ValueError:
-        return "the endpoint is not a valid URL"
+        return NOT_A_URL
     if parts.scheme != "https":
-        return "the endpoint must start with https://"
+        return NOT_HTTPS
     if "@" in parts.netloc:
-        return "the endpoint must not contain a user name or password"
+        return USER_INFO
     host = parts.hostname or ""
     if host not in ALLOWED_HOSTS or port not in (None, 443) or parts.netloc.lower() not in (host, f"{host}:443"):
-        return f"the endpoint host must be {' or '.join(ALLOWED_HOSTS)} on the standard HTTPS port"
+        return WRONG_HOST
     if parts.path != PATH:
-        return f"the endpoint path must be {PATH}"
+        return WRONG_PATH
     return ""
 
 

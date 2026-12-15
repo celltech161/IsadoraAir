@@ -29,7 +29,6 @@ part of TuneIn's response, any of which can repeat the credentials.
 """
 import contextlib
 import logging
-import re
 
 from django.core.management.base import BaseCommand
 from django.utils import timezone
@@ -37,23 +36,6 @@ from django.utils import timezone
 import requests
 
 from library.services import tunein_endpoint
-
-# Everything _describe_* below can produce, after "OK: " / "FAIL: ". The Admin shows a stored status only
-# when it matches, so a status written by an earlier release is never displayed.
-_SAFE_STATUS = re.compile(
-    r"(OK: HTTP 2\d\d"
-    r"|FAIL: (HTTP \d{3}( \((redirect not followed|authentication refused|rate limited|rejected|server error)\))?"
-    r"|timed out|TLS verification or handshake failed|connection failed"
-    r"|request failed \([A-Za-z_]{1,60}\)|endpoint rejected: [A-Za-z /.:]{1,120}))")
-
-
-def safe_status(value) -> str:
-    """``value`` when this release wrote it, "" for a blank one, otherwise a fixed notice."""
-    if not value or _SAFE_STATUS.fullmatch(value):
-        return value or ""
-    return ("Hidden: recorded by an earlier version, and it may contain credentials. "
-            "The next submission replaces it.")
-
 
 def _describe_response(code) -> tuple[bool, str]:
     if 200 <= code < 300:
@@ -69,15 +51,58 @@ def _describe_response(code) -> tuple[bool, str]:
     return False, f"HTTP {code} ({kind})"
 
 
+# The one status text for a response whose code is not a real HTTP status.
+UNEXPECTED_STATUS = "unexpected HTTP status"
+TLS_FAILED = "TLS verification or handshake failed"
+TIMED_OUT = "timed out"
+CONNECTION_FAILED = "connection failed"
+REQUEST_FAILED = "request failed"                 # no exception name, text or detail: those can echo the URL
+_REJECTED = "endpoint rejected: "
+
+
 def _describe_error(exc) -> str:
-    """A class of failure only: exception text carries the prepared URL."""
+    """A class of failure only: exception text carries the prepared URL, and so can its class name."""
     if isinstance(exc, requests.exceptions.SSLError):
-        return "TLS verification or handshake failed"
+        return TLS_FAILED
     if isinstance(exc, requests.exceptions.Timeout):
-        return "timed out"
+        return TIMED_OUT
     if isinstance(exc, requests.exceptions.ConnectionError):
-        return "connection failed"
-    return f"request failed ({type(exc).__name__})"
+        return CONNECTION_FAILED
+    return REQUEST_FAILED
+
+
+def _closed_statuses() -> frozenset:
+    """Every status text this module can write, as the complete set: nothing else is ever displayed."""
+    texts = set()
+    for code in range(100, 600):                  # ASCII digits by construction
+        ok, msg = _describe_response(code)
+        texts.add(f"{'OK' if ok else 'FAIL'}: {msg}")
+    for msg in (UNEXPECTED_STATUS, TLS_FAILED, TIMED_OUT, CONNECTION_FAILED, REQUEST_FAILED):
+        texts.add(f"FAIL: {msg}")
+    for reason in tunein_endpoint.REASONS:
+        texts.add(f"FAIL: {_REJECTED}{reason}")
+    return frozenset(texts)
+
+
+_CLOSED_STATUSES = _closed_statuses()
+
+
+def safe_status(value) -> str:
+    """``value`` only when it is exactly one of the texts this release can write, "" for a blank one, and a
+    fixed notice for everything else, including any text recorded by an earlier version."""
+    if not value:
+        return ""
+    if value in _CLOSED_STATUSES:
+        return value
+    return ("Hidden: recorded by an earlier version, and it may contain credentials. "
+            "The next submission replaces it.")
+
+
+def describe_status_code(code) -> tuple[bool, str]:
+    """``_describe_response`` for a status a response can really have; anything else is one fixed text."""
+    if isinstance(code, int) and not isinstance(code, bool) and 100 <= code <= 599:
+        return _describe_response(code)
+    return False, UNEXPECTED_STATUS
 
 
 @contextlib.contextmanager
@@ -166,15 +191,17 @@ class Command(BaseCommand):
         if is_commercial:
             params["commercial"] = "true"
 
-        # Checked again here, not only in Admin: the row can be written without validation.
-        rejected = tunein_endpoint.problem(cfg.api_url)
+        # Checked again here, not only in Admin: the row can be written without validation. A NULL column (a
+        # row written before the column existed) resolves to the secure default, which is checked the same way.
+        url = cfg.effective_api_url
+        rejected = tunein_endpoint.problem(url)
         if rejected:
-            self._record_result(cfg, latest, ok=False, msg=f"endpoint rejected: {rejected}")
+            self._record_result(cfg, latest, ok=False, msg=f"{_REJECTED}{rejected}")
             return
 
         try:
             with _quiet_http_logging():
-                resp = requests.get(cfg.api_url, params=params, timeout=opts["timeout"], allow_redirects=False,
+                resp = requests.get(url, params=params, timeout=opts["timeout"], allow_redirects=False,
                                     verify=True)
         except Exception as exc:                  # any traceback here would print the prepared URL
             self._record_result(cfg, latest, ok=False, msg=_describe_error(exc))
@@ -182,7 +209,7 @@ class Command(BaseCommand):
 
         # TuneIn's status code is the authoritative signal per their docs; the body is never read into
         # diagnostics.
-        ok, msg = _describe_response(resp.status_code)
+        ok, msg = describe_status_code(resp.status_code)
         self._record_result(cfg, latest, ok=ok, msg=msg)
 
     def _record_result(self, cfg, play_event, ok, msg):

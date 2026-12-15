@@ -1222,6 +1222,21 @@ class StationTimeConfigAdmin(admin.ModelAdmin):
         )
 
 
+class TuneInConfigForm(forms.ModelForm):
+    """A row written before the endpoint column existed has NULL there, which means the secure default
+    (TuneInConfig.effective_api_url). The form shows that effective value, so saving the row stores it
+    explicitly; an empty field is refused, never read as "use the default"."""
+
+    class Meta:
+        model = TuneInConfig
+        fields = "__all__"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.instance.pk and self.instance.api_url is None:
+            self.initial["api_url"] = self.instance.effective_api_url
+
+
 @admin.register(TuneInConfig)
 class TuneInConfigAdmin(admin.ModelAdmin):
     """Singleton: TuneIn AIR now-playing API credentials + push state.
@@ -1249,6 +1264,7 @@ class TuneInConfigAdmin(admin.ModelAdmin):
             ),
         }),
     ]
+    form = TuneInConfigForm
     readonly_fields = ["last_pushed_play_event_id", "last_pushed_at", "shown_push_status"]
     exclude = ["last_push_status"]                  # never rendered raw: see shown_push_status
 

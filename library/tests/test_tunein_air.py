@@ -7,10 +7,12 @@ import requests
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
+from django.db import connection
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from library.management.commands import push_tunein_nowplaying
 from library.management.commands.push_tunein_nowplaying import safe_status
 from library.models import CategoryKind, PlayEvent, TuneInConfig
 from library.services import tunein_endpoint
@@ -129,8 +131,8 @@ class PushTests(TestCase):
             (requests.exceptions.ReadTimeout(leak), "FAIL: timed out"),
             (requests.exceptions.SSLError(leak), "FAIL: TLS verification or handshake failed"),
             (requests.exceptions.ConnectionError(leak), "FAIL: connection failed"),
-            (requests.exceptions.InvalidURL(leak), "FAIL: request failed (InvalidURL)"),
-            (UnicodeError(leak), "FAIL: request failed (UnicodeError)"),
+            (requests.exceptions.InvalidURL(leak), "FAIL: request failed"),
+            (UnicodeError(leak), "FAIL: request failed"),
             (Response(301, leak), "FAIL: HTTP 301 (redirect not followed)"),
             (Response(302, leak), "FAIL: HTTP 302 (redirect not followed)"),
             (Response(401, leak), "FAIL: HTTP 401 (authentication refused)"),
@@ -164,3 +166,137 @@ class PushTests(TestCase):
         response = self.client.post(reverse("admin:library_tuneinconfig_change", args=[1]), data, secure=True)
         self.assertContains(response, "must start with https://")
         self.assertEqual(TuneInConfig.load().api_url, tunein_endpoint.DEFAULT_URL)
+
+
+class ClosedDiagnosticTests(TestCase):
+    """R2: a stored status is displayed only when it is exactly a text this release writes."""
+
+    HIDDEN = "Hidden: recorded by an earlier version"
+
+    def test_the_independent_counterexample_is_hidden(self):
+        fake = "FAIL: endpoint rejected: https://SyntheticCanary.invalid/Secret"
+        self.assertTrue(safe_status(fake).startswith(self.HIDDEN))
+        from django.contrib.admin import site
+        from library.admin import TuneInConfigAdmin
+        shown = TuneInConfigAdmin(TuneInConfig, site).shown_push_status(TuneInConfig(last_push_status=fake))
+        self.assertNotIn("SyntheticCanary", shown)
+
+    def test_encoded_secret_like_and_free_form_values_are_hidden(self):
+        values = (
+            "FAIL: request failed (SyntheticCanaryError)",
+            "FAIL: request failed (Canary%2Bkey%26secret)",
+            "FAIL: endpoint rejected: Q0FOQVJZc2VjcmV0",                     # base64-looking text
+            "FAIL: endpoint rejected: the endpoint host must be evil.test on the standard HTTPS port",
+            "FAIL: HTTP 503 (SyntheticCanary)",
+            "FAIL: HTTP 503 (server error) partnerKey=SYNTHETIC",
+            "OK: HTTP 200 ",                                                # a trailing byte is not this release
+            "FAIL: HTTP \u0662\u0660\u0660",                                  # Arabic-Indic digits, not ASCII
+            "OK: HTTP \uff12\uff10\uff10",                                    # full-width digits
+            "FAIL: HTTP 99", "FAIL: HTTP 600", "FAIL: HTTP 0200", "FAIL: HTTP 200 (rejected)",
+            "partnerKey=SYNTHETIC", "HTTP 500", "fail: timed out", "FAIL: timed out\n",
+        )
+        for value in values:
+            self.assertTrue(safe_status(value).startswith(self.HIDDEN), repr(value))
+            self.assertNotIn("SYNTHETIC", safe_status(value).upper())
+
+    def test_every_text_this_release_writes_is_shown_as_written(self):
+        writable = {
+            "OK: HTTP 200", "OK: HTTP 204", "FAIL: HTTP 301 (redirect not followed)",
+            "FAIL: HTTP 401 (authentication refused)", "FAIL: HTTP 429 (rate limited)",
+            "FAIL: HTTP 404 (rejected)", "FAIL: HTTP 503 (server error)", "FAIL: timed out",
+            "FAIL: TLS verification or handshake failed", "FAIL: connection failed", "FAIL: request failed",
+            "FAIL: unexpected HTTP status",
+        } | {f"FAIL: endpoint rejected: {reason}" for reason in tunein_endpoint.REASONS}
+        for value in writable:
+            self.assertEqual(safe_status(value), value)
+        self.assertEqual(safe_status(""), "")
+        self.assertEqual(safe_status(None), "")
+
+    def test_every_reason_the_policy_can_give_is_in_the_closed_set(self):
+        for url in ("", None, "http://x/y", "https://air.radiotime.com/Playing.ashx?a=b", "https://[::1/Playing.ashx",
+                    "ftp://air.radiotime.com/Playing.ashx", "https://u:p@air.radiotime.com/Playing.ashx",
+                    "https://evil.test/Playing.ashx", "https://air.radiotime.com/x", "https://a b/c", "https://a\\b/c"):
+            self.assertIn(tunein_endpoint.problem(url), tunein_endpoint.REASONS, url)
+
+    def test_an_impossible_status_code_is_one_fixed_text(self):
+        for code in (0, 99, 600, 999, -1, True, None, "200"):
+            self.assertEqual(push_tunein_nowplaying.describe_status_code(code),
+                             (False, push_tunein_nowplaying.UNEXPECTED_STATUS))
+        self.assertEqual(push_tunein_nowplaying.describe_status_code(204), (True, "HTTP 204"))
+
+
+class NullEndpointTests(TestCase):
+    """R1: the column is nullable with no database default, and NULL means the secure default."""
+
+    def setUp(self):
+        CategoryKind.objects.update_or_create(code="music", defaults={"name": "Music", "send_to_tunein_air": True})
+        PlayEvent.objects.create(track_title="Song", track_artist="Artist", category_kind="Music",
+                                 started_at=timezone.now())
+        TuneInConfig.objects.update_or_create(pk=1, defaults={
+            "station_id": "s1", "partner_id": PARTNER_ID, "partner_key": PARTNER_KEY, "enabled": True})
+
+    def old_release_row(self):
+        """The INSERT a process that predates the column makes: no api_url in it."""
+        with connection.cursor() as cursor:
+            cursor.execute("DELETE FROM library_tuneinconfig")
+            cursor.execute(
+                "INSERT INTO library_tuneinconfig (id, station_id, partner_id, partner_key, enabled, "
+                "last_pushed_play_event_id, last_pushed_at, last_push_status) "
+                "VALUES (1, 's1', %s, %s, true, NULL, NULL, '')", [PARTNER_ID, PARTNER_KEY])
+
+    def push(self, outcome=None):
+        with mock.patch(GET, return_value=outcome or Response(200)) as get:
+            call_command("push_tunein_nowplaying", stdout=StringIO(), stderr=StringIO())
+        return get
+
+    def test_the_column_has_no_database_default_and_allows_null(self):
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT is_nullable, column_default FROM information_schema.columns "
+                           "WHERE table_name = 'library_tuneinconfig' AND column_name = 'api_url'")
+            self.assertEqual(cursor.fetchone(), ("YES", None))
+
+    def test_an_old_release_insert_works_and_resolves_to_the_secure_default(self):
+        self.old_release_row()
+        row = TuneInConfig.objects.get(pk=1)
+        self.assertIsNone(row.api_url)
+        self.assertEqual(row.effective_api_url, tunein_endpoint.DEFAULT_URL)
+        get = self.push()
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual(get.call_args.args[0], "https://air.radiotime.com/Playing.ashx")
+        self.assertIs(get.call_args.kwargs["allow_redirects"], False)
+        self.assertIs(get.call_args.kwargs["verify"], True)
+
+    def test_null_cannot_bypass_destination_validation(self):
+        """The resolved default goes through the same check as any other value: were it ever not an
+        acceptable HTTPS endpoint, nothing would be sent."""
+        self.old_release_row()
+        for bad in ("http://air.radiotime.com/Playing.ashx", "https://evil.test/Playing.ashx", ""):
+            with mock.patch.object(tunein_endpoint, "DEFAULT_URL", bad):
+                get = self.push()
+            get.assert_not_called()
+            self.assertTrue(TuneInConfig.objects.get(pk=1).last_push_status.startswith("FAIL: endpoint rejected: "))
+
+    def test_explicit_invalid_values_fail_closed_and_are_not_defaulted(self):
+        for bad in ("", " ", "http://air.radiotime.com/Playing.ashx", "https://evil.test/Playing.ashx",
+                    "https://air.radiotime.com/Playing.ashx?x=1", "air.radiotime.com/Playing.ashx", "null", "None"):
+            TuneInConfig.objects.filter(pk=1).update(api_url=bad, last_push_status="")
+            get = self.push()
+            get.assert_not_called()
+            row = TuneInConfig.objects.get(pk=1)
+            self.assertTrue(row.last_push_status.startswith("FAIL: endpoint rejected: "), repr(bad))
+            self.assertEqual(row.api_url, bad)                                  # never rewritten to the default
+            self.assertIsNone(row.last_pushed_play_event_id)
+
+    def test_admin_shows_the_effective_default_for_a_null_row_and_refuses_an_empty_field(self):
+        self.old_release_row()
+        self.client.force_login(get_user_model().objects.create_superuser("admin", password="x"))
+        url = reverse("admin:library_tuneinconfig_change", args=[1])
+        page = self.client.get(url, secure=True).content.decode()
+        self.assertIn('value="https://air.radiotime.com/Playing.ashx"', page)
+        data = {"station_id": "s1", "partner_id": PARTNER_ID, "partner_key": PARTNER_KEY, "enabled": "on", "api_url": ""}
+        response = self.client.post(url, data, secure=True)
+        self.assertContains(response, "This field is required")
+        self.assertIsNone(TuneInConfig.objects.get(pk=1).api_url)               # nothing was saved
+        data["api_url"] = "https://air.radiotime.com/Playing.ashx"
+        self.assertEqual(self.client.post(url, data, secure=True).status_code, 302)
+        self.assertEqual(TuneInConfig.objects.get(pk=1).api_url, tunein_endpoint.DEFAULT_URL)

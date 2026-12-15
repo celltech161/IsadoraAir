@@ -4,8 +4,10 @@ import library.services.tunein_endpoint
 
 
 class Migration(migrations.Migration):
-    """Additive: the TuneIn AIR endpoint becomes a column. Existing and new rows get the HTTPS default; the
-    database default also covers an insert from a process still running the previous release."""
+    """Additive: the TuneIn AIR endpoint becomes a nullable column (no database default, so the updater
+    classifies it as an ordinary nullable AddField). Existing rows are filled with the HTTPS default by this
+    migration, new rows through the model default, and a row inserted by a process still running the previous
+    release is NULL, which the application reads as the same default."""
 
     dependencies = [("library", "0107_remove_track_file_hash")]
 
@@ -14,8 +16,8 @@ class Migration(migrations.Migration):
             model_name="tuneinconfig",
             name="api_url",
             field=models.CharField(
-                db_default="https://air.radiotime.com/Playing.ashx",
                 default="https://air.radiotime.com/Playing.ashx",
+                null=True,
                 help_text="TuneIn AIR submission endpoint. HTTPS only, and only on a TuneIn host this release "
                           "supports; redirects are never followed.",
                 max_length=200,

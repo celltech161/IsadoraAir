@@ -3053,8 +3053,12 @@ class TuneInConfig(models.Model):
         default=False,
         help_text="Uncheck to pause pushes without deleting the credentials.",
     )
+    # NULL only so the column can be added without a database default (an ordinary, automatically
+    # classified migration): a row written by a process that predates the column has NULL, which means the
+    # secure default (effective_api_url). It is never a way to name some other endpoint, and an empty or
+    # malformed value is refused, not defaulted.
     api_url = models.CharField(
-        "API URL", max_length=200, default=tunein_endpoint.DEFAULT_URL, db_default=tunein_endpoint.DEFAULT_URL,
+        "API URL", max_length=200, null=True, default=tunein_endpoint.DEFAULT_URL,
         validators=[tunein_endpoint.validate],
         help_text="TuneIn AIR submission endpoint. HTTPS only, and only on a TuneIn host this release "
                   "supports; redirects are never followed.",
@@ -3073,6 +3077,11 @@ class TuneInConfig(models.Model):
     def save(self, *args, **kwargs):
         self.pk = 1
         super().save(*args, **kwargs)
+
+    @property
+    def effective_api_url(self):
+        """The endpoint a push uses: see tunein_endpoint.resolve. Still checked before any request."""
+        return tunein_endpoint.resolve(self.api_url)
 
     @classmethod
     def load(cls):
