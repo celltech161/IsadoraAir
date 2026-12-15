@@ -303,7 +303,13 @@
       facts.push(el('span', {class: `file-state l-${file.library}`}, LIBRARY[file.library] || `Library: ${file.library}`));
     }
     if (file.deleted) facts.push(el('span', {class: 'file-deleted'}, deletedText(file)));
-    if (file.problem) facts.push(el('span', {class: 'file-problem'}, file.problem));
+    if (file.problem) {
+      facts.push(el('span', {class: file.acknowledged ? 'file-acknowledged' : 'file-problem'}, file.problem));
+    }
+    if (file.acknowledged) {
+      facts.push(el('span', {class: 'file-acknowledged'},
+                    `Issue acknowledged by ${file.acknowledged.by} on ${when(file.acknowledged.at)}`));
+    }
     const actions = [];
     if (file.url) {
       actions.push(player(file, item));

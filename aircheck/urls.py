@@ -8,6 +8,7 @@ app_name = "aircheck"
 urlpatterns = [
     path("api/aircheck/manual/status/", manual.status, name="manual-status"),
     path("api/aircheck/manual/command/", manual.command, name="manual-command"),
+    path("api/aircheck/manual/acknowledge/", manual.acknowledge_issue, name="manual-acknowledge"),
     # 2.1-B Release B: scheduled recording.
     path("recording/", scheduling.workspace, name="recording"),
     path("recording/file/<uuid:pk>/", scheduling.recording_file, name="recording-file"),

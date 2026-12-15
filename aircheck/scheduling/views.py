@@ -215,6 +215,7 @@ def file_dict(leg, *, tracks, facts, can_library, opens=lambda path: False, occu
             "membership": dict(zip(("status", "extent"), facts.get("membership", {}).get(
                 getattr(occurrence, "pk", None), ("unknown", None)))),
             "problem": leg.problem[:300] if leg.problem and published else "",
+            "acknowledged": facts.get("acknowledged"),
             "url": reverse("aircheck:recording-file", args=[leg.pk]) if availability == "available" else None,
             "verify_url": reverse("aircheck:recording-file", args=[leg.pk]) if availability == "unverified" else None,
             "actions": {"add_to_library": add and can_library, "delete": delete and can_library,
@@ -275,7 +276,7 @@ def _legs_for(occurrences):
     return legs, facts
 
 
-def file_views(leg, tracks):
+def file_views(leg, tracks, acknowledged=False):
     """Which History views this file belongs to, from the same availability and Library classification the
     rows show. An intentional, completed deletion is "gone", not a problem; a file that is merely not there is
     both."""
@@ -287,10 +288,18 @@ def file_views(leg, tracks):
         views.add("gone")
     if leg.state != "published" or availability in ("missing", "replaced", "unverified", "unknown", "deleting"):
         views.add("attention")
-    elif availability != "deleted" and (leg.problem
-                                        or library_status(leg, tracks) in ("failed", "stale", "review", "pending")):
+    elif availability != "deleted" and not acknowledged and (
+            leg.problem or library_status(leg, tracks) in ("failed", "stale", "review", "pending")):
         views.add("attention")
     return views
+
+
+def _acknowledged(legs):
+    """{leg id: {"by", "at"}} for issues acknowledged as they stand. Imported here: the recorder imports this
+    module too and must not need the web-only acknowledgment code."""
+    from aircheck.manual.acknowledge import current_for
+
+    return current_for([leg.pk for leg in legs])
 
 
 def _filtered_history(base, wanted):
@@ -303,7 +312,9 @@ def _filtered_history(base, wanted):
     candidates = list(ManualRecordingLeg.objects.filter(recording_id__in={root for _o, root in covered})
                       .select_related("recording"))
     tracks = _file_context({None: candidates})
-    matching_roots = {leg.recording_id for leg in candidates if wanted in file_views(leg, tracks)}
+    acknowledged = _acknowledged(candidates)
+    matching_roots = {leg.recording_id for leg in candidates
+                      if wanted in file_views(leg, tracks, str(leg.pk) in acknowledged)}
     possible = {occurrence for occurrence, root in covered if root in matching_roots}
 
     def by_state(occurrence):
@@ -316,7 +327,8 @@ def _filtered_history(base, wanted):
         chunk_legs, chunk_facts = _legs_for(chunk)
         for occurrence in chunk:
             held = chunk_legs.get(occurrence.pk, [])
-            if by_state(occurrence) or any(wanted in file_views(leg, tracks) for leg in held):
+            if by_state(occurrence) or any(
+                    wanted in file_views(leg, tracks, str(leg.pk) in acknowledged) for leg in held):
                 found.append(occurrence)
                 legs[occurrence.pk] = held
                 facts.update({leg.pk: chunk_facts[leg.pk] for leg in held})
@@ -389,6 +401,8 @@ def overview(request):
         legs.update(active_legs)
         facts.update(active_facts)
     tracks = _file_context(legs)
+    for leg_id, ack in _acknowledged([leg for values in legs.values() for leg in values]).items():
+        facts.setdefault(uuid.UUID(leg_id), {})["acknowledged"] = ack
     can_library = _can_manage_library(request.user)
     opens = _opens_for(request.user)
     persisted = {o.key: o for o in RecordingOccurrence.objects.filter(

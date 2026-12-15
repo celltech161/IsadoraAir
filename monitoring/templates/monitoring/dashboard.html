@@ -433,7 +433,9 @@
   <div class="mon-cards">
     <div id="monAudioChecks" class="mon-audio-checks"></div>
     <section class="mon-card" id="manualAircheckMonitor"
-             data-status-url="{% url 'monitoring:manual-aircheck-status' %}" aria-labelledby="manualMonitorTitle">
+             data-status-url="{% url 'monitoring:manual-aircheck-status' %}"
+             data-acknowledge-url="{% url 'aircheck:manual-acknowledge' %}" aria-labelledby="manualMonitorTitle">
+      {% csrf_token %}
       <div class="mon-card-top">
         <span class="mon-card-name" id="manualMonitorTitle">Aircheck</span>
         <span class="mon-pill unknown" id="manualMonitorState" role="status">Checking</span>

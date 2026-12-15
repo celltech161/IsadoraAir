@@ -42,9 +42,14 @@
     if (data.encoder_issue) return 'Check recording encoder';
     if (data.cancellation_witness_issue) return 'Cancellation needs review';
     const libraryIssue = data.latest_issue?.startsWith('Library registration:');
+    const last = data.last_published;
     if (data.latest_issue && !libraryIssue) return 'Recording needs review';
-    if (data.last_published?.library_state === 'failed') return 'File saved · Library registration failed';
+    if (last?.library_state === 'failed' && !last.issue_cleared) {
+      return last.availability === 'missing' ? 'Last recording file is missing'
+        : 'File saved · Library registration failed';
+    }
     if (libraryIssue) return 'Check Library registration';
+    if (last?.availability === 'missing' && !last.issue_cleared) return 'Last recording file is missing';
     if (data.authority_uncertain || ['failed', 'interrupted', 'awaiting_continuation'].includes(data.state)) return '';
     if (!data.capture_ready) return 'Check capture source';
     if (!data.reserve_ok) return 'Verify storage reserve';
@@ -92,7 +97,8 @@
         field(name);
       }
       field('Preset', configured);
-      field('Issue', disabled ? 'None reported' : message);
+      shownIssues = null;
+      document.getElementById('manualMonitorIssue').textContent = disabled ? 'None reported' : message;
       return;
     }
 
@@ -123,11 +129,84 @@
           data.intent && data.timeline?.has_gap ? 'Active after an interruption' : 'None');
     field('Finalize', data.pending_finalization ? 'Background work pending' : 'No pending work');
     const saved = data.last_published;
-    field('Published', saved ? `${saved.recovered ? 'Recovered · ' : ''}${saved.name || 'File verified'}${
+    // A deleted or vanished file is said to be so: its name alone would read as a current recording.
+    const gone = {deleted: 'Deleted', missing: 'File missing'}[saved?.availability];
+    field('Published', saved ? `${gone ? `${gone} · ` : ''}${saved.recovered ? 'Recovered · ' : ''}${
+      saved.name || 'File verified'}${
       Number.isFinite(saved.duration_seconds) ? ` · ${saved.duration_seconds.toFixed(1)} s` : ''}` : 'None');
-    field('Library', library[saved?.library_state] || '—');
-    field('Issue', data.latest_issue || data.configuration_issue || data.cancellation_witness_issue ||
-          data.encoder_issue || data.storage_issue || data.unavailable || 'None reported');
+    const registration = library[saved?.library_state] || '—';
+    field('Library', saved?.deletion_completed ? `${registration} · recording since deleted`
+          : saved?.acknowledged ? `${registration} · acknowledged` : registration);
+    showIssues(data);
+  }
+
+  // The issue list is rebuilt only when it changes, so a poll never moves a button under the pointer.
+  let shownIssues = null;
+  function showIssues(data) {
+    const other = data.configuration_issue || data.cancellation_witness_issue || data.encoder_issue ||
+      data.storage_issue || data.unavailable;
+    const issues = data.issues || null;
+    if (!issues) {                                     // unavailable, or history could not be classified
+      shownIssues = null;
+      field('Issue', data.latest_issue || other || 'None reported');
+      return;
+    }
+    const signature = JSON.stringify([issues, other || '', Boolean(data.can_acknowledge)]);
+    if (signature === shownIssues) return;
+    shownIssues = signature;
+    const node = document.getElementById('manualMonitorIssue');
+    const open = issues.filter(item => !item.acknowledged);
+    const rows = [];
+    const line = (text, className) => {
+      const row = document.createElement('div');
+      if (className) row.className = className;
+      row.textContent = text;
+      rows.push(row);
+      return row;
+    };
+    if (other) line(other);
+    for (const item of open) {
+      const row = line(`${item.name || 'Recording'}: ${item.problem} `);
+      if (item.acknowledgeable && data.can_acknowledge) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'mon-expand-btn';
+        button.textContent = 'Acknowledge';
+        button.setAttribute('aria-label', `Acknowledge issue for ${item.name || 'recording'}`);
+        button.addEventListener('click', () => acknowledge(item, button));
+        row.append(button);
+      } else if (item.why_not) {
+        const why = document.createElement('span');
+        why.className = 'mon-card-detail';
+        why.textContent = `(${item.why_not})`;
+        row.append(why);
+      }
+    }
+    if (!other && !open.length) line('None reported');
+    for (const item of issues.filter(entry => entry.acknowledged)) {
+      line(`Acknowledged by ${item.acknowledged.by}: ${item.name || 'Recording'}: ${item.problem}`, 'mon-card-detail');
+    }
+    node.replaceChildren(...rows);
+  }
+
+  async function acknowledge(item, button) {
+    if (!window.confirm('Acknowledge this issue? It stops counting as a current problem. The recording, its ' +
+                        'history and its Library state are not changed.')) return;
+    button.disabled = true;
+    const token = card.querySelector('input[name="csrfmiddlewaretoken"]')?.value || '';
+    let message = '';
+    try {
+      const response = await fetch(card.dataset.acknowledgeUrl, {
+        method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRFToken': token},
+        body: JSON.stringify({leg: item.leg, revision: item.revision}),
+      });
+      if (!response.ok) message = (await response.json().catch(() => ({}))).error || `Not acknowledged (${response.status})`;
+    } catch (_) {
+      message = 'No answer from the server; check again.';
+    }
+    if (message) window.alert(message);
+    shownIssues = null;
+    window.pollManualAircheckMonitor();
   }
 
   window.pollManualAircheckMonitor = async () => {

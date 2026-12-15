@@ -201,7 +201,7 @@ def disable_control(user):
 class ManualRecordingLegAdmin(AircheckLabels):
     labels = ("Aircheck recording", "Aircheck recordings")
     list_display = ("recording", "ordinal", "started_at", "stop_time", "preset", "publication_file", "media_duration",
-                    "disposition", "state", "library_state", "problem")
+                    "disposition", "state", "library_state", "problem", "issue_acknowledged")
     list_filter = ("state", "recovered", "library_state")
     search_fields = ("recording__name", "publication__name")
     list_select_related = ("recording",)
@@ -224,6 +224,13 @@ class ManualRecordingLegAdmin(AircheckLabels):
         except ValueError:
             return super().get_search_results(request, queryset, search_term)
         return queryset.filter(Q(pk=key) | Q(recording_id=key)), False
+
+    @admin.display(description="Acknowledged")
+    def issue_acknowledged(self, obj):
+        from .manual.acknowledge import current_for
+
+        found = current_for([obj.pk]).get(str(obj.pk))
+        return f"by {found['by']}" if found else None
 
     @admin.display(description="Stop")
     def stop_time(self, obj):

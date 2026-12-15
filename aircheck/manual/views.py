@@ -5,6 +5,7 @@ import logging
 from datetime import timedelta
 from uuid import UUID, uuid4
 
+from django.core.exceptions import ValidationError
 from django.db import DatabaseError
 from django.db.models import Q
 from django.http import JsonResponse
@@ -169,9 +170,28 @@ def status_snapshot(*, diagnostics=False):
         current.update({key: data.get(key) for key in ("capture_ready", "capture_state", "geometry", "source_generation",
                                                        "storage_issue", "reserve_ok", "encoder_issue",
                                                        "configuration_issue", "unavailable", "cancellation_witness_issue")})
-        jobs = durable.get("recent_legs", [])
-        current["latest_issue"] = next((job["problem"] for job in jobs if job.get("problem")), None)
+        _describe_history(current, durable)
     return current
+
+
+def _describe_history(current, durable):
+    """Separate current issues from acknowledged and deleted history (r0163). Web-side reading only; if it
+    cannot be read, the recorder's own report is shown as before."""
+    jobs = durable.get("recent_legs", [])
+    reported = next((job["problem"] for job in jobs if job.get("problem")), None)
+    try:
+        from aircheck.manual import acknowledge
+
+        issues = acknowledge.issues([job["id"] for job in jobs])
+        published = current.get("last_published")
+        if published:
+            published.update(acknowledge.publication_state((durable.get("last_published") or {})["id"]))
+    except (DatabaseError, KeyError, ValueError, ValidationError):
+        logger.warning("aircheck history could not be classified", exc_info=True)
+        current.update(latest_issue=reported, issues=None)
+        return
+    current["issues"] = issues
+    current["latest_issue"] = next((item["problem"] for item in issues if not item["acknowledged"]), None)
 
 
 def scheduled_attention():
@@ -327,4 +347,38 @@ def monitoring_status(request):
     # This endpoint is also behind the existing Monitoring GroupAccess prefix.
     if not request.user.is_authenticated:
         return JsonResponse({}, status=401)
-    return JsonResponse(status_snapshot(diagnostics=True))
+    data = status_snapshot(diagnostics=True)
+    # Reading Monitoring grants nothing: acknowledging needs the Aircheck control capability, checked again then.
+    data["can_acknowledge"] = operator_denial(request) is None
+    return JsonResponse(data)
+
+
+@require_POST
+@csrf_protect
+@never_cache
+def acknowledge_issue(request):
+    """Acknowledge one settled historical recording issue, named by its leg and the revision shown."""
+    if response := operator_denial(request):
+        return response
+    try:
+        if len(request.body) > 512:
+            raise ValueError
+        fields = json.loads(request.body)
+        if not isinstance(fields, dict) or set(fields) != {"leg", "revision"}:
+            raise ValueError
+        leg = str(UUID(fields["leg"]))
+        revision = fields["revision"]
+        if not isinstance(revision, str) or not revision.isdigit() or len(revision) > 20:
+            raise ValueError
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return JsonResponse({"error": "Name the recording and the revision shown."}, status=400)
+    from aircheck.manual import acknowledge
+
+    try:
+        row = acknowledge.acknowledge(leg, revision, request.user)
+    except acknowledge.Refused as refused:
+        return JsonResponse({"error": refused.message}, status=refused.status)
+    except DatabaseError:
+        return JsonResponse({"error": "The recorder's records are busy. Try again."}, status=503)
+    logger.info("aircheck issue on leg %s acknowledged by user %s", leg, request.user.pk)
+    return JsonResponse({"ok": True, "by": row.acknowledged_by_name, "at": row.acknowledged_at.isoformat()})

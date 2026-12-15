@@ -1,6 +1,8 @@
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator, StepValueValidator
 from django.db import models
+from django.utils import timezone
 
 from aircheck.manual.config import (DEFAULT_MAX_DURATION_MINUTES, MAX_DURATION_STEP_MINUTES,
                                     MAX_MAX_DURATION_MINUTES, MIN_MAX_DURATION_MINUTES)
@@ -155,6 +157,30 @@ class ManualRecordingLeg(models.Model):
         constraints = [models.UniqueConstraint(fields=["recording", "ordinal"], name="aircheck_manual_unique_leg")]
         indexes = [models.Index(fields=["state", "due"], name="aircheck_manual_work_idx"),
                    models.Index(fields=["ordinal", "started_at"], name="aircheck_manual_resume_idx")]
+
+
+class ManualRecordingIssueAcknowledgement(models.Model):
+    """An operator has seen one settled recording issue (r0163). Written by the web application only.
+
+    Deliberately beside the recorder's rows, not on them, and with no foreign-key constraint: the recorder's
+    state, evidence and error text are never changed, and a recorder still running the previous release, which
+    does not know this table, is unaffected. ``revision`` is PostgreSQL's row version of the leg (xmin) when it
+    was acknowledged, so any later write to that row -- a retry that fails again with the same words included
+    -- is a new issue that no old acknowledgment covers."""
+
+    leg_id = models.UUIDField()
+    revision = models.BigIntegerField()
+    state = models.CharField(max_length=24)
+    library_state = models.CharField(max_length=16)
+    attempts = models.PositiveIntegerField(default=0)
+    problem = models.TextField()
+    acknowledged_at = models.DateTimeField(default=timezone.now)
+    acknowledged_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, db_constraint=False,
+                                        on_delete=models.SET_NULL, related_name="+")
+    acknowledged_by_name = models.CharField(max_length=150)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["leg_id", "revision"], name="aircheck_issue_ack_once")]
 
 
 class ManualCommandReceipt(models.Model):
