@@ -210,6 +210,18 @@ def _playback_diagnostic(item, track, *, announcement, include_artist=False):
     return f"{label} (log_item={item.id} track={track.id})"
 
 
+def _deck_air_label(deck):
+    """What a diagnostic calls the deck's occurrence: the quoted title, or the r0160 announcement wording,
+    which the title alone cannot distinguish from its song. Database-free (cached category only)."""
+    if _cached_dedication_announcement(getattr(deck, "log_item", None)):
+        return "Request/dedication announcement"
+    return repr(deck.track.title)
+
+
+def _deck_identifiers(deck):
+    return f"(log_item={getattr(getattr(deck, "log_item", None), "id", None)} track={deck.track.id})"
+
+
 def _leading_emergency(items):
     """How many not-yet-played Weather/AMBER urgent items lead ``items`` -- a
     native aggregate is placed behind them, never ahead."""
@@ -6548,7 +6560,7 @@ class PlaybackEngine(FadeToStopTransport):
             order = self.__dict__.get("_occurrence_serial", 0) + 1
             self._occurrence_serial = order
         on_deck = {
-            getattr(deck.log_item, "id", None)
+            getattr(getattr(deck, "log_item", None), "id", None)
             for deck in self.decks.values() if deck is not None
         }
         for stale in [k for k in orders if k not in on_deck and k != key]:
@@ -7682,7 +7694,7 @@ class PlaybackEngine(FadeToStopTransport):
             return False
         if self.manual_mode or self._next_queue_item_id() != pending["item_id"]:
             return False
-        if any(deck is not None and getattr(deck.log_item, "id", None) == pending["item_id"]
+        if any(deck is not None and getattr(getattr(deck, "log_item", None), "id", None) == pending["item_id"]
                for deck in self.decks.values()):
             return False
         slot = self._free_slot()
@@ -7821,7 +7833,7 @@ class PlaybackEngine(FadeToStopTransport):
         deck = self.decks.get(slot)
         if (
             deck is None or deck.generation != generation
-            or getattr(deck.log_item, "id", None) != log_item_id or not deck.first_audio_attempt
+            or getattr(getattr(deck, "log_item", None), "id", None) != log_item_id or not deck.first_audio_attempt
         ):
             self._first_audio_resolve_retry(log_item_id, generation, "generation_retired_by_another_owner")
             return False
@@ -7893,7 +7905,7 @@ class PlaybackEngine(FadeToStopTransport):
               f"{len(forced) + len(urgent)} forced/urgent item(s))")
         emit_event(
             category="engine", level="warning",
-            title=f"Deck {deck.slot} produced no audio; retrying {deck.track.title!r} once",
+            title=f"Deck {deck.slot} produced no audio; retrying {_deck_air_label(deck)} once",
             detail={
                 "log_item_id": item.id, "playlist_log_id": item.playlist_log_id, "track_id": deck.track.id,
                 "engine_session_id": getattr(self, "_engine_session_id", None), "slot": deck.slot,
@@ -12544,7 +12556,7 @@ class PlaybackEngine(FadeToStopTransport):
 
     def _vtt_note_refusal(self, op, slot, deck):
         refusals = self.__dict__.setdefault("_vtt_refusals", deque(maxlen=8))
-        refusals.append({"op": op, "slot": slot, "log_item_id": getattr(deck.log_item, "id", None),
+        refusals.append({"op": op, "slot": slot, "log_item_id": getattr(getattr(deck, "log_item", None), "id", None),
                          "at": time.time(), "reason": "scheduled_for_vt_transition"})
         # 2.25 B7: the operator sees why nothing happened (the deck has no
         # position yet) and what does work; nothing changed.
@@ -12552,10 +12564,10 @@ class PlaybackEngine(FadeToStopTransport):
             emit_event(
                 category="engine", level="warning",
                 title=f"{op.capitalize()} refused: the next song is waiting for its Voice Track transition",
-                detail={"op": op, "slot": slot, "log_item_id": getattr(deck.log_item, "id", None),
+                detail={"op": op, "slot": slot, "log_item_id": getattr(getattr(deck, "log_item", None), "id", None),
                         "reason": "scheduled_for_vt_transition",
                         "alternatives": "Start Next starts it now; Eject removes it"},
-                dedupe_key=f"engine|vt-refused|{op}|item={getattr(deck.log_item, 'id', None)}",
+                dedupe_key=f"engine|vt-refused|{op}|item={getattr(getattr(deck, "log_item", None), "id", None)}",
             )
         except Exception:
             pass
@@ -13425,7 +13437,7 @@ class PlaybackEngine(FadeToStopTransport):
             return None
         return {
             "slot": deck.slot,
-            "log_item_id": getattr(deck.log_item, "id", None),
+            "log_item_id": getattr(getattr(deck, "log_item", None), "id", None),
             "generation": deck.generation,
         }
 
@@ -13561,7 +13573,7 @@ class PlaybackEngine(FadeToStopTransport):
 
         live = self._live_decks()
         actual = tuple(sorted(
-            (deck.slot, getattr(deck.log_item, "id", None), deck.generation) for deck in live
+            (deck.slot, getattr(getattr(deck, "log_item", None), "id", None), deck.generation) for deck in live
         ))
         if expected != actual:
             # Not exactly the occurrences AND generations the operator saw (a
@@ -13764,7 +13776,7 @@ class PlaybackEngine(FadeToStopTransport):
         if started:
             deck = started[0]
             active["incoming"] = {
-                "slot": deck.slot, "log_item_id": getattr(deck.log_item, "id", None),
+                "slot": deck.slot, "log_item_id": getattr(getattr(deck, "log_item", None), "id", None),
             }
             return "started"
         if getattr(self, "_deck_open_failures", 0) > failures:
@@ -19073,7 +19085,7 @@ class PlaybackEngine(FadeToStopTransport):
             return
         deck = self.decks.get(slot)
         if expected_log_item_id is not None and (
-            deck is None or getattr(deck.log_item, "id", None) != expected_log_item_id
+            deck is None or getattr(getattr(deck, "log_item", None), "id", None) != expected_log_item_id
         ):
             print(f"  [{slot}] Eject ignored -- deck no longer holds log_item "
                   f"{expected_log_item_id}")
@@ -19502,15 +19514,16 @@ class PlaybackEngine(FadeToStopTransport):
                     observed_duration_seconds=observed_duration,
                 )
                 print(
-                    f"  [{slot}] WATCHDOG: {deck.track.title!r} generation {deck.generation} "
-                    f"stuck at {pos:.1f}s; detach-first containment ({reason})."
+                    f"  [{slot}] WATCHDOG: {_deck_air_label(deck)} {_deck_identifiers(deck)} "
+                    f"generation {deck.generation} stuck at {pos:.1f}s; detach-first containment ({reason})."
                 )
                 emit_event(
                     category="engine",
                     level="critical",
-                    title=f"Deck {slot} stuck past EOS on {deck.track.title!r}",
+                    title=f"Deck {slot} stuck past EOS on {_deck_air_label(deck)}",
                     detail={
                         "slot": slot,
+                        "log_item_id": getattr(getattr(deck, "log_item", None), "id", None),
                         "track_id": deck.track.id,
                         "track_title": deck.track.title,
                         "generation": deck.generation,
@@ -19767,12 +19780,13 @@ class PlaybackEngine(FadeToStopTransport):
                 if pos < duration - margin:
                     deck.mark_milestone("I_EOS_REJECTED_POST_SEEK")
                     print(f"  [{deck.slot}] Ignoring implausible post-seek EOS at {pos:.1f}s "
-                          f"(duration {duration:.1f}s) on {deck.track.title!r} -- "
+                          f"(duration {duration:.1f}s) on {_deck_air_label(deck)} {_deck_identifiers(deck)} -- "
                           f"likely a post-seek parser hiccup, not a real end of stream")
                     emit_event(
                         category="engine", level="warning", title="Ignored implausible post-seek EOS",
                         detail={
-                            "slot": deck.slot, "track_id": deck.track.id, "track_title": deck.track.title,
+                            "slot": deck.slot, "log_item_id": getattr(getattr(deck, "log_item", None), "id", None),
+                            "track_id": deck.track.id, "track_title": deck.track.title,
                             "position_seconds": round(pos, 1), "duration_seconds": round(duration, 1),
                             "seconds_since_seek": round(now - deck.seeked_at, 1),
                         },
@@ -19885,7 +19899,7 @@ class PlaybackEngine(FadeToStopTransport):
             category="engine", level="warning",
             title="Deferred post-seek EOS accepted as genuine",
             detail={
-                "slot": deck.slot, "track_id": deck.track.id,
+                "slot": deck.slot, "log_item_id": getattr(getattr(deck, "log_item", None), "id", None), "track_id": deck.track.id,
                 "track_title": deck.track.title,
                 "media_buffer_count": current,
                 "seconds_since_seek": seconds_since_seek,
@@ -19937,13 +19951,14 @@ class PlaybackEngine(FadeToStopTransport):
             gstreamer_error=err,
             gstreamer_debug=debug,
         )
-        print(f"  GStreamer error on {deck.track.title}: {err} ({debug})")
+        print(f"  GStreamer error on {_deck_air_label(deck)} {_deck_identifiers(deck)}: {err} ({debug})")
         emit_event(
             category="engine",
             level="error",
-            title=f"GStreamer error on {deck.track.title!r}",
+            title=f"GStreamer error on {_deck_air_label(deck)}",
             detail={
                 "slot": deck.slot,
+                "log_item_id": getattr(getattr(deck, "log_item", None), "id", None),
                 "track_id": deck.track.id,
                 "track_title": deck.track.title,
                 "error": str(err),
