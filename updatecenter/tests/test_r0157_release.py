@@ -18,7 +18,6 @@ from isadoraair_updater import release as trusted_release
 from isadoraair_updater.process import CommandRunner
 from protected_bootstrap.policy import parse_policy_dict
 
-from encoders.services import lkg
 from library.services import engine_restart_safety
 from monitoring.services.release_status import installed_release_id
 from updatecenter import cross_check, manifest as application_manifest, planner
@@ -134,10 +133,11 @@ class R0157ReleaseContractTests(SimpleTestCase):
             trusted_release.parse_manifest(dict(self.manifest, services_requiring_restart=[
                 *RESTARTS, "isadoraair-manual-aircheck"]), label=MANIFEST_PATH)
 
-    def test_encoder_renderer_format_is_7(self):
-        self.assertEqual(lkg.ENCODER_CONFIG_FORMAT_VERSION, 7)
-        self.assertIn("ENCODER_CONFIG_FORMAT_VERSION = 7", git("show", f"{self.release}:encoders/services/lkg.py"))
-        self.assertIn("ENCODER_CONFIG_FORMAT_VERSION = 6", git("show", f"{R0156}:encoders/services/lkg.py"))
+    def test_r0157_advanced_the_encoder_renderer_format_from_6_to_7(self):
+        for commit, version in ((R0156, 6), (self.release, 7)):
+            with self.subTest(commit=commit):
+                source = git("show", f"{commit}:encoders/services/lkg.py")
+                self.assertIn(f"ENCODER_CONFIG_FORMAT_VERSION = {version}", source.splitlines())
 
     def test_trusted_installation_plan_from_r0156(self):
         plan = trusted_release.derive_plan(self.repo, self.release, R0156, "r0157", known_units=self.known_units)

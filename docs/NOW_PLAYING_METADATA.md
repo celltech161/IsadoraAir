@@ -43,7 +43,8 @@ updated atomically together.
 
 ## Reader contract
 
-Liquidsoap v7, RBDS and the RBDS Admin preview use the same source policy.
+The Liquidsoap polling reader, RBDS and the RBDS Admin preview use the same
+source policy.
 
 1. A present v2 file is authoritative. Accept it only if the snapshot has
    string title and artist fields and a finite, non-negative timestamp string.
@@ -60,7 +61,9 @@ previous v2 snapshot authoritative even while v6 consumers continue to receive
 legacy updates. The first successful v2 write advances current readers, including
 after the wall clock has moved backward.
 
-## Liquidsoap reader (encoder format v7)
+## Liquidsoap polling reader
+
+Encoder format v8 uses the polling reader introduced in v7.
 
 `encoder_manager._now_playing_reader_lines()` replaces `file.watch()` with a
 `thread.run.recurrent` poll:
@@ -96,7 +99,7 @@ The operator accepted a nominal extra delay of up to 1 s; decoded streams
 already show metadata several seconds before the audible transition. No
 stream-delay compensation was added.
 
-## Encoder format version 7 and v6 last-known-good
+## r0157 transition from format v6 to v7
 
 `lkg.ENCODER_CONFIG_FORMAT_VERSION` moved from 6 to 7. Every group's desired
 fingerprint changes, so each goes through a fresh candidate: validation,
@@ -116,7 +119,7 @@ A v6 last-known-good stays launchable:
   placeholder is a complete temporary `link()`ed to the path. `link()` refuses
   to replace an existing file, so it can never overwrite or interleave with an
   engine publication. It contains the legacy empty snapshot. This
-  removes the r0156 check-then-write race. A v7 script needs no placeholder.
+  removes the r0156 check-then-write race. Polling scripts need no placeholder.
 - **Diagnostics.** Group state reports `now_playing_reader`: `v7-poll`, or
   `legacy-file-watch` when a v6 script (a fallback or rollback) is running.
 
@@ -131,7 +134,7 @@ workers, encoders, RBDS.
 | New engine, old (v6) encoders | v6 `file.watch()` keeps receiving in-place writes. |
 | Update interrupted after the engine restart | Old encoders and RBDS keep working from the compatibility file. |
 | v7 candidate fails | Rollback to the v6 LKG; metadata keeps advancing. |
-| Host reboot (empty `/run`) | v7 scripts start with no file, keep no metadata, and pick up the first publication. A v6 LKG gets the race-safe placeholder. |
+| Host reboot (empty `/run`) | Polling scripts start with no file, keep no metadata, and pick up the first publication. A v6 LKG gets the race-safe placeholder. |
 | Restored older release | Restore on a fresh boot, or clear the volatile Now Playing files as part of a stopped same-boot restore. Current readers can then follow the compatibility publication. |
 
 For a supported same-boot restore to a writer predating r0157, clear

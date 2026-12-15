@@ -1,5 +1,6 @@
-"""r0157 (roadmap 1.27): the format v7 Now Playing reader, the race-safe legacy
-placeholder and v6 last-known-good compatibility.
+"""Current Now Playing polling and compatibility with legacy v6 readers.
+
+The polling reader and race-safe legacy placeholder were introduced in r0157.
 
 Popen is mocked (EncoderManagerFixtureMixin); real Liquidsoap runs are in
 test_now_playing_liquidsoap. Every runtime path is redirected to a temporary
@@ -38,11 +39,10 @@ def v6_reader_lines():
 
 
 def render_v6(input_device, encoders, generation="v6-gen", **kwargs):
-    """A format v6 script: the v7 rendering with its reader replaced by the
-    r0156 reader -- the only renderer difference between the two formats."""
+    """Render a compatibility fixture with the exact r0156 Now Playing block."""
     script = em.build_liquidsoap_script(input_device, encoders, generation=generation, **kwargs)
     reader = "\n".join(em._now_playing_reader_lines())
-    assert script.count(reader) == 1, "fixture assumption broken: v7 reader block not found"
+    assert script.count(reader) == 1, "fixture assumption broken: polling reader block not found"
     return script.replace(reader, "\n".join(v6_reader_lines()))
 
 
@@ -50,7 +50,7 @@ class RenderedReaderTests(SimpleTestCase):
     def setUp(self):
         self.script = em.build_liquidsoap_script("airtap", [make_encoder()], shared_capture=True, generation="g")
 
-    def test_v7_polls_the_authoritative_file_once_a_second_without_file_watch(self):
+    def test_polls_the_authoritative_file_once_a_second_without_file_watch(self):
         self.assertNotIn("file.watch(", self.script)
         self.assertIn(em._liq_string(em.NOW_PLAYING_V2_PATH), self.script)
         self.assertIn("thread.run.recurrent(delay=0., fast=false, poll_now_playing)", self.script)
@@ -58,7 +58,7 @@ class RenderedReaderTests(SimpleTestCase):
         self.assertIn("\n  1.0\nend\nthread.run.recurrent", self.script)
         self.assertEqual(em.now_playing_reader_kind(self.script), "v7-poll")
 
-    def test_v7_inserts_only_typed_changed_snapshots_with_new_track(self):
+    def test_inserts_only_typed_changed_snapshots_with_new_track(self):
         self.assertIn("let json.parse (np : {title: string, artist: string, timestamp: string}) = content",
                       self.script)
         self.assertIn('key = "#{stamp}\\n#{title}\\n#{artist}"', self.script)
@@ -74,23 +74,25 @@ class RenderedReaderTests(SimpleTestCase):
         self.assertTrue(em.script_watches_legacy_now_playing(v6))
         self.assertFalse(em.script_watches_legacy_now_playing(self.script))
 
-    def test_v7_fingerprint_differs_from_v6_for_identical_rows(self):
+    def test_format_v8_fingerprint_differs_from_v6_and_v7_for_identical_rows(self):
         encoders = [make_encoder()]
-        v7 = lkg_module.compute_fingerprint("airtap", encoders)
-        with patch.object(lkg_module, "ENCODER_CONFIG_FORMAT_VERSION", 6):
-            v6 = lkg_module.compute_fingerprint("airtap", encoders)
-        self.assertEqual(lkg_module.ENCODER_CONFIG_FORMAT_VERSION, 7)
-        self.assertNotEqual(v6, v7)
+        self.assertEqual(lkg_module.ENCODER_CONFIG_FORMAT_VERSION, 8)
+        current = lkg_module.compute_fingerprint("airtap", encoders)
+        for previous_version in (6, 7):
+            with self.subTest(previous_version=previous_version):
+                with patch.object(lkg_module, "ENCODER_CONFIG_FORMAT_VERSION", previous_version):
+                    previous = lkg_module.compute_fingerprint("airtap", encoders)
+                self.assertNotEqual(current, previous)
 
-    def test_v7_and_v6_scripts_pass_liquidsoap_check(self):
+    def test_current_and_legacy_reader_scripts_pass_liquidsoap_check(self):
         import shutil
         import tempfile
         from pathlib import Path
         if shutil.which("liquidsoap") is None:
             self.skipTest("liquidsoap not installed")
         encoders = [make_encoder()]
-        for label, script in (("v7", self.script), ("v6", render_v6("airtap", encoders, shared_capture=True))):
-            with self.subTest(format=label), tempfile.TemporaryDirectory() as tmp:
+        for label, script in (("current", self.script), ("v6-reader", render_v6("airtap", encoders, shared_capture=True))):
+            with self.subTest(reader=label), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / "check.liq"
                 path.write_text(script, encoding="utf-8")
                 result = preflight_module.check_liquidsoap_syntax(path, encoders)
@@ -98,14 +100,16 @@ class RenderedReaderTests(SimpleTestCase):
 
 
 class LaunchPlaceholderTests(CandidateFixtureMixin, TransactionTestCase):
-    """B4: a v7 launch needs and creates no placeholder; a pre-r0157 script
-    gets a link()ed placeholder that never replaces a real publication."""
+    """A legacy file-watch script gets a race-safe placeholder.
+
+    Polling scripts launch without a placeholder.
+    """
 
     def legacy_path(self):
         from pathlib import Path
         return Path(em.NOW_PLAYING_PATH)
 
-    def test_v7_launch_creates_no_placeholder(self):
+    def test_polling_reader_launch_creates_no_placeholder(self):
         manager = em.EncoderManager()
         self.assertTrue(manager._start_group("airtap", [make_encoder()]))
         self.assertFalse(self.legacy_path().exists())
@@ -138,9 +142,9 @@ class LaunchPlaceholderTests(CandidateFixtureMixin, TransactionTestCase):
 
 
 class V6LastKnownGoodCompatibilityTests(CandidateFixtureMixin, TransactionTestCase):
-    """B3: the v7 fingerprint forces a fresh candidate; a failed candidate
-    rolls back to the exact v6 LKG (never rewritten); a later v7 candidate
-    qualifies and is promoted."""
+    """A v6 fingerprint forces a fresh candidate. Rollback reuses the
+    persisted LKG and a successful candidate can be promoted.
+    """
 
     def seed_v6_lkg(self, encoders):
         with patch.object(lkg_module, "ENCODER_CONFIG_FORMAT_VERSION", 6):
@@ -179,7 +183,7 @@ class V6LastKnownGoodCompatibilityTests(CandidateFixtureMixin, TransactionTestCa
         self.assertEqual(manager._launch_kind["airtap"], "accepted")
         self.assertEqual(lkg_module.read_lkg_meta(em._slug("airtap"))["fingerprint"], v6_fp)
 
-    def test_later_v7_candidate_qualifies_and_is_promoted(self):
+    def test_current_candidate_qualifies_and_is_promoted(self):
         encoders = [make_encoder()]
         self.seed_v6_lkg(encoders)
         manager = em.EncoderManager()
