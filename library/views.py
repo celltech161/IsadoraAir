@@ -933,10 +933,10 @@ def api_track_repick_cue_points(request, pk):
     return JsonResponse({**_track_to_dict(track), "cue_markers": outcome["markers"]})
 
 
-def _waveform_trust_text(verdict, track=None):
+def _waveform_trust_text(verdict):
     """(short label, tone, explanation) for Track Detail. Presentation only: the validator's verdict decides
-    trust, and travels beside this unchanged. For unverified audio the validator gives four different reasons;
-    each is explained as what it is, taken from the same cache fields the validator compared."""
+    trust, and travels beside this unchanged. Of the validator's four unverified-audio reasons, the two that are not
+    a changed or moved file (no identity, an unsupported identity algorithm) are explained as what they are."""
     from library.services import audio_identity, waveform_cache
 
     status = verdict.status
@@ -953,12 +953,6 @@ def _waveform_trust_text(verdict, track=None):
                 "Shown for display, not verified: this waveform identifies its audio by a method this release does "
                 "not support. The file has not been shown to differ. Reanalyze Track rebuilds the waveform with the "
                 "current method (locked cue points are kept).")
-        source_path = (payload.get("source") or {}).get("path")
-        if track is not None and source_path != str(track.filepath):
-            return "Made from another path", "warn", (
-                "Shown for display, not verified: this waveform was made from a different file path than the "
-                "Track's present one. Reanalyze Track to verify it against the current file (locked cue points are "
-                "kept).")
         return "Audio not verified", "warn", (
             "Shown for display, not verified: the file changed or moved since this waveform was made. Reanalyze "
             "Track to re-verify it (locked cue points are kept).")
@@ -1026,7 +1020,7 @@ def _cue_marker_state(track):
         if history:
             info["approval_history"] = [named(record) for record in history]
             info["previous_approval"] = info["approval_history"][-1]
-    label, tone, explanation = _waveform_trust_text(verdict, track)
+    label, tone, explanation = _waveform_trust_text(verdict)
     return {
         "track_id": track.pk,
         "markers": {name: row[name] for name in cue_markers.MARKERS},

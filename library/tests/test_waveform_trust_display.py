@@ -83,7 +83,8 @@ class WaveformTrustDisplayTests(_Controls):
         payload["source"]["path"] = "/somewhere/else.flac"
         cache.write_text(json.dumps(payload))
         moved = self.wave(track)
-        self.assertEqual((moved["status"], moved["label"]), ("unverified_audio", "Made from another path"))
+        self.assertEqual((moved["status"], moved["label"]), ("unverified_audio", "Audio not verified"))
+        self.assertIn("changed or moved", moved["explanation"])
         payload = json.loads(json.dumps(good))
         payload["audio_identity"] = None
         cache.write_text(json.dumps(payload))
