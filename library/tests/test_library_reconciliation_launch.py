@@ -959,8 +959,7 @@ class HashBudgetTests(_Http):
                                                               "--max-hash-gb", str(choice)])
 
     def test_anything_else_is_refused_and_nothing_starts(self):
-        for value in (True, False, None, 0, -20, 19, 21, 20.0, "20", [20], {"v": 20}, 320, 10 ** 30,
-                      float("nan"), float("inf")):
+        for value in (True, False, None, 0, -20, 19, 21, 20.0, "20", [20], {"v": 20}, 320, 10 ** 30):
             with self.fake_popen(FakeProc(exit_code=0)):
                 response = self.run_with({"max_hash_gib": value})
             self.assertEqual((response.status_code, response.json()["code"]), (400, "invalid_choice"), repr(value))
@@ -969,7 +968,10 @@ class HashBudgetTests(_Http):
     def test_malformed_supplied_json_is_refused_and_launches_nothing(self):
         raw = (b'{"max_hash_gib": 160', b'{"max_hash_gib": 160,}', b"not json", b'{"max_hash_gib": 160}}', b"\xff\xfe",
                b"[]", b"[160]", b"160", b"null", b'"20"', b'{"max_hash_gib": 160, "max_hash_gib": 20}',
-               b'{"verify_audio_pairs": 25, "verify_audio_pairs": 0}')
+               b'{"verify_audio_pairs": 25, "verify_audio_pairs": 0}',
+               *(shape % constant for constant in (b"NaN", b"Infinity", b"-Infinity") for shape in (
+                   b"%s", b'{"ignored": %s}', b'{"ignored": {"deep": [1, %s]}}', b'{"max_hash_gib": %s}',
+                   b'{"max_hash_gib": 20, "verify_audio_pairs": 25, "ignored": %s}')))
         for body in raw:
             with self.fake_popen(FakeProc(exit_code=0)):
                 response = self.client.post(reverse(RUN), data=body, content_type="application/json")
@@ -977,7 +979,7 @@ class HashBudgetTests(_Http):
         self.assertEqual(self.calls, [])
 
     def test_valid_requests_are_unchanged(self):
-        for payload, tail in ((b"", []), (b"{}", []), (b'{"unrelated": 1}', []),
+        for payload, tail in ((b"", []), (b"{}", []), (b'{"unrelated": 1}', []), (b'{"unrelated": "NaN"}', []),
                               (b'{"verify_audio_pairs": 25}', ["--verify-audio-pairs", "25"]),
                               (b'{"max_hash_gib": 20}', ["--max-hash-gb", "20"])):
             self.calls.clear()

@@ -1795,6 +1795,11 @@ def _unique_json_members(pairs):
     return dict(pairs)
 
 
+def _no_json_constant(name):
+    """NaN and Infinity are not JSON, wherever they appear; the decoder would accept them."""
+    raise ValueError(name)
+
+
 @require_http_methods(["POST"])
 def api_reconciliation_run(request):
     """Run Reconciliation (library.manage_tracks; CSRF-protected): start the read-only ``reconcile_library``
@@ -1812,7 +1817,8 @@ def api_reconciliation_run(request):
         # A body that was supplied but cannot be read is refused, never read as "no choices" and run with the
         # defaults (an empty body still means the defaults).
         try:
-            body = json.loads(request.body, object_pairs_hook=_unique_json_members)
+            body = json.loads(request.body, object_pairs_hook=_unique_json_members,
+                              parse_constant=_no_json_constant)
         except (ValueError, UnicodeDecodeError, RawPostDataException):
             body = None
         if not isinstance(body, dict):
