@@ -276,17 +276,23 @@ def _legs_for(occurrences):
     return legs, facts
 
 
-def file_views(leg, tracks, acknowledged=False):
+def file_views(leg, tracks, acknowledged=False, memo=None):
     """Which History views this file belongs to, from the same availability and Library classification the
-    rows show. An intentional, completed deletion is "gone", not a problem; a file that is merely not there is
-    both."""
-    availability = file_availability(leg)
+    rows show, corrected by the web side's current evidence (aircheck.manual.acknowledge): a deletion is "gone"
+    only when its marker is complete, its unlink is not uncertain and the original is absent from the recorded
+    storage; a file that is merely not there is both gone and worth attention; anything claimed but not shown
+    (an unconfirmed or uncertain deletion, a file still present after one, a folder that is not the recorded
+    storage) is attention only. ``acknowledged`` must be an acknowledgment that still applies."""
+    from aircheck.manual import acknowledge
+
+    availability = acknowledge.current_availability(leg, memo)
     views = set()
     if availability == "available":
         views.add("available")
     if availability in ("deleted", "missing"):
         views.add("gone")
-    if leg.state != "published" or availability in ("missing", "replaced", "unverified", "unknown", "deleting"):
+    if leg.state != "published" or availability in ("missing", "replaced", "unverified", "unknown", "deleting",
+                                                    "unconfirmed"):
         views.add("attention")
     elif availability != "deleted" and not acknowledged and (
             leg.problem or library_status(leg, tracks) in ("failed", "stale", "review", "pending")):
@@ -294,27 +300,30 @@ def file_views(leg, tracks, acknowledged=False):
     return views
 
 
-def _acknowledged(legs):
-    """{leg id: {"by", "at"}} for issues acknowledged as they stand. Imported here: the recorder imports this
-    module too and must not need the web-only acknowledgment code."""
+def _acknowledged(legs, memo=None):
+    """{leg id: {"by", "at"}} for issues acknowledged as they stand and still settled on the recorded storage.
+    Imported here: the recorder imports this module too and must not need the web-only acknowledgment code."""
     from aircheck.manual.acknowledge import current_for
 
-    return current_for([leg.pk for leg in legs])
+    return current_for([leg.pk for leg in legs], memo)
 
 
 def _filtered_history(base, wanted):
-    """(occurrences, legs, facts, number searched): the newest HISTORY_LIMIT of the newest
+    """(occurrences, legs, facts, number searched, whether older occurrences exist beyond the window): the newest HISTORY_LIMIT of the newest
     HISTORY_FILTER_WINDOW occurrences that belong to the ``wanted`` view. Files are classified first (one
     query, one lstat each); program membership is worked out only for occurrences that could match."""
-    window = list(base[:HISTORY_FILTER_WINDOW])
+    window = list(base[:HISTORY_FILTER_WINDOW + 1])         # one more than is searched: tells whether older exist
+    older = len(window) > HISTORY_FILTER_WINDOW
+    window = window[:HISTORY_FILTER_WINDOW]
     covered = list(RecordingCoverage.objects.filter(occurrence__in=window, recording__isnull=False)
                    .values_list("occurrence_id", "recording_id"))
     candidates = list(ManualRecordingLeg.objects.filter(recording_id__in={root for _o, root in covered})
                       .select_related("recording"))
     tracks = _file_context({None: candidates})
-    acknowledged = _acknowledged(candidates)
+    memo = {}                                                # one storage check per destination, not per file
+    acknowledged = _acknowledged(candidates, memo)
     matching_roots = {leg.recording_id for leg in candidates
-                      if wanted in file_views(leg, tracks, str(leg.pk) in acknowledged)}
+                      if wanted in file_views(leg, tracks, str(leg.pk) in acknowledged, memo)}
     possible = {occurrence for occurrence, root in covered if root in matching_roots}
 
     def by_state(occurrence):
@@ -328,13 +337,13 @@ def _filtered_history(base, wanted):
         for occurrence in chunk:
             held = chunk_legs.get(occurrence.pk, [])
             if by_state(occurrence) or any(
-                    wanted in file_views(leg, tracks, str(leg.pk) in acknowledged) for leg in held):
+                    wanted in file_views(leg, tracks, str(leg.pk) in acknowledged, memo) for leg in held):
                 found.append(occurrence)
                 legs[occurrence.pk] = held
                 facts.update({leg.pk: chunk_facts[leg.pk] for leg in held})
                 if len(found) == HISTORY_LIMIT:
-                    return found, legs, facts, len(window)
-    return found, legs, facts, len(window)
+                    return found, legs, facts, len(window), older
+    return found, legs, facts, len(window), older
 
 
 def _file_context(legs):
@@ -390,13 +399,13 @@ def overview(request):
                   .exclude(state="scheduled").select_related("cancelled_by").order_by("nominal_start"))
     past = (RecordingOccurrence.objects.exclude(state__in=RecordingOccurrence.ACTIVE_STATES)
             .exclude(state="superseded").select_related("cancelled_by").order_by("-nominal_start"))
-    total = past.count()
     if wanted == "all":
-        history = list(past[:HISTORY_LIMIT])
+        rows = list(past[:HISTORY_LIMIT + 1])               # one more than shown: tells whether older exist
+        history, older = rows[:HISTORY_LIMIT], len(rows) > HISTORY_LIMIT
         searched = len(history)
         legs, facts = _legs_for(active + history)
     else:
-        history, legs, facts, searched = _filtered_history(past, wanted)
+        history, legs, facts, searched, older = _filtered_history(past, wanted)
         active_legs, active_facts = _legs_for(active)
         legs.update(active_legs)
         facts.update(active_facts)
@@ -426,7 +435,7 @@ def overview(request):
                                    can_library=can_library, opens=opens) for o in active],
         "history": [occurrence_dict(o, zone, legs=legs.get(o.pk), tracks=tracks, facts=facts,
                                     can_library=can_library, opens=opens) for o in history],
-        "history_view": {"filter": wanted, "shown": len(history), "searched": searched, "total": total,
+        "history_view": {"filter": wanted, "shown": len(history), "searched": searched, "older": older,
                          "limit": HISTORY_LIMIT},
         "can_manage_library": can_library,
         "rules": rules, "can_edit": _can_edit(request.user)})

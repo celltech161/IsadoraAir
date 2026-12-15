@@ -353,6 +353,15 @@ def monitoring_status(request):
     return JsonResponse(data)
 
 
+def _unique_members(pairs):
+    """A JSON object the request means exactly one way: a repeated member name is ambiguous (the decoder
+    would silently keep the last), so it is refused."""
+    names = [name for name, _value in pairs]
+    if len(names) != len(set(names)):
+        raise ValueError("duplicate member")
+    return dict(pairs)
+
+
 @require_POST
 @csrf_protect
 @never_cache
@@ -363,12 +372,12 @@ def acknowledge_issue(request):
     try:
         if len(request.body) > 512:
             raise ValueError
-        fields = json.loads(request.body)
+        fields = json.loads(request.body, object_pairs_hook=_unique_members)
         if not isinstance(fields, dict) or set(fields) != {"leg", "revision"}:
             raise ValueError
         leg = str(UUID(fields["leg"]))
         revision = fields["revision"]
-        if not isinstance(revision, str) or not revision.isdigit() or len(revision) > 20:
+        if not isinstance(revision, str) or len(revision) != 64 or revision.strip("0123456789abcdef"):
             raise ValueError
     except (ValueError, TypeError, KeyError, AttributeError):
         return JsonResponse({"error": "Name the recording and the revision shown."}, status=400)

@@ -164,12 +164,15 @@ class ManualRecordingIssueAcknowledgement(models.Model):
 
     Deliberately beside the recorder's rows, not on them, and with no foreign-key constraint: the recorder's
     state, evidence and error text are never changed, and a recorder still running the previous release, which
-    does not know this table, is unaffected. ``revision`` is PostgreSQL's row version of the leg (xmin) when it
-    was acknowledged, so any later write to that row -- a retry that fails again with the same words included
-    -- is a new issue that no old acknowledgment covers."""
+    does not know this table, is unaffected. ``revision`` is a digest of the whole issue (the attempt count,
+    error, result and publication), the leg row's PostgreSQL version and the database's identity, so a changed
+    issue, a new attempt with the same words, or a recreated database is a different issue that no old
+    acknowledgment covers; ``database_xid`` is the transaction clock it was made at, which bounds how long a
+    reused row version could be mistaken for it (see aircheck.manual.acknowledge)."""
 
     leg_id = models.UUIDField()
-    revision = models.BigIntegerField()
+    revision = models.CharField(max_length=64)
+    database_xid = models.BigIntegerField()
     state = models.CharField(max_length=24)
     library_state = models.CharField(max_length=16)
     attempts = models.PositiveIntegerField(default=0)

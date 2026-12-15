@@ -451,9 +451,9 @@
   function historyNote(view) {
     if (!view) return '';
     if (view.filter === 'all') {
-      return view.total > view.shown ? `The ${view.shown} most recent of ${view.total} scheduled recordings.` : '';
+      return view.older ? `The ${view.shown} most recent scheduled recordings; older ones are not shown.` : '';
     }
-    const reach = view.total > view.searched
+    const reach = view.older
       ? `the ${view.searched} most recent scheduled recordings; older ones are not searched`
       : `all ${view.searched} scheduled recordings`;
     return view.shown >= view.limit ? `The first ${view.shown} matches in ${reach}.` : `${view.shown} matching in ${reach}.`;

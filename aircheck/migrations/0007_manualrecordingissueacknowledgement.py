@@ -18,7 +18,8 @@ class Migration(migrations.Migration):
             fields=[
                 ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
                 ("leg_id", models.UUIDField()),
-                ("revision", models.BigIntegerField()),
+                ("revision", models.CharField(max_length=64)),
+                ("database_xid", models.BigIntegerField()),
                 ("state", models.CharField(max_length=24)),
                 ("library_state", models.CharField(max_length=16)),
                 ("attempts", models.PositiveIntegerField(default=0)),

@@ -50,6 +50,7 @@
     }
     if (libraryIssue) return 'Check Library registration';
     if (last?.availability === 'missing' && !last.issue_cleared) return 'Last recording file is missing';
+    if (last?.availability === 'unconfirmed') return 'Last recording file not confirmed deleted';
     if (data.authority_uncertain || ['failed', 'interrupted', 'awaiting_continuation'].includes(data.state)) return '';
     if (!data.capture_ready) return 'Check capture source';
     if (!data.reserve_ok) return 'Verify storage reserve';
@@ -130,7 +131,7 @@
     field('Finalize', data.pending_finalization ? 'Background work pending' : 'No pending work');
     const saved = data.last_published;
     // A deleted or vanished file is said to be so: its name alone would read as a current recording.
-    const gone = {deleted: 'Deleted', missing: 'File missing'}[saved?.availability];
+    const gone = {deleted: 'Deleted', missing: 'File missing', unconfirmed: 'Deletion not confirmed'}[saved?.availability];
     field('Published', saved ? `${gone ? `${gone} · ` : ''}${saved.recovered ? 'Recovered · ' : ''}${
       saved.name || 'File verified'}${
       Number.isFinite(saved.duration_seconds) ? ` · ${saved.duration_seconds.toFixed(1)} s` : ''}` : 'None');
