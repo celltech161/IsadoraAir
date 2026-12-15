@@ -10,7 +10,7 @@ from django.contrib.postgres.fields import ArrayField
 from django.contrib.postgres.indexes import GinIndex
 
 from library.storage import royalty_report_storage
-from library.services import fade_to_stop_policy
+from library.services import fade_to_stop_policy, tunein_endpoint
 from rbds.services.rbds_pty import CATEGORY_PTY_OVERRIDE_CHOICES
 
 
@@ -3052,6 +3052,12 @@ class TuneInConfig(models.Model):
     enabled = models.BooleanField(
         default=False,
         help_text="Uncheck to pause pushes without deleting the credentials.",
+    )
+    api_url = models.CharField(
+        "API URL", max_length=200, default=tunein_endpoint.DEFAULT_URL, db_default=tunein_endpoint.DEFAULT_URL,
+        validators=[tunein_endpoint.validate],
+        help_text="TuneIn AIR submission endpoint. HTTPS only, and only on a TuneIn host this release "
+                  "supports; redirects are never followed.",
     )
     last_pushed_play_event_id = models.PositiveIntegerField(null=True, blank=True)
     last_pushed_at = models.DateTimeField(null=True, blank=True)

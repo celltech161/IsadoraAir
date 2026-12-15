@@ -1231,7 +1231,7 @@ class TuneInConfigAdmin(admin.ModelAdmin):
     changed since the last successful push)."""
     fieldsets = [
         ("Credentials", {
-            "fields": ["station_id", "partner_id", "partner_key", "enabled"],
+            "fields": ["station_id", "partner_id", "partner_key", "enabled", "api_url"],
             "description": (
                 "Values from TuneIn's registration email. station_id must "
                 "start with 's' (e.g. 's339896'). Uncheck `enabled` to pause "
@@ -1240,7 +1240,7 @@ class TuneInConfigAdmin(admin.ModelAdmin):
             ),
         }),
         ("Push state (read-only)", {
-            "fields": ["last_pushed_play_event_id", "last_pushed_at", "last_push_status"],
+            "fields": ["last_pushed_play_event_id", "last_pushed_at", "shown_push_status"],
             "description": (
                 "Updated by the timer. last_pushed_play_event_id bumps only "
                 "on a successful HTTP 2xx from TuneIn -- a transient failure "
@@ -1249,7 +1249,13 @@ class TuneInConfigAdmin(admin.ModelAdmin):
             ),
         }),
     ]
-    readonly_fields = ["last_pushed_play_event_id", "last_pushed_at", "last_push_status"]
+    readonly_fields = ["last_pushed_play_event_id", "last_pushed_at", "shown_push_status"]
+    exclude = ["last_push_status"]                  # never rendered raw: see shown_push_status
+
+    @admin.display(description="Last push status")
+    def shown_push_status(self, obj):
+        from library.management.commands.push_tunein_nowplaying import safe_status
+        return safe_status(obj.last_push_status) or "-"
 
     def has_add_permission(self, request):
         return not TuneInConfig.objects.exists()

@@ -10,7 +10,7 @@ when the current PlayEvent's id differs from what we last pushed:
   if running_latest.id == config.last_pushed_play_event_id:
       no-op
   else:
-      GET http://air.radiotime.com/Playing.ashx?<credentials>&title=...&artist=...
+      GET <config.api_url>?<credentials>&title=...&artist=...
       update config.last_pushed_play_event_id on 200
 
 That way TuneIn sees one call per track change no matter how often the
@@ -21,16 +21,78 @@ Config carries station_id / partner_id / partner_key + an enabled
 flag. Disabled or missing config = silent no-op; a fresh install
 running this timer does no harm until the operator fills the form in
 at /admin/library/tuneinconfig/.
+
+The request carries the credentials in its query string (TuneIn's API), so it goes only to an HTTPS
+endpoint library.services.tunein_endpoint accepts, redirects are never followed, and what is recorded
+about a failure is one of this module's fixed descriptions: never an exception message, a URL or any
+part of TuneIn's response, any of which can repeat the credentials.
 """
-import urllib.parse
+import contextlib
+import logging
+import re
 
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 
 import requests
 
+from library.services import tunein_endpoint
 
-TUNEIN_URL = "http://air.radiotime.com/Playing.ashx"
+# Everything _describe_* below can produce, after "OK: " / "FAIL: ". The Admin shows a stored status only
+# when it matches, so a status written by an earlier release is never displayed.
+_SAFE_STATUS = re.compile(
+    r"(OK: HTTP 2\d\d"
+    r"|FAIL: (HTTP \d{3}( \((redirect not followed|authentication refused|rate limited|rejected|server error)\))?"
+    r"|timed out|TLS verification or handshake failed|connection failed"
+    r"|request failed \([A-Za-z_]{1,60}\)|endpoint rejected: [A-Za-z /.:]{1,120}))")
+
+
+def safe_status(value) -> str:
+    """``value`` when this release wrote it, "" for a blank one, otherwise a fixed notice."""
+    if not value or _SAFE_STATUS.fullmatch(value):
+        return value or ""
+    return ("Hidden: recorded by an earlier version, and it may contain credentials. "
+            "The next submission replaces it.")
+
+
+def _describe_response(code) -> tuple[bool, str]:
+    if 200 <= code < 300:
+        return True, f"HTTP {code}"
+    if 300 <= code < 400:
+        kind = "redirect not followed"
+    elif code in (401, 403):
+        kind = "authentication refused"
+    elif code == 429:
+        kind = "rate limited"
+    else:
+        kind = "rejected" if code < 500 else "server error"
+    return False, f"HTTP {code} ({kind})"
+
+
+def _describe_error(exc) -> str:
+    """A class of failure only: exception text carries the prepared URL."""
+    if isinstance(exc, requests.exceptions.SSLError):
+        return "TLS verification or handshake failed"
+    if isinstance(exc, requests.exceptions.Timeout):
+        return "timed out"
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        return "connection failed"
+    return f"request failed ({type(exc).__name__})"
+
+
+@contextlib.contextmanager
+def _quiet_http_logging():
+    """urllib3 can log the request line, query string included; nothing it says here may reach a log."""
+    loggers = [logging.getLogger(name) for name in ("urllib3", "urllib3.connectionpool", "urllib3.connection",
+                                                    "urllib3.response", "urllib3.poolmanager")]
+    previous = [logger.disabled for logger in loggers]
+    for logger in loggers:
+        logger.disabled = True
+    try:
+        yield
+    finally:
+        for logger, disabled in zip(loggers, previous):
+            logger.disabled = disabled
 
 
 class Command(BaseCommand):
@@ -104,18 +166,23 @@ class Command(BaseCommand):
         if is_commercial:
             params["commercial"] = "true"
 
-        try:
-            resp = requests.get(TUNEIN_URL, params=params, timeout=opts["timeout"])
-        except requests.RequestException as exc:
-            self._record_result(cfg, latest, ok=False, msg=f"HTTP error: {exc}")
+        # Checked again here, not only in Admin: the row can be written without validation.
+        rejected = tunein_endpoint.problem(cfg.api_url)
+        if rejected:
+            self._record_result(cfg, latest, ok=False, msg=f"endpoint rejected: {rejected}")
             return
 
-        ok = 200 <= resp.status_code < 300
-        # TuneIn returns text/xml body; the status code is the authoritative
-        # signal per their docs, so we don't parse the body -- just record
-        # a truncated snippet for admin debugging.
-        body_snippet = (resp.text or "").strip()[:120]
-        msg = f"HTTP {resp.status_code} {body_snippet}" if body_snippet else f"HTTP {resp.status_code}"
+        try:
+            with _quiet_http_logging():
+                resp = requests.get(cfg.api_url, params=params, timeout=opts["timeout"], allow_redirects=False,
+                                    verify=True)
+        except Exception as exc:                  # any traceback here would print the prepared URL
+            self._record_result(cfg, latest, ok=False, msg=_describe_error(exc))
+            return
+
+        # TuneIn's status code is the authoritative signal per their docs; the body is never read into
+        # diagnostics.
+        ok, msg = _describe_response(resp.status_code)
         self._record_result(cfg, latest, ok=ok, msg=msg)
 
     def _record_result(self, cfg, play_event, ok, msg):
