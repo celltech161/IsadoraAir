@@ -7,6 +7,7 @@ from pathlib import Path
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from mutagen import File as MutagenFile
+from mutagen.mp4 import MP4Info
 
 from library.models import Album, Artist, Category, Genre, Track
 from library.services import audio_identity
@@ -131,14 +132,20 @@ def _read_wav_riff_info_tags(path):
     return tags
 
 
+# MP4-family audio codecs whose container sample-size field is the real encoded precision. Anything else in an
+# MP4 (AAC, AC-3, E-AC-3, MP3-in-MP4, a codec nobody has identified) stores a fixed or nominal number there that
+# says nothing about the audio, so it is not recorded.
+LOSSLESS_MP4_CODECS = frozenset({"alac"})
+
+
 def encoded_bit_depth(info):
     """The precision the file's own stream is encoded at, or None where it has none.
 
-    Mutagen reports it for the lossless formats, and nothing for MP3, Ogg Vorbis or Opus. For MP4 it reports
-    the container's sample-size field, which for AAC is a fixed 16 that says nothing about the audio; only
-    ALAC's is a real precision."""
-    codec = getattr(info, "codec", None)
-    if isinstance(codec, str) and codec.startswith("mp4a"):
+    Mutagen reports it for the lossless formats (FLAC, WAV, AIFF, WavPack), and nothing for MP3, Ogg Vorbis or
+    Opus. For MP4 it reports the container's sample-size field; that is a real precision only for a codec
+    positively identified as lossless (ALAC). The test is for the codec being known to carry it, never for it
+    being something other than AAC."""
+    if isinstance(info, MP4Info) and getattr(info, "codec", None) not in LOSSLESS_MP4_CODECS:
         return None
     return getattr(info, "bits_per_sample", None) or None
 

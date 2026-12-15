@@ -7,10 +7,11 @@ from pathlib import Path
 from unittest import mock
 
 from django.core.management import call_command
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
+from mutagen.mp4 import MP4, MP4Info
 
 from library.management.commands import analyze_tracks
-from library.management.commands.import_songs import parse_tags
+from library.management.commands.import_songs import encoded_bit_depth, parse_tags
 from library.models import Artist, Category, CategoryKind, Track
 
 FORMATS = {
@@ -25,6 +26,10 @@ FORMATS = {
     "a16.m4a": (["-c:a", "alac", "-sample_fmt", "s16p"], 16),
     "a24.m4a": (["-c:a", "alac", "-sample_fmt", "s32p", "-bits_per_raw_sample", "24"], 24),
     "aac.m4a": (["-c:a", "aac", "-b:a", "128k"], None),
+    # Lossy codecs in an importable .m4a: the container still carries a sample-size value (R7).
+    "ac3.m4a": (["-c:a", "ac3", "-f", "mp4"], None),
+    "eac3.m4a": (["-c:a", "eac3", "-f", "mp4"], None),
+    "mp3in.m4a": (["-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp4"], None),
     "l.mp3": (["-c:a", "libmp3lame", "-b:a", "128k"], None),
     "v.ogg": (["-c:a", "libvorbis"], None),
 }
@@ -99,3 +104,38 @@ class EncodedBitDepthTests(TestCase):
         self.assertTrue(Track.objects.filter(format="flac").exists(), out.getvalue())
         self.assertEqual(Track.objects.get(format="flac").bit_depth, 24)
         self.assertEqual(Track.objects.get(format="wav").bit_depth, 32)         # the original row is not rewritten
+
+
+class Mp4CodecIdentificationTests(TestCase):
+    """R7: the container's sample size is kept only for a codec positively known to carry real precision."""
+
+    def test_the_demonstrated_ac3_counterexample_stores_no_precision(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ac3.m4a"
+            make(path, FORMATS["ac3.m4a"][0])
+            info = MP4(path).info
+            self.assertEqual(info.codec, "ac-3")
+            self.assertGreater(info.bits_per_sample, 0)              # the value that was being mistaken for precision
+            self.assertIsNone(parse_tags(path)[1]["bit_depth"])
+
+    def test_lossless_lossy_and_unknown_codecs(self):
+        def info(codec, bits):
+            fake = mock.Mock(spec=MP4Info)
+            fake.codec, fake.bits_per_sample = codec, bits
+            return fake
+
+        self.assertEqual(encoded_bit_depth(info("alac", 24)), 24)               # lossless, positively identified
+        self.assertEqual(encoded_bit_depth(info("alac", 16)), 16)
+        for codec in ("mp4a.40.2", "mp4a.40.5", "ac-3", "ec-3", "mp4a.6B", "mp4a.69", "opus", "fLaC", "xyz", "", None):
+            self.assertIsNone(encoded_bit_depth(info(codec, 16)), codec)        # lossy, other or unidentified
+        self.assertIsNone(encoded_bit_depth(info("alac", 0)))                    # a zero is no precision either
+
+    def test_other_containers_are_unchanged(self):
+        class Native:
+            bits_per_sample = 24
+
+        class Silent:
+            pass
+
+        self.assertEqual(encoded_bit_depth(Native()), 24)
+        self.assertIsNone(encoded_bit_depth(Silent()))
