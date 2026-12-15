@@ -104,6 +104,41 @@ class R0163BrowserTests(AcknowledgmentFixture, StaticLiveServerTestCase):
 
         self.browse(work)
 
+    def test_a_deletion_marker_without_a_confirmed_absence_is_not_called_deleted(self):
+        leg = self.failed("first.flac")
+        ManualRecordingLeg.objects.filter(pk=leg.pk).update(
+            publication=dict(leg.publication, deletion={"file": "removed", "by": "rf_operator"}))   # the file is still there
+
+        def work(page):
+            page.goto(self.live_server_url + reverse("monitoring:dashboard"))
+            page.locator("#manualMonitorToggle").click()
+            page.get_by_text("cannot be confirmed").wait_for(timeout=20000)         # the issue stays, with its reason
+            details = page.locator("#manualMonitorDetails")
+            self.assertIn("Deletion not confirmed", details.inner_text())
+            self.assertNotIn("Deleted ·", details.inner_text())
+            self.assertEqual(page.get_by_role("button", name="Acknowledge issue for first.flac").count(), 0)
+
+        self.browse(work)
+        self.assertEqual(Acknowledgement.objects.count(), 0)
+
+    def test_an_unsupported_identity_is_not_explained_as_a_moved_file(self):
+        leg = self.leg(self.recording(), "wave.flac")
+        track = self.register(leg)
+        cache = Path(settings.WAVEFORMS_DIR) / f"{track.pk}.json"
+        payload = json.loads(cache.read_text())
+        payload["audio_identity"]["algorithm"] = "SYNTHETIC-UNSUPPORTED-v0"
+        cache.write_text(json.dumps(payload))
+
+        def work(page):
+            page.goto(self.live_server_url + f"/track/{track.pk}/")
+            trust = page.locator("#waveTrust")
+            page.wait_for_function("document.getElementById('waveTrust').dataset.status === 'unverified_audio'")
+            text = trust.inner_text()
+            self.assertIn("Audio check not supported", text)
+            self.assertNotIn("changed or moved", text)
+
+        self.browse(work)
+
     def test_waveform_trust_and_hash_budget(self):
         leg = self.leg(self.recording(), "wave.flac")
         track = self.register(leg)
