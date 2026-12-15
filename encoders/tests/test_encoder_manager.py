@@ -152,7 +152,7 @@ class BuildLiquidsoapScriptTests(TestCase):
 
         self.assertNotIn("write_post_stereotool_diag", script)
         self.assertNotIn("post_diag_", script)
-        self.assertNotIn("source.on_frame", script)
+        self.assertNotIn("observe_post_stereotool_frame_callback", script)
         self.assertNotIn("source.time()", script)
         self.assertNotIn(em.POST_STEREOTOOL_DIAG_PATH, script)
         self.assertIn("output.shoutcast(", script)
@@ -415,10 +415,9 @@ class StartupClassifierScriptTests(TestCase):
     convention as BuildLiquidsoapScriptRealSyntaxTests above. Skipped
     cleanly if liquidsoap isn't on PATH.
 
-    Every run substitutes ONLY the `input.alsa(...)` line for a
-    synthetic source (sine()/blank()) -- everything else, including the
-    exact startup classifier under test, is the real generated code.
-    Encoder host/port are ALWAYS 127.0.0.1:1 (nothing listens there --
+    Each run substitutes a synthetic source for `input.alsa(...)` and
+    uses the real generated classifier and state writer. Runs may use
+    a fallible dummy sink. Encoder host/port are 127.0.0.1:1 (nothing listens there --
     an immediate, safe local connection-refused) and input_device is a
     unique per-test slug, so these runs can never reach the real
     Shoutcast server or collide with the live encoder's own state file
@@ -452,22 +451,29 @@ class StartupClassifierScriptTests(TestCase):
         self.assertNotIn("/run/isadoraair", script)
         return script
 
-    def _run(self, input_device, source_expr, generation, timeout=4):
+    def _run(self, input_device, source_expr, generation, timeout=4, *, dummy_output=False):
         if shutil.which("liquidsoap") is None:
             self.skipTest("liquidsoap not installed on this box")
         state_path = em._audio_state_path(input_device)
         self.assertEqual(state_path.parent, self.state_dir)
-        script = em.build_liquidsoap_script(input_device, [make_encoder(**self.SAFE_ENCODER_KWARGS)], generation=generation)
+        encoders = [] if dummy_output else [make_encoder(**self.SAFE_ENCODER_KWARGS)]
+        script = em.build_liquidsoap_script(input_device, encoders, generation=generation)
         alsa_line = f'source = input.alsa(buffer_size=1.0, device="{input_device}")'
         self.assertIn(alsa_line, script, "test fixture assumption broken -- can't safely substitute the source")
         script = self._isolated(script.replace(alsa_line, f"source = {source_expr}", 1))
+        if dummy_output:
+            script += "\noutput.dummy(fallible=true, source)\n"
         with tempfile.TemporaryDirectory() as tmpdir:
             script_path = Path(tmpdir) / "test.liq"
             script_path.write_text(script, encoding="utf-8")
             try:
-                subprocess.run(["liquidsoap", str(script_path)], capture_output=True, text=True, timeout=timeout)
+                result = subprocess.run(
+                    ["liquidsoap", str(script_path)], capture_output=True, text=True, timeout=timeout,
+                )
             except subprocess.TimeoutExpired:
                 pass  # expected -- these scripts run forever until killed
+            else:
+                self.fail(f"Liquidsoap exited early: {result.stdout}\n{result.stderr}")
         if not state_path.is_file():
             return None
         return json.loads(state_path.read_text(encoding="utf-8"))
@@ -493,9 +499,7 @@ class StartupClassifierScriptTests(TestCase):
         self.assertEqual(state["generation"], "gen-b")
 
     def test_silence_then_audio(self):
-        """Classifier resolves the cold start to silent; a later GENUINE
-        transition (blank.detect's own on_noise, not the classifier --
-        classify_resolved is one-shot) then correctly fires."""
+        """The classifier recovers from silence inside the initial window."""
         state = self._run(
             "classifiertest-c",
             'sequence(merge=true, [blank(duration=2.0), sine(440.0)])',
@@ -504,6 +508,34 @@ class StartupClassifierScriptTests(TestCase):
         self.assertIsNotNone(state)
         self.assertEqual(state["status"], "audio_ok")
         self.assertFalse(state["is_blank"])
+
+    def test_audio_returns_after_initial_classifier_window(self):
+        state = self._run(
+            "classifiertest-late-audio",
+            "sequence(merge=true, [sine(440.0, duration=8.5), blank(duration=4.5), sine(440.0)])",
+            "gen-late-audio",
+            timeout=17,
+            dummy_output=True,
+        )
+        self.assertIsNotNone(state)
+        self.assertEqual(state["status"], "audio_ok")
+        self.assertFalse(state["is_blank"])
+        self.assertTrue(state["audio_observed"])
+        self.assertGreater(state["since"] - state["started_at"], 12.0)
+
+    def test_stalled_source_cannot_reuse_last_loud_sample(self):
+        unavailable = "switch(track_sensitive=false, [(fun () -> false, sine(440.0))])"
+        state = self._run(
+            "classifiertest-stalled",
+            f"sequence(merge=true, [sine(440.0, duration=0.36), {unavailable}])",
+            "gen-stalled",
+            timeout=4,
+            dummy_output=True,
+        )
+        self.assertIsNotNone(state)
+        self.assertEqual(state["status"], "starting")
+        self.assertIsNone(state["is_blank"])
+        self.assertFalse(state["audio_observed"])
 
     def test_audio_then_silence(self):
         state = self._run(

@@ -761,7 +761,7 @@ def build_liquidsoap_script(
         # original bug (which only ever left state stuck "unknown",
         # never falsely "healthy"). Neither start_blank value alone
         # correctly resolves BOTH cold-start shapes (continuous audio,
-        # continuous silence) -- see the one-shot startup classifier
+        # continuous silence) -- see the startup classifier
         # below, which does, without depending on either default.
         f'source = blank.detect(threshold={BLANK_DETECT_THRESHOLD_DB}, max_blank=20.0, min_noise=0.5, source)',
         '',
@@ -928,75 +928,38 @@ def build_liquidsoap_script(
         # correctly unresolved, not a false all-clear.
         'write_state("starting", null, time())',
         '',
-        # Startup classifier (2026-08-06 post-deployment investigation,
-        # round 2). Neither blank.detect start_blank value alone
-        # resolves BOTH cold-start shapes correctly: start_blank=false
-        # (the default, used above) never fires on_noise for audio
-        # that's already continuous from frame one (no blank->noise
-        # transition to observe -- the ORIGINAL bug); start_blank=true
-        # was tried and reverted -- confirmed empirically to spuriously
-        # fire on_noise within ~0.05s for genuinely continuous SILENCE
-        # too (a false "audio_ok", worse than the original bug).
-        # Rather than depend on either, this independently measures the
-        # real, current dB level via blank.detect's own `dB_levels()`
-        # method (confirmed empirically to be an accurate, real-time
-        # measurement, unlike `is_blank()`, which just mirrors the same
-        # transition-state-machine the callbacks use and is exactly as
-        # stale).
-        #
-        # Deliberately keeps RE-measuring (not a single fire-once
-        # classification) for its whole retry window: blank.detect's
-        # own transition machinery needs a FULL max_blank (20s) of
-        # continuous silence before it can register a blank->noise
-        # transition at all, so a brief, transient silence at startup
-        # shorter than that -- immediately followed by real audio --
-        # would otherwise leave the classifier's first (correct, at the
-        # time) "silent" snapshot stuck with nothing left to ever
-        # correct it (confirmed empirically: this exact shape was caught
-        # by this file's own test suite before landing). Re-measuring
-        # only WRITES when the classification actually changes (never
-        # on every tick), so it doesn't spuriously reset the dashboard's
-        # "stable for" clock the way an unconditional re-write would.
-        #
-        # Safety properties (see encoders/tests/test_encoder_manager.py
-        # StartupClassifierScriptTests / the synthetic investigation
-        # for the empirical proof of each):
-        #   - A real on_blank/on_noise transition always supersedes:
-        #     gated on real_transition_seen(), a flag ONLY the genuine
-        #     callbacks above ever set -- never the classifier itself,
-        #     so the classifier keeps working (and immediately stops
-        #     the moment a real transition fires) without being
-        #     confused by its own prior writes into last_status.
-        #   - Never writes an optimistic default -- only ever writes
-        #     once it has an ACTUAL non-null level measurement, and
-        #     only when that measurement's classification differs from
-        #     what it last wrote.
-        #   - Retries every 0.5s (bounded to 20 attempts, 10s total)
-        #     rather than a single fixed delay, so it isn't sensitive
-        #     to real-world ALSA/dsnoop open latency (input.alsa can
-        #     take over a second to start delivering frames) the way a
-        #     single guess at a delay would be.
-        #   - Generation-guarded against a lingering old-generation
-        #     process's classifier firing late and clobbering a NEWER
-        #     generation's already-current state: write_state() itself
-        #     now carries this guard (see its own comment above) --
-        #     the classifier doesn't need its own copy. A stale write
-        #     from a superseded generation is silently dropped there,
-        #     never applied, and classify_last_status still advances
-        #     regardless (a superseded generation's file can never
-        #     become "ours" again, so there's nothing useful a retry
-        #     would accomplish).
+        # Start with the original 20 polls so real cold-start silence is
+        # visible without waiting for blank.detect's 20-second threshold.
+        # If that window ends unresolved or silent, keep checking for
+        # current audio until a healthy reading or a real callback takes
+        # over. A quiet stretch shorter than max_blank can span the cutoff
+        # without producing a blank-to-noise callback when sound returns.
         'classify_last_status = ref("")',
         'classify_attempts = ref(0)',
+        'classify_last_frame_at = ref(0.0)',
+        'def classify_pending() =',
+        '  (not real_transition_seen()) and (classify_attempts() < 20 or classify_last_status() != "audio_ok")',
+        'end',
+        # dB_levels() can retain the previous loud frame after the source
+        # stops. Timestamp only actual post-frame delivery while the
+        # classifier is pending. Read that timestamp before sampling dB.
+        'source.on_frame(before=false, synchronous=true, {',
+        '  if classify_pending() then classify_last_frame_at.set(time()) end',
+        '})',
         'def classify_startup() =',
-        '  if (not real_transition_seen()) and (classify_attempts() < 20) then',
-        '    classify_attempts.set(classify_attempts() + 1)',
+        '  if classify_pending() then',
+        '    if classify_attempts() < 20 then classify_attempts.set(classify_attempts() + 1) end',
+        '    frame_age = time() - classify_last_frame_at()',
         '    levels = source.dB_levels()',
-        '    if levels != null then',
+        '    if frame_age >= 0.0 and frame_age <= 0.5 and source.is_ready() and levels != null then',
         '      lv = null.get(levels)',
         '      max_level = list.fold(fun (acc, x) -> if x > acc then x else acc end, -1000.0, lv)',
         f'      new_status = if max_level > {BLANK_DETECT_THRESHOLD_DB} then "audio_ok" else "silent" end',
-        '      if new_status != classify_last_status() then',
+        # If blank.detect has already entered blank, leave recovery to
+        # its 0.5-second min_noise and callback, even before that callback
+        # has had a chance to set real_transition_seen.
+        '      if list.length(lv) > 0 and new_status != classify_last_status() and',
+        '         (not real_transition_seen()) and (not source.is_blank()) then',
         '        classify_last_status.set(new_status)',
         '        if new_status == "audio_ok" then',
         '          audio_observed.set(true)',

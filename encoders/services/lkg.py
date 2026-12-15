@@ -177,7 +177,11 @@ _KEEP_VERSIONS = 2
 # publishing the compatibility file in place, so a failed v7 candidate rolls
 # back to the exact, previously qualified v6 script, whose metadata keeps
 # advancing. A v6 LKG is never rewritten or relabelled.
-ENCODER_CONFIG_FORMAT_VERSION = 7
+# 7 -> 8 (1.31-A1): the startup classifier can reconcile a still-unresolved
+# verdict after its initial window, and only classifies from recent source
+# frames. Revalidate and qualify the new renderer once per group. An exact
+# previously qualified v7 LKG remains launchable through the existing fallback.
+ENCODER_CONFIG_FORMAT_VERSION = 8
 
 
 def _ensure_dir(path, mode):
