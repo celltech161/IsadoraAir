@@ -14,16 +14,30 @@ approved logs already reference.  This module makes that replacement *prepare, t
 The filesystem and the database are **not** atomic together.  The journal names the PostgreSQL transaction
 that publishes the files, and ``pg_xact_status`` later says whether it committed: that one fact decides every
 recovery.  Committed: the new media stays.  Aborted: the last-good file and its waveform cache go back.
-Recovery runs when the failure is caught, at the next delivery of the path, and from the analysis timer.
+Unknown (the server cannot be asked, or keeps no record): nothing is undone and nothing is admitted until it
+is known.  Recovery runs when the failure is caught, at the next delivery of the path, and from the analysis
+timer.
 
-While the lock is held or a journal exists the media and the Track may disagree, so ``authorize_open`` (the
-engine's deck-open check) refuses the file.  Lock order: delivery lock, publication lock, then the order
+**Durability.**  Everything recovery needs (the last-good file's link, the copy of its waveform cache, the new
+file) is fsynced, with its directory, before the journal that names it appears; the restored state is fsynced
+before the journal goes.  The publishing transaction commits with ``synchronous_commit`` on, and a server with
+``fsync`` off is refused, because after a crash its transaction record proves nothing.  PostgreSQL may hand an
+unflushed transaction number out again after a crash, so "committed" is believed only if the Track also shows
+the write.  Recovery material is verified before it is used; if it is missing or wrong the file stays fenced.
+
+**Fence.**  While the lock is held or a journal exists the media and the Track may disagree.  ``authorize_open``
+(the engine's deck-open check) then refuses the file, and ``blocked`` refuses every ordinary writer of it:
+``source_paths.acquire`` (registration, import, relink, relocation, cleanup), the cue-marker authority, analysis
+and the waveform cache.  They need no publication lock: the journal is written and removed only under the path
+lock and the Track's row lock, and each of them holds one of these.  An explicit recall goes through
+``recalling``.  Lock order: delivery lock, publication lock, then the order
 ``source_paths`` documents (path, Track row, waveform cache).  Nothing is held while audio is decoded except
 the delivery lock, which only another delivery of the same file waits for.
 """
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import fcntl
 import hashlib
 import json
@@ -36,7 +50,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from django.conf import settings
-from django.db import DatabaseError, connections, router, transaction
+from django.db import DatabaseError, OperationalError, connections, router, transaction
 
 from library.services import audio_identity, source_paths
 
@@ -46,18 +60,24 @@ DELIVERY_LOCK_TIMEOUT_SECONDS = 900.0
 ROW_LOCK_TIMEOUT_MS = 10_000
 STAGING_ABANDONED_SECONDS = 3600
 REPEAT_SAME_FAILURE_SECONDS = 24 * 3600
+INCIDENT_LOCK_TIMEOUT_SECONDS = 60.0
+PENDING_REPORT_SECONDS = 600                 # an interrupted delivery still undecided by then is reported
+OUTCOME_RETRY_SECONDS = (0.0, 0.2, 0.5)      # how often a failed commit asks the server what became of it
 
 # What became of one interrupted publication.
 COMPLETED, RESTORED, DISCARDED, PENDING, UNRESOLVED = "completed", "restored", "discarded", "pending", "unresolved"
 
 
 class PublicationFailed(Exception):
-    """Nothing was published.  ``last_good``: ``retained``, ``none`` (there was no earlier file) or
-    ``uncertain`` (recovery has not finished; the engine refuses the file until it has)."""
+    """The delivery was not confirmed.  ``published``: False (certainly not) or None (unknown: the commit may
+    have been applied).  ``last_good``, for ``path``: ``retained`` (never touched), ``restored`` (put back and
+    verified), ``none`` (there was no earlier file) or ``uncertain`` (not settled; the engine refuses the file
+    until it is).  ``stage``: what was being done."""
 
-    def __init__(self, code, reason, *, path=None, last_good="retained", fingerprint=""):
+    def __init__(self, code, reason, *, path=None, last_good="retained", fingerprint="", published=False):
         super().__init__(reason)
         self.code, self.path, self.last_good, self.fingerprint = code, path, last_good, fingerprint
+        self.published, self.stage = published, ""
 
 
 class Busy(str):
@@ -80,6 +100,8 @@ class Prepared:
     identity: dict = field(repr=False)
     prior: dict | None = None            # witness of the file it replaces, taken before preparation
     prior_track_id: int | None = None
+    prior_digest: str | None = None
+    program: str = ""
     promotion: object = None             # the waveform promotion, held until the transaction's outcome is known
 
 
@@ -90,8 +112,12 @@ def _root() -> Path:
 
 
 def _control(name="") -> Path:
+    """A folder of the control tree.  A new one is durable before anything is put into it."""
     path = _root() / CONTROL_DIRNAME / name
-    path.mkdir(mode=0o755, parents=True, exist_ok=True)
+    if not path.is_dir():
+        for folder in (_root() / CONTROL_DIRNAME, path):
+            folder.mkdir(mode=0o755, exist_ok=True)
+            _fsync_dir(folder.parent)
     return path
 
 
@@ -117,11 +143,15 @@ def _fsync_dir(path):
 
 
 def _write_json(path: Path, data: dict) -> None:
+    _write_bytes(path, json.dumps(data).encode("utf-8"))
+
+
+def _write_bytes(path: Path, data: bytes) -> None:
     """Durable: the complete new content, or the previous file."""
     staged = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
     try:
-        with open(staged, "x", encoding="utf-8") as handle:
-            json.dump(data, handle)
+        with open(staged, "xb") as handle:
+            handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(staged, path)
@@ -146,6 +176,62 @@ def _digest(path) -> str:
         while block := handle.read(1 << 20):
             digest.update(block)
     return digest.hexdigest()
+
+
+# ------------------------------------------------------------------ who may write a path
+
+_OWNED = contextvars.ContextVar("media_publication_owned", default=frozenset())
+
+
+@contextlib.contextmanager
+def _owning(paths):
+    """This publication, recovery or recall may write these paths while they are fenced for everyone else."""
+    token = _OWNED.set(_OWNED.get() | {key(path) for path in paths})
+    try:
+        yield
+    finally:
+        _OWNED.reset(token)
+
+
+def private(path) -> bool:
+    """The path is, or leads through a symbolic link into, the control tree (staging and recovery files)."""
+    control = os.fspath(_root() / CONTROL_DIRNAME)
+    return any(name == control or name.startswith(control + os.sep)
+               for name in (os.path.abspath(path), os.path.realpath(path)))
+
+
+def blocked(path) -> str | None:
+    """Why an ordinary writer must leave this path alone now, or None.
+
+    Holding the path's registration lock or its Track's row lock, the answer stays true until that lock is
+    released: a delivery writes and removes its journal only under both."""
+    if not path:
+        return None
+    path = os.fspath(path)
+    names = {key(path), key(os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path)))}
+    if any(os.path.lexists(_file(name, "json")) for name in names - _OWNED.get()):
+        return "an interrupted delivery of this file is not settled yet (normally within a minute)"
+    if private(path):
+        return "it is inside the private delivery staging folder"
+    return None
+
+
+def require_settled(path) -> None:
+    """Raise ``source_paths.PathFenced`` if ``blocked``."""
+    reason = blocked(path)
+    if reason:
+        raise source_paths.PathFenced(reason)
+
+
+@contextlib.contextmanager
+def editing(path):
+    """Change a Library file in place (its tags, or a move outside media_relocation) while no delivery of it can
+    start.  Raises PathFenced if one is running or unsettled."""
+    with _shared(Path(path)) as held:
+        if held is False:
+            raise source_paths.PathFenced("its file is being replaced by a new delivery")
+        require_settled(path)
+        yield
 
 
 # ------------------------------------------------------------------ locks
@@ -299,6 +385,8 @@ def _prepare(source, dest: Path, folder: Path) -> Prepared:
     from library.models import AnalysisConfig
 
     prior, prior_track_id = audio_identity.stat_source(dest), _track_at(dest)
+    if private(source):
+        raise PublicationFailed("configuration", "the delivered file is inside the private staging folder", path=dest)
     folder.mkdir()
     staged = folder / dest.name          # the real name: tag and container detection may use the extension
     fingerprint = ""
@@ -317,6 +405,12 @@ def _prepare(source, dest: Path, folder: Path) -> Prepared:
         raise PublicationFailed("storage", f"the delivered file could not be staged: {exc.strerror or exc}",
                                 path=dest, fingerprint=fingerprint) from exc
     prepared.prior, prepared.prior_track_id = prior, prior_track_id
+    if prior is not None:
+        try:
+            prepared.prior_digest = _digest(dest)         # recovery proves the last-good bytes with it
+        except OSError as exc:
+            raise PublicationFailed("storage", f"the last-good file could not be read: {exc.strerror or exc}",
+                                    path=dest, fingerprint=fingerprint) from exc
     return prepared
 
 
@@ -350,33 +444,72 @@ def _sweep():
 
 # ------------------------------------------------------------------ commit
 
-def publish(items):
+def publish(items, program=""):
     """Publish ``[(source, destination), ...]`` together: all of them, or none.
 
     Returns ``[{"path", "track_id", "created"}, ...]``; raises PublicationFailed.  Must not be called inside
-    a transaction (its commit is what decides recovery)."""
-    items = [(Path(source), _destination(dest)) for source, dest in items]
-    destinations = [dest for _source, dest in items]
-    if not items or len(set(destinations)) != len(items):
-        raise PublicationFailed("configuration", "no files, or the same destination twice")
-    with _exclusive(destinations, "delivery", DELIVERY_LOCK_TIMEOUT_SECONDS), _staging() as folder:
-        with _exclusive(destinations, "lock", PUBLICATION_LOCK_TIMEOUT_SECONDS):
-            earlier = {dest: _resolve(key(dest)) for dest in destinations}
-        for dest, outcome in earlier.items():
-            _report_recovery(key(dest), dest, outcome)
-            if outcome in (PENDING, UNRESOLVED):
-                raise PublicationFailed("recovery", "an earlier interrupted delivery could not be recovered",
-                                        path=dest, last_good="uncertain")
-        batch = [_prepare(source, dest, folder / str(number)) for number, (source, dest) in enumerate(items)]
-        kept = {prepared.dest: _keep_cache(prepared) for prepared in batch}
-        with _exclusive(destinations, "lock", PUBLICATION_LOCK_TIMEOUT_SECONDS):
-            return _commit(batch, kept)
+    a transaction (its commit is what decides recovery).  ``program`` names the delivery in every report."""
+    stage = "checking the request"
+    try:
+        items = [(Path(source), _destination(dest)) for source, dest in items]
+        destinations = [dest for _source, dest in items]
+        if not items or len(set(destinations)) != len(items):
+            raise PublicationFailed("configuration", "no files, or the same destination twice")
+        _require_durable_database()
+        with _exclusive(destinations, "delivery", DELIVERY_LOCK_TIMEOUT_SECONDS), _staging() as folder:
+            stage = "settling an earlier interrupted delivery"
+            with _exclusive(destinations, "lock", PUBLICATION_LOCK_TIMEOUT_SECONDS):
+                earlier = {dest: _resolve(key(dest)) for dest in destinations}
+            for dest, outcome in earlier.items():
+                _report_recovery(key(dest), dest, outcome, program)
+                if outcome in (PENDING, UNRESOLVED):
+                    raise PublicationFailed("recovery", "an earlier interrupted delivery could not be recovered",
+                                            path=dest, last_good="uncertain")
+            stage = "validating the new audio"
+            batch = [_prepare(source, dest, folder / str(number)) for number, (source, dest) in enumerate(items)]
+            for prepared in batch:
+                prepared.program = program
+            stage = "publishing the validated audio"
+            with _exclusive(destinations, "lock", PUBLICATION_LOCK_TIMEOUT_SECONDS), _owning(destinations):
+                return _commit(batch)
+    except PublicationFailed as failure:
+        failure.stage = failure.stage or stage
+        raise
+    except (DatabaseError, OSError) as exc:      # outside _commit, which settles its own: nothing was replaced
+        failure = PublicationFailed("storage" if isinstance(exc, OSError) else "database",
+                                    f"{type(exc).__name__}: {exc}")
+        failure.stage = stage
+        raise failure from exc
+
+
+def _require_durable_database():
+    from library.models import Track
+    with connections[router.db_for_write(Track)].cursor() as cursor:
+        cursor.execute("SELECT current_setting('fsync')")
+        # A disposable test cluster runs without it, for speed; a station database must not.
+        if cursor.fetchone()[0] != "on" and not getattr(settings, "ISADORAAIR_TEST_ISOLATION", None):
+            raise PublicationFailed("configuration", "PostgreSQL runs with fsync off, so an interrupted delivery "
+                                                     "could not be recovered; nothing was replaced")
+
+
+def _timing(track_id) -> dict | None:
+    """What must belong to the audio: the Track's markers, their revision and its duration."""
+    from library.services import cue_markers
+    row = cue_markers.snapshot(track_id) if track_id is not None else None
+    return row and {name: row[name] for name in (*cue_markers.MARKERS, "cue_marker_revision", "duration_seconds")}
+
+
+def _written(track_id) -> str | None:
+    """When the Track's row was last saved.  Every publication saves it, even one that changes no marker."""
+    from library.models import Track
+    return next((value.isoformat() for value in
+                 Track.objects.filter(pk=track_id).values_list("updated_at", flat=True)), None)
 
 
 def _keep_cache(prepared):
-    """Copy the last-good waveform cache for recovery.  A trusted one is bound to its file by full witness,
-    which the hard link and rename of a publication change; the file's digest lets recovery renew that
-    binding by proving that the restored bytes are the same."""
+    """Keep a durable copy of the last-good waveform cache for recovery.  A trusted one is bound to its file by
+    full witness, which the hard link and rename of a publication change; the file's digest lets recovery renew
+    that binding by proving that the restored bytes are the same."""
     from library.management.commands.analyze_tracks import get_waveforms_dir
     from library.models import Track
     from library.services import waveform_cache
@@ -387,26 +520,29 @@ def _keep_cache(prepared):
     if track is None:
         return None
     try:
-        shutil.copyfile(waveform_cache.canonical_path(get_waveforms_dir(), track.pk), copy)
+        data = waveform_cache.canonical_path(get_waveforms_dir(), track.pk).read_bytes()
     except FileNotFoundError:
         return None
+    _write_bytes(copy, data)
     trusted = prepared.prior is not None and waveform_cache.validate(track).trusted
-    return {"digest": _digest(prepared.dest) if trusted else None}
+    return {"digest": prepared.prior_digest if trusted else None, "sha256": hashlib.sha256(data).hexdigest()}
 
 
-def _commit(batch, kept):
+def _commit(batch):
     from library.management.commands.sync_track_file import sync_track_file
     from library.models import Track
 
     using = router.db_for_write(Track)
     batch = sorted(batch, key=lambda prepared: str(prepared.dest))
-    xid, results = None, []
+    xid, results, replaced = None, [], set()
     try:
         with transaction.atomic(using=using, durable=True):
             for prepared in batch:
                 source_paths.acquire(prepared.dest, using, timeout_ms=source_paths.REGISTRATION_LOCK_TIMEOUT_MS)
             with connections[using].cursor() as cursor:
                 cursor.execute("SELECT set_config('lock_timeout', %s, true)", [f"{ROW_LOCK_TIMEOUT_MS}ms"])
+                cursor.execute("SELECT set_config('synchronous_commit', 'on', true) "
+                               "WHERE current_setting('synchronous_commit') = 'off'")
                 tracks = dict(Track.objects.select_for_update(of=("self",)).order_by("pk")
                               .filter(filepath__in=[str(prepared.dest) for prepared in batch])
                               .values_list("filepath", "pk"))
@@ -418,71 +554,114 @@ def _commit(batch, kept):
                         raise PublicationFailed(
                             "changed", "the Library file or its Track changed while the delivery was validated",
                             path=prepared.dest)
+                kept = {prepared.dest: _keep_cache(prepared) for prepared in batch}
                 cursor.execute("SELECT pg_current_xact_id()::text")
                 xid = cursor.fetchone()[0]
             for prepared in batch:
                 _journal(prepared, xid, kept[prepared.dest])
             for prepared in batch:
                 os.replace(prepared.staged, prepared.dest)
+                replaced.add(prepared.dest)
                 _fsync_dir(prepared.dest.parent)
                 track, created = sync_track_file(str(prepared.dest), prepared=prepared)
                 results.append({"path": str(prepared.dest), "track_id": track.pk, "created": created})
     except BaseException as exc:
-        committed = xid is not None and _transaction_state(xid, using) == "committed"
+        decision = _decision(xid, using, patient=isinstance(exc, Exception))
         for prepared in batch:
-            _release(prepared, committed)
-        outcomes = [_resolve(key(prepared.dest)) for prepared in batch] if xid else []
-        for prepared in batch:
-            if not os.path.lexists(_file(prepared.dest, "json")):
-                _file(prepared.dest, "cache").unlink(missing_ok=True)
+            _release(prepared, decision)
+        outcomes = [_resolve(key(prepared.dest)) for prepared in batch] if decision in ("committed", "aborted") else []
         if not isinstance(exc, Exception):
             raise
-        if not committed:
-            failed = batch[min(len(results), len(batch) - 1)].dest
-            raise _failure(exc, failed, batch, outcomes) from exc
+        if decision == "committed" and all(outcome in (COMPLETED, None) for outcome in outcomes):
+            return results               # only the reply was lost
+        if xid is None:
+            for prepared in batch:
+                _file(prepared.dest, "cache").unlink(missing_ok=True)
+        failed = batch[min(len(results), len(batch) - 1)].dest
+        first = {prepared.dest for prepared in batch if prepared.prior is None}
+        raise _failure(exc, failed, decision, outcomes, replaced, first) from exc
     else:
         for prepared in batch:
-            _release(prepared, True)
+            _release(prepared, "committed")
             _finish(key(prepared.dest))
     return results
+
+
+def _decision(xid, using, *, patient) -> str:
+    """What the server says became of the publishing transaction: ``committed``, ``aborted`` or ``unknown``."""
+    if xid is None:
+        return "aborted"                 # no journal and no rename preceded it
+    for delay in OUTCOME_RETRY_SECONDS if patient else (0.0,):
+        time.sleep(delay)
+        state = _transaction_state(xid, using)
+        if state in ("committed", "aborted"):
+            return state
+    return "unknown"
 
 
 def _unchanged(before, now) -> bool:
     return before is None and now is None or audio_identity.same_witness(before, now)
 
 
-def _failure(exc, path, batch, outcomes) -> PublicationFailed:
-    uncertain = any(outcome in (PENDING, UNRESOLVED) for outcome in outcomes)
+def _failure(exc, path, decision, outcomes, replaced, first) -> PublicationFailed:
     if isinstance(exc, PublicationFailed):
         failure = exc
-    else:
+    elif decision == "aborted":
         kind = "storage" if isinstance(exc, OSError) else "database" if isinstance(exc, DatabaseError) else "publication"
         failure = PublicationFailed(kind, f"publishing failed after validation: {type(exc).__name__}: {exc}", path=path)
-    failure.last_good = ("uncertain" if uncertain else
-                         "none" if all(prepared.prior is None for prepared in batch) else "retained")
+    else:
+        failure = PublicationFailed("unknown", "the database did not confirm whether the new audio was published "
+                                               f"({type(exc).__name__})", path=path)
+    if decision != "aborted":
+        failure.published, failure.last_good = None, "uncertain"
+    elif any(outcome not in (RESTORED, None) for outcome in outcomes):
+        failure.last_good = "uncertain"
+    else:
+        failure.last_good = ("none" if failure.path in first else
+                             "restored" if failure.path in replaced else "retained")
     return failure
 
 
-def _release(prepared, committed):
-    """Finish the waveform promotion the way the transaction went."""
+def _release(prepared, decision):
+    """Finish the waveform promotion the way the transaction went; if that is unknown, touch no cache."""
     promotion, prepared.promotion = prepared.promotion, None
     if promotion is not None:
         with contextlib.suppress(Exception):     # an undo that fails is repeated from the kept copy
-            promotion.discard() if committed else promotion.undo()
+            {"committed": promotion.discard, "aborted": promotion.undo}.get(decision, promotion.abandon)()
 
 
 def _journal(prepared, xid, kept):
-    """Durable evidence of what is about to be replaced, written before the first rename."""
-    previous = _file(prepared.dest, "prev")
+    """Durable evidence of what is about to be replaced, written before the first rename.
+
+    The order is the guarantee: the new file was synced when it was staged; here the last-good file, its second
+    name and the cache copy are made durable, and only then does the journal that relies on them appear."""
+    control, previous = _control(), _file(prepared.dest, "prev")
     previous.unlink(missing_ok=True)
     if prepared.prior is not None:
+        _fsync(prepared.dest)
         os.link(prepared.dest, previous)
+    for folder in (prepared.dest.parent, *prepared.dest.parent.parents):
+        if folder == _root().parent:
+            break
+        _fsync_dir(folder)                       # a category folder its delivery script has only just made
+    _fsync_dir(control)
     _write_json(_file(prepared.dest, "json"), {
         "path": str(prepared.dest), "xid": xid, "track_id": prepared.prior_track_id, "prior": prepared.prior,
-        "staged": prepared.witness, "cache": kept, "started": time.time()})
+        "prior_digest": prepared.prior_digest, "staged": prepared.witness, "cache": kept,
+        "timing": _timing(prepared.prior_track_id), "written": _written(prepared.prior_track_id),
+        "program": prepared.program, "started": time.time()})
 
 
 # ------------------------------------------------------------------ recovery
+
+class _Restored(str):
+    """``RESTORED``, and whether this pass had to put the file back (else it was already in place)."""
+    replaced = False
+
+
+class _Damaged(Exception):
+    """Evidence or recovery material that is missing or does not verify: the file stays fenced."""
+
 
 def _transaction_state(xid, using) -> str | None:
     """PostgreSQL's own record: committed, aborted, "in progress", or None when it can no longer say."""
@@ -497,80 +676,178 @@ def _transaction_state(xid, using) -> str | None:
 
 
 def _finish(name):
-    """End the fence (one rename), then drop what recovery would have used."""
+    """End the fence (one durable rename), then drop what recovery would have used."""
     with contextlib.suppress(FileNotFoundError):
         os.replace(_file(name, "json"), _file(name, "done"))
-    for suffix in ("prev", "cache"):
-        _file(name, suffix).unlink(missing_ok=True)
     _fsync_dir(_root() / CONTROL_DIRNAME)
+    for suffix in ("prev", "cache", "renewed"):
+        _file(name, suffix).unlink(missing_ok=True)
 
 
 def _resolve(name) -> str | None:
-    """Finish one journaled publication; the caller holds its exclusive lock.  Repeatable at any point."""
+    """Finish one journaled publication; the caller holds its exclusive lock.  Repeatable at any point.
+
+    It decides and repairs under the path lock and the Track's row lock, as the publication itself did."""
     from library.models import Track
 
     journal = _read_json(_file(name, "json"))
     if journal is None:
         return None
+    using, outcome = router.db_for_write(Track), None
     try:
-        path, staged, prior = Path(journal["path"]), journal["staged"], journal["prior"]
-        track_id, xid = journal["track_id"], journal["xid"]
-    except (KeyError, TypeError):
-        return UNRESOLVED                # unreadable evidence: keep the file fenced
-    previous, live = _file(name, "prev"), audio_identity.stat_source(path)
-    same = audio_identity.same_content_witness
-    state = _transaction_state(xid, router.db_for_write(Track))
-    if state == "in progress":
-        return PENDING                   # its database session has not ended yet
-    if state == "committed":
-        outcome = COMPLETED
-    elif state is None and not same(live, prior) and _track_at(path) is not None:
-        outcome = UNRESOLVED             # the server kept no record, and the file was already replaced
-    elif _track_at(path) != track_id:
-        # Recalled, moved or registered by someone else since: never bring the old audio back.
-        if same(live, staged) and _track_at(path) is None:
+        path, state = Path(journal["path"]), _transaction_state(journal["xid"], using)
+        if state == "in progress":
+            return PENDING                   # its database session has not ended yet
+        with _owning([path]), transaction.atomic(using=using):
+            source_paths.acquire(path, using, timeout_ms=source_paths.REGISTRATION_LOCK_TIMEOUT_MS)
+            with connections[using].cursor() as cursor:
+                cursor.execute("SELECT set_config('lock_timeout', %s, true)", [f"{ROW_LOCK_TIMEOUT_MS}ms"])
+            owner = (Track.objects.select_for_update(of=("self",)).filter(filepath=str(path))
+                     .values_list("pk", flat=True).first())
+            decided = _settle(name, journal, path, state, owner)
+            _finish(name)
+            outcome = decided
+        return outcome
+    except OperationalError as exc:
+        if outcome is not None:
+            return outcome                   # settled; this transaction itself had nothing it had to write
+        print(f"  Interrupted delivery {name} not settled yet: {type(exc).__name__}: {exc}")
+        return PENDING                       # a lock or the server: the next pass decides
+    except (_Damaged, KeyError, TypeError, OSError) as exc:
+        print(f"  Interrupted delivery {name} stays fenced: {type(exc).__name__}: {exc}")
+        return UNRESOLVED
+
+
+def _settle(name, journal, path, state, owner) -> str:
+    """Make the file, its Track and its waveform agree, on the one decision of the publishing transaction."""
+    track_id, staged, prior = journal["track_id"], journal["staged"], journal["prior"]
+    same, live = audio_identity.same_content_witness, audio_identity.stat_source(path)
+
+    if owner is None and (track_id is not None or journal.get("recalled") or state == "committed"):
+        # Recalled, deleted or moved since: never bring old audio back, and leave neither recalled audio nor a
+        # file that was never published. A published one whose Track alone was deleted stays, as after any delete.
+        if journal.get("recalled") and (same(live, staged) or same(live, prior)) \
+                or state != "committed" and same(live, staged):
             path.unlink()
-        outcome = DISCARDED
-    elif live is not None and not same(live, staged) and not same(live, prior):
-        outcome = DISCARDED              # replaced again by an unguarded writer, which owns it now
-    else:
-        if not same(live, prior):
-            if prior is not None:
-                os.replace(previous, path)
-            else:
-                path.unlink(missing_ok=True)
             _fsync_dir(path.parent)
-        previous.unlink(missing_ok=True)     # before the witness is renewed: dropping a link changes ctime
-        _restore_cache(name, path, track_id, journal.get("cache"))
-        outcome = RESTORED
-    if outcome != UNRESOLVED:
-        _finish(name)
+        return DISCARDED
+    if owner is not None and track_id is not None and owner != track_id:
+        raise _Damaged("another Track now names this file")
+    if live is not None and not same(live, staged) and not same(live, prior):
+        raise _Damaged("something else replaced the file since")
+
+    untouched = owner is None if track_id is None else _timing(track_id) == journal["timing"]
+    if state == "committed" and not (untouched and (track_id is None or _written(track_id) == journal["written"])):
+        if not same(live, staged):
+            raise _Damaged("the published file is missing")
+        _complete(owner)
+        return COMPLETED
+    if state is None and not same(live, prior):
+        raise _Damaged("the server has no record of the transaction")
+    if not untouched:
+        raise _Damaged("the Track's timing changed although the delivery was not committed")
+    outcome = _Restored(RESTORED)
+    outcome.replaced = _restore(name, journal, path, live, owner)
     return outcome
 
 
-def _restore_cache(name, path, track_id, kept):
-    """Put the last-good waveform cache back.  If it was trusted, renew its file witness -- only after the
-    restored file's bytes are proved identical to the ones it was made from.  Display data: never fatal."""
+def _complete(track_id):
+    """The waveform was promoted before the commit.  If it is nevertheless not the new audio's, have it rebuilt."""
+    from library.models import Track
+    from library.services import cue_markers, waveform_cache
+
+    verdict = waveform_cache.validate(Track.objects.get(pk=track_id))
+    if not verdict.trusted:
+        print(f"  Track {track_id}: published, but its waveform is {verdict.status}; analysis was requested")
+        cue_markers.request_analysis(Track.objects.filter(pk=track_id))
+
+
+def _restore(name, journal, path, live, track_id):
+    """Put the last-good file and waveform back; True if the file had been replaced.  Every piece is verified
+    before anything is."""
+    prior, previous, kept = journal["prior"], _file(name, "prev"), journal["cache"]
+    cache = _kept_cache(name, track_id, kept)
+    replaced = not audio_identity.same_content_witness(live, prior)
+    if replaced:
+        if prior is None:
+            path.unlink(missing_ok=True)
+        else:
+            if not audio_identity.same_content_witness(audio_identity.stat_source(previous), prior) \
+                    or _digest(previous) != journal["prior_digest"]:
+                raise _Damaged("the kept last-good file is missing or damaged")
+            os.replace(previous, path)
+        _fsync_dir(path.parent)
+    previous.unlink(missing_ok=True)         # before the witness is renewed: dropping a link changes ctime
+    if track_id is not None:
+        _restore_cache(name, path, track_id, kept, cache)
+    return replaced
+
+
+def _kept_cache(name, track_id, kept) -> bytes | None:
+    """The verified last-good waveform cache (None: there was none).  The canonical one serves if it still is it."""
     from library.management.commands.analyze_tracks import get_waveforms_dir
     from library.services import waveform_cache
 
-    if track_id is None:
-        return
-    copy = _file(name, "cache")
+    if track_id is None or kept is None:
+        return None
+    for source in (_file(name, "cache"), waveform_cache.canonical_path(get_waveforms_dir(), track_id)):
+        with contextlib.suppress(OSError):
+            data = source.read_bytes()
+            if hashlib.sha256(data).hexdigest() == kept["sha256"]:
+                return data
+    raise _Damaged("the kept last-good waveform is missing or damaged")
+
+
+def _restore_cache(name, path, track_id, kept, data):
+    """Put the last-good waveform cache back.  If it was trusted, renew its file witness -- only after the
+    restored file's bytes are proved identical to the ones it was made from -- and require that it is again."""
+    from library.management.commands.analyze_tracks import get_waveforms_dir
+    from library.models import Track
+    from library.services import waveform_cache
+
     try:
-        if kept is None:
+        if data is None:
             waveform_cache.remove(track_id, get_waveforms_dir())
             return
         before = audio_identity.stat_source(path)
-        if kept["digest"] and _digest(path) == kept["digest"] \
-                and audio_identity.same_witness(before, audio_identity.stat_source(path)):
-            payload = json.loads(copy.read_text(encoding="utf-8"))
-            payload["source"] = before
-            _write_json(copy, payload)
-        waveform_cache.restore_file(track_id, copy, get_waveforms_dir())
-    except Exception as exc:  # noqa: BLE001
-        print(f"  Waveform cache of Track {track_id} not restored ({type(exc).__name__}: {exc}); "
-              f"refresh its waveform")
+        if kept["digest"]:
+            if _digest(path) != kept["digest"] or not audio_identity.same_witness(
+                    before, audio_identity.stat_source(path)):
+                raise _Damaged("the last-good file does not verify")
+            data = json.dumps({**json.loads(data), "source": before}).encode("utf-8")
+        renewed = _file(name, "renewed")     # the kept copy itself stays as it is, in case this is repeated
+        _write_bytes(renewed, data)
+        waveform_cache.restore_file(track_id, renewed, get_waveforms_dir())
+    except (waveform_cache.PromotionRefused, waveform_cache.WaveformBusy, ValueError) as exc:
+        raise _Damaged(f"the last-good waveform was not restored: {exc}") from exc
+    if kept["digest"] and not waveform_cache.validate(Track.objects.get(pk=track_id)).trusted:
+        raise _Damaged("the restored waveform does not verify")
+
+
+@contextlib.contextmanager
+def recalling(path):
+    """An explicit recall of ``path``: the one ordinary write an unsettled delivery does not refuse.
+
+    It waits for a running publication, then removes the Track and the file (the caller does).  The journal, if
+    any, is marked first: a recovery that finds no Track then removes the file as well, whatever it was, and
+    never restores one."""
+    path = Path(path)
+    if private(path):
+        raise PublicationFailed("configuration", "it is inside the private delivery staging folder")
+    if not (_root() / CONTROL_DIRNAME).is_dir():
+        yield
+        return
+    with _exclusive([path], "lock", PUBLICATION_LOCK_TIMEOUT_SECONDS), _owning([path]):
+        name = key(path)
+        journal = _read_json(_file(name, "json"))
+        if journal:
+            _write_json(_file(name, "json"), {**journal, "recalled": True})
+        yield
+        from library.models import Track
+        if journal is None or connections[router.db_for_write(Track)].in_atomic_block:
+            return                           # inside a caller's transaction the next recovery settles it
+        if _resolve(name) == UNRESOLVED and _track_at(path) is None and not os.path.lexists(path):
+            _finish(name)                    # unreadable evidence about a file and Track that are both gone
 
 
 def recover_all():
@@ -579,7 +856,8 @@ def recover_all():
     if not (_root() / CONTROL_DIRNAME).is_dir():
         return outcomes
     for journal in sorted((_root() / CONTROL_DIRNAME).glob("*.json")):
-        path = (_read_json(journal) or {}).get("path")
+        record = _read_json(journal) or {}
+        path = record.get("path")
         try:
             with _exclusive([journal.stem], "lock", 0):
                 outcome = _resolve(journal.stem)
@@ -589,7 +867,9 @@ def recover_all():
             print(f"  Interrupted delivery {journal.stem} not recovered: {type(exc).__name__}: {exc}")
             outcome = UNRESOLVED
         if outcome:
-            _report_recovery(journal.stem, Path(path) if path else None, outcome)
+            overdue = outcome == PENDING and time.time() - record.get("started", 0) > PENDING_REPORT_SECONDS
+            _report_recovery(journal.stem, Path(path) if path else None, UNRESOLVED if overdue else outcome,
+                             record.get("program", ""))
             outcomes[journal.stem] = outcome
     _sweep()
     return outcomes
@@ -605,7 +885,12 @@ def _brief(text) -> str:
     return text if len(text) <= 220 else text[:217] + "..."
 
 
-def _program(path: Path) -> str:
+def _program(path: Path, program="") -> str:
+    """The name its delivery script gave; a category can be shared by several programs, so it only stands in."""
+    return _brief(program) if program else _category(path)
+
+
+def _category(path: Path) -> str:
     from library.models import Category
     with contextlib.suppress(DatabaseError):
         name = Category.objects.filter(code=path.parent.name).values_list("name", flat=True).first()
@@ -614,22 +899,47 @@ def _program(path: Path) -> str:
     return path.parent.name
 
 
-def failure_facts(failure: PublicationFailed, paths) -> dict:
-    """The five things an operator needs to know."""
-    failed = Path(failure.path) if failure.path else None
-    last_good = {"retained": "Yes, the previous audio is unchanged and still airs",
-                 "none": "There was no previous audio",
-                 "uncertain": "Not confirmed; the engine will not play this file until recovery finishes"}
-    if failure.code == "validation":
-        action = "Yes: check the source and deliver this episode again"
-    elif failure.last_good == "uncertain":
+def _last_good(path: Path, state) -> tuple[str, str]:
+    """``(state, sentence)`` about the audio at ``path``, from what is there now -- never a claim that it airs."""
+    from library.models import Track
+
+    if state == "uncertain":
+        return state, "Not confirmed; the engine will not play this file until it is settled"
+    if audio_identity.stat_source(path) is None:
+        return "none", "There is no previous audio for this segment, so nothing can play in its place"
+    kept = {"restored": "Yes, the previous audio was put back and verified",
+            "in place": "Yes, the previous audio is in place and verified"}.get(
+        state, "Yes, the previous audio was not touched")
+    try:
+        ready = Track.objects.filter(filepath=str(path)).values_list("ready2air", flat=True).first()
+    except DatabaseError:
+        return state, f"{kept}; its Ready to Air status could not be read"
+    return state, kept + ("; but the Library has no Track for it" if ready is None else
+                          "; it is still marked Ready to Air" if ready else "; but it is not marked Ready to Air")
+
+
+def failure_facts(failure: PublicationFailed, paths, program="") -> dict:
+    """What an operator needs to know.  ``published`` is False, or None when it is not known."""
+    failed = Path(failure.path or paths[0])
+    state, last_good = _last_good(failed, failure.last_good)
+    if failure.published is None:
+        action = ("Yes: IsadoraAir settles this by itself, normally within a minute, and reports the result; if it "
+                  "does not, check the server")
+    elif state == "uncertain":
         action = "Yes, if this does not recover within a few minutes"
+    elif failure.code == "validation":
+        action = "Yes: check the source and deliver this episode again"
     else:
         action = "Yes: run the delivery again; if it repeats, check the server"
-    return {"program": _program(failed or Path(paths[0])),
-            "segment": failed.name if failed else ", ".join(Path(path).name for path in paths),
-            "reason": _brief(failure), "published": False, "last_good": last_good[failure.last_good],
+    return {"program": _program(failed, program), "category": _category(failed),
+            "segment": failed.name if failure.path else ", ".join(Path(path).name for path in paths),
+            "segments": [Path(path).name for path in paths], "stage": failure.stage, "reason": _brief(failure),
+            "published": failure.published, "last_good_state": state, "last_good": last_good,
             "operator_action": action, "code": failure.code}
+
+
+def _published_line(published) -> str:
+    return "New audio published: " + {True: "Yes", False: "No"}.get(published, "Not known yet")
 
 
 def report_failure(failure: PublicationFailed, facts: dict, paths) -> str:
@@ -638,54 +948,77 @@ def report_failure(failure: PublicationFailed, facts: dict, paths) -> str:
     An identical failure (same file, reason and audio) is repeated at most daily, and different failures of
     one file at most once per the configured cooldown, however often its script retries.  Never raises."""
     name = key(failure.path or paths[0])
-    return _alert(name, f"{failure.code}:{failure.fingerprint}", f"{facts['program']} NOT UPDATED", [
-        f"Segment: {facts['segment']}", f"Reason: {facts['reason']}", "New audio published: No",
-        f"Last-good audio kept: {facts['last_good']}", f"Action needed: {facts['operator_action']}"], facts)
+    title = f"{facts['program']} " + ("UPDATE NOT CONFIRMED" if failure.published is None else "NOT UPDATED")
+    lines = [f"Segment: {facts['segment']} (Library category {facts['category']})",
+             f"Failed while: {facts['stage']}", f"Reason: {facts['reason']}", _published_line(facts["published"])]
+    if len(paths) > 1:
+        lines.append(f"Segments of this delivery: {len(paths)}, published together or not at all")
+    return _alert(name, f"{failure.code}:{failure.fingerprint}", title, [
+        *lines, f"Last-good audio kept: {facts['last_good']}", f"Action needed: {facts['operator_action']}"], facts)
 
 
-def report_success(paths) -> None:
-    """Close the incident of a delivery that had been reported as failing."""
+def report_success(paths, program="") -> None:
+    """Close the incident of a delivery that had been reported as failing.  Never raises: it is published."""
     for path in paths:
-        incident = _file(path, "incident")
-        if os.path.lexists(incident):
-            incident.unlink(missing_ok=True)
-            _send("info", f"{_program(path)} delivery recovered", [
-                f"Segment: {path.name}", "New audio published: Yes", "Action needed: No"], {"path": path.name})
+        try:
+            incident = _file(path, "incident")
+            if not os.path.lexists(incident):
+                continue
+            with _exclusive([path], "incident-lock", INCIDENT_LOCK_TIMEOUT_SECONDS):
+                if os.path.lexists(incident):
+                    incident.unlink(missing_ok=True)
+                    _send("info", f"{_program(path, program)} delivery recovered", [
+                        f"Segment: {path.name}", _published_line(True), "Action needed: No"], {"path": path.name})
+        except Exception as exc:  # noqa: BLE001
+            print(f"  Delivery recovery not reported: {type(exc).__name__}: {exc}")
 
 
-def _report_recovery(name, path, outcome):
+def _report_recovery(name, path, outcome, program=""):
     if outcome in (None, PENDING):
         return
-    label, segment = (_program(path), path.name) if path else ("A recurring file", name)
+    label, segment = (_program(path, program), path.name) if path else ("A recurring file", name)
     if outcome == COMPLETED:
         _emit("info", f"{label}: interrupted delivery had completed", {"segment": segment})
+        report_success([path], program)
     elif outcome == DISCARDED:
-        _emit("warning", f"{label}: interrupted delivery discarded; its file has another owner", {"segment": segment})
+        _emit("warning", f"{label}: interrupted delivery discarded; its file was recalled or removed",
+              {"segment": segment})
     else:
         restored = outcome == RESTORED
-        _alert(name, f"recovery:{outcome}", f"{label} NOT UPDATED", [
-            f"Segment: {segment}", "Reason: the delivery was interrupted while publishing",
-            "New audio published: No" if restored else "New audio published: Not confirmed",
-            "Last-good audio kept: " + ("Yes, it was restored and airs again" if restored else
-                                        "Not confirmed; the engine will not play this file"),
+        state = "uncertain" if not restored else "restored" if getattr(outcome, "replaced", False) else "in place"
+        last_good = _last_good(path, state)[1] if path else "Not confirmed"
+        _alert(name, f"recovery:{outcome}", f"{label} NOT UPDATED" if restored else f"{label} UPDATE NOT CONFIRMED", [
+            f"Segment: {segment}", "Failed while: publishing the validated audio",
+            "Reason: the delivery was interrupted while publishing",
+            _published_line(False if restored else None), f"Last-good audio kept: {last_good}",
             "Action needed: Yes: " + ("run the delivery again" if restored else
-                                      "recall this file, then run the delivery again")], {"segment": segment})
+                                      "if this is not settled in a few minutes, recall this file, then run the "
+                                      "delivery again")], {"segment": segment})
 
 
 def _alert(name, fingerprint, title, lines, detail) -> str:
+    """Decide, send and record under the incident's own lock, so that concurrent reporters send one alert."""
     try:
         from monitoring.models import NotificationConfig
 
-        _control()
-        incident, now = _read_json(_file(name, "incident")) or {}, time.time()
-        age = now - float(incident.get("notified") or 0)
-        cooldown = NotificationConfig.load().cooldown_minutes * 60
-        if age < (REPEAT_SAME_FAILURE_SECONDS if incident.get("fingerprint") == fingerprint
-                  and incident.get("status") != "failed" else cooldown):
-            return "suppressed"
-        status = _send("critical", title, lines, detail)
-        _write_json(_file(name, "incident"), {"fingerprint": fingerprint, "notified": now, "status": status})
-        return status
+        with _exclusive([name], "incident-lock", INCIDENT_LOCK_TIMEOUT_SECONDS):
+            incident, now = _read_json(_file(name, "incident")) or {}, time.time()
+            age = now - float(incident.get("notified") or 0)
+            cooldown = NotificationConfig.load().cooldown_minutes * 60
+            earlier = str(incident.get("fingerprint") or "")
+            # What became of an unconfirmed delivery was promised to the operator: the cooldown does not hide it.
+            settles = (earlier.startswith(("unknown:", f"recovery:{UNRESOLVED}"))
+                       and fingerprint == f"recovery:{RESTORED}")
+            if not settles and age < (REPEAT_SAME_FAILURE_SECONDS if earlier == fingerprint
+                                      and incident.get("status") != "failed" else cooldown):
+                return "suppressed"
+            try:
+                status = _send("critical", title, lines, detail)
+            except Exception as exc:  # noqa: BLE001 -- recorded, so that every retry does not try again at once
+                print(f"  Delivery alert not sent: {type(exc).__name__}: {exc}")
+                status = "failed"
+            _write_json(_file(name, "incident"), {"fingerprint": fingerprint, "notified": now, "status": status})
+            return status
     except Exception as exc:  # noqa: BLE001 -- reporting never changes a publication's outcome
         print(f"  Delivery failure not reported: {type(exc).__name__}: {exc}")
         return "failed"

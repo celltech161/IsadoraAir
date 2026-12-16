@@ -471,6 +471,18 @@ class Promotion:
             self._release()
 
 
+    def abandon(self):
+        """Release the lease and leave the canonical cache as it is: whether this promotion's transaction
+        committed is unknown.  Only for a caller whose own durable copy of the previous cache decides later;
+        the rollback link, a second name for the same content, is dropped."""
+        previous, self.previous = self.previous, None
+        try:
+            if previous is not None:
+                previous.unlink(missing_ok=True)
+        finally:
+            self._release()
+
+
 def _file_witness(path: Path):
     stat = path.stat()
     return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
@@ -562,6 +574,10 @@ def promote(track_id, payload: dict, wave_dir, *, expected_source=None, keep_pre
         snapshot = _marker_snapshot(track_id)
         if filepath is None or snapshot is None:
             raise PromotionRefused("track_missing", f"Track {track_id} no longer exists")
+        from library.services import media_publication
+        fenced = media_publication.blocked(filepath)
+        if fenced:
+            raise PromotionRefused("fenced", fenced)
         if expected_source is not None and not audio_identity.same_witness(
                 expected_source, audio_identity.stat_source(expected_source.get("path"))):
             raise PromotionRefused("source_changed", "the Track's file changed while the waveform was generated")

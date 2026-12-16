@@ -13,15 +13,18 @@ from pathlib import Path
 from types import MethodType, SimpleNamespace
 from unittest.mock import patch
 
+from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.db import OperationalError, connection, connections
+from django.db import OperationalError, connection, connections, transaction
 from django.test import TransactionTestCase, override_settings
 
 import library.services.engine as eng
 from library.management.commands import analyze_tracks
 from library.models import AnalysisConfig, Category, CategoryKind, LogItem, Track
-from library.services import audio_identity, cue_markers, media_publication as mp, waveform_cache
+from library.services import (
+    audio_identity, cue_markers, media_publication as mp, media_relocation, source_paths, waveform_cache,
+)
 from library.tests import test_queue_swap_claim as claim
 from monitoring.models import NotificationConfig, SystemEvent
 
@@ -194,7 +197,8 @@ class Replacement(Fixture, TransactionTestCase):
         for label, failure in failures.items():
             with self.subTest(label), failure, self.assertRaises(mp.PublicationFailed) as caught:
                 mp.publish([(source, self.dest())])
-            self.assertEqual(caught.exception.last_good, "retained", label)
+            self.assertEqual(caught.exception.last_good, "retained" if label == "rename" else "restored", label)
+            self.assertIs(caught.exception.published, False)
             self.assertEqual(self.state(), before, label)
             self.consistent()
             self.settled()
@@ -219,7 +223,7 @@ class Replacement(Fixture, TransactionTestCase):
         with patch.object(cue_markers, "apply_calculation", cut), self.assertRaises(mp.PublicationFailed) as caught:
             mp.publish([(self.new(), self.dest())])
         mp.recover_all()
-        self.assertIn(caught.exception.last_good, ("retained", "uncertain"))
+        self.assertIn(caught.exception.last_good, ("restored", "uncertain"))
         self.assertEqual(self.state(), before)
         self.settled()
 
@@ -410,7 +414,7 @@ class Death(Fixture, TransactionTestCase):
         self.killed(self.on_call(analyze_tracks, "_clear_processed_analysis_request", 2))
         mp.publish([(self.sources[0], self.dest("seg1.mp3"))])
         self.assertIn("interrupted while publishing", self.sent[0][1])
-        self.assertIn("it was restored", self.sent[0][1])
+        self.assertIn("the previous audio was put back and verified", self.sent[0][1])
         self.assertEqual(self.state("seg1.mp3")["bytes"], mp._digest(self.sources[0]))
         mp.recover_all()
         self.assertEqual(self.state("seg2.mp3"), self.before[1])
@@ -601,10 +605,13 @@ class Reporting(Fixture, TransactionTestCase):
         subject, body = self.sent[0]
         self.assertEqual(subject, "[IsadoraAir] CRITICAL: The Weekly Show NOT UPDATED")
         for line in ("Segment: seg1.mp3", "Reason: the audio did not decode cleanly", "New audio published: No",
-                     "Last-good audio kept: Yes", "Action needed: Yes"):
+                     "Failed while: validating the new audio",
+                     "Last-good audio kept: Yes, the previous audio was not touched; it is still marked Ready to Air",
+                     "Action needed: Yes"):
             self.assertIn(line, body)
         self.assertNotIn(str(self.lib), body + json.dumps(facts))
-        self.assertFalse(facts["published"])
+        self.assertIs(facts["published"], False)
+        self.assertEqual((facts["last_good_state"], facts["segments"]), ("retained", ["seg1.mp3"]))
         self.assertEqual(SystemEvent.objects.filter(category="media_delivery", level="critical").count(), 1)
         facts, error = self.run_command((self.new(), self.dest()))
         self.assertIsNone(error)
@@ -630,6 +637,598 @@ class Reporting(Fixture, TransactionTestCase):
         self.assertEqual(facts["notification"], "failed")
         self.assertIsNotNone(error)
         self.assertEqual(self.state(), before)
+
+
+class Interrupted(Fixture):
+    """A genuine aborted (or committed) PostgreSQL transaction, journaled, with the candidate already renamed."""
+
+    def interrupt(self, name="seg1.mp3", rename=True, **kw):
+        prepared = mp._prepare(self.new(f"next-{name}", **kw), self.dest(name), Path(tempfile.mkdtemp(dir=self.src)) / "p")
+        kept = mp._keep_cache(prepared)
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_current_xact_id()::text")
+                xid = cursor.fetchone()[0]
+            mp._journal(prepared, xid, kept)
+            if rename:
+                os.replace(prepared.staged, self.dest(name))
+            transaction.set_rollback(True)
+        self.assertEqual(mp._transaction_state(xid, "default"), "aborted")
+        return xid
+
+    def analysis_row(self, name="seg1.mp3"):
+        track = Track.objects.get(filepath=str(self.dest(name)))
+        config = AnalysisConfig.load()
+        values = (config.analysis_sample_rate, config.analysis_window_seconds, config.waveform_points,
+                  config.next_start_threshold_db, config.cue_in_threshold_db, config.cue_in_min_seconds)
+        return (track.pk, track.filepath, track.filename, track.duration_seconds, track.title, track.artist.name,
+                ""), values
+
+
+class OrdinaryWriters(Interrupted, TransactionTestCase):
+    """An unsettled delivery owns its file: no ordinary write path may touch the file, the Track's timing or the
+    waveform before recovery, which then restores one coherent episode."""
+
+    def setUp(self):
+        self.station()
+        self.track = self.last_good()
+        self.before = self.state()
+        self.other = Category.objects.create(code="Moved", name="Moved", kind=self.category.kind)
+        (self.lib / "Moved").mkdir()
+        self.interrupt()
+
+    def relocate(self):
+        target = self.lib / "Moved" / "seg1.mp3"
+
+        def write(track, path):
+            track.filepath, track.category = path, self.other
+            track.save(update_fields=["filepath", "category"])
+        result = media_relocation.execute(track_id=self.track.pk, source=str(self.dest()), destination=str(target),
+                                          origin="track_detail", user=None, write=write, strict=False)
+        self.assertEqual((result.outcome, result.committed), (media_relocation.BUSY, False))
+        self.assertFalse(target.exists())
+
+    def sync(self):
+        from library.management.commands.sync_track_file import sync_track_file
+        with self.assertRaises(CommandError) as caught:
+            sync_track_file(str(self.dest()))
+        self.assertIn("not settled yet", str(caught.exception))
+
+    def analyze(self):
+        row, values = self.analysis_row()
+        cue_markers.request_analysis(Track.objects.filter(pk=self.track.pk))
+        self.assertIn("not settled yet", analyze_tracks.analyze_one_track(row, values, self.waves, True).reason)
+        self.assertIsNotNone(Track.objects.get(pk=self.track.pk).analysis_requested_at, "the request survives")
+
+    def markers(self):
+        revision = self.before["revision"]
+        edit = cue_markers.operator_edit(self.track.pk, expected_revision=revision, user=None,
+                                         values={"cue_in_seconds": 0.1}, confirm_protected=["cue_in_seconds"])
+        calculation = cue_markers.apply_calculation(self.track.pk, {"cue_in_seconds": 0.1}, basis_revision=revision)
+        for outcome in (edit, calculation):
+            self.assertFalse(outcome.ok)
+            self.assertIn("not settled yet", outcome.error)
+
+    def waveform(self):
+        payload, _failure = waveform_cache.read(waveform_cache.canonical_path(self.waves, self.track.pk))
+        with self.assertRaises(waveform_cache.PromotionRefused) as caught:
+            waveform_cache.promote(self.track.pk, payload, self.waves)
+        self.assertEqual(caught.exception.code, "fenced")
+
+    def import_library(self):
+        errors = StringIO()
+        call_command("import_songs", str(self.lib), stdout=StringIO(), stderr=errors)
+        self.assertIn("not settled yet", errors.getvalue())
+
+    def register(self):
+        track = Track.objects.get(pk=self.track.pk)
+        track.filepath = str(self.lib / "Moved" / "elsewhere.mp3")
+        for write in (track.save, lambda: Track.objects.filter(pk=self.track.pk).update(filepath=str(self.dest())),
+                      lambda: Track.objects.create(filepath=str(self.dest()), filename="x", title="x",
+                                                   artist=self.track.artist)):
+            with self.assertRaises(source_paths.PathFenced):
+                write()
+
+    def write_tags(self):
+        self.client.force_login(get_user_model().objects.create_superuser("op", "op@example.invalid", "x"))
+        with patch("library.views.authorize", return_value=True):     # its seeded capabilities are flushed here
+            return self.client.post(f"/api/tracks/{self.track.pk}/write-metadata/", {"title": "Edited"},
+                                    content_type="application/json", secure=True)
+
+    def edit_tags(self):
+        answer = self.write_tags()
+        self.assertEqual(answer.status_code, 409, answer.content[:200])
+        self.assertIn("Nothing was changed", answer.json()["error"])
+
+    def drift(self):
+        out = StringIO()
+        Track.objects.filter(pk=self.track.pk).update(category=self.other)
+        call_command("find_category_drift", apply=True, stdout=out, stderr=out)
+        self.assertIn("Moved: 0, move errors: 1", out.getvalue())
+        Track.objects.filter(pk=self.track.pk).update(category=self.category)
+
+    def edit_in_place(self):
+        with self.assertRaises(source_paths.PathFenced), mp.editing(self.dest()):
+            self.fail("the file could be edited")
+
+    def test_every_writer_is_refused_until_recovery_restores_the_episode(self):
+        for attempt in (self.relocate, self.sync, self.analyze, self.markers, self.waveform, self.import_library,
+                        self.register, self.edit_tags, self.drift, self.edit_in_place):
+            with self.subTest(attempt.__name__):
+                attempt()
+                self.assertIsInstance(self.admit()[1], mp.Busy)
+        self.assertEqual(list(mp.recover_all().values()), [mp.RESTORED])
+        self.assertEqual(self.state(), self.before)
+        self.assertIsNone(self.admit()[1])
+        self.settled()
+        row, values = self.analysis_row()
+        self.assertTrue(analyze_tracks.analyze_one_track(row, values, self.waves, True), "writable again")
+
+    def test_tag_edits_and_drift_moves_work_once_it_is_settled(self):
+        mp.recover_all()
+        self.assertEqual(self.write_tags().status_code, 200)
+        Track.objects.filter(pk=self.track.pk).update(category=self.other)
+        call_command("find_category_drift", apply=True, stdout=StringIO())
+        self.assertEqual(Track.objects.get(pk=self.track.pk).filepath, str(self.lib / "Moved" / "seg1.mp3"))
+        self.assertTrue((self.lib / "Moved" / "seg1.mp3").is_file())
+
+    def test_an_alias_of_the_folder_is_the_same_file(self):
+        (self.lib / "alias").symlink_to(self.lib / "Show")
+        self.assertIsNotNone(mp.blocked(self.lib / "alias" / "seg1.mp3"))
+        self.assertIsNone(mp.blocked(self.dest("seg2.mp3")))
+
+    def test_writers_of_other_files_are_not_held_up(self):
+        self.last_good("seg2.mp3")
+        row, values = self.analysis_row("seg2.mp3")
+        self.assertTrue(analyze_tracks.analyze_one_track(row, values, self.waves, True))
+
+    def test_a_write_the_fence_could_not_stop_keeps_the_file_fenced(self):
+        """A process that still runs the previous release knows no fence."""
+        with patch.object(mp, "blocked", return_value=None):
+            cue_markers.apply_calculation(self.track.pk, {"cue_in_seconds": 1.0},
+                                          basis_revision=self.before["revision"], media_replaced=True)
+        self.assertEqual(list(mp.recover_all().values()), [mp.UNRESOLVED])
+        self.assertIsInstance(self.admit()[1], mp.Busy)
+
+    def test_a_foreign_file_at_the_path_keeps_it_fenced(self):
+        os.replace(self.new("foreign.mp3", tone=999), self.dest())
+        self.assertEqual(list(mp.recover_all().values()), [mp.UNRESOLVED])
+        self.assertIsInstance(self.admit()[1], mp.Busy)
+
+
+class LegacyOrdinaryWriters(OrdinaryWriters):
+    backend = "legacy"
+
+    def test_an_analysis_overtaken_by_a_delivery_leaves_it_alone(self):
+        mp.recover_all()
+        row, values = self.analysis_row()
+        real, once = analyze_tracks.detect_cue_in, []
+
+        def after_the_last_look_at_the_file(*args):
+            if not once:
+                once.append(1)
+                mp.publish([(self.new(), self.dest())])
+            return real(*args)
+        with patch.object(analyze_tracks, "detect_cue_in", after_the_last_look_at_the_file):
+            outcome = analyze_tracks.analyze_one_track(row, values, self.waves, True)
+        self.assertFalse(outcome)
+        self.consistent()
+
+
+class UnknownOutcome(Interrupted, TransactionTestCase):
+    """The reply to COMMIT, and the server's answer about it, can both be lost."""
+
+    def setUp(self):
+        self.station()
+        self.track = self.last_good()
+        self.before = self.state()
+        self.source = self.new()
+        pause = patch.object(mp, "OUTCOME_RETRY_SECONDS", (0.0, 0.0))
+        pause.start()
+        self.addCleanup(pause.stop)
+
+    def lost_reply(self, committed=True):
+        real = connection.commit
+
+        def commit():
+            real() if committed else connection.rollback()
+            raise OperationalError("server closed the connection unexpectedly")
+        return patch.object(connection, "commit", side_effect=commit)
+
+    def test_a_commit_whose_reply_was_lost_is_a_success(self):
+        real, calls = mp._transaction_state, []
+
+        def second_time(*args):
+            calls.append(args)
+            return None if len(calls) == 1 else real(*args)
+        with self.lost_reply(), patch.object(mp, "_transaction_state", second_time):
+            result = mp.publish([(self.source, self.dest())])
+        self.assertEqual(result[0]["track_id"], self.track.pk)
+        self.assertEqual(self.state()["bytes"], mp._digest(self.source))
+        self.consistent()
+        self.settled()
+
+    def unknown(self, committed):
+        out = StringIO()
+        with self.lost_reply(committed), patch.object(mp, "_transaction_state", return_value=None), \
+                self.assertRaises(CommandError):
+            call_command("publish_media", "--item", str(self.source), str(self.dest()), "--program", "Night Show",
+                         stdout=out)
+        facts = json.loads(out.getvalue().strip().splitlines()[-1])
+        self.assertIsNone(facts["published"])
+        self.assertEqual((facts["code"], facts["last_good_state"]), ("unknown", "uncertain"))
+        self.assertIn("Night Show UPDATE NOT CONFIRMED", self.sent[-1][0])
+        self.assertIn("New audio published: Not known yet", self.sent[-1][1])
+        # Both states are still there, nothing was undone, no lease is held, and no deck opens the file.
+        for suffix in ("json", "prev", "cache"):
+            self.assertTrue(mp._file(self.dest(), suffix).is_file(), suffix)
+        self.assertEqual(mp._digest(self.dest()), mp._digest(self.source))
+        self.assertEqual(mp._digest(mp._file(self.dest(), "prev")), self.before["bytes"])
+        payload, _failure = waveform_cache.read(waveform_cache.canonical_path(self.waves, self.track.pk))
+        self.assertNotEqual(payload["envelope_db"], self.before["envelope"], "the canonical cache was undone")
+        with waveform_cache.track_lock(self.waves, self.track.pk, timeout=0.2):
+            pass
+        self.assertIsInstance(self.admit()[1], mp.Busy)
+        with patch.object(mp, "_transaction_state", return_value=None):
+            self.assertEqual(list(mp.recover_all().values()), [mp.UNRESOLVED])
+        self.assertIsInstance(self.admit()[1], mp.Busy)
+
+    def test_unknown_and_in_fact_committed(self):
+        self.unknown(True)
+        self.assertEqual(list(mp.recover_all().values()), [mp.COMPLETED])
+        self.assertEqual(self.state()["bytes"], mp._digest(self.source))
+        self.consistent()
+        self.settled()
+        self.assertIsNone(self.admit()[1])
+        self.assertIn("Night Show delivery recovered", self.sent[-1][0])
+
+    def test_unknown_and_in_fact_aborted(self):
+        self.unknown(False)
+        self.assertEqual(list(mp.recover_all().values()), [mp.RESTORED])
+        self.assertEqual(self.state(), self.before)
+        self.settled()
+        self.assertIsNone(self.admit()[1])
+        self.assertIn("Night Show NOT UPDATED", self.sent[-1][0], "the promised result is not hidden by the cooldown")
+        self.assertIn("put back and verified", self.sent[-1][1])
+
+    def test_an_interruption_that_stays_undecided_is_reported(self):
+        self.interrupt()
+        with patch.object(mp, "_transaction_state", return_value="in progress"):
+            self.assertEqual(list(mp.recover_all().values()), [mp.PENDING])
+            self.assertEqual(self.sent, [])
+            with patch.object(mp, "PENDING_REPORT_SECONDS", 0):
+                mp.recover_all(), mp.recover_all()
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("UPDATE NOT CONFIRMED", self.sent[0][0])
+
+    def test_a_reused_transaction_number_is_not_taken_for_this_commit(self):
+        """After a crash PostgreSQL can give an unflushed transaction number to another transaction."""
+        self.interrupt()
+        with patch.object(mp, "_transaction_state", return_value="committed"):
+            self.assertEqual(list(mp.recover_all().values()), [mp.RESTORED])
+        self.assertEqual(self.state(), self.before)
+
+    def test_a_committed_redelivery_that_changes_no_marker_is_still_recognised(self):
+        """The same audio again, with approvals that stay valid: only the saved row shows the commit."""
+        revision = waveform_cache.current_audio_revision(Track.objects.get(pk=self.track.pk))
+        done = cue_markers.operator_edit(self.track.pk, expected_revision=self.before["revision"], user=None,
+                                         approve=["cue_in_seconds", "next_start_seconds"], audio_revision=revision)
+        self.assertTrue(done.ok, done.error)
+        again = self.src / "again.mp3"
+        shutil.copyfile(self.src / "old-seg1.mp3", again)
+        timing = mp._timing(self.track.pk)
+        with patch.object(mp, "_finish", side_effect=SystemExit), self.assertRaises(SystemExit):
+            mp.publish([(again, self.dest())])
+        self.assertEqual(mp._timing(self.track.pk), timing)
+        inode = self.dest().stat().st_ino
+        self.assertEqual(list(mp.recover_all().values()), [mp.COMPLETED])
+        self.assertEqual(self.dest().stat().st_ino, inode)
+        self.consistent()
+
+
+class Durability(Interrupted, TransactionTestCase):
+    def setUp(self):
+        self.station()
+
+    def trace(self, action):
+        """Every fsync, link and rename of ``action``, in order, by the names they concern."""
+        events = []
+        real = {name: getattr(os, name) for name in ("fsync", "replace", "link")}
+
+        def fsync(fd):
+            events.append(("fsync", os.readlink(f"/proc/self/fd/{fd}")))
+            return real["fsync"](fd)
+
+        def pair(name):
+            def call(a, b, **kw):
+                done = real[name](a, b, **kw)
+                events.append((name, str(a), str(b)))
+                return done
+            return call
+        with patch.object(os, "fsync", fsync), patch.object(os, "replace", pair("replace")), \
+                patch.object(os, "link", pair("link")):
+            action()
+        return events
+
+    @staticmethod
+    def first(events, wanted, start=0):
+        return next(i for i, event in enumerate(events) if i >= start and wanted(event))
+
+    def test_recovery_material_is_durable_before_the_journal_and_the_journal_before_the_rename(self):
+        self.last_good()
+        source, control, dest = self.new(), str(self.lib / mp.CONTROL_DIRNAME), str(self.dest())
+        files = {suffix: str(mp._file(self.dest(), suffix)) for suffix in ("json", "prev", "cache", "done")}
+        events = self.trace(lambda: mp.publish([(source, self.dest())]))
+        journal = self.first(events, lambda e: e[0] == "replace" and e[2] == files["json"])
+        renamed = self.first(events, lambda e: e[0] == "replace" and e[2] == dest)
+        ended = self.first(events, lambda e: e[0] == "replace" and e[2] == files["done"])
+        staged = self.first(events, lambda e: e[0] == "fsync" and "/staging/" in e[1] and e[1].endswith("seg1.mp3"))
+        copied = self.first(events, lambda e: e[0] == "replace" and e[2] == files["cache"])
+        self.assertTrue(events[copied - 1][0] == "fsync" and ".cache." in events[copied - 1][1])
+        linked = self.first(events, lambda e: e[0] == "link" and e[2] == files["prev"])
+        last_good = self.first(events, lambda e: e == ("fsync", dest))
+        named = self.first(events, lambda e: e == ("fsync", control), max(linked, copied))
+        self.assertLess(max(staged, copied, linked, last_good, named), journal)
+        self.assertLess(self.first(events, lambda e: e == ("fsync", control), journal), renamed)
+        self.assertLess(self.first(events, lambda e: e == ("fsync", str(self.dest().parent)), renamed), ended)
+
+    def test_the_restored_state_is_durable_before_the_journal_goes(self):
+        self.last_good()
+        self.interrupt()
+        control, dest = str(self.lib / mp.CONTROL_DIRNAME), str(self.dest())
+        events = self.trace(mp.recover_all)
+        back = self.first(events, lambda e: e[0] == "replace" and e[2] == dest)
+        ended = self.first(events, lambda e: e[0] == "replace" and e[2].endswith(".done"))
+        self.assertLess(self.first(events, lambda e: e == ("fsync", str(self.dest().parent)), back), ended)
+        self.assertLess(self.first(events, lambda e: e == ("fsync", str(self.waves)), back), ended)
+        self.assertIn(("fsync", control), events[ended:])
+
+    def test_a_new_control_folder_is_durable_before_it_is_used(self):
+        events = self.trace(lambda: mp._control("staging"))
+        self.assertEqual(events, [("fsync", str(self.lib)), ("fsync", str(self.lib / mp.CONTROL_DIRNAME))])
+        self.assertEqual(self.trace(lambda: mp._control("staging")), [])
+
+    def test_the_commit_waits_for_the_disk_and_a_database_without_fsync_is_refused(self):
+        seen, real = [], mp._journal
+
+        def journal(*args):
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT current_setting('synchronous_commit')")
+                seen.append(cursor.fetchone()[0])
+            return real(*args)
+        with patch.object(mp, "_journal", journal):
+            self.last_good()
+        self.assertEqual(seen, ["on"])
+        before = self.state()
+        with override_settings(ISADORAAIR_TEST_ISOLATION=None), self.assertRaises(mp.PublicationFailed) as caught:
+            mp.publish([(self.new(), self.dest())])        # the disposable cluster runs with fsync off
+        self.assertIn("fsync off", str(caught.exception))
+        self.assertEqual(self.state(), before)
+
+    def damage(self, suffix, how):
+        path = mp._file(self.dest(), suffix)
+        if how == "missing":
+            path.unlink()
+        else:
+            info, data = path.stat(), bytearray(path.read_bytes())
+            data[len(data) // 2] ^= 0xFF
+            path.write_bytes(data)
+            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+    def test_missing_or_damaged_recovery_material_keeps_the_file_fenced(self):
+        for suffix in ("prev", "cache"):
+            for how in ("missing", "damaged"):
+                with self.subTest(f"{suffix} {how}"):
+                    self.last_good()
+                    self.interrupt()
+                    canonical = waveform_cache.canonical_path(self.waves, Track.objects.get().pk)
+                    canonical.unlink()           # as a killed publisher leaves it: no longer the last-good one
+                    self.damage(suffix, how)
+                    for _ in range(2):
+                        self.assertEqual(list(mp.recover_all().values()), [mp.UNRESOLVED])
+                        self.assertIsInstance(self.admit()[1], mp.Busy)
+                    self.assertIn("UPDATE NOT CONFIRMED", self.sent[-1][0])
+                    # The documented way out: an explicit recall, then a new delivery.
+                    call_command("remove_track_file", str(self.dest()), stdout=StringIO())
+                    self.assertFalse(self.dest().exists())
+                    self.assertEqual(mp.recover_all(), {})
+                    self.last_good()
+                    self.consistent()
+                    call_command("remove_track_file", str(self.dest()), stdout=StringIO())
+                    mp._file(self.dest(), "incident").unlink(missing_ok=True)
+
+    def test_a_missing_copy_is_not_needed_while_the_canonical_waveform_is_still_the_last_good_one(self):
+        self.last_good()
+        before = self.state()
+        self.interrupt()
+        self.damage("cache", "missing")
+        self.assertEqual(list(mp.recover_all().values()), [mp.RESTORED])
+        self.assertEqual(self.state(), before)
+
+
+class PrivateStaging(Fixture, TransactionTestCase):
+    def setUp(self):
+        self.station()
+        self.staged = self.lib / mp.CONTROL_DIRNAME / "staging" / "token" / "0" / "seg1.mp3"
+        self.staged.parent.mkdir(parents=True)
+        shutil.copyfile(self.new(), self.staged)
+
+    def test_no_entry_point_accepts_a_staged_file_under_any_name(self):
+        from library.management.commands.sync_track_file import sync_track_file
+        alias, deep = self.lib / "alias", self.src / "deep"
+        alias.symlink_to(self.staged.parent)
+        deep.symlink_to(self.lib / mp.CONTROL_DIRNAME)
+        link = self.dest("link.mp3")
+        link.symlink_to(self.staged)
+        for root in (self.staged.parent, self.lib / mp.CONTROL_DIRNAME, alias, deep, deep / "staging" / "token",
+                     self.lib / "Show" / ".." / mp.CONTROL_DIRNAME / "staging"):
+            with self.subTest(str(root)), self.assertRaises(CommandError):
+                call_command("import_songs", str(root), category="Show", stdout=StringIO(), stderr=StringIO())
+        call_command("import_songs", str(self.lib), category="Show", stdout=StringIO(), stderr=StringIO())
+        for path in (self.staged, alias / "seg1.mp3", link):
+            with self.subTest(str(path)):
+                with self.assertRaises(CommandError):
+                    sync_track_file(str(path))
+                with self.assertRaises(mp.PublicationFailed) as caught:
+                    mp.publish([(path, self.dest())])
+                self.assertEqual(caught.exception.code, "configuration")
+                with self.assertRaises(CommandError):
+                    call_command("remove_track_file", str(path), stdout=StringIO())
+                with self.assertRaises(mp.PublicationFailed):
+                    mp.publish([(self.new(), path)])
+        self.assertEqual(Track.objects.count(), 0)
+        self.assertTrue(self.staged.is_file())
+
+    def test_a_track_that_already_names_a_staged_file_is_neither_created_nor_analyzed(self):
+        artist = self.last_good().artist
+        fields = {"filename": "seg1.mp3", "title": "x", "artist": artist}
+        with self.assertRaises(source_paths.PathFenced):
+            Track.objects.create(filepath=str(self.staged), **fields)
+        with patch.object(mp, "blocked", return_value=None):
+            track = Track.objects.create(filepath=str(self.staged), **fields)
+        out = StringIO()
+        call_command("analyze_tracks", stdout=out)
+        track.refresh_from_db()
+        self.assertIsNone(track.next_start_seconds)
+
+
+class Recall(Interrupted, TransactionTestCase):
+    def setUp(self):
+        self.station()
+
+    def recall(self, name="seg1.mp3"):
+        call_command("remove_track_file", str(self.dest(name)), stdout=StringIO())
+
+    def gone(self, name="seg1.mp3"):
+        self.assertFalse(self.dest(name).exists())
+        self.assertFalse(Track.objects.filter(filepath=str(self.dest(name))).exists())
+
+    def test_a_recall_settles_an_interrupted_delivery_for_good(self):
+        self.last_good()
+        self.interrupt()
+        self.recall()
+        self.gone()
+        self.settled()
+        self.assertEqual(mp.recover_all(), {})
+        self.last_good()
+        self.consistent()
+
+    def test_an_unregistered_last_file_is_not_resurrected(self):
+        shutil.copyfile(self.new("old.mp3"), self.dest())
+        self.interrupt()
+        self.recall()
+        self.assertEqual(mp.recover_all(), {})
+        self.gone()
+
+    def test_a_recall_that_dies_is_finished_by_recovery(self):
+        from library.management.commands.remove_track_file import Command
+        shutil.copyfile(self.new("old.mp3"), self.dest())
+        self.interrupt()
+        with patch.object(Command, "_recall_unregistered", side_effect=SystemExit), self.assertRaises(SystemExit):
+            self.recall()
+        self.assertEqual(list(mp.recover_all().values()), [mp.DISCARDED])
+        self.gone()
+
+    def test_an_unreadable_journal_ends_with_the_recalled_file(self):
+        self.last_good()
+        mp._file(self.dest(), "json").write_text("{", encoding="utf-8")
+        self.assertEqual(list(mp.recover_all().values()), [mp.UNRESOLVED])
+        self.recall()
+        self.gone()
+        self.settled()
+
+    def test_deleting_only_the_track_keeps_a_published_file_and_drops_an_unpublished_one(self):
+        self.last_good()
+        with patch.object(mp, "_finish", side_effect=SystemExit), self.assertRaises(SystemExit):
+            mp.publish([(self.new(), self.dest())])
+        Track.objects.filter(filepath=str(self.dest())).delete()
+        self.assertEqual(list(mp.recover_all().values()), [mp.DISCARDED])
+        self.assertTrue(self.dest().is_file())
+        self.last_good()
+        self.interrupt()
+        Track.objects.filter(filepath=str(self.dest())).delete()
+        self.assertEqual(list(mp.recover_all().values()), [mp.DISCARDED])
+        self.gone()
+
+    def test_a_recall_waits_for_a_running_delivery_and_then_removes_it(self):
+        self.last_good()
+        source, real, threads = self.new(), cue_markers.apply_calculation, []
+
+        def apply(*args, **kwargs):
+            thread = threading.Thread(target=lambda: (self.recall(), connections.close_all()))
+            threads.append(thread)
+            thread.start()
+            thread.join(0.5)
+            self.assertTrue(thread.is_alive(), "the recall did not wait")
+            return real(*args, **kwargs)
+        with patch.object(cue_markers, "apply_calculation", apply):
+            mp.publish([(source, self.dest())])
+        threads[0].join(20)
+        self.gone()
+        self.settled()
+
+
+class TruthfulReports(Fixture, TransactionTestCase):
+    def setUp(self):
+        self.station()
+
+    def refused(self, *names, program="", bad=0):
+        items = []
+        for number, name in enumerate(names):
+            source = self.new(f"r{number}.mp3", tone=500 + number)
+            items += ["--item", str(corrupt(source) if number == bad else source), str(self.dest(name))]
+        out = StringIO()
+        with self.assertRaises(CommandError):
+            call_command("publish_media", *items, "--program", program, stdout=out)
+        return json.loads(out.getvalue().strip().splitlines()[-1])
+
+    def test_each_outcome_is_named_and_nothing_is_said_to_air(self):
+        facts = self.refused("seg1.mp3", program="Grateful Dead Hour")
+        self.assertEqual((facts["program"], facts["last_good_state"]), ("Grateful Dead Hour", "none"))
+        self.assertIn("no previous audio", facts["last_good"])
+        self.assertIn("Grateful Dead Hour NOT UPDATED", self.sent[0][0])
+        self.last_good()
+        self.assertIn("still marked Ready to Air", self.refused("seg1.mp3")["last_good"])
+        Track.objects.update(ready2air=False)
+        facts = self.refused("seg1.mp3")
+        self.assertIn("not touched; but it is not marked Ready to Air", facts["last_good"])
+        for _subject, body in self.sent:
+            self.assertNotIn("airs", body)
+
+    def test_the_failed_segment_of_several_is_the_one_described(self):
+        self.last_good("seg1.mp3")
+        facts = self.refused("seg1.mp3", "seg2.mp3", bad=1)
+        self.assertEqual((facts["segment"], facts["last_good_state"]), ("seg2.mp3", "none"))
+        self.assertEqual((facts["segments"], facts["stage"]), (["seg1.mp3", "seg2.mp3"], "validating the new audio"))
+        self.assertIn("Segments of this delivery: 2, published together or not at all", self.sent[0][1])
+
+    def test_concurrent_reports_of_one_incident_send_once(self):
+        name, calls = mp.key(self.dest()), []
+
+        def send(*args):
+            calls.append(args)
+            time.sleep(0.5)
+            return "sent"
+
+        def report():
+            try:
+                statuses.append(mp._alert(name, "validation:abc", "Incident", ["x"], {}))
+            finally:
+                connections.close_all()
+        statuses, threads = [], [threading.Thread(target=report) for _ in range(4)]
+        with patch.object(mp, "_send", side_effect=send):
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(20)
+        self.assertEqual((len(calls), sorted(statuses)), (1, ["sent"] + ["suppressed"] * 3))
+
+    def test_a_published_delivery_is_a_success_even_if_its_notice_fails(self):
+        self.refused("seg1.mp3")
+        out = StringIO()
+        with patch.object(mp, "_send", side_effect=RuntimeError("smtp")):
+            call_command("publish_media", "--item", str(self.new()), str(self.dest()), stdout=out)
+        self.assertIs(json.loads(out.getvalue().strip().splitlines()[-1])["published"], True)
 
 
 class EngineAdmission(Fixture, claim.ClaimFixture, TransactionTestCase):

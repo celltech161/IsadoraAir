@@ -479,6 +479,9 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     backend = prepared.backend if prepared is not None else getattr(settings, "TRACK_ANALYSIS_BACKEND", "legacy")
     if backend not in ("legacy", "d4p"):
         return AnalysisOutcome(False, reason=f"Unsupported TRACK_ANALYSIS_BACKEND {backend!r}")
+    fenced = None if prepared is not None else media_publication.blocked(filepath)
+    if fenced:
+        return AnalysisOutcome(False, reason=fenced)       # any explicit request stays pending
     d4p = backend == "d4p"
     paired = d4p or prepared is not None      # the waveform and the markers are one publication
 
@@ -675,8 +678,19 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
                            .values_list("filepath", flat=True).first())
                 if current != filepath or not audio_identity.same_witness(witness, audio_identity.stat_source(fp)):
                     return AnalysisOutcome(False, reason="Track source changed before publication")
-            elif "duration_seconds" in update_fields:
-                Track.objects.filter(id=track_id).update(duration_seconds=update_fields.pop("duration_seconds"))
+            else:
+                # The row lock orders this with a delivery of the same file: one that committed meanwhile is
+                # seen in the file, one that is unsettled in its journal. Neither gets this audio's duration.
+                with transaction.atomic():
+                    current = (Track.objects.select_for_update().filter(pk=track_id)
+                               .values_list("filepath", flat=True).first())
+                    now = audio_identity.stat_source(fp)
+                    fenced = media_publication.blocked(current or filepath)
+                    if fenced or (now is not None and not audio_identity.same_content_witness(witness, now)):
+                        return AnalysisOutcome(False, reason=fenced or "Track source changed before publication")
+                    if "duration_seconds" in update_fields:
+                        Track.objects.filter(id=track_id).update(
+                            duration_seconds=update_fields.pop("duration_seconds"))
 
             marker_result = cue_markers.apply_calculation(
                 track_id, calculated, basis_revision=basis["cue_marker_revision"], source=source,

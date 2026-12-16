@@ -9,7 +9,7 @@ from library.management.commands.analyze_tracks import (
 )
 from library.management.commands.import_songs import parse_tags
 from library.models import AnalysisConfig, Album, Artist, Category, Genre, Track
-from library.services import audio_identity, source_paths
+from library.services import audio_identity, media_publication, source_paths
 from library.services.related_artists import resolve_fallback_metadata
 
 
@@ -92,6 +92,11 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
     commits -- before analysis -- unless the caller wraps this call in
     its own transaction."""
     filepath = Path(filepath).resolve()
+    # Before any tag is read: an unsettled delivery owns the file, or it is private staging. Binding under the
+    # path lock in _register.
+    fenced = media_publication.blocked(filepath)
+    if fenced:
+        raise CommandError(f"{filepath}: {fenced}; no Track was registered or updated")
 
     if not filepath.is_file():
         raise CommandError(f"Not a file: {filepath}")
@@ -256,6 +261,9 @@ def _register(filepath, witness, defaults, *, immutable_path=False, expected_wit
             try:
                 source_paths.acquire(filepath, using, timeout_ms=source_paths.REGISTRATION_LOCK_TIMEOUT_MS)
             except OperationalError as exc:
+                # getattr: a worker that loaded the previous release's source_paths keeps working until restarted.
+                if isinstance(exc, getattr(source_paths, "PathFenced", ())):
+                    raise CommandError(f"{filepath}: {exc}; no Track was registered or updated") from exc
                 raise _PathBusy from exc
             current = audio_identity.stat_source(filepath)
             if current is None:

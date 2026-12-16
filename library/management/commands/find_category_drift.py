@@ -30,6 +30,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 from library.models import Category, Track
+from library.services import media_publication, source_paths
 
 
 DEFAULT_ROOT = "/srv/isadoraair/music"
@@ -171,28 +172,33 @@ class Command(BaseCommand):
                 move_errors += 1
                 continue
 
+            moved_file = False
             try:
-                shutil.move(str(old_path), str(new_path))
-            except OSError as exc:
+                # Holds off a recurring delivery of the old path for the whole move.
+                with media_publication.editing(old_path):
+                    shutil.move(str(old_path), str(new_path))
+                    moved_file = True
+                    # Filesystem move succeeded; try the DB update. If it
+                    # fails, revert the file so the DB and disk stay
+                    # consistent -- an operator can rerun.
+                    try:
+                        Track.objects.filter(pk=track.pk).update(filepath=str(new_path))
+                    except Exception as exc:
+                        self.stderr.write(f"  [DB SAVE FAIL] t{track.id}: {exc} -- attempting revert")
+                        try:
+                            shutil.move(str(new_path), str(old_path))
+                        except OSError as revert_exc:
+                            self.stderr.write(
+                                f"  [REVERT FAIL] t{track.id}: {revert_exc}; "
+                                f"DB has old={old_path}, disk has new={new_path}"
+                            )
+                        db_errors += 1
+                        continue
+            except (OSError, source_paths.PathFenced) as exc:
+                if moved_file:
+                    raise
                 self.stderr.write(f"  [MOVE FAIL] t{track.id}: {exc}")
                 move_errors += 1
-                continue
-
-            # Filesystem move succeeded; try the DB update. If it
-            # fails, revert the file so the DB and disk stay
-            # consistent -- an operator can rerun.
-            try:
-                Track.objects.filter(pk=track.pk).update(filepath=str(new_path))
-            except Exception as exc:
-                self.stderr.write(f"  [DB SAVE FAIL] t{track.id}: {exc} -- attempting revert")
-                try:
-                    shutil.move(str(new_path), str(old_path))
-                except OSError as revert_exc:
-                    self.stderr.write(
-                        f"  [REVERT FAIL] t{track.id}: {revert_exc}; "
-                        f"DB has old={old_path}, disk has new={new_path}"
-                    )
-                db_errors += 1
                 continue
 
             moved += 1

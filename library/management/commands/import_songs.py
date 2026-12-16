@@ -6,12 +6,12 @@ from pathlib import Path
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
 from mutagen import File as MutagenFile
 from mutagen.mp4 import MP4Info
 
 from library.models import Album, Artist, Category, Genre, Track
-from library.services import audio_identity
-from library.services.media_publication import CONTROL_DIRNAME
+from library.services import audio_identity, media_publication, source_paths
 from library.services.related_artists import resolve_fallback_metadata
 
 _PROJECTED_SPOKEN = re.compile(r"spoken-[0-9a-f]{32}\.flac")
@@ -277,6 +277,9 @@ class Command(BaseCommand):
         if not root.is_dir():
             self.stderr.write(f"Not a directory: {root}")
             return
+        # Under any name: the walk below only skips the staging folder it meets on its way down.
+        if media_publication.private(root):
+            raise CommandError(f"{root} holds deliveries that are still being validated; it is never imported.")
 
         category_override = None
         category_code = options["category"]
@@ -301,7 +304,7 @@ class Command(BaseCommand):
 
         for dirpath, dirnames, filenames in os.walk(root):
             # Deliveries still being validated, never Library files (library.services.media_publication).
-            dirnames[:] = [name for name in dirnames if name != CONTROL_DIRNAME]
+            dirnames[:] = [name for name in dirnames if name != media_publication.CONTROL_DIRNAME]
             for name in filenames:
                 filepath = Path(dirpath) / name
                 ext = filepath.suffix.lower()
@@ -351,6 +354,11 @@ class Command(BaseCommand):
         # The same eligibility for --dry-run and a real import, before any
         # database write: an invalid file never creates or updates a Track
         # (an existing Track keeps its metadata, relationships and readiness).
+        fenced = media_publication.blocked(filepath)
+        if fenced:
+            self.stderr.write(f"  [WARN] Skipping {filepath}: {fenced}")
+            return False, "skipped"
+        read = audio_identity.stat_source(filepath)
         tags, info, problem = read_decodable(filepath)
         if problem:
             existing = Track.objects.filter(filepath=str(filepath)).exists()
@@ -445,9 +453,18 @@ class Command(BaseCommand):
         if tags.get("isrc"):
             defaults["isrc"] = tags["isrc"]
 
-        _obj, created = Track.objects.update_or_create(
-            filepath=str(filepath),
-            defaults=defaults,
-        )
+        with transaction.atomic():
+            # The path lock orders this with a recurring delivery of the same file (PathFenced while one is
+            # unsettled); a file replaced since its tags were read keeps the Track that delivery wrote.
+            source_paths.acquire(filepath, transaction.get_connection().alias,
+                                 timeout_ms=source_paths.REGISTRATION_LOCK_TIMEOUT_MS)
+            now = audio_identity.stat_source(filepath)
+            if read is not None and not audio_identity.same_content_witness(read, now):
+                self.stderr.write(f"  [WARN] Skipping {filepath}: it changed while it was read; import it again")
+                return False, "skipped"
+            _obj, created = Track.objects.update_or_create(
+                filepath=str(filepath),
+                defaults=defaults,
+            )
 
         return True, "inserted" if created else "updated"

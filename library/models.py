@@ -617,6 +617,8 @@ class Track(models.Model):
             # post-delete cleanup of the same path cannot unlink the audio before this row is visible.
             using = kwargs.get("using") or router.db_for_write(type(self), instance=self)
             with transaction.atomic(using=using):
+                from library.services import media_publication
+                media_publication.require_settled(self.__dict__.get("_loaded_filepath"))     # the path it leaves
                 _claim_source_paths([claim], using)
                 super().save(*args, **kwargs)
         cue_markers.remember_loaded(self)

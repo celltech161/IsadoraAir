@@ -4,7 +4,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import OperationalError, router, transaction
 
 from library.models import Track
-from library.services import source_paths
+from library.services import media_publication, source_paths
 
 
 class _PathBusy(Exception):
@@ -26,6 +26,14 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         filepath = Path(options["filepath"]).resolve()
+        try:
+            # Waits for a running delivery of this file, then also settles an interrupted one as recalled.
+            with media_publication.recalling(filepath):
+                self._recall(filepath)
+        except media_publication.PublicationFailed as exc:
+            raise CommandError(f"{filepath}: {exc}; nothing was removed -- retry the recall") from exc
+
+    def _recall(self, filepath):
         using = router.db_for_write(Track)
 
         # 3.11: the ownership lookup and the decision it authorizes run inside one transaction that holds

@@ -6,7 +6,7 @@ from django.db import transaction
 
 from library.management.commands.analyze_tracks import flac_bit_depth
 from library.models import Artist, Track
-from library.services import audio_identity, cue_markers
+from library.services import audio_identity, cue_markers, media_publication
 # parse_artist_title used to be defined here; it's now the single
 # shared implementation in related_artists.py (also used by the
 # upload/import fallback-metadata path) -- re-imported under the same
@@ -165,7 +165,8 @@ class Command(BaseCommand):
                     counts["would_tag"] += 1
                 else:
                     try:
-                        write_tags(str(path), artist_name, new_title)
+                        with media_publication.editing(path):
+                            write_tags(str(path), artist_name, new_title)
                         with transaction.atomic():
                             artist_obj, _ = Artist.get_or_create_ci(artist_name)
                             Track.objects.filter(id=track.id).update(

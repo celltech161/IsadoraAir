@@ -3330,8 +3330,12 @@ def api_track_write_metadata(request, pk):
     if not fp.is_file():
         return JsonResponse({"error": "File not found on disk"}, status=400)
 
+    from library.services import media_publication, source_paths
     try:
-        written, skipped = _write_file_tags(fp, body)
+        with media_publication.editing(fp):
+            written, skipped = _write_file_tags(fp, body)
+    except source_paths.PathFenced as exc:
+        return JsonResponse({"error": f"Nothing was changed: {exc}. Try again in a minute."}, status=409)
     except Exception as exc:
         return JsonResponse({"error": f"Failed to write tags: {exc}"}, status=400)
 

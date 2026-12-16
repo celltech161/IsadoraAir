@@ -34,6 +34,11 @@ exists) are the two ends of a recall race.  The recall looks up the Track and un
 lock.  The registration re-checks, under the lock, that the file is still there and still the file whose
 tags it read.  Whichever is first, no committed Track points at recalled audio.
 
+**Unresolved deliveries.**  ``acquire`` also refuses (``PathFenced``, an ``OperationalError``: every caller already
+treats that as "busy, nothing changed") a path whose interrupted recurring delivery has not been settled, and any
+path inside the delivery staging tree (``library.services.media_publication``).  The journal of a delivery is
+written and removed only while this lock is held, so the answer cannot change under a holder.
+
 It does not cover a file an outside program exposes at the final path before it registers a Track (the
 syndicated ingest scripts copy the file, then start ``sync_track_file``).  That interval is covered by the
 cleanup's conservative freshness rule in :mod:`library.services.track_deletion`.
@@ -43,12 +48,16 @@ from __future__ import annotations
 import hashlib
 import os
 
-from django.db import connections
+from django.db import OperationalError, connections
 
 #: A registration waits at most this long for a cleanup (or another registration) of the same path.
 REGISTRATION_LOCK_TIMEOUT_MS = 10_000
 #: A cleanup waits at most this long for a registration in flight; on timeout it retains the file.
 CLEANUP_LOCK_TIMEOUT_MS = 5_000
+
+
+class PathFenced(OperationalError):
+    """An unsettled recurring delivery owns the path, or it is private delivery staging; nothing was changed."""
 
 
 def lock_key(path) -> int:
@@ -61,7 +70,8 @@ def acquire(path, using: str, *, timeout_ms: int) -> None:
     """Take the path's transaction-scoped advisory lock; the caller must be inside ``atomic``.
 
     Raises ``django.db.OperationalError`` if the lock is not obtained within ``timeout_ms`` (the surrounding
-    transaction is then aborted, which releases anything it held)."""
+    transaction is then aborted, which releases anything it held), or at once as ``PathFenced`` while an
+    unsettled recurring delivery owns the path."""
     with connections[using].cursor() as cursor:
         cursor.execute("SELECT current_setting('lock_timeout')")
         previous = cursor.fetchone()[0]
@@ -69,3 +79,7 @@ def acquire(path, using: str, *, timeout_ms: int) -> None:
         cursor.execute("SELECT pg_advisory_xact_lock(%s)", [lock_key(path)])
         # The bound applies to this acquisition only, not to later statements of the caller's transaction.
         cursor.execute("SELECT set_config('lock_timeout', %s, true)", [previous])
+    from library.services import media_publication
+    reason = media_publication.blocked(path)
+    if reason:
+        raise PathFenced(reason)

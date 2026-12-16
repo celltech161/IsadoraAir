@@ -385,7 +385,7 @@ def _emit(title, detail, level="info"):
 def _locked_row(track_id):
     from library.models import Track
     return (Track.objects.select_for_update().filter(pk=track_id)
-            .values(*MARKERS, *STATE_COLUMNS, "duration_seconds", "waveform_path").first())
+            .values(*MARKERS, *STATE_COLUMNS, "duration_seconds", "waveform_path", "filepath").first())
 
 
 def _write(track_id, values: dict, state: dict, revision: int):
@@ -399,6 +399,13 @@ def _commit(result: Result, row, values: dict, state: dict, audit=None) -> Resul
     from library.models import TrackWriteRefused
     current_state = row["cue_marker_state"] or {}
     if not values and state == current_state:
+        result.revision = row["cue_marker_revision"]
+        return result
+    # Checked under the row lock: a delivery is journaled, and settled, only while that lock is held.
+    from library.services import media_publication
+    fenced = media_publication.blocked(row["filepath"])
+    if fenced:
+        result.ok, result.error, result.changed = False, f"cue markers cannot change now: {fenced}", {}
         result.revision = row["cue_marker_revision"]
         return result
     revision = row["cue_marker_revision"] + 1
