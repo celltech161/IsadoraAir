@@ -11,19 +11,16 @@ approved logs already reference.  This module makes that replacement *prepare, t
    the last-good file, write a durable journal, rename, register the Track and apply the prepared markers and
    waveform (the ordinary ``sync_track_file`` / ``analyze_one_track`` code, given the finished decode).
 
-The filesystem and the database are **not** atomic together.  The journal names the PostgreSQL transaction
-that publishes the files, and ``pg_xact_status`` later says whether it committed: that one fact decides every
-recovery.  Committed: the new media stays.  Aborted: the last-good file and its waveform cache go back.
-Unknown (the server cannot be asked, or keeps no record): nothing is undone and nothing is admitted until it
-is known.  Recovery runs when the failure is caught, at the next delivery of the path, and from the analysis
-timer.
+The filesystem and the database are **not** atomic together. The journal names a unique receipt written in
+the same transaction as the Track changes. A matching receipt proves the commit. PostgreSQL's transaction
+status can confirm an abort when there is no receipt. Unknown or inconsistent outcomes stay fenced.
+Recovery runs in the failing process, at the next delivery, and from the analysis timer.
 
 **Durability.**  Everything recovery needs (the last-good file's link, the copy of its waveform cache, the new
 file) is fsynced, with its directory, before the journal that names it appears; the restored state is fsynced
 before the journal goes.  The publishing transaction commits with ``synchronous_commit`` on, and a server with
-``fsync`` off is refused, because after a crash its transaction record proves nothing.  PostgreSQL may hand an
-unflushed transaction number out again after a crash, so "committed" is believed only if the Track also shows
-the write.  Recovery material is verified before it is used; if it is missing or wrong the file stays fenced.
+``fsync`` off is refused. A transaction number may be reused after a crash, so its status alone never proves
+publication. Recovery verifies material before use and leaves the file fenced if evidence is missing or wrong.
 
 **Fence.**  While the lock is held or a journal exists the media and the Track may disagree.  ``authorize_open``
 (the engine's deck-open check) then refuses the file, and ``blocked`` refuses every ordinary writer of it:
@@ -63,6 +60,7 @@ REPEAT_SAME_FAILURE_SECONDS = 24 * 3600
 INCIDENT_LOCK_TIMEOUT_SECONDS = 60.0
 PENDING_REPORT_SECONDS = 600                 # an interrupted delivery still undecided by then is reported
 OUTCOME_RETRY_SECONDS = (0.0, 0.2, 0.5)      # how often a failed commit asks the server what became of it
+RECEIPT_CLEANUP_LIMIT = 64
 
 # What became of one interrupted publication.
 COMPLETED, RESTORED, DISCARDED, PENDING, UNRESOLVED = "completed", "restored", "discarded", "pending", "unresolved"
@@ -103,6 +101,7 @@ class Prepared:
     prior_digest: str | None = None
     program: str = ""
     promotion: object = None             # the waveform promotion, held until the transaction's outcome is known
+    token: str = field(default_factory=lambda: secrets.token_hex(16))
 
 
 # ------------------------------------------------------------------ control files
@@ -292,7 +291,7 @@ def _shared(path):
 
 # ------------------------------------------------------------------ the engine's deck-open check
 
-def authorize_open(track, scope):
+def authorize_open(track, scope, *, on_lock=None):
     """``(track, None)`` when the Track's file may be opened, else ``(None, reason)``.
 
     ``scope`` (an ExitStack) keeps the shared publication lock until the deck has opened the file.  A path
@@ -302,8 +301,11 @@ def authorize_open(track, scope):
     from library.models import Track
 
     path = Path(track.filepath)
-    if scope.enter_context(_shared(path)) is False:
+    held = scope.enter_context(_shared(path))
+    if held is False:
         return None, Busy("its file is being replaced by a new delivery")
+    if held and on_lock is not None:
+        on_lock()
     if os.path.lexists(_file(path, "json")):
         return None, Busy("an interrupted delivery of its file has not been recovered yet")
     if not os.path.lexists(_file(path, "done")):
@@ -483,13 +485,17 @@ def publish(items, program=""):
 
 
 def _require_durable_database():
-    from library.models import Track
-    with connections[router.db_for_write(Track)].cursor() as cursor:
+    from library.models import MediaPublicationReceipt, Track
+
+    using = router.db_for_write(Track)
+    with connections[using].cursor() as cursor:
         cursor.execute("SELECT current_setting('fsync')")
         # A disposable test cluster runs without it, for speed; a station database must not.
         if cursor.fetchone()[0] != "on" and not getattr(settings, "ISADORAAIR_TEST_ISOLATION", None):
             raise PublicationFailed("configuration", "PostgreSQL runs with fsync off, so an interrupted delivery "
                                                      "could not be recovered; nothing was replaced")
+    # The checkout can advance before the managed migration has finished. Refuse before staging or renaming.
+    MediaPublicationReceipt.objects.using(using).exists()
 
 
 def _timing(track_id) -> dict | None:
@@ -497,13 +503,6 @@ def _timing(track_id) -> dict | None:
     from library.services import cue_markers
     row = cue_markers.snapshot(track_id) if track_id is not None else None
     return row and {name: row[name] for name in (*cue_markers.MARKERS, "cue_marker_revision", "duration_seconds")}
-
-
-def _written(track_id) -> str | None:
-    """When the Track's row was last saved.  Every publication saves it, even one that changes no marker."""
-    from library.models import Track
-    return next((value.isoformat() for value in
-                 Track.objects.filter(pk=track_id).values_list("updated_at", flat=True)), None)
 
 
 def _keep_cache(prepared):
@@ -530,7 +529,7 @@ def _keep_cache(prepared):
 
 def _commit(batch):
     from library.management.commands.sync_track_file import sync_track_file
-    from library.models import Track
+    from library.models import MediaPublicationReceipt, Track
 
     using = router.db_for_write(Track)
     batch = sorted(batch, key=lambda prepared: str(prepared.dest))
@@ -564,70 +563,76 @@ def _commit(batch):
                 replaced.add(prepared.dest)
                 _fsync_dir(prepared.dest.parent)
                 track, created = sync_track_file(str(prepared.dest), prepared=prepared)
+                MediaPublicationReceipt.objects.using(using).update_or_create(
+                    path_key=key(prepared.dest),
+                    defaults={"token": prepared.token, "track_id": track.pk, "timing": _timing(track.pk)},
+                )
                 results.append({"path": str(prepared.dest), "track_id": track.pk, "created": created})
     except BaseException as exc:
-        decision = _decision(xid, using, patient=isinstance(exc, Exception))
         for prepared in batch:
-            _release(prepared, decision)
-        outcomes = [_resolve(key(prepared.dest)) for prepared in batch] if decision in ("committed", "aborted") else []
+            _release(prepared, committed=False)
         if not isinstance(exc, Exception):
             raise
-        if decision == "committed" and all(outcome in (COMPLETED, None) for outcome in outcomes):
+        outcomes = _recover_failed_commit(batch) if xid else []
+        if outcomes and all(outcome == COMPLETED for outcome in outcomes) and len(results) == len(batch):
             return results               # only the reply was lost
-        if xid is None:
-            for prepared in batch:
+        for prepared in batch:
+            if not os.path.lexists(_file(prepared.dest, "json")):
                 _file(prepared.dest, "cache").unlink(missing_ok=True)
         failed = batch[min(len(results), len(batch) - 1)].dest
         first = {prepared.dest for prepared in batch if prepared.prior is None}
-        raise _failure(exc, failed, decision, outcomes, replaced, first) from exc
+        raise _failure(exc, failed, outcomes, replaced, first) from exc
     else:
         for prepared in batch:
-            _release(prepared, "committed")
+            _release(prepared, committed=True)
             _finish(key(prepared.dest))
     return results
 
 
-def _decision(xid, using, *, patient) -> str:
-    """What the server says became of the publishing transaction: ``committed``, ``aborted`` or ``unknown``."""
-    if xid is None:
-        return "aborted"                 # no journal and no rename preceded it
-    for delay in OUTCOME_RETRY_SECONDS if patient else (0.0,):
+def _recover_failed_commit(batch):
+    """Keep resolved outcomes as retry passes revisit journals whose evidence is still unavailable."""
+    outcomes = dict.fromkeys((key(item.dest) for item in batch), PENDING)
+    for delay in OUTCOME_RETRY_SECONDS:
         time.sleep(delay)
-        state = _transaction_state(xid, using)
-        if state in ("committed", "aborted"):
-            return state
-    return "unknown"
+        for name, outcome in outcomes.items():
+            if outcome in (PENDING, UNRESOLVED):
+                outcomes[name] = _resolve(name)
+        if not any(outcome in (PENDING, UNRESOLVED) for outcome in outcomes.values()):
+            break
+    return list(outcomes.values())
 
 
 def _unchanged(before, now) -> bool:
     return before is None and now is None or audio_identity.same_witness(before, now)
 
 
-def _failure(exc, path, decision, outcomes, replaced, first) -> PublicationFailed:
+def _failure(exc, path, outcomes, replaced, first) -> PublicationFailed:
+    aborted = all(outcome in (RESTORED, None) for outcome in outcomes)
     if isinstance(exc, PublicationFailed):
         failure = exc
-    elif decision == "aborted":
+    elif aborted:
         kind = "storage" if isinstance(exc, OSError) else "database" if isinstance(exc, DatabaseError) else "publication"
         failure = PublicationFailed(kind, f"publishing failed after validation: {type(exc).__name__}: {exc}", path=path)
     else:
         failure = PublicationFailed("unknown", "the database did not confirm whether the new audio was published "
                                                f"({type(exc).__name__})", path=path)
-    if decision != "aborted":
+    if not aborted:
         failure.published, failure.last_good = None, "uncertain"
-    elif any(outcome not in (RESTORED, None) for outcome in outcomes):
-        failure.last_good = "uncertain"
     else:
         failure.last_good = ("none" if failure.path in first else
                              "restored" if failure.path in replaced else "retained")
     return failure
 
 
-def _release(prepared, decision):
-    """Finish the waveform promotion the way the transaction went; if that is unknown, touch no cache."""
+def _release(prepared, *, committed):
+    """Keep the canonical waveform until the receipt-based decision can safely restore or keep it."""
     promotion, prepared.promotion = prepared.promotion, None
     if promotion is not None:
-        with contextlib.suppress(Exception):     # an undo that fails is repeated from the kept copy
-            {"committed": promotion.discard, "aborted": promotion.undo}.get(decision, promotion.abandon)()
+        with contextlib.suppress(Exception):
+            if committed:
+                promotion.discard()
+            else:
+                promotion.abandon()
 
 
 def _journal(prepared, xid, kept):
@@ -648,7 +653,7 @@ def _journal(prepared, xid, kept):
     _write_json(_file(prepared.dest, "json"), {
         "path": str(prepared.dest), "xid": xid, "track_id": prepared.prior_track_id, "prior": prepared.prior,
         "prior_digest": prepared.prior_digest, "staged": prepared.witness, "cache": kept,
-        "timing": _timing(prepared.prior_track_id), "written": _written(prepared.prior_track_id),
+        "timing": _timing(prepared.prior_track_id), "publication": prepared.token,
         "program": prepared.program, "started": time.time()})
 
 
@@ -684,6 +689,12 @@ def _finish(name):
         _file(name, suffix).unlink(missing_ok=True)
 
 
+def _receipt(name, token, using):
+    from library.models import MediaPublicationReceipt
+
+    return MediaPublicationReceipt.objects.using(using).filter(path_key=name, token=token).first()
+
+
 def _resolve(name) -> str | None:
     """Finish one journaled publication; the caller holds its exclusive lock.  Repeatable at any point.
 
@@ -695,7 +706,10 @@ def _resolve(name) -> str | None:
         return None
     using, outcome = router.db_for_write(Track), None
     try:
-        path, state = Path(journal["path"]), _transaction_state(journal["xid"], using)
+        path, token = Path(journal["path"]), journal["publication"]
+        if key(path) != name or not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{32}", token):
+            raise _Damaged("the publication journal has no valid identity")
+        state = _transaction_state(journal["xid"], using)
         if state == "in progress":
             return PENDING                   # its database session has not ended yet
         with _owning([path]), transaction.atomic(using=using):
@@ -704,7 +718,8 @@ def _resolve(name) -> str | None:
                 cursor.execute("SELECT set_config('lock_timeout', %s, true)", [f"{ROW_LOCK_TIMEOUT_MS}ms"])
             owner = (Track.objects.select_for_update(of=("self",)).filter(filepath=str(path))
                      .values_list("pk", flat=True).first())
-            decided = _settle(name, journal, path, state, owner)
+            receipt = _receipt(name, token, using)
+            decided = _settle(name, journal, path, state, owner, receipt)
             _finish(name)
             outcome = decided
         return outcome
@@ -718,16 +733,20 @@ def _resolve(name) -> str | None:
         return UNRESOLVED
 
 
-def _settle(name, journal, path, state, owner) -> str:
+def _settle(name, journal, path, state, owner, receipt) -> str:
     """Make the file, its Track and its waveform agree, on the one decision of the publishing transaction."""
     track_id, staged, prior = journal["track_id"], journal["staged"], journal["prior"]
     same, live = audio_identity.same_content_witness, audio_identity.stat_source(path)
+    recalled = owner is None and journal.get("recalled")
 
-    if owner is None and (track_id is not None or journal.get("recalled") or state == "committed"):
+    if receipt is not None and state == "aborted" and not recalled:
+        raise _Damaged("the publishing receipt disagrees with the transaction status")
+    if owner is None and (recalled or receipt is not None or
+                          (track_id is not None and state == "aborted")):
         # Recalled, deleted or moved since: never bring old audio back, and leave neither recalled audio nor a
         # file that was never published. A published one whose Track alone was deleted stays, as after any delete.
-        if journal.get("recalled") and (same(live, staged) or same(live, prior)) \
-                or state != "committed" and same(live, staged):
+        if recalled and (same(live, staged) or same(live, prior)) \
+                or receipt is None and same(live, staged):
             path.unlink()
             _fsync_dir(path.parent)
         return DISCARDED
@@ -736,14 +755,19 @@ def _settle(name, journal, path, state, owner) -> str:
     if live is not None and not same(live, staged) and not same(live, prior):
         raise _Damaged("something else replaced the file since")
 
-    untouched = owner is None if track_id is None else _timing(track_id) == journal["timing"]
-    if state == "committed" and not (untouched and (track_id is None or _written(track_id) == journal["written"])):
+    timing = _timing(owner)
+    if receipt is not None:
+        if owner != receipt.track_id or timing != receipt.timing:
+            raise _Damaged("the publishing receipt disagrees with Track timing or ownership")
         if not same(live, staged):
             raise _Damaged("the published file is missing")
         _complete(owner)
         return COMPLETED
+    if state == "committed":
+        raise _Damaged("the transaction number reports committed but has no matching publication receipt")
     if state is None and not same(live, prior):
         raise _Damaged("the server has no record of the transaction")
+    untouched = owner is None if track_id is None else timing == journal["timing"]
     if not untouched:
         raise _Damaged("the Track's timing changed although the delivery was not committed")
     outcome = _Restored(RESTORED)
@@ -752,14 +776,13 @@ def _settle(name, journal, path, state, owner) -> str:
 
 
 def _complete(track_id):
-    """The waveform was promoted before the commit.  If it is nevertheless not the new audio's, have it rebuilt."""
+    """The committed waveform must still verify before recovery admits the file."""
     from library.models import Track
-    from library.services import cue_markers, waveform_cache
+    from library.services import waveform_cache
 
     verdict = waveform_cache.validate(Track.objects.get(pk=track_id))
     if not verdict.trusted:
-        print(f"  Track {track_id}: published, but its waveform is {verdict.status}; analysis was requested")
-        cue_markers.request_analysis(Track.objects.filter(pk=track_id))
+        raise _Damaged(f"the committed waveform does not verify ({verdict.status})")
 
 
 def _restore(name, journal, path, live, track_id):
@@ -850,27 +873,53 @@ def recalling(path):
             _finish(name)                    # unreadable evidence about a file and Track that are both gone
 
 
-def recover_all():
+def _prune_receipts(journal_names):
+    """One receipt per destination, with bounded cleanup of settled and interrupted cleanup attempts."""
+    from library.models import MediaPublicationReceipt
+
+    receipts = MediaPublicationReceipt.objects.exclude(path_key__in=journal_names).order_by("path_key")
+    try:
+        for name in list(receipts.values_list("path_key", flat=True)[:RECEIPT_CLEANUP_LIMIT]):
+            try:
+                with _exclusive([name], "lock", 0):
+                    if not os.path.lexists(_file(name, "json")):
+                        _fsync_dir(_root() / CONTROL_DIRNAME)
+                        receipts.filter(path_key=name).delete()
+            except PublicationFailed:
+                continue
+    except (DatabaseError, OSError) as exc:
+        print(f"  Settled publication receipts could not be pruned: {type(exc).__name__}: {exc}")
+
+
+def recover_all(*, prune=True):
     """Finish every interrupted publication that nobody is working on (analysis timer, or an operator)."""
     outcomes = {}
     if not (_root() / CONTROL_DIRNAME).is_dir():
         return outcomes
-    for journal in sorted((_root() / CONTROL_DIRNAME).glob("*.json")):
+    journals = sorted((_root() / CONTROL_DIRNAME).glob("*.json"))
+    for journal in journals:
         record = _read_json(journal) or {}
         path = record.get("path")
+        started = record.get("started")
+        overdue = isinstance(started, (int, float)) and time.time() - started >= PENDING_REPORT_SECONDS
         try:
             with _exclusive([journal.stem], "lock", 0):
                 outcome = _resolve(journal.stem)
         except PublicationFailed:
-            continue                     # its publisher is alive
+            if not overdue or not os.path.lexists(journal):
+                continue
+            outcome = PENDING            # report without taking over the still-held publication
         except Exception as exc:  # noqa: BLE001 -- one damaged entry must not stop the timer
             print(f"  Interrupted delivery {journal.stem} not recovered: {type(exc).__name__}: {exc}")
             outcome = UNRESOLVED
         if outcome:
-            overdue = outcome == PENDING and time.time() - record.get("started", 0) > PENDING_REPORT_SECONDS
-            _report_recovery(journal.stem, Path(path) if path else None, UNRESOLVED if overdue else outcome,
-                             record.get("program", ""))
+            overdue_pending = outcome == PENDING and overdue
+            _report_recovery(journal.stem, Path(path) if path else None,
+                             UNRESOLVED if overdue_pending else outcome, record.get("program", ""),
+                             overdue_pending=overdue_pending)
             outcomes[journal.stem] = outcome
+    if prune:
+        _prune_receipts([journal.stem for journal in journals])
     _sweep()
     return outcomes
 
@@ -973,7 +1022,7 @@ def report_success(paths, program="") -> None:
             print(f"  Delivery recovery not reported: {type(exc).__name__}: {exc}")
 
 
-def _report_recovery(name, path, outcome, program=""):
+def _report_recovery(name, path, outcome, program="", *, overdue_pending=False):
     if outcome in (None, PENDING):
         return
     label, segment = (_program(path, program), path.name) if path else ("A recurring file", name)
@@ -987,9 +1036,11 @@ def _report_recovery(name, path, outcome, program=""):
         restored = outcome == RESTORED
         state = "uncertain" if not restored else "restored" if getattr(outcome, "replaced", False) else "in place"
         last_good = _last_good(path, state)[1] if path else "Not confirmed"
+        reason = ("publication remains unsettled after ten minutes" if overdue_pending else
+                  "the delivery was interrupted while publishing")
         _alert(name, f"recovery:{outcome}", f"{label} NOT UPDATED" if restored else f"{label} UPDATE NOT CONFIRMED", [
             f"Segment: {segment}", "Failed while: publishing the validated audio",
-            "Reason: the delivery was interrupted while publishing",
+            f"Reason: {reason}",
             _published_line(False if restored else None), f"Last-good audio kept: {last_good}",
             "Action needed: Yes: " + ("run the delivery again" if restored else
                                       "if this is not settled in a few minutes, recall this file, then run the "

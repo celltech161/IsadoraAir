@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from types import MethodType, SimpleNamespace
@@ -16,12 +16,12 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.db import OperationalError, connection, connections, transaction
+from django.db import OperationalError, ProgrammingError, connection, connections, transaction
 from django.test import TransactionTestCase, override_settings
 
 import library.services.engine as eng
 from library.management.commands import analyze_tracks
-from library.models import AnalysisConfig, Category, CategoryKind, LogItem, Track
+from library.models import AnalysisConfig, Category, CategoryKind, LogItem, MediaPublicationReceipt, Track
 from library.services import (
     audio_identity, cue_markers, media_publication as mp, media_relocation, source_paths, waveform_cache,
 )
@@ -850,7 +850,8 @@ class UnknownOutcome(Interrupted, TransactionTestCase):
 
     def unknown(self, committed):
         out = StringIO()
-        with self.lost_reply(committed), patch.object(mp, "_transaction_state", return_value=None), \
+        offline = OperationalError("the receipt cannot be read yet")
+        with self.lost_reply(committed), patch.object(mp, "_receipt", side_effect=offline), \
                 self.assertRaises(CommandError):
             call_command("publish_media", "--item", str(self.source), str(self.dest()), "--program", "Night Show",
                          stdout=out)
@@ -869,8 +870,8 @@ class UnknownOutcome(Interrupted, TransactionTestCase):
         with waveform_cache.track_lock(self.waves, self.track.pk, timeout=0.2):
             pass
         self.assertIsInstance(self.admit()[1], mp.Busy)
-        with patch.object(mp, "_transaction_state", return_value=None):
-            self.assertEqual(list(mp.recover_all().values()), [mp.UNRESOLVED])
+        with patch.object(mp, "_receipt", side_effect=offline):
+            self.assertEqual(list(mp.recover_all().values()), [mp.PENDING])
         self.assertIsInstance(self.admit()[1], mp.Busy)
 
     def test_unknown_and_in_fact_committed(self):
@@ -901,15 +902,34 @@ class UnknownOutcome(Interrupted, TransactionTestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertIn("UPDATE NOT CONFIRMED", self.sent[0][0])
 
-    def test_a_reused_transaction_number_is_not_taken_for_this_commit(self):
-        """After a crash PostgreSQL can give an unflushed transaction number to another transaction."""
-        self.interrupt()
-        with patch.object(mp, "_transaction_state", return_value="committed"):
-            self.assertEqual(list(mp.recover_all().values()), [mp.RESTORED])
+    def test_uninstalled_receipt_migration_refuses_before_any_journal_or_rename(self):
+        with patch.object(MediaPublicationReceipt.objects, "using",
+                          side_effect=ProgrammingError("receipt table is missing")), \
+                self.assertRaises(mp.PublicationFailed) as refused:
+            mp.publish([(self.source, self.dest())])
+        self.assertIs(refused.exception.published, False)
         self.assertEqual(self.state(), self.before)
+        self.settled()
+
+    def test_a_reused_transaction_number_is_not_taken_for_this_commit(self):
+        """A reused XID and even an ordinary Track save cannot confirm publication."""
+        self.interrupt()
+        self.track.title = "Operator title edit after the abort"
+        self.track.save(update_fields=["title", "updated_at"])
+        name = mp.key(self.dest())
+        before_cache = waveform_cache.canonical_path(self.waves, self.track.pk).read_bytes()
+        self.assertFalse(MediaPublicationReceipt.objects.filter(
+            path_key=name, token=mp._read_json(mp._file(name, "json"))["publication"]).exists())
+        with patch.object(mp, "_transaction_state", return_value="committed"):
+            self.assertEqual(mp.recover_all(), {name: mp.UNRESOLVED})
+        self.assertIsInstance(self.admit()[1], mp.Busy)
+        self.assertNotEqual(self.state()["bytes"], self.before["bytes"])
+        self.assertEqual(waveform_cache.canonical_path(self.waves, self.track.pk).read_bytes(), before_cache)
+        self.assertEqual(mp.recover_all(), {name: mp.RESTORED})
+        self.assertEqual(self.state(), {**self.before, "title": self.track.title})
 
     def test_a_committed_redelivery_that_changes_no_marker_is_still_recognised(self):
-        """The same audio again, with approvals that stay valid: only the saved row shows the commit."""
+        """The same audio again, with approvals that stay valid: the receipt proves the commit."""
         revision = waveform_cache.current_audio_revision(Track.objects.get(pk=self.track.pk))
         done = cue_markers.operator_edit(self.track.pk, expected_revision=self.before["revision"], user=None,
                                          approve=["cue_in_seconds", "next_start_seconds"], audio_revision=revision)
@@ -921,9 +941,37 @@ class UnknownOutcome(Interrupted, TransactionTestCase):
             mp.publish([(again, self.dest())])
         self.assertEqual(mp._timing(self.track.pk), timing)
         inode = self.dest().stat().st_ino
-        self.assertEqual(list(mp.recover_all().values()), [mp.COMPLETED])
+        name = mp.key(self.dest())
+        with patch.object(mp, "_transaction_state", return_value=None):
+            self.assertEqual(mp.recover_all(), {name: mp.COMPLETED})
         self.assertEqual(self.dest().stat().st_ino, inode)
         self.consistent()
+        with mp._exclusive([self.dest()], "lock", 0):
+            mp.recover_all()
+            self.assertTrue(MediaPublicationReceipt.objects.filter(path_key=name).exists())
+        mp.recover_all()
+        self.assertFalse(MediaPublicationReceipt.objects.filter(path_key=name).exists())
+
+    def test_an_overdue_journal_alerts_while_its_publisher_owns_the_lock(self):
+        prepared = mp._prepare(self.source, self.dest(), self.src / "staged")
+        name = mp.key(self.dest())
+        kept = mp._keep_cache(prepared)
+        with mp._exclusive([self.dest()], "lock", 0), transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_current_xact_id()::text")
+                xid = cursor.fetchone()[0]
+            mp._journal(prepared, xid, kept)
+            with patch.object(mp, "PENDING_REPORT_SECONDS", 0):
+                for _ in range(2):
+                    self.assertEqual(mp.recover_all(), {name: mp.PENDING})
+            self.assertTrue(mp._file(name, "json").is_file())
+            self.assertEqual(len(self.sent), 1)
+            self.assertIn("UPDATE NOT CONFIRMED", self.sent[0][0])
+            self.assertIn("New audio published: Not known yet", self.sent[0][1])
+            transaction.set_rollback(True)
+        self.assertEqual(mp.recover_all(), {name: mp.RESTORED})
+        self.assertIn("NOT UPDATED", self.sent[-1][0])
+        self.assertEqual(self.state(), self.before)
 
 
 class Durability(Interrupted, TransactionTestCase):
@@ -1269,6 +1317,18 @@ class EngineAdmission(Fixture, claim.ClaimFixture, TransactionTestCase):
         self.start()
         self.assertEqual(self.opened[0][1:3], (self.items[1].pk, self.track.pk))
         self.assertEqual(self.engine.decks["B"].log_item.track.cue_in_seconds, before["cue"])
+
+    def test_normal_guarded_admission_logs_the_running_process_once(self):
+        item = self.engine.log_items[1]
+        output = StringIO()
+        line = f"Media publication admission fence exercised on a normal deck open (pid={os.getpid()})"
+        with patch.object(eng, "_publication_fence_logged_pid", None), redirect_stdout(output):
+            with patch.object(mp, "_shared", return_value=nullcontext(None)):
+                self.engine._create_deck("B", item)
+            self.assertNotIn(line, output.getvalue())
+            self.assertIsNotNone(self.engine._create_deck("B", item))
+            self.assertIsNotNone(self.engine._create_deck("B", item))
+        self.assertEqual(output.getvalue().count(line), 1)
 
     def test_an_unrecovered_interruption_is_skipped_after_the_bounded_retries(self):
         mp._write_json(mp._file(self.dest(), "json"), {"path": str(self.dest())})

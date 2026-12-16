@@ -625,6 +625,15 @@ class Track(models.Model):
         self._remember_loaded_filepath()
 
 
+class MediaPublicationReceipt(models.Model):
+    """The database half of a journaled publication, committed with its Track changes."""
+
+    path_key = models.CharField(max_length=32, primary_key=True)
+    token = models.CharField(max_length=32)
+    track_id = models.PositiveBigIntegerField()
+    timing = models.JSONField()
+
+
 # ---------------------------------------------------------------
 # MediaPlaybackIncident - durable attribution/validation queue
 # ---------------------------------------------------------------

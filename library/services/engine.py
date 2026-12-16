@@ -1214,7 +1214,7 @@ def _close_old_connections():
 
 
 @contextmanager
-def _deck_open_authority(log_item, live_occurrence_ids=()):
+def _deck_open_authority(log_item, live_occurrence_ids=(), *, on_publication_lock=None):
     """Hold spoken projection authority through actual deck construction.
 
     Order: recycle the connection (outermost scope only) -> legacy
@@ -1261,7 +1261,7 @@ def _deck_open_authority(log_item, live_occurrence_ids=()):
             # A recurring delivery replaces one path in place. Its shared publication lock is held
             # until this scope ends, so the deck opens one committed episode with that episode's
             # timing, or is refused.
-            fresh, refusal = media_publication.authorize_open(track, wx_scope)
+            fresh, refusal = media_publication.authorize_open(track, wx_scope, on_lock=on_publication_lock)
             if refusal is not None:
                 wx_scope.close()
                 yield None, refusal
@@ -1337,6 +1337,9 @@ def _live_occurrence_ids(engine):
     return out
 
 
+_publication_fence_logged_pid = None
+
+
 def _require_deck_open_authority(method):
     """Keep projection authority held until ``method`` finishes opening."""
     @functools.wraps(method)
@@ -1349,12 +1352,21 @@ def _require_deck_open_authority(method):
         on_scheduled_event=None,
         reopen=False,
     ):
+        global _publication_fence_logged_pid
+        guarded = False
+
+        def mark_publication_lock():
+            nonlocal guarded
+            guarded = True
+
+        pid = os.getpid()
+        on_lock = mark_publication_lock if _publication_fence_logged_pid != pid else None
         # This shared authority scope lasts until the filesrc-backed bin is
         # synchronized with its parent.  An exclusive promotion cannot commit
         # its barrier/rename concurrently; a deck authorized first retains A's
         # already-open inode, while a promotion authorized first makes this
         # attempt fail fast or observe the new committed edition.
-        with _deck_open_authority(log_item, _live_occurrence_ids(self)) as (track, reason):
+        with _deck_open_authority(log_item, _live_occurrence_ids(self), on_publication_lock=on_lock) as (track, reason):
             if track is None:
                 item_id = log_item.id if log_item is not None else "None"
                 print(f"  Cannot create deck for log item id={item_id}: {reason}")
@@ -1362,7 +1374,7 @@ def _require_deck_open_authority(method):
                     # Clears by itself: _start_next_track keeps the occurrence next and retries (bounded).
                     self._claim_contended_item_id = log_item.id
                 return None
-            return method(
+            deck = method(
                 self, slot, log_item, resume_position_ns,
                 continuation_reason_override=continuation_reason_override,
                 continuation_start_on_first_real=continuation_start_on_first_real,
@@ -1371,6 +1383,11 @@ def _require_deck_open_authority(method):
                 on_scheduled_event=on_scheduled_event,
                 reopen=reopen,
             )
+            if guarded and deck is not None and not getattr(deck, "start_failed", False) \
+                    and _publication_fence_logged_pid != pid:
+                _publication_fence_logged_pid = pid
+                print(f"  Media publication admission fence exercised on a normal deck open (pid={pid})", flush=True)
+            return deck
     return wrapper
 
 

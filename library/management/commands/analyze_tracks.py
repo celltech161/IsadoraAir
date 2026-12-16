@@ -801,7 +801,7 @@ class Command(BaseCommand):
 
         for full_row in tracks:
             # A delivery interrupted during a long batch does not wait for the batch to end.
-            media_publication.recover_all()
+            media_publication.recover_all(prune=False)
             # Split the row: analyze_one_track takes the original 7-tuple
             # (id, filepath, filename, duration, title, artist_name,
             # existing_related); the trailing two entries are the
