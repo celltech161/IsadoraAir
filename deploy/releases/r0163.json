@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "release_id": "r0163",
+  "previous_release_id": "r0162",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Operator cleanup and Liquidsoap silence-state reconciliation: HTTPS TuneIn endpoint, Aircheck issue acknowledgment and History views, bit-depth, hash-budget and waveform-trust corrections, dedication diagnostics, encoder renderer format 8. Two additive migrations, static collection, Gunicorn, engine and encoder-manager restarts, from r0162 only. No recorder restart.",
+  "migrations_required": [
+    "aircheck.0007_manualrecordingissueacknowledgement",
+    "library.0108_tuneinconfig_api_url"
+  ],
+  "migration_compatibility": "additive",
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": true,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-engine",
+    "isadoraair-encoders"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0162",
+  "protected_runtime": null
+}
