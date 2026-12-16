@@ -71,7 +71,7 @@ from library.services.remote_dj_stats import (
 from library.services.remote_dj_quality import RemoteDJQualityTracker
 from library.services import audio_recovery
 from library.services import dst_fallback
-from library.services import wx_alert_playout
+from library.services import media_publication, wx_alert_playout
 from library.services import deck_fade
 from library.services.fade_to_stop import FadeToStopTransport
 from library.services import fade_to_stop_identity
@@ -1257,6 +1257,17 @@ def _deck_open_authority(log_item, live_occurrence_ids=()):
                 yield None, refusal
                 return
             track = log_item.track
+        else:
+            # A recurring delivery replaces one path in place. Its shared publication lock is held
+            # until this scope ends, so the deck opens one committed episode with that episode's
+            # timing, or is refused.
+            fresh, refusal = media_publication.authorize_open(track, wx_scope)
+            if refusal is not None:
+                wx_scope.close()
+                yield None, refusal
+                return
+            if fresh is not track:
+                log_item.track = track = fresh
         with wx_scope:
             from spoken import playout
             scope = ExitStack()
@@ -1347,6 +1358,9 @@ def _require_deck_open_authority(method):
             if track is None:
                 item_id = log_item.id if log_item is not None else "None"
                 print(f"  Cannot create deck for log item id={item_id}: {reason}")
+                if isinstance(reason, media_publication.Busy) and log_item is not None:
+                    # Clears by itself: _start_next_track keeps the occurrence next and retries (bounded).
+                    self._claim_contended_item_id = log_item.id
                 return None
             return method(
                 self, slot, log_item, resume_position_ns,

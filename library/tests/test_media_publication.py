@@ -1,0 +1,678 @@
+"""Guarded replacement of recurring delivered files: real media, real PostgreSQL commits, real process death."""
+import json
+import os
+import shutil
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+from contextlib import ExitStack
+from io import StringIO
+from pathlib import Path
+from types import MethodType, SimpleNamespace
+from unittest.mock import patch
+
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.db import OperationalError, connection, connections
+from django.test import TransactionTestCase, override_settings
+
+import library.services.engine as eng
+from library.management.commands import analyze_tracks
+from library.models import AnalysisConfig, Category, CategoryKind, LogItem, Track
+from library.services import audio_identity, cue_markers, media_publication as mp, waveform_cache
+from library.tests import test_queue_swap_claim as claim
+from monitoring.models import NotificationConfig, SystemEvent
+
+
+def make(path, *args, rate=44100, seconds=5, lead=0.4, tone=440):
+    """Silence, then a tone: Cue In follows ``lead``, Next Start follows ``seconds``."""
+    expression = f"if(lt(t,{lead}),0,0.4)*sin(2*PI*{tone}*t)"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    f"aevalsrc='{expression}|{expression}':s={rate}:d={seconds}", *map(str, args), str(path)], check=True)
+    return Path(path)
+
+
+def corrupt(path):
+    """Playable, but with a damaged middle: the case a strict decode refuses and a player does not."""
+    raw = path.read_bytes()
+    path.write_bytes(raw[:len(raw) // 2] + bytes(range(1, 250)) * 6 + raw[len(raw) // 2:])
+    return path
+
+
+MP3 = ("-c:a", "libmp3lame", "-b:a", "128k")
+
+
+class Fixture:
+    backend = "d4p"
+
+    def station(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name).resolve()
+        self.lib, self.waves, self.src = root / "music", root / "waves", root / "src"
+        for path in (self.lib, self.waves, self.src, self.lib / "Show"):
+            path.mkdir()
+        override = override_settings(LIBRARY_ROOT=str(self.lib), WAVEFORMS_DIR=str(self.waves),
+                                     TRACK_ANALYSIS_BACKEND=self.backend)
+        override.enable()
+        self.addCleanup(override.disable)
+        config = AnalysisConfig.load()
+        config.cue_in_threshold_db = -32.0
+        config.save()
+        kind, _ = CategoryKind.objects.get_or_create(code="music", defaults={"name": "Music"})
+        self.category, _ = Category.objects.get_or_create(code="Show", defaults={"name": "The Weekly Show", "kind": kind})
+        notify = NotificationConfig.load()
+        notify.recipients = "operator@example.invalid"
+        notify.save()
+        sender = patch("monitoring.services.notify._send", side_effect=lambda c, s, b: self.sent.append((s, b)) or "sent")
+        self.sent = []
+        sender.start()
+        self.addCleanup(sender.stop)
+
+    def dest(self, name="seg1.mp3"):
+        return self.lib / "Show" / name
+
+    def last_good(self, name="seg1.mp3", **kw):
+        source = make(self.src / f"old-{name}", *(MP3 if name.endswith("mp3") else ()), **kw)
+        mp.publish([(source, self.dest(name))])
+        return Track.objects.get(filepath=str(self.dest(name)))
+
+    def new(self, name="new.mp3", **kw):
+        return make(self.src / name, *(MP3 if name.endswith("mp3") else ()), **{"lead": 1.3, "seconds": 7, **kw})
+
+    def state(self, name="seg1.mp3"):
+        track = Track.objects.get(filepath=str(self.dest(name)))
+        verdict = waveform_cache.validate(track)
+        return {"pk": track.pk, "bytes": mp._digest(track.filepath), "cue": track.cue_in_seconds,
+                "next": track.next_start_seconds, "revision": track.cue_marker_revision, "title": track.title,
+                "duration": track.duration_seconds, "ready": track.ready2air, "category": track.category_id,
+                "wave": verdict.status, "envelope": (verdict.payload or {}).get("envelope_db")}
+
+    def admit(self, name="seg1.mp3"):
+        with ExitStack() as scope:
+            return mp.authorize_open(Track.objects.get(filepath=str(self.dest(name))), scope)
+
+    def settled(self):
+        """No journal, rollback copy or staging folder is left."""
+        control = self.lib / mp.CONTROL_DIRNAME
+        self.assertEqual([p.name for p in control.iterdir() if p.suffix in (".json", ".prev", ".cache", ".tmp")], [])
+        self.assertEqual(list((control / "staging").iterdir()), [])
+
+    def consistent(self, name="seg1.mp3"):
+        """The markers are those of the bytes on disk, and the waveform is trusted for them."""
+        track = Track.objects.get(filepath=str(self.dest(name)))
+        identity = audio_identity.compute(track.filepath)
+        verdict = waveform_cache.validate(track)
+        self.assertEqual(verdict.status, waveform_cache.TRUSTED, verdict.reason)
+        self.assertEqual(verdict.payload["audio_identity"], identity)
+        self.assertAlmostEqual(track.duration_seconds, identity["frames"] / identity["sample_rate"], delta=0.11)
+        self.assertLessEqual(track.next_start_seconds, track.duration_seconds + 0.06)
+
+
+class Replacement(Fixture, TransactionTestCase):
+    def setUp(self):
+        self.station()
+
+    def test_a_clean_episode_replaces_the_last_one_on_the_same_track(self):
+        track = self.last_good()
+        before = self.state()
+        source = self.new()
+        result = mp.publish([(source, self.dest())])
+        after = self.state()
+        self.assertEqual(result, [{"path": str(self.dest()), "track_id": track.pk, "created": False}])
+        self.assertEqual(after["bytes"], mp._digest(source))
+        self.assertEqual((after["category"], after["ready"]), (before["category"], True))
+        self.assertGreater(after["cue"], before["cue"] + 0.7)
+        self.assertGreater(after["next"], before["next"] + 1.5)
+        self.assertGreater(after["revision"], before["revision"])
+        self.consistent()
+        self.settled()
+        self.assertEqual(self.admit()[1], None)
+        self.assertEqual(self.sent, [])
+
+    def test_any_supported_rate_depth_and_codec_is_accepted_and_kept_byte_for_byte(self):
+        self.last_good("show.flac")
+        for label, args, rate in (("s16", ("-sample_fmt", "s16"), 44100), ("22k", ("-sample_fmt", "s16"), 22050),
+                                  ("s24", ("-sample_fmt", "s32", "-bits_per_raw_sample", "24"), 96000),
+                                  ("mono", ("-ac", "1", "-sample_fmt", "s16"), 48000)):
+            with self.subTest(label):
+                source = make(self.src / f"{label}.flac", *args, rate=rate, lead=1)
+                mp.publish([(source, self.dest("show.flac"))])
+                track = Track.objects.get(filepath=str(self.dest("show.flac")))
+                self.assertEqual(self.dest("show.flac").read_bytes(), source.read_bytes())
+                self.assertEqual(track.sample_rate, rate)
+                self.consistent("show.flac")
+        for name, args, rate in (("a.mp2", ("-c:a", "mp2"), 48000), ("a.m4a", ("-c:a", "aac"), 44100),
+                                 ("a.mp3", MP3, 22050), ("a.ogg", ("-c:a", "libvorbis"), 44100)):
+            with self.subTest(name):
+                mp.publish([(make(self.src / name, *args, rate=rate), self.dest(name))])
+                self.consistent(name)
+
+    def test_a_corrupt_replacement_changes_nothing(self):
+        self.last_good()
+        before, witness = self.state(), audio_identity.stat_source(self.dest())
+        self.assertEqual(before["wave"], waveform_cache.TRUSTED)
+        with self.assertRaises(mp.PublicationFailed) as caught:
+            mp.publish([(corrupt(self.new()), self.dest())])
+        self.assertEqual((caught.exception.code, caught.exception.last_good), ("validation", "retained"))
+        self.assertEqual(self.state(), before)
+        self.assertEqual(audio_identity.stat_source(self.dest()), witness, "the live file was touched")
+        self.assertEqual(self.admit()[1], None)
+        self.settled()
+
+    def test_truncated_empty_and_non_audio_are_refused(self):
+        self.last_good("show.flac")
+        before = self.state("show.flac")
+        whole = self.new("whole.flac").read_bytes()
+        for label, data in (("truncated", whole[:len(whole) * 3 // 4]), ("empty", b""), ("text", b"<html>404</html>" * 99)):
+            with self.subTest(label), self.assertRaises(mp.PublicationFailed):
+                (self.src / "bad.flac").write_bytes(data)
+                mp.publish([(self.src / "bad.flac", self.dest("show.flac"))])
+            self.assertEqual(self.state("show.flac"), before)
+
+    def test_a_failure_after_validation_restores_media_markers_and_trust(self):
+        self.last_good()
+        before, source = self.state(), self.new()
+        real_replace = os.replace
+
+        def no_rename(a, b):
+            if Path(b) == self.dest() and "staging" in str(a):
+                raise OSError(28, "No space left on device")
+            return real_replace(a, b)
+
+        def after_everything(*args, **kwargs):
+            raise RuntimeError("late failure")
+        failures = {
+            "rename": patch.object(os, "replace", no_rename),
+            "markers": patch.object(cue_markers, "apply_calculation", side_effect=RuntimeError("marker authority")),
+            "waveform": patch.object(waveform_cache, "promote", side_effect=waveform_cache.WaveformBusy("locked")),
+            "metadata": patch("library.management.commands.sync_track_file.parse_tags", side_effect=ValueError("tags")),
+            "after the waveform": patch.object(analyze_tracks, "_clear_processed_analysis_request", after_everything),
+        }
+        for label, failure in failures.items():
+            with self.subTest(label), failure, self.assertRaises(mp.PublicationFailed) as caught:
+                mp.publish([(source, self.dest())])
+            self.assertEqual(caught.exception.last_good, "retained", label)
+            self.assertEqual(self.state(), before, label)
+            self.consistent()
+            self.settled()
+        mp.publish([(source, self.dest())])
+        self.consistent()
+
+    def test_losing_the_database_connection_mid_publication_restores_the_last_episode(self):
+        self.last_good()
+        before = self.state()
+        real = cue_markers.apply_calculation
+
+        def cut(*args, **kwargs):
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_backend_pid()")
+                pid = cursor.fetchone()[0]
+            other = connections.create_connection("default")
+            with other.cursor() as cursor:
+                cursor.execute("SELECT pg_terminate_backend(%s)", [pid])
+            other.close()
+            time.sleep(0.2)
+            return real(*args, **kwargs)
+        with patch.object(cue_markers, "apply_calculation", cut), self.assertRaises(mp.PublicationFailed) as caught:
+            mp.publish([(self.new(), self.dest())])
+        mp.recover_all()
+        self.assertIn(caught.exception.last_good, ("retained", "uncertain"))
+        self.assertEqual(self.state(), before)
+        self.settled()
+
+    def test_a_first_delivery_that_fails_leaves_nothing(self):
+        with patch.object(cue_markers, "apply_calculation", side_effect=RuntimeError("x")), \
+                self.assertRaises(mp.PublicationFailed) as caught:
+            mp.publish([(self.new(), self.dest())])
+        self.assertEqual(caught.exception.last_good, "none")
+        self.assertFalse(self.dest().exists())
+        self.assertFalse(Track.objects.filter(filepath=str(self.dest())).exists())
+        self.settled()
+
+    def test_a_library_import_never_registers_a_staged_file(self):
+        """With --category the importer takes any folder, and staging holds a whole valid file until it is published."""
+        self.last_good()
+        staged = self.lib / mp.CONTROL_DIRNAME / "staging" / "token" / "0" / "seg1.mp3"
+        staged.parent.mkdir(parents=True)
+        shutil.copyfile(self.new(), staged)
+        shutil.copyfile(self.new("other.mp3", seconds=5), self.dest("imported.mp3"))
+        call_command("import_songs", str(self.lib), category="Show", stdout=StringIO(), stderr=StringIO())
+        self.assertEqual(sorted(Track.objects.values_list("filepath", flat=True)),
+                         sorted([str(self.dest()), str(self.dest("imported.mp3"))]))
+
+    def test_destinations_outside_a_category_folder_are_refused(self):
+        source = self.new()
+        for dest in (self.lib / "x.mp3", self.lib / "Nowhere" / "x.mp3", self.src / "x.mp3", self.dest(".x.mp3"),
+                     self.dest("x.wav"), self.lib / "Show" / ".." / ".." / "x.mp3"):
+            with self.subTest(str(dest)), self.assertRaises(mp.PublicationFailed) as caught:
+                mp.publish([(source, dest)])
+            self.assertEqual(caught.exception.code, "configuration")
+
+
+class LegacyReplacement(Replacement):
+    backend = "legacy"
+
+
+class Episodes(Fixture, TransactionTestCase):
+    NAMES = ("seg1.mp3", "seg2.mp3", "seg3.mp3")
+
+    def setUp(self):
+        self.station()
+        for number, name in enumerate(self.NAMES):
+            self.last_good(name, tone=300 + 50 * number)
+        self.before = [self.state(name) for name in self.NAMES]
+        self.sources = [self.new(f"n{number}.mp3", tone=600 + 50 * number) for number in range(3)]
+        self.items = [(source, self.dest(name)) for source, name in zip(self.sources, self.NAMES)]
+
+    def states(self):
+        return [self.state(name) for name in self.NAMES]
+
+    def test_one_bad_segment_publishes_none_wherever_it_is(self):
+        clean = [source.read_bytes() for source in self.sources]
+        for bad in range(3):
+            for source, data in zip(self.sources, clean):
+                source.write_bytes(data)
+            corrupt(self.sources[bad])
+            with self.subTest(bad), self.assertRaises(mp.PublicationFailed) as caught:
+                mp.publish(self.items)
+            self.assertEqual(caught.exception.path, self.dest(self.NAMES[bad]))
+            self.assertEqual(self.states(), self.before)
+
+    def test_a_good_episode_publishes_every_segment(self):
+        mp.publish(self.items)
+        self.assertEqual([state["bytes"] for state in self.states()], [mp._digest(source) for source in self.sources])
+        for name in self.NAMES:
+            self.consistent(name)
+
+    def test_a_failure_at_the_last_segment_restores_the_whole_episode(self):
+        real, calls = cue_markers.apply_calculation, []
+
+        def third(*args, **kwargs):
+            calls.append(args)
+            if len(calls) == 3:
+                raise RuntimeError("third segment")
+            return real(*args, **kwargs)
+        with patch.object(cue_markers, "apply_calculation", third), self.assertRaises(mp.PublicationFailed) as caught:
+            mp.publish(self.items)
+        self.assertEqual(caught.exception.path, self.dest("seg3.mp3"))
+        self.assertEqual(self.states(), self.before)
+        self.settled()
+
+
+class Death(Fixture, TransactionTestCase):
+    """SIGKILL of a real publisher with its own database session, at each boundary of the commit."""
+    NAMES = ("seg1.mp3", "seg2.mp3")
+
+    def setUp(self):
+        self.station()
+        for name in self.NAMES:
+            self.last_good(name)
+        self.before = [self.state(name) for name in self.NAMES]
+        self.sources = [self.new(f"n{number}.mp3", tone=700 + number) for number in range(2)]
+
+    def killed(self, hook):
+        connections.close_all()
+        pid = os.fork()
+        if pid == 0:
+            try:
+                hook(lambda: os.kill(os.getpid(), signal.SIGKILL))
+                mp.publish([(source, self.dest(name)) for source, name in zip(self.sources, self.NAMES)])
+            finally:
+                os._exit(0)
+        self.assertEqual(os.waitpid(pid, 0)[1] & 127, signal.SIGKILL)
+        deadline = time.monotonic() + 5      # the server notices the closed session
+        while time.monotonic() < deadline:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                               "AND pid <> pg_backend_pid() AND state LIKE 'idle in transaction%%'")
+                if not cursor.fetchone()[0]:
+                    break
+            time.sleep(0.05)
+
+    def states(self):
+        return [self.state(name) for name in self.NAMES]
+
+    @staticmethod
+    def on_call(target, attribute, number, before=False):
+        def hook(kill):
+            real, calls = getattr(target, attribute), [0]
+
+            def wrapped(*args, **kwargs):
+                calls[0] += 1
+                if before and calls[0] == number:
+                    kill()
+                result = real(*args, **kwargs)
+                if calls[0] == number:
+                    kill()
+                return result
+            setattr(target, attribute, wrapped)
+        return hook
+
+    def test_every_boundary_recovers_to_one_whole_episode(self):
+        boundaries = {
+            "while validating": (self.on_call(mp, "_decode", 1), False, False),
+            "first journal written": (self.on_call(mp, "_journal", 1), True, False),
+            "both journals written": (self.on_call(mp, "_journal", 2), True, False),
+            "first segment renamed and applied": (self.on_call(analyze_tracks, "_clear_processed_analysis_request", 1), True, False),
+            "second segment applied, not committed": (self.on_call(analyze_tracks, "_clear_processed_analysis_request", 2), True, False),
+            "committed, journals still there": (self.on_call(mp, "_release", 1, before=True), True, True),
+            "one journal finished": (self.on_call(mp, "_finish", 1), True, True),
+        }
+        for label, (hook, journaled, published) in boundaries.items():
+            with self.subTest(label):
+                self.killed(hook)
+                refused = [self.admit(name)[1] for name in self.NAMES]
+                self.assertEqual(any(refused), journaled, refused)
+                self.assertTrue(all(reason is None or isinstance(reason, mp.Busy) for reason in refused))
+                # Where the media and the database disagree, the deck must be refused.
+                for name, reason, before in zip(self.NAMES, refused, self.before):
+                    now = self.state(name)
+                    if (now["bytes"] != before["bytes"]) != (now["revision"] != before["revision"]):
+                        self.assertIsNotNone(reason, f"{label}: {name} was admitted with the wrong timing")
+                call_command("analyze_tracks", stdout=StringIO())
+                now = self.states()
+                if published:
+                    self.assertEqual([state["bytes"] for state in now], [mp._digest(source) for source in self.sources])
+                else:
+                    self.assertEqual(now, self.before)
+                for name in self.NAMES:
+                    self.consistent(name)
+                    self.assertIsNone(self.admit(name)[1])
+                self.assertEqual(mp.recover_all(), {})
+                if published:
+                    mp.publish([(self.src / f"old-{name}", self.dest(name)) for name in self.NAMES])
+                    self.before = self.states()
+
+    def test_recovery_itself_may_die_and_is_repeated(self):
+        self.killed(self.on_call(analyze_tracks, "_clear_processed_analysis_request", 2))
+        for target, attribute in ((mp, "_restore_cache"), (mp, "_finish")):
+            connections.close_all()
+            pid = os.fork()
+            if pid == 0:
+                try:
+                    self.on_call(target, attribute, 1, before=True)(lambda: os.kill(os.getpid(), signal.SIGKILL))
+                    mp.recover_all()
+                finally:
+                    os._exit(0)
+            os.waitpid(pid, 0)
+            self.assertIsInstance(self.admit("seg2.mp3")[1], mp.Busy)
+        mp.recover_all()
+        self.assertEqual(self.states(), self.before)
+        self.assertEqual(len(list((self.lib / mp.CONTROL_DIRNAME / "staging").iterdir())), 1)
+        with patch.object(mp, "STAGING_ABANDONED_SECONDS", 0):
+            mp.recover_all()
+        self.settled()
+
+    def test_the_next_delivery_recovers_first_and_the_interruption_is_reported(self):
+        self.killed(self.on_call(analyze_tracks, "_clear_processed_analysis_request", 2))
+        mp.publish([(self.sources[0], self.dest("seg1.mp3"))])
+        self.assertIn("interrupted while publishing", self.sent[0][1])
+        self.assertIn("it was restored", self.sent[0][1])
+        self.assertEqual(self.state("seg1.mp3")["bytes"], mp._digest(self.sources[0]))
+        mp.recover_all()
+        self.assertEqual(self.state("seg2.mp3"), self.before[1])
+
+    def test_a_recall_during_recovery_is_not_undone(self):
+        self.killed(self.on_call(analyze_tracks, "_clear_processed_analysis_request", 1))
+        call_command("remove_track_file", str(self.dest("seg1.mp3")), stdout=StringIO())
+        mp.recover_all()
+        self.assertFalse(self.dest("seg1.mp3").exists())
+        self.assertFalse(Track.objects.filter(filepath=str(self.dest("seg1.mp3"))).exists())
+        self.assertEqual(self.state("seg2.mp3"), self.before[1])
+
+    def test_without_a_commit_record_the_file_stays_fenced_and_says_so_once(self):
+        self.killed(self.on_call(analyze_tracks, "_clear_processed_analysis_request", 2))
+        with patch.object(mp, "_transaction_state", return_value=None):
+            for _ in range(3):
+                self.assertEqual(set(mp.recover_all().values()), {mp.UNRESOLVED})
+            with self.assertRaises(mp.PublicationFailed) as caught:
+                mp.publish([(self.sources[0], self.dest("seg1.mp3"))])
+        self.assertEqual(caught.exception.last_good, "uncertain")
+        self.assertIsInstance(self.admit()[1], mp.Busy)
+        self.assertEqual(len(self.sent), 2, "one alert for each segment")
+        self.assertIn("recall this file", self.sent[0][1])
+
+
+class Contention(Fixture, TransactionTestCase):
+    def setUp(self):
+        self.station()
+        self.last_good()
+        self.source = self.new()
+
+    def during_validation(self, action):
+        real = mp._decode
+
+        def decode(*args):
+            prepared = real(*args)
+            action()
+            return prepared
+        return patch.object(mp, "_decode", decode)
+
+    def test_a_file_or_track_changed_meanwhile_is_never_overwritten(self):
+        other = self.new("other.mp3", tone=999)
+
+        def replaced():
+            self.dest().write_bytes(other.read_bytes())
+        with self.during_validation(replaced), self.assertRaises(mp.PublicationFailed) as caught:
+            mp.publish([(self.source, self.dest())])
+        self.assertEqual(caught.exception.code, "changed")
+        self.assertEqual(self.dest().read_bytes(), other.read_bytes())
+
+        def recalled():
+            call_command("remove_track_file", str(self.dest()), stdout=StringIO())
+        with self.during_validation(recalled), self.assertRaises(mp.PublicationFailed):
+            mp.publish([(self.source, self.dest())])
+        self.assertFalse(self.dest().exists())
+        self.settled()
+
+    def test_an_analysis_of_the_old_audio_cannot_land_on_the_new(self):
+        track = Track.objects.get(filepath=str(self.dest()))
+        config = AnalysisConfig.load()
+        values = (config.analysis_sample_rate, config.analysis_window_seconds, config.waveform_points,
+                  config.next_start_threshold_db, config.cue_in_threshold_db, config.cue_in_min_seconds)
+        row = (track.pk, track.filepath, track.filename, track.duration_seconds, track.title, track.artist.name, "")
+        from library.services import stereo_analysis
+        real, once = stereo_analysis.analyze, []
+
+        def analyze(path, *args, **kwargs):
+            result = real(path, *args, **kwargs)
+            if not once:
+                once.append(1)
+                mp.publish([(self.source, self.dest())])
+            return result
+        with patch.object(stereo_analysis, "analyze", analyze):
+            outcome = analyze_tracks.analyze_one_track(row, values, self.waves, True)
+        self.assertFalse(outcome)
+        self.assertEqual(self.state()["bytes"], mp._digest(self.source))
+        self.consistent()
+
+    def test_an_operators_marker_edit_of_the_old_audio_is_stale_after_the_replacement(self):
+        revision = self.state()["revision"]
+        mp.publish([(self.source, self.dest())])
+        after = self.state()
+        track = Track.objects.get(filepath=str(self.dest()))
+        self.assertNotEqual(track.cue_marker_revision, revision)
+        outcome = cue_markers.apply_calculation(track.pk, {"cue_in_seconds": 0.1}, basis_revision=revision,
+                                                source=cue_markers.SOURCE_ANALYSIS)
+        self.assertFalse(outcome.ok)
+        self.assertEqual(self.state()["cue"], after["cue"])
+
+    def test_two_deliveries_of_one_file_are_serialized(self):
+        second, errors = self.new("second.mp3", tone=880, lead=2), []
+
+        def deliver(source):
+            try:
+                mp.publish([(source, self.dest())])
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+            finally:
+                connections.close_all()
+        threads = [threading.Thread(target=deliver, args=(source,)) for source in (self.source, second)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+        self.assertEqual(errors, [])
+        self.assertIn(self.state()["bytes"], {mp._digest(self.source), mp._digest(second)})
+        self.consistent()
+        self.settled()
+
+    def test_no_publication_or_database_lock_is_held_while_decoding(self):
+        seen = []
+
+        def probe():
+            seen.append((self.admit()[1], connection.in_atomic_block))
+        with self.during_validation(probe):
+            mp.publish([(self.source, self.dest())])
+        self.assertEqual(seen, [(None, False)])
+
+    def test_a_deck_never_opens_between_the_rename_and_the_commit(self):
+        seen, real = [], cue_markers.apply_calculation
+
+        def apply(*args, **kwargs):
+            thread = threading.Thread(target=lambda: (seen.append(self.admit()[1]), connections.close_all()))
+            thread.start()
+            thread.join(20)
+            return real(*args, **kwargs)
+        with patch.object(cue_markers, "apply_calculation", apply):
+            mp.publish([(self.source, self.dest())])
+        self.assertIsInstance(seen[0], mp.Busy)
+        self.assertIsNone(self.admit()[1])
+
+    def test_a_queued_copy_of_the_track_gets_the_timing_of_the_audio_it_opens(self):
+        queued = Track.objects.get(filepath=str(self.dest()))
+        mp.publish([(self.source, self.dest())])
+        with ExitStack() as scope:
+            opened, refusal = mp.authorize_open(queued, scope)
+        self.assertIsNone(refusal)
+        self.assertNotEqual(queued.cue_in_seconds, opened.cue_in_seconds)
+        self.assertEqual(opened.cue_in_seconds, self.state()["cue"])
+
+    def test_unreadable_timing_refuses_the_deck_instead_of_raising(self):
+        track = Track.objects.get(filepath=str(self.dest()))
+        with patch.object(Track._base_manager.__class__, "select_related", side_effect=OperationalError("gone")), \
+                ExitStack() as scope:
+            opened, reason = mp.authorize_open(track, scope)
+        self.assertIsNone(opened)
+        self.assertIn("could not be read", reason)
+
+    def test_the_decode_is_handed_over_only_when_there_is_one(self):
+        """A worker that still has the previous analyze_one_track loaded can call the new sync_track_file."""
+        from library.management.commands import sync_track_file as sync
+        with patch.object(sync, "analyze_one_track", return_value=True) as analyze:
+            sync.sync_track_file(str(self.dest()))
+        self.assertNotIn("prepared", analyze.call_args.kwargs)
+
+    def test_ordinary_music_costs_no_query_and_survives_an_unusable_lock_folder(self):
+        track = Track(pk=999999, filepath=str(self.dest("music.mp3")))
+        with self.assertNumQueries(0), ExitStack() as scope:
+            self.assertEqual(mp.authorize_open(track, scope), (track, None))
+        with patch.object(os, "open", side_effect=PermissionError(13, "denied")), ExitStack() as scope:
+            self.assertEqual(mp.authorize_open(track, scope), (track, None))
+
+
+class Reporting(Fixture, TransactionTestCase):
+    def setUp(self):
+        self.station()
+
+    def run_command(self, *items):
+        out = StringIO()
+        arguments = [value for item in items for value in ("--item", str(item[0]), str(item[1]))]
+        try:
+            call_command("publish_media", *arguments, stdout=out)
+            failed = None
+        except CommandError as exc:
+            failed = str(exc)
+        return json.loads(out.getvalue().strip().splitlines()[-1]), failed
+
+    def test_a_refusal_sends_one_complete_alert_then_stays_quiet_until_it_recovers(self):
+        self.last_good()
+        bad = corrupt(self.new())
+        reasons = set()
+        for _ in range(4):
+            facts, error = self.run_command((bad, self.dest()))
+            reasons.add(facts["reason"])
+        self.assertEqual(len(reasons), 1, "a repeat must read the same, or the scripts report it as new")
+        self.assertIn("seg1.mp3", error)
+        self.assertEqual(len(self.sent), 1)
+        subject, body = self.sent[0]
+        self.assertEqual(subject, "[IsadoraAir] CRITICAL: The Weekly Show NOT UPDATED")
+        for line in ("Segment: seg1.mp3", "Reason: the audio did not decode cleanly", "New audio published: No",
+                     "Last-good audio kept: Yes", "Action needed: Yes"):
+            self.assertIn(line, body)
+        self.assertNotIn(str(self.lib), body + json.dumps(facts))
+        self.assertFalse(facts["published"])
+        self.assertEqual(SystemEvent.objects.filter(category="media_delivery", level="critical").count(), 1)
+        facts, error = self.run_command((self.new(), self.dest()))
+        self.assertIsNone(error)
+        self.assertTrue(facts["published"])
+        self.assertEqual([subject for subject, _ in self.sent][1:], ["[IsadoraAir] The Weekly Show delivery recovered"])
+        self.run_command((self.new(), self.dest()))
+        self.assertEqual(len(self.sent), 2)
+
+    def test_new_bad_audio_waits_only_for_the_cooldown(self):
+        self.last_good()
+        self.run_command((corrupt(self.new()), self.dest()))
+        self.run_command((corrupt(self.new(tone=901)), self.dest()))
+        self.assertEqual(len(self.sent), 1)
+        NotificationConfig.objects.update(cooldown_minutes=0)
+        self.run_command((corrupt(self.new(tone=902)), self.dest()))
+        self.assertEqual(len(self.sent), 2)
+
+    def test_a_broken_notification_path_never_changes_the_result(self):
+        self.last_good()
+        before = self.state()
+        with patch("monitoring.services.notify.send_operational_email", side_effect=RuntimeError("smtp")):
+            facts, error = self.run_command((corrupt(self.new()), self.dest()))
+        self.assertEqual(facts["notification"], "failed")
+        self.assertIsNotNone(error)
+        self.assertEqual(self.state(), before)
+
+
+class EngineAdmission(Fixture, claim.ClaimFixture, TransactionTestCase):
+    """The real queue path and the real deck-open authority; only GStreamer construction is a stand-in."""
+    def setUp(self):
+        claim.ClaimFixture.setUp(self)
+        del self.state                       # the swap fixture's engine state hides Fixture.state
+        self.station()
+        self.track = self.last_good()
+        LogItem.objects.filter(pk=self.items[1].pk).update(track=self.track)
+        self.engine.log_items = list(self.log.items.select_related("track", "category", "category__kind").order_by("position"))
+        stand_in, engine = self.engine._create_deck, self.engine
+
+        @eng._require_deck_open_authority
+        def create(self_, slot, item, resume_position_ns=None, **kwargs):
+            return stand_in(slot, item)
+        engine._create_deck = MethodType(create, engine)
+
+    def test_a_busy_file_is_retried_as_the_same_occurrence_with_the_new_timing(self):
+        wanted = self.items[1].pk
+        stale = self.engine.log_items[1].track
+        with mp._exclusive([self.dest()], "lock", 1):
+            self.start()
+            self.assertEqual(self.opened, [])
+            self.assertEqual(self.engine.log_items[self.engine._queue_cursor].pk, wanted)
+        self.assertIsNone(LogItem.objects.get(pk=wanted).playback_claimed_at)
+        mp.publish([(self.new(), self.dest())])
+        self.start()
+        self.assertEqual(self.opened[0][1], wanted)
+        deck = self.engine.decks["B"]
+        self.assertEqual(deck.log_item.track.cue_in_seconds, self.state()["cue"])
+        self.assertNotEqual(deck.log_item.track.cue_in_seconds, stale.cue_in_seconds)
+
+    def test_a_refused_episode_leaves_the_approved_log_playing_the_last_good_one(self):
+        before = self.state()
+        with self.assertRaises(mp.PublicationFailed):
+            mp.publish([(corrupt(self.new()), self.dest())])
+        self.start()
+        self.assertEqual(self.opened[0][1:3], (self.items[1].pk, self.track.pk))
+        self.assertEqual(self.engine.decks["B"].log_item.track.cue_in_seconds, before["cue"])
+
+    def test_an_unrecovered_interruption_is_skipped_after_the_bounded_retries(self):
+        mp._write_json(mp._file(self.dest(), "json"), {"path": str(self.dest())})
+        for _ in range(eng.CLAIM_CONTENTION_MAX_ATTEMPTS + 1):
+            self.start()
+        self.assertEqual(self.opened[0][1], self.items[2].pk)

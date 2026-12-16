@@ -11,6 +11,7 @@ from mutagen.mp4 import MP4Info
 
 from library.models import Album, Artist, Category, Genre, Track
 from library.services import audio_identity
+from library.services.media_publication import CONTROL_DIRNAME
 from library.services.related_artists import resolve_fallback_metadata
 
 _PROJECTED_SPOKEN = re.compile(r"spoken-[0-9a-f]{32}\.flac")
@@ -298,7 +299,9 @@ class Command(BaseCommand):
 
         self.stdout.write(f"Scanning: {root}\n")
 
-        for dirpath, _dirnames, filenames in os.walk(root):
+        for dirpath, dirnames, filenames in os.walk(root):
+            # Deliveries still being validated, never Library files (library.services.media_publication).
+            dirnames[:] = [name for name in dirnames if name != CONTROL_DIRNAME]
             for name in filenames:
                 filepath = Path(dirpath) / name
                 ext = filepath.suffix.lower()

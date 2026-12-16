@@ -13,7 +13,7 @@ from django.db import transaction
 from django.db.models import Q
 
 from library.models import AnalysisConfig, Track
-from library.services import audio_identity, cue_markers, stereo_analysis, waveform_cache
+from library.services import audio_identity, cue_markers, media_publication, stereo_analysis, waveform_cache
 from library.services.related_artists import extract_credited_artists, merge_related_artists
 from monitoring.models import emit_event
 # Aliased on import: this file uses `existing_artist_names_casefolded`
@@ -436,7 +436,8 @@ def _clear_processed_analysis_request(track_id, basis, *, expected_path=None):
 
 def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_casefolded=None, *,
                       media_replaced=False, source=cue_markers.SOURCE_ANALYSIS, requested_by=None,
-                      override=(), override_confirmed=False, keep_previous_waveform=False, update_track_metadata=True):
+                      override=(), override_confirmed=False, keep_previous_waveform=False, update_track_metadata=True,
+                      prepared=None):
     """Analyze exactly one track (waveform + cue points + related artists),
     writing results directly to the DB and a waveform JSON file. `row` is
     (track_id, filepath, filename, duration, title, artist_name,
@@ -462,7 +463,12 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     Both backends bind their outputs to a source witness. Legacy analysis keeps its historical
     best-effort waveform policy. D4-P requires strict identity and a complete stereo result,
     then pairs the M2 cache promotion with the marker and metadata transaction. If a Track
-    changes during decoding or publication, another pass can analyze the current file."""
+    changes during decoding or publication, another pass can analyze the current file.
+
+    ``prepared`` (library.services.media_publication) is a strict decode of exactly this file made
+    before it was published. Nothing is decoded here; on either backend the markers, metadata and
+    waveform are then one publication, and the promotion is handed back to the caller, whose
+    transaction decides it."""
     (sample_rate, window_seconds, target_points,
      next_start_db, cue_in_db, cue_in_min) = cfg_values
     track_id, filepath, filename, duration, title, artist_name, existing_related = row
@@ -470,10 +476,11 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     if basis is None:
         return AnalysisOutcome(False, reason="Track not found")
 
-    backend = getattr(settings, "TRACK_ANALYSIS_BACKEND", "legacy")
+    backend = prepared.backend if prepared is not None else getattr(settings, "TRACK_ANALYSIS_BACKEND", "legacy")
     if backend not in ("legacy", "d4p"):
         return AnalysisOutcome(False, reason=f"Unsupported TRACK_ANALYSIS_BACKEND {backend!r}")
     d4p = backend == "d4p"
+    paired = d4p or prepared is not None      # the waveform and the markers are one publication
 
     # Auto-transcode WAV/AIF/AIFF to FLAC before analysis. No-op for
     # already-FLAC/MP3/etc tracks. Failure returns None -- skip this
@@ -492,7 +499,16 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     started_ns = time.time_ns()
     witness_before = audio_identity.stat_source(fp)
 
-    if d4p:
+    if prepared is not None:
+        if (sample_rate, window_seconds, target_points) != prepared.parameters:
+            return AnalysisOutcome(False, reason="the analysis settings changed while the file was validated")
+        if not audio_identity.same_content_witness(prepared.witness, witness_before):
+            return AnalysisOutcome(False, reason="the file is not the one that was validated")
+        started_ns, witness = prepared.started_ns, witness_before
+        times, envelope_db = prepared.times, prepared.envelope_db
+        samples_left, samples_right = prepared.samples_left, prepared.samples_right
+        identity, identity_problem = prepared.identity, ""
+    elif d4p:
         try:
             result = stereo_analysis.analyze(fp, witness_before, sample_rate, window_seconds, target_points)
         except stereo_analysis.AnalysisFailed as exc:
@@ -653,8 +669,8 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
         # D4-P treats the cache and the calculated markers as one publication.
         # The lease keeps another writer from replacing the cache before we
         # either commit the database changes or restore the previous cache.
-        with transaction.atomic() if d4p else nullcontext():
-            if d4p:
+        with transaction.atomic() if paired else nullcontext():
+            if paired:
                 current = (Track.objects.select_for_update().filter(pk=track_id)
                            .values_list("filepath", flat=True).first())
                 if current != filepath or not audio_identity.same_witness(witness, audio_identity.stat_source(fp)):
@@ -668,8 +684,9 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
                 media_replaced=media_replaced, audio_revision=audio_revision, duration=effective_duration,
             )
             if not marker_result.ok:
-                if d4p and marker_result.error:
-                    raise waveform_cache.PromotionRefused("marker_authority", marker_result.error)
+                if paired and (marker_result.error or prepared is not None):
+                    raise waveform_cache.PromotionRefused(
+                        "marker_authority", marker_result.error or marker_result.conflict)
                 print(f"  Track {track_id}: calculated cue markers not applied: "
                       f"{marker_result.conflict or marker_result.error}")
             if payload is None:
@@ -678,23 +695,25 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
                 try:
                     promotion = waveform_cache.promote(
                         track_id, payload, wave_dir, expected_source=witness,
-                        keep_previous=(d4p or keep_previous_waveform),
+                        keep_previous=(paired or keep_previous_waveform),
                     )
                     update_fields["waveform_path"] = str(promotion.path)
                 except (waveform_cache.PromotionRefused, waveform_cache.WaveformBusy, OSError) as exc:
-                    if d4p:
+                    if paired:
                         raise
                     waveform_error = str(exc) or type(exc).__name__
             if update_fields:
                 Track.objects.filter(id=track_id).update(**update_fields)
             _clear_processed_analysis_request(track_id, basis)
     except BaseException as exc:
-        if (d4p or keep_previous_waveform) and promotion is not None:
+        if (paired or keep_previous_waveform) and promotion is not None:
             promotion.undo()
-        if d4p and isinstance(exc, (waveform_cache.PromotionRefused, waveform_cache.WaveformBusy, OSError)):
+        if paired and isinstance(exc, (waveform_cache.PromotionRefused, waveform_cache.WaveformBusy, OSError)):
             return AnalysisOutcome(False, reason="waveform publication failed", waveform_error=str(exc))
         raise
-    if d4p and promotion is not None and not keep_previous_waveform:
+    if prepared is not None:
+        prepared.promotion = promotion
+    elif d4p and promotion is not None and not keep_previous_waveform:
         try:
             promotion.discard()
         except OSError as exc:
@@ -724,6 +743,7 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
+        media_publication.recover_all()
         force = options["force"]
         limit = options["limit"]
 
@@ -766,6 +786,8 @@ class Command(BaseCommand):
         skipped = 0
 
         for full_row in tracks:
+            # A delivery interrupted during a long batch does not wait for the batch to end.
+            media_publication.recover_all()
             # Split the row: analyze_one_track takes the original 7-tuple
             # (id, filepath, filename, duration, title, artist_name,
             # existing_related); the trailing two entries are the

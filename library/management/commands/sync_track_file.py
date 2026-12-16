@@ -14,7 +14,7 @@ from library.services.related_artists import resolve_fallback_metadata
 
 
 def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=False, metadata=None,
-                    expected_witness=None, adopt_track_id=None, bind=None):
+                    expected_witness=None, adopt_track_id=None, bind=None, prepared=None):
     """Sync exactly one file into the library and force fresh analysis.
     Built for ingestion pipelines (e.g. syndicated show fetchers) that write or replace a file
     at a known path under LIBRARY_ROOT and need the Track row's tags AND
@@ -70,6 +70,10 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
     the lock, so the caller can record its ownership of the Track atomically
     with its creation (or raise to roll the creation back). Every other caller
     passes none of these and is unchanged.
+
+    prepared: the finished strict decode of exactly this file, from
+    ``library.services.media_publication``, which validated it before it
+    was renamed here. It is applied instead of decoding the file again.
 
     Raises CommandError (a plain exception outside management-command
     context -- callers that aren't a Command themselves should just
@@ -212,9 +216,14 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
     )
     # New content at this path: the calculated markers rebind to it (protection that applied to
     # the replaced audio is superseded and audited by the cue-marker authority).
-    analyzed = analyze_one_track(row, cfg_values, wave_dir, force=True, media_replaced=not immutable_path)
+    # ``prepared`` is passed only when there is one: a long-lived worker that loaded the previous release's
+    # analyze_one_track keeps working until it is restarted.
+    analyzed = analyze_one_track(row, cfg_values, wave_dir, force=True, media_replaced=not immutable_path,
+                                 **({} if prepared is None else {"prepared": prepared}))
 
     if not analyzed:
+        if prepared is not None:
+            raise CommandError(f"the validated analysis could not be applied: {analyzed.waveform_error or analyzed.reason}")
         raise CommandError(
             f"Track row synced (id={track.id}) but analysis failed -- "
             f"check the file is readable by ffmpeg: {filepath}"
