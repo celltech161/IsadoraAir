@@ -925,6 +925,9 @@ def _trigger_current_temp():
         log.warning("Alert state changed but %s not found - skipping immediate broadcast trigger.",
                     CURRENT_TEMP_SCRIPT)
         return
+    if not os.path.exists(DATA_FILE):
+        log.info("Alert state changed; there are no local observations for a temperature announcement.")
+        return
     try:
         subprocess.Popen(
             [sys.executable, CURRENT_TEMP_SCRIPT, "--voice", "auto"],
@@ -1287,19 +1290,35 @@ def update_rds(data, trend):
 
 # ---------------- MAIN ----------------
 
-def _main_body():
+def _load_local_observations():
+    """(data, pressure trend) from the local weather station; None when there
+    is no file. Raises when the file is unusable."""
     if not os.path.exists(DATA_FILE):
         log.error("No weather data found at %s", DATA_FILE)
-        return
-
+        return None
     with open(DATA_FILE, "r") as f:
         data = json.load(f)
-
     pressure = float(data.get("baromrelin", 0))
     update_pressure_history(pressure)
-    p_trend = get_pressure_trend(pressure)
+    return data, get_pressure_trend(pressure)
 
+
+def _main_body():
+    # NWS alerts come from NWS alone: they are polled, reconciled and
+    # coordinated whatever the state of the local observations. A damaged
+    # observation file still fails the run, as before -- afterwards.
+    local, failure = None, None
+    try:
+        local = _load_local_observations()
+    except Exception as e:
+        failure = e
     update_wx_alerts()
+    if failure is not None:
+        log.error("Local weather data in %s is unusable; NWS alerts were processed without it.", DATA_FILE)
+        raise failure
+    if local is None:
+        return
+    data, p_trend = local
     update_rds(data, p_trend)
 
     now = datetime.now(timezone.utc)
