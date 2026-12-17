@@ -194,14 +194,19 @@ class PublicationFailureTests(FetchStatusHarness):
         self.assertTrue(self.snapshot_path.exists())
         self.assertIs(self.status()["ok"], False)
 
-    def test_the_rest_of_the_cycle_is_unchanged_by_a_publication_failure(self):
+    def test_a_publication_failure_changes_no_output_and_the_next_poll_finishes_it(self):
         self.cycle(feature("Tornado Warning", etn="0001"))               # baseline fingerprint, coordinator run 1
         self.feed(feature("Blizzard Warning", phen="BZ", etn="0003", what="Heavy snow."))
         with patch("os.replace", side_effect=self.failing_replace(self.snapshot_path)):
             update_local_wx_data.update_wx_alerts()
         self.assertEqual(self.coordinator_runs, 2)                        # coordinator still runs
-        self.assertEqual(self.current_temp_runs, 1)                       # headline change still triggers
-        self.assertIn("Blizzard Warning", (self.tmp / "warn.txt").read_text())   # warn.txt still written
+        self.assertEqual(self.current_temp_runs, 0)                       # snapshot, beep and wording stay together
+        self.assertNotIn("Blizzard Warning", (self.tmp / "warn.txt").read_text())
+        self.feed(status_code=503)
+        update_local_wx_data.update_wx_alerts()                           # even without NWS
+        self.assertEqual([e["event"] for e in json.loads(self.snapshot_path.read_text())], ["Blizzard Warning"])
+        self.assertIn("Blizzard Warning", (self.tmp / "warn.txt").read_text())
+        self.assertEqual(self.current_temp_runs, 1)
 
     def test_a_status_write_failure_on_top_of_a_publication_failure_stays_nonfatal(self):
         self.feed(feature())

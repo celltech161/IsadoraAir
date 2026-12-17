@@ -121,7 +121,7 @@ class UpgradeTests(ExpiryHarness):
     """Between the upgrade and the first poll only r0165's plain files exist."""
 
     def legacy(self, age):
-        (self.tmp / "nws_alert_outputs.json").unlink(missing_ok=True)
+        (self.tmp / "nws_alert_state.json").unlink(missing_ok=True)
         for name, text in (("alert.txt", "Alert Active\n"), ("warn.txt", "A Tornado Warning is in effect\n")):
             (self.tmp / name).write_text(text)
             stamp = (NOW - age).timestamp()
@@ -139,7 +139,7 @@ class UpgradeTests(ExpiryHarness):
 
     def test_a_damaged_record_file_is_not_an_error(self):
         self.legacy(timedelta(minutes=1))
-        (self.tmp / "nws_alert_outputs.json").write_text("{")
+        (self.tmp / "nws_alert_state.json").write_text("{")
         self.assertTrue(self.beeps())
         self.outage()
 

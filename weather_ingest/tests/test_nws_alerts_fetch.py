@@ -205,7 +205,7 @@ class EnvelopeTests(PollerHarness):
                                     feature(ident="A2", etn="0001", action="CAN", message_type="Cancel")],
                                    pagination=value))
                 self.assertEqual([e["key"][-4:] for e in self.snapshot()], ["0002", "0003"])
-                (self.tmp / "nws_alert_history.json").unlink(missing_ok=True)
+                self.state_path.unlink()
 
     def test_a_valid_next_page_is_reported_as_such(self):
         for address in ("https://api.weather.gov/alerts?cursor=eyJ0%3D&limit=500", "http://api.weather.gov/alerts"):

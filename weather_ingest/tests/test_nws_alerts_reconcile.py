@@ -371,6 +371,7 @@ class PartialAnswerTests(PollerHarness):
         for damaged in (None, "{not json"):
             with self.subTest(previous=damaged):
                 path.unlink(missing_ok=True)
+                self.state_path.unlink(missing_ok=True)
                 if damaged:
                     path.write_text(damaged)
                 self.body(json.dumps({"type": "FeatureCollection", "features": ["x"]}).encode())
@@ -420,12 +421,13 @@ class KansasCityStormTests(PollerHarness):
 
     def test_a_partial_answer_with_the_cancellation_ends_only_the_cancelled_counties(self):
         self.show(1)
-        self.at(datetime.fromisoformat(self.polls[2]["sent"]) - timedelta(minutes=5))
-        self.cycle(*self.polls[1]["active"])
-        previous = self.snapshot()
-        if not previous:                                     # the message itself has ended by then (existing policy)
-            self.at(datetime.fromisoformat(self.polls[1]["sent"]) + timedelta(hours=1))
-            self.cycle(*self.polls[1]["active"])
+        sent = datetime.fromisoformat(self.polls[2]["sent"])
+        self.at(sent - timedelta(minutes=5))
+        active = json.loads(json.dumps(self.polls[1]["active"]))
+        for f in active:                                     # the real message had expired by then (existing policy)
+            f["properties"]["expires"] = (sent + timedelta(hours=3)).isoformat()
+        self.assertTrue(self.cycle(*active))
+        self.at(sent + timedelta(minutes=1))
         entry, = self.partial(*self.polls[2]["ended"])
         self.assertEqual(entry["ugc"], ["KSZ025", "KSZ103", "KSZ104", "MOZ028"])
         self.assertLessEqual(set(self.KS_PLATTE), set(entry["counties"]))     # never a county too few

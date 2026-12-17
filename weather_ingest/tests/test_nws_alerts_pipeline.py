@@ -18,7 +18,7 @@ class PipelineTests(CoordinatorHarness, PollerHarness):
         CoordinatorHarness.setUp(self)
         # Both harnesses made a directory; the poller writes into the coordinator's.
         for name in ("WX_WATCHWARN_FILE", "ALERT_STATUS", "ALERT_DESCRIPTION", "ALERT_FINGERPRINT_FILE",
-                     "NWS_ALERT_FETCH_STATUS_FILE", "NWS_ALERT_OUTPUTS_FILE", "NWS_ALERT_HISTORY_FILE"):
+                     "NWS_ALERT_FETCH_STATUS_FILE", "NWS_ALERT_STATE_FILE"):
             p = patch.object(update_local_wx_data, name, self.tmp / getattr(update_local_wx_data, name).name)
             p.start()
             self.addCleanup(p.stop)

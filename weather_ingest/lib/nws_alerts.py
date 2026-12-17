@@ -7,19 +7,24 @@ docs/WEATHER_ALERT_COMBINED.md, "Multi-county NWS alerts".
 Vocabulary:
 
 * message  -- one NWS CAP message, identified by its CAP id.
-* event    -- one NWS event, identified by its VTEC office.phenomenon.significance.number (the snapshot "key").
+* event    -- one NWS event, identified by its VTEC office.phenomenon.significance.number (the snapshot "key") and the
+  year NWS issued it in, because the numbers start again every January.
 * segment  -- one live message of an event.  NWS often describes one event with several live messages that cover
   different areas with different details, so an event is never reduced to a single message.
 * complete -- the answer was fully understood, so an alert that is absent from it is over.
 * evidence -- a message whose CAP fields are all valid.  Only evidence can replace or cancel another message, only in
   the areas (UGC codes, as NWS issued them) both messages name, and only for the events that its valid VTEC elements
   or its explicit references name.
-* history  -- the evidence of earlier answers, kept in a file, so an older message cannot bring back what a newer one
-  ended, whatever the later answers contain.
+* history  -- the evidence of earlier answers, so an older message cannot bring back what a newer one ended, whatever
+  the later answers contain.
+* state    -- everything one answer led to: the spoken entries, the beep and headline records, and the history.  It
+  becomes valid as a whole, see "STATE".
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import sys
 import threading
@@ -187,6 +192,8 @@ class Message:
     key: str | None = None            # VTEC identity it is announced under; None when the message has none
     events: frozenset = frozenset()   # every VTEC event it says is in effect
     closes: frozenset = frozenset()   # every VTEC event it ends (CAN, EXP, UPG) in its areas
+    elements: tuple = ()              # its valid VTEC elements; identify() turns them into events and closes
+    first_reference: datetime | None = None   # the oldest sent time among its references
     sent: datetime | None = None
     sent_raw: str | None = None
     expires: str | None = None
@@ -195,6 +202,7 @@ class Message:
     same: tuple = ()
     references: frozenset = frozenset()
     supersedes: frozenset = frozenset()   # the references that may end or replace the message they name
+    cancel: bool = False              # a CAP cancellation
     damaged: bool = False             # some VTEC element is unreadable
     ended: str | None = None          # why it is not in effect, regardless of time
     evidence: bool = False
@@ -204,7 +212,9 @@ class Message:
     text_core: str | None = None
     props: dict | None = None         # None for an entry carried from the previous snapshot
     matched_before: bool = False      # carried: it covered a monitored county when it was stored
-    from_history: bool = False        # only what an earlier message ended; never announced
+    content: str | None = None        # digest of its content, for telling versions of one id apart
+    from_history: bool = False        # an earlier message: never announced, only what it ended counts
+    over: bool = False                # from the history: its own end has passed
 
     @property
     def deadline(self):
@@ -265,7 +275,7 @@ def parse_message(feature):
     raw_same = geocode.get("SAME") if isinstance(geocode.get("SAME"), list) else []
     same = tuple(sorted({s for s in raw_same if isinstance(s, str) and _SAME_RE.match(s)}))
 
-    references, raw_references = set(), p.get("references")
+    references, sent_references, raw_references = set(), [], p.get("references")
     if raw_references is not None and not isinstance(raw_references, list):
         issues.append("unreadable references")
         raw_references = []
@@ -275,22 +285,24 @@ def parse_message(feature):
             issues.append("unreadable references")
         else:
             references.add(target)
+            sent_references.append(wx_alert_state.parse_ts(reference.get("sent")))
 
     for name in ("headline", "description", "instruction", "areaDesc"):
         if p.get(name) is not None and not isinstance(p.get(name), str):
             issues.append(f"{name} is not text")
-    if p.get("parameters") is not None and not isinstance(p.get("parameters"), dict):
+    if "parameters" in p and not isinstance(p["parameters"], dict):
         issues.append("unreadable parameters")
 
     parameters = p.get("parameters") if isinstance(p.get("parameters"), dict) else {}
     evidence = not issues
-    vtec = _read_vtec(parameters.get("VTEC"))
+    vtec = _read_vtec(parameters["VTEC"]) if "VTEC" in parameters else _Vtec()
     if vtec.damaged:
         issues.append("unreadable VTEC")
-    key, ended, operational = _primary_event(event, vtec.live), None, True
-    if not vtec.live and not vtec.hides_live:
-        if vtec.ended:
-            key, ended = _primary_event(event, vtec.ended), "VTEC action " + "/".join(sorted(set(vtec.ended.values())))
+    live, ends = ([e for e in vtec.elements if (e[0] in _ENDED_ACTIONS) == wanted] for wanted in (False, True))
+    key, ended, operational = _primary_event(event, live), None, True
+    if not live and not vtec.hides_live:
+        if ends:
+            key, ended = _primary_event(event, ends), "VTEC action " + "/".join(sorted({e[0] for e in ends}))
         elif vtec.other:
             ended, operational = f"VTEC product class {min(vtec.other)}", False
         elif vtec.damaged:
@@ -301,35 +313,36 @@ def parse_message(feature):
         ended = f"status {status.capitalize()}"
 
     message = Message(
-        id=ident, event=event, key=key, events=frozenset(vtec.live), closes=frozenset(vtec.ended), sent=sent,
-        sent_raw=sent_raw, expires=times["expires"], ends=times["ends"], ugc=ugc, same=same,
+        id=ident, event=event, key=key, elements=tuple(sorted(vtec.elements)), sent=sent,
+        first_reference=min((r for r in sent_references if r), default=None), sent_raw=sent_raw, expires=times["expires"], ends=times["ends"], ugc=ugc, same=same,
         references=frozenset(references), damaged=bool(vtec.damaged), ended=ended, issues=issues,
         # An unreadable element leaves open which event an update speaks for; a CAP cancellation that names its
         # message needs no VTEC.
         supersedes=frozenset(references if message_type == "cancel" or not vtec.damaged else ()),
+        cancel=message_type == "cancel",
         headline=_text(p.get("headline")), props=p,
         evidence=evidence and operational and status == "actual" and message_type in ("alert", "update", "cancel"),
     )
+    message.content = hashlib.sha256(_content(message).encode("utf-8")).hexdigest()[:32]
     return message, [f"{event} {ident or '(no id)'}: {issue}" for issue in issues]
 
 
 @dataclass
 class _Vtec:
-    live: set = field(default_factory=set)         # event keys in effect
-    ended: dict = field(default_factory=dict)      # event key -> CAN, EXP or UPG
+    elements: set = field(default_factory=set)     # valid operational (action, event key, begin, end)
     other: set = field(default_factory=set)        # product classes of test and experimental elements
     damaged: int = 0
     hides_live: bool = False                       # a damaged element may have named an event in effect
 
 
 def _read_vtec(raw):
-    """Every element on its own, independent of their order.  A damaged one says nothing about any event and takes
-    nothing away from the valid ones, with one exception: an upgrade always comes with the event it upgrades to
-    (NWSI 10-1703, 2.1.2), so it ends nothing while that may be the unreadable part."""
+    """The supplied VTEC value, every element on its own and independent of their order.  NWS omits the parameter when
+    a message has no VTEC, so anything supplied that is not a list of elements is damaged, also null and an empty
+    list.  A damaged element says nothing about any event and takes nothing away from the valid ones, with one
+    exception: an upgrade always comes with the event it upgrades to (NWSI 10-1703, 2.1.2), so it ends nothing while
+    that may be the unreadable part."""
     result = _Vtec()
-    if raw is None or raw == []:
-        return result
-    for element in raw if isinstance(raw, list) else [None]:
+    for element in raw if isinstance(raw, list) and raw else [None]:
         match = _VTEC_RE.fullmatch(element.strip()) if isinstance(element, str) else None
         if match is None or not all(_vtec_time(t) for t in match.groups()[3:]) or (
                 match[3].endswith(".0000") and match[2] != "ROU"):
@@ -337,31 +350,30 @@ def _read_vtec(raw):
             result.hides_live |= not (isinstance(element, str) and _VTEC_NOT_LIVE_RE.match(element.strip()))
         elif match[1] != "O":
             result.other.add(match[1])
-        elif match[2] in _ENDED_ACTIONS:
-            result.ended[match[3]] = match[2]
         elif match[2] != "ROU":                    # a routine segment has no event
-            result.live.add(match[3])
-    if result.hides_live and not result.live:
-        result.ended = {key: action for key, action in result.ended.items() if action != "UPG"}
-    for key in result.live & set(result.ended):    # contradictory: it stays in effect
-        del result.ended[key]
+            result.elements.add(match.groups()[1:])
+    if result.hides_live and all(e[0] in _ENDED_ACTIONS for e in result.elements):
+        result.elements = {e for e in result.elements if e[0] != "UPG"}
     return result
 
 
 def _vtec_time(value):
-    if value == _VTEC_OPEN_TIME:
-        return True
+    """Is it a valid time group?  (``_utc`` reads it.)"""
+    return value == _VTEC_OPEN_TIME or _utc(value) is not None
+
+
+def _utc(value):
+    """The time of a VTEC time group, or None for the open time, a missing and an invalid value."""
     try:
-        datetime.strptime(value, "%y%m%dT%H%MZ")
-        return True
+        return datetime.strptime(value or "", "%y%m%dT%H%MZ").replace(tzinfo=timezone.utc)
     except ValueError:
-        return False
+        return None
 
 
-def _primary_event(name, keys):
+def _primary_event(name, elements):
     """The event a message is announced under: the one whose significance its CAP event name states."""
     significance = _SIGNIFICANCE.get(name.split()[-1].lower())
-    return min(keys, key=lambda key: (key.split(".")[2] != significance, key), default=None)
+    return min((e[1] for e in elements), key=lambda key: (key.split(".")[2] != significance, key), default=None)
 
 
 def _content(message):
@@ -389,7 +401,7 @@ def merge_repeats(messages):
         if message.id is None or message.props is None:          # nothing to compare a carried alert with
             unique.append(message)
             continue
-        by_id.setdefault(message.id, {}).setdefault(_content(message), message)
+        by_id.setdefault(message.id, {}).setdefault(message.content, message)
     for ident, versions in by_id.items():
         unique.extend(versions.values())
         if len(versions) > 1:
@@ -399,124 +411,205 @@ def merge_repeats(messages):
     return unique, issues
 
 
+# ---------------- IDENTITY ----------------
+#
+# A CAP id names one message and its content.  A VTEC key names one event only within the year NWS issued it in, and an
+# event can last into the next year under its old number.  Every rule below therefore compares the key *and* that year.
+
+def identify(messages):
+    """Set ``events`` and ``closes`` of all messages: the key and year of every event they declare in effect or end.
+
+    Oldest first, so each message can be tied to the event that an earlier one established.  An ending whose event
+    cannot be determined ends nothing; a live message then is an event of its own."""
+    known = {}
+    for message in sorted(messages, key=lambda m: (m.sent is not None, m.sent, m.id or "") if m.sent else (False,)):
+        years = {element: _issue_year(message, element, known.get(element[1], ())) for element in message.elements}
+        message.events = frozenset(f"{e[1]}.{year or '?' + str(message.id)}" for e, year in years.items()
+                                   if e[0] not in _ENDED_ACTIONS)
+        # One message that both ends and continues an event: it stays in effect.
+        message.closes = frozenset(f"{e[1]}.{year}" for e, year in years.items()
+                                   if e[0] in _ENDED_ACTIONS and year) - message.events
+        if message.evidence:
+            for (_action, key, _begin, end), year in years.items():
+                if year:
+                    known.setdefault(key, []).append((year, message.id, end))
+
+
+def _issue_year(message, element, known):
+    """The year (UTC) NWS issued this event in, or None.  ``known``: (year, message id, end) of earlier messages."""
+    action, _key, begin, end = element
+    if message.sent is None:
+        return None
+    sent = message.sent.astimezone(timezone.utc)
+    if action == "NEW":
+        return sent.year
+    linked = {year for year, ident, _end in known if ident in message.references}
+    if len(linked) == 1:
+        return linked.pop()
+    # The event is at least as old as its begin and as the oldest message this one refers to.
+    earliest = min((t.astimezone(timezone.utc) for t in (message.first_reference, _utc(begin)) if t), default=sent)
+    if earliest.year < sent.year:
+        return earliest.year
+    if _utc(end) and _utc(end).year < sent.year:
+        return _utc(end).year
+    # The same number can belong to an event of the old year: usually in January, for a river flood much later.  Only
+    # EXT and EXB change an event's end (NWSI 10-1703, 2.1.2), so any other action must state the end already known.
+    same_end = {year for year, _ident, known_end in known if known_end == end}
+    if len(same_end) == 1:
+        return same_end.pop()
+    years = {year for year, _ident, _end in known}
+    if action in ("EXT", "EXB") and len(years) == 1:
+        return years.pop()
+    return sent.year if sent.month > 1 or (message.first_reference and not known) else None
+
+
+def check_age(messages, now):
+    """Issues.  Withdraw what the history cannot judge: a message older than the history reaches back is not used at all
+    (NWS messages expire within about 30 hours), and one from the future ends nothing."""
+    issues = []
+    for message in messages:
+        if message.sent is None:
+            continue
+        if message.sent > now + _CLOCK_TOLERANCE:
+            message.evidence = False
+        elif message.sent <= now - HISTORY_RETENTION:
+            if not message.ended and (message.deadline is None or message.deadline > now):
+                issues.append(f"{message.event} {message.key or message.id}: sent more than "
+                              f"{HISTORY_RETENTION.days} days ago; not used")
+            message.evidence, message.ended = False, message.ended or "outdated"
+    return issues
+
+
+def check_repeats(messages, records):
+    """Issues.  A CAP id that was received earlier with other content: the first version counts, the new one is no
+    evidence."""
+    known, issues = {r["id"]: r["content"] for r in records}, []
+    for message in messages:
+        if known.get(message.id, message.content) != message.content:
+            message.evidence = False
+            issues.append(f"message {message.id} was received earlier with different content")
+    return issues
+
+
+# ---------------- RECONCILIATION ----------------
+
 def reconcile(messages):
     """``(live, issues)``: ``live`` is ``[(message, areas)]`` for every message that still says something.
 
-    A message loses an area only to evidence that names the same area code, is newer, and speaks about the same VTEC
-    event -- by ending it or by restating it -- or, where one side has no VTEC identity, references the message.  Areas
-    are compared as NWS issued them, never per county: a county can contain several forecast zones, and cancelling
-    one of them leaves the rest of the county under the warning.  A message about several events keeps an area while
-    one of them is still in effect there.  Whatever cannot be decided keeps the alert."""
+    A message loses an area only to evidence that names the same area code, is newer, and speaks about the same event
+    -- by ending it or by restating it -- or references the message (see _by_reference).  Areas are compared as NWS
+    issued them, never per county: a county can contain several forecast zones, and cancelling one of them leaves the
+    rest of the county under the warning.  A message about several events keeps an area while one of them is still in
+    effect there.  Whatever cannot be decided keeps the alert.
+
+    A message from the history counts only where what it said has ended since: until then its own alert is among the
+    messages, and an older version must stay usable if NWS lists only that."""
     messages, issues = merge_repeats(messages)
-    live = []
+    identify(messages)
+    by_event, by_reference = {}, {}
     for message in messages:
-        if message.ended:
+        if message.evidence:
+            for event in message.events | message.closes:
+                by_event.setdefault(event, []).append(message)
+            for ident in message.supersedes:
+                by_reference.setdefault(ident, []).append(message)
+    live, over = [], {}
+    earliest = datetime.min.replace(tzinfo=timezone.utc)
+    for message in sorted(messages, key=lambda m: m.sent or earliest, reverse=True):
+        if message.ended or message.over:
+            over[id(message)] = message.ugc
             continue
         left = {event: set(message.ugc) for event in message.events or (None,)}
-        for other in messages:
-            if other is message or not other.evidence or not (other.ugc & message.ugc):
-                continue
-            named = message.id is not None and message.id in other.supersedes
-            if message.sent is None and not named:
-                continue
-            for event, areas in left.items():
+        for event, areas in left.items():
+            for other in by_event.get(event, ()):
                 ends = event in other.closes
-                if not (ends or (named and _same_subject(other, event)) or (
-                        not other.ended and event in other.events)):
+                if other is message or message.sent is None or not (ends or not other.ended):
+                    continue
+                if other.sent > message.sent:
+                    areas -= other.ugc if ends or not other.from_history else over[id(other)]
+                elif ends and other.sent == message.sent and not other.from_history and other.ugc & message.ugc:
+                    issues.append(_equally_old(message))
+            for other in by_reference.get(message.id, ()):
+                if other is message or not _by_reference(other, message, event):
                     continue
                 if message.sent is None or other.sent > message.sent:
-                    areas -= other.ugc
-                elif (ends or other.ended) and other.sent == message.sent and not other.from_history:
-                    issues.append(f"{message.event} {message.key or message.id}: an equally old message ends the same "
-                                  "area; the alert is kept")
+                    areas -= over[id(other)] if other.from_history else other.ugc
+                elif other.ended and other.sent == message.sent and not other.from_history and other.ugc & message.ugc:
+                    issues.append(_equally_old(message))
         areas = frozenset().union(*left.values())
-        if areas or not message.ugc:
+        over[id(message)] = message.ugc - areas
+        if not message.from_history and (areas or not message.ugc):
             live.append((message, areas))
+    live.sort(key=lambda found: _order(found[0]))
     return live, sorted(set(issues))
 
 
-def _same_subject(other, event):
-    """May ``other``, which references a message about ``event`` (None: no VTEC identity), speak for it?  Where both
-    have VTEC, only for an event that both name."""
+def _equally_old(message):
+    return f"{message.event} {message.key or message.id}: an equally old message ends the same area; the alert is kept"
+
+
+def _by_reference(other, message, event):
+    """May ``other``, which references ``message``, end or replace it for ``event`` (None: no VTEC identity)?
+
+    Where both have VTEC, only for an event that both name.  A CAP cancellation needs nothing more: ending the messages
+    it names is all it says.  Any other message must also be about the same kind of alert."""
     stated = other.events | other.closes
-    return event is None or not stated or event in stated
+    if event is not None and stated and event not in stated:
+        return False
+    return other.cancel or other.event == message.event
 
 
 # ---------------- HISTORY ----------------
 
-HISTORY_FILENAME = "nws_alert_history.json"
-#: How long an ending is remembered after it was sent: until no older message about it can still be in effect.  NWS
-#: messages expire at most about 30 hours after they were sent (recorded national answers); an ending with a later
-#: stated end is kept until then, but never longer than the maximum.
-HISTORY_RETENTION, HISTORY_MAXIMUM = timedelta(days=7), timedelta(days=30)
-HISTORY_LIMIT = 5000                  # records; far above what 50 counties can produce in that time
+#: How long a message is remembered after it was sent, and how old a message may be to be used at all.  The two must be
+#: equal: then no message can be eligible after the evidence against it was dropped.
+HISTORY_RETENTION = timedelta(days=7)
 _CLOCK_TOLERANCE = timedelta(hours=1)
+_ACTIONS = frozenset("NEW CON EXT EXA EXB UPG CAN EXP COR".split())
 
 
-def _history_message(record, now):
-    """A stored record as the message that ends what it ended, or None when the record is unusable or outdated.
+def history_record(message):
+    return {"id": message.id, "content": message.content, "event": message.event, "sent": message.sent_raw,
+            "expires": message.expires, "ends": message.ends, "ended": bool(message.ended), "cancel": message.cancel,
+            "vtec": [list(e) for e in message.elements], "ugc": sorted(message.ugc),
+            "references": sorted(message.references), "supersedes": sorted(message.supersedes),
+            "first_reference": message.first_reference and message.first_reference.isoformat()}
 
-    A message that declared an event in effect ends it once its own stated end has passed: an older message cannot
-    extend it.  Until then it ends only what it ended explicitly -- the alert itself is in the snapshot, and an older
-    version of it must remain usable should that be lost."""
+
+def history_message(record, now):
+    """A stored record as a message, or None when it is unusable or outdated."""
     try:
-        def texts(name, pattern=None):
-            values = record[name]
-            if not isinstance(values, list) or not all(isinstance(v, str) and v and (
-                    pattern is None or pattern.match(v)) for v in values):
-                raise ValueError(name)
-            return frozenset(values)
-        sent = wx_alert_state.parse_ts(record["sent"])
-        over = wx_alert_state.parse_ts(record["over"])
-        events, closes = texts("events", VTEC_KEY_RE), texts("closes", VTEC_KEY_RE)
-        ugc, supersedes = texts("ugc", _UGC_RE), texts("supersedes")
-        ident = _text(record["id"])
-        if ident is None or sent is None or over is None or not ugc or not isinstance(record["ended"], bool):
+        texts = {}
+        for name in ("ugc", "references", "supersedes"):
+            if not isinstance(record[name], list) or not all(isinstance(v, str) and v for v in record[name]):
+                return None
+            texts[name] = frozenset(record[name])
+        elements = tuple(tuple(e) for e in record["vtec"])
+        if not all(len(e) == 4 and e[0] in _ACTIONS and VTEC_KEY_RE.match(e[1]) and _vtec_time(e[2])
+                   and _vtec_time(e[3]) for e in elements):
             return None
-    except (KeyError, TypeError, ValueError):
+        sent, deadline = wx_alert_state.parse_ts(record["sent"]), deadline_of(record)
+        if not (sent and deadline and _text(record["id"]) and _text(record["event"]) and _text(record["content"])
+                and texts["ugc"] and all(isinstance(record[name], bool) for name in ("ended", "cancel"))
+                and (record["first_reference"] is None or wx_alert_state.parse_ts(record["first_reference"]))):
+            return None
+    except (KeyError, TypeError, ValueError, AttributeError):
         return None
-    if sent > now + _CLOCK_TOLERANCE or now >= min(max(sent + HISTORY_RETENTION, over), sent + HISTORY_MAXIMUM):
+    if not now - HISTORY_RETENTION < sent <= now + _CLOCK_TOLERANCE:
         return None
-    if not record["ended"]:
-        if over <= now:
-            closes |= events
-        else:
-            supersedes = frozenset()
-    return Message(id=ident, event="", events=events, closes=closes, sent=sent, sent_raw=record["sent"], ugc=ugc,
-                   supersedes=supersedes, ended="history", evidence=True, from_history=True)
-
-
-def read_history(path):
-    """``(records, problem)``, records as stored.  A missing file is an empty history (first poll after the upgrade).
-    An unusable file or record ends nothing: then an older message can bring an ended alert back, which is the safe
-    direction, and the next answers rebuild the history."""
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return [], None
-    except (OSError, ValueError, RecursionError) as exc:
-        return [], f"{type(exc).__name__}: {exc}"
-    records = data.get("messages") if isinstance(data, dict) and data.get("schema") == 1 else None
-    if not isinstance(records, list):
-        return [], "not a message history"
-    return records, None
-
-
-def history_messages(records, now):
-    return [m for m in (_history_message(r, now) for r in records) if m is not None]
+    return Message(id=record["id"], event=record["event"], elements=elements, sent=sent, sent_raw=record["sent"],
+                   expires=record["expires"], ends=record["ends"], **texts, cancel=record["cancel"],
+                   first_reference=wx_alert_state.parse_ts(record["first_reference"]), evidence=True, from_history=True,
+                   content=record["content"], ended="ended" if record["ended"] else None, over=deadline <= now)
 
 
 def update_history(records, messages, now):
-    """The records to keep after an answer: its evidence added, outdated and unusable records dropped."""
-    merged = {r["id"]: r for r in records if _history_message(r, now) is not None}
-    for m in messages:
-        if m.evidence and m.props is not None and (m.events or m.closes or m.supersedes):
-            merged[m.id] = {"id": m.id, "sent": m.sent_raw, "over": m.ends or m.expires, "ended": bool(m.ended),
-                            "events": sorted(m.events), "closes": sorted(m.closes), "ugc": sorted(m.ugc),
-                            "supersedes": sorted(m.supersedes)}
-    kept = [r for r in merged.values() if _history_message(r, now) is not None]
-    kept.sort(key=lambda r: (wx_alert_state.parse_ts(r["sent"]), r["id"]))
-    return kept[-HISTORY_LIMIT:]
+    """The records to keep after an answer.  The first version of a message stays; nothing is ever replaced."""
+    kept = {r["id"]: r for r in records if history_message(r, now) is not None}
+    for message in messages:
+        if message.evidence and message.props is not None:
+            kept.setdefault(message.id, history_record(message))
+    return sorted(kept.values(), key=lambda r: (wx_alert_state.parse_ts(r["sent"]), r["id"]))
 
 
 # ---------------- SNAPSHOT ----------------
@@ -585,8 +678,7 @@ def build_entries(live, codes, known_keys):
         earliest = datetime.min.replace(tzinfo=timezone.utc)
         longest = max((m for m, _ in members), key=lambda m: m.deadline or earliest)
         segments = [{"id": m.id, "sent": m.sent_raw, "ugc": sorted(areas), "same": list(m.same),
-                     "counties": monitored_counties(areas, m.same, codes), "expires": m.expires, "ends": m.ends,
-                     **several_events(m)}
+                     "counties": monitored_counties(areas, m.same, codes), "expires": m.expires, "ends": m.ends}
                     for m, areas in members]
         entries.append({
             "event": min(m.event for m, _ in members), "text": text,
@@ -597,11 +689,6 @@ def build_entries(live, codes, known_keys):
             "segments": segments,
         })
     return entries
-
-
-def several_events(message):
-    """The stored events of the rare message about more than one; ``key`` alone names the usual single one."""
-    return {"events": sorted(message.events)} if len(message.events) > 1 else {}
 
 
 def _segments(entry):
@@ -630,42 +717,60 @@ def effective_entries(entries, now):
     return result
 
 
-def carried_messages(entries, outputs, now):
+def without_ended(entries, now):
+    """The entries with every one that has ended replaced by what it absorbed and is still in effect, or None when
+    there is nothing to replace."""
+    if not any(not in_effect(e, now) and effective_entries([e], now) for e in entries or ()):
+        return None
+    return [{k: v for k, v in e.items() if k != "absorbed"} for e in all_entries(entries) if in_effect(e, now)]
+
+
+def alert_record(message, areas, codes, **extra):
+    """One alert in effect, as the state keeps it: for the beep and the wording, and to carry it into later answers."""
+    return {"id": message.id, "event": message.event, "key": message.key or message.id, "sent": message.sent_raw,
+            "expires": message.expires, "ends": message.ends, "ugc": sorted(areas), "same": list(message.same),
+            "counties": monitored_counties(areas, message.same, codes), "content": message.content,
+            "text": message.text, "text_core": message.text_core, "headline_raw": message.headline, **extra}
+
+
+def carried_messages(state, now):
     """The previous unexpired alerts as messages, for an answer that cannot prove they are over.
 
-    An entry written before this release has no area or message identity, so only an equal current text can replace
-    it; otherwise it stays until its own end or the next complete answer."""
-    headlines = {o.get("id"): o.get("headline_raw") for o in outputs or () if o.get("id")}
-    carried = []
-    for entry in all_entries(entries):
-        key = str(entry.get("key") or "")
-        vtec = key if VTEC_KEY_RE.match(key) else None
-        legacy = [{"id": None if vtec else key or None, "expires": entry.get("expires"), "ends": entry.get("ends")}]
-        for segment in _segments(entry) or legacy:
-            if not _text(entry.get("text")) or not in_effect(segment, now):
-                continue
-            carried.append(_carried(segment, entry.get("event"), vtec, headlines.get(segment.get("id")),
-                                    entry["text"], entry.get("text_core")))
-    for output in outputs or ():
-        if not output.get("spoken") and in_effect(output, now):
-            key = str(output.get("key") or "")
-            carried.append(_carried(output, output.get("event"), key if VTEC_KEY_RE.match(key) else None,
-                                    output.get("headline_raw")))
-    return carried
+    Without a usable state only the snapshot is left.  Its entries have no verified content, so they end nothing, and
+    those written by r0165 have no area or message identity either: only an equal current text can replace them;
+    otherwise they stay until their own end or the next complete answer."""
+    records = {r["id"]: r for r in state["messages"] if history_message(r, now) is not None}
+    alerts = state["alerts"]
+    if alerts is None:
+        alerts = []
+        for entry in all_entries(state["entries"]):
+            key = str(entry.get("key") or "")
+            legacy = [{"id": None if VTEC_KEY_RE.match(key) else key or None, "expires": entry.get("expires"),
+                       "ends": entry.get("ends")}]
+            alerts += [{**segment, **{name: entry.get(name) for name in ("event", "key", "text", "text_core")}}
+                       for segment in _segments(entry) or legacy if _text(entry.get("text"))]
+    return [_carried(alert, records.get(alert.get("id")), now) for alert in alerts if in_effect(alert, now)]
 
 
-def _carried(source, event, vtec, headline, text=None, text_core=None):
+def _carried(alert, record, now):
     def codes(name):
-        value = source.get(name)
+        value = alert.get(name)
         return sorted({c for c in value if isinstance(c, str)}) if isinstance(value, list) else []
-    sent_raw = source.get("sent") if isinstance(source.get("sent"), str) else None
-    message = Message(id=_text(source.get("id")), event=str(event or ""), key=vtec, sent_raw=sent_raw,
-                      sent=wx_alert_state.parse_ts(sent_raw), expires=source.get("expires"), ends=source.get("ends"),
-                      ugc=frozenset(codes("ugc")), same=tuple(codes("same")), headline=headline, text=text,
-                      text_core=text_core)
-    message.events = frozenset(c for c in codes("events") if VTEC_KEY_RE.match(c)) or frozenset([vtec] if vtec else ())
-    message.evidence = bool(message.id and message.sent and message.ugc)
-    message.matched_before = bool(codes("counties"))
+    key = alert["key"] if isinstance(alert.get("key"), str) and VTEC_KEY_RE.match(alert["key"]) else None
+    sent_raw = alert.get("sent") if isinstance(alert.get("sent"), str) else None
+    end = wx_alert_state.parse_ts(alert.get("ends"))
+    message = Message(
+        id=_text(alert.get("id")), event=str(alert.get("event") or ""), key=key, sent_raw=sent_raw,
+        sent=wx_alert_state.parse_ts(sent_raw), expires=alert.get("expires"), ends=alert.get("ends"),
+        ugc=frozenset(codes("ugc")), same=tuple(codes("same")), headline=alert.get("headline_raw"),
+        text=_text(alert.get("text")), text_core=alert.get("text_core"), content=alert.get("content"),
+        matched_before=bool(codes("counties")),
+        elements=(("CON", key, None, f"{end.astimezone(timezone.utc):%y%m%dT%H%MZ}" if end else _VTEC_OPEN_TIME),) if key else ())
+    if record is not None and record["content"] == message.content:
+        verified = history_message(record, now)
+        message.evidence = True
+        for name in ("elements", "references", "supersedes", "first_reference"):
+            setattr(message, name, getattr(verified, name))
     return message
 
 
@@ -677,24 +782,129 @@ def merge_carried(messages, carried):
                        and not (not c.ugc and c.text and (c.key, c.text) in texts)]
 
 
-# ---------------- DERIVED OUTPUTS (beep, forecast and temperature wording) ----------------
+# ---------------- STATE ----------------
+#
+# STATE_FILENAME holds everything an answer led to; the snapshot is the part of it that the coordinator, the engine and
+# the forecast read.  Two files cannot be replaced at once, so a revision of the state names the checksum of its
+# snapshot and is valid only while exactly that snapshot is in place.  Publishing writes the state first, with the new
+# and the still valid revision, and then replaces the snapshot.  That replacement is the one moment at which the
+# announcement, the beep, the wording and the history change, for every reader.  Interrupted before it, everything is
+# still the old revision, and the next poll finishes the prepared one, also when NWS cannot be reached.
 
-OUTPUTS_FILENAME = "nws_alert_outputs.json"
-#: The plain alert.txt/warn.txt markers carry no expiry.  They are used only until the first poll after an upgrade
-#: has written OUTPUTS_FILENAME, and only while this fresh, so they can never outlive an outage.
-LEGACY_MARKER_FRESH_SECONDS = 15 * 60
+STATE_FILENAME, SNAPSHOT_FILENAME = "nws_alert_state.json", wx_alert_state.SOURCE_FILES["nws"]
+#: After this long without an answer, an ending may have been missed: see "Cold start" in the documentation.
+CONTINUITY = timedelta(hours=1)
 
 
-def read_outputs(path):
-    """The alert records, or None when the file is missing or unusable."""
+def encode(value):
+    """Exactly the bytes that the poller writes for ``value``."""
+    return json.dumps(value, separators=(",", ":")).encode("utf-8")
+
+
+def checksum(raw):
+    """Identity of a snapshot file; None stands for "there is none"."""
+    return None if raw is None else hashlib.sha256(raw).hexdigest()
+
+
+def read_bytes(path):
+    try:
+        return Path(path).read_bytes()
+    except OSError:
+        return None
+
+
+def read_revisions(path):
+    """``(revisions, problem)``, newest first.  A missing file is no problem: nothing was published yet."""
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    alerts = data.get("alerts") if isinstance(data, dict) else None
-    if not isinstance(alerts, list) or not all(isinstance(a, dict) for a in alerts):
-        return None
-    return alerts
+    except FileNotFoundError:
+        return [], None
+    except (OSError, ValueError, RecursionError) as exc:
+        return [], f"{type(exc).__name__}: {exc}"
+    revisions = data.get("revisions") if isinstance(data, dict) and data.get("schema") == 1 else None
+    if not isinstance(revisions, list) or not revisions or not all(_usable(r) for r in revisions):
+        return [], "not an NWS alert state"
+    return revisions, None
+
+
+def _usable(revision):
+    return (isinstance(revision, dict) and {"snapshot", "entries", "unverified_since", "answered_at"} <= set(revision)
+            and all(isinstance(revision.get(name), list) for name in ("messages", "alerts"))
+            and all(isinstance(a, dict) and {"id", "key"} <= set(a) and isinstance(a.get("event"), str)
+                    for a in revision["alerts"])
+            and (revision["entries"] is None or isinstance(revision["entries"], list)))
+
+
+def revision_in_place(revisions, raw):
+    """The revision that belongs to the snapshot content ``raw``, or None."""
+    return next((r for r in revisions if r["snapshot"] == checksum(raw)), None)
+
+
+def current_alerts(data_dir):
+    """The alert records that belong to the snapshot in place, or None when there is no such state."""
+    raw = read_bytes(Path(data_dir) / SNAPSHOT_FILENAME)          # first: a newer state still names this snapshot
+    revision = revision_in_place(read_revisions(Path(data_dir) / STATE_FILENAME)[0], raw)
+    return None if revision is None else revision["alerts"]
+
+
+class StateNotStored(Exception):
+    """The state file could not be written; the snapshot was not touched."""
+
+
+def interrupted(snapshot_path, state_path):
+    """Is there a prepared revision whose snapshot is not in place yet?"""
+    revisions, _problem = read_revisions(state_path)
+    return bool(revisions) and revisions[0]["snapshot"] != checksum(read_bytes(snapshot_path))
+
+
+def publish(snapshot_path, state_path, state, write, *, answered=True):
+    """Make ``state`` the valid one.  ``write(path, value)`` replaces a file atomically or raises; after an exception
+    the previous revision is still valid.  ``answered`` False: nothing new came from NWS, so the snapshot keeps its
+    time, which is how Weather Health dates the last answer."""
+    entries, before = state["entries"], read_bytes(snapshot_path)
+    state = {**state, "snapshot": None if entries is None else checksum(encode(entries))}
+    valid = revision_in_place(read_revisions(state_path)[0], before)
+    keep = [valid] if valid is not None and valid["snapshot"] != state["snapshot"] else []
+    try:
+        write(state_path, {"schema": 1, "revisions": [state, *keep]})
+    except Exception as exc:
+        raise StateNotStored(f"{type(exc).__name__}: {exc}") from exc
+    _sync_directory(state_path)
+    if entries is not None and (answered or state["snapshot"] != checksum(before)):
+        try:
+            write_snapshot(snapshot_path, state, write, answered=answered)
+        except Exception as exc:
+            raise OSError(f"snapshot publication failed (Error writing {snapshot_path}: {exc})") from exc
+    return state
+
+
+def write_snapshot(path, state, write, *, answered):
+    write(path, state["entries"])
+    _sync_directory(path)
+    at = wx_alert_state.parse_ts(state["answered_at"])
+    if not answered and at is not None:
+        os.utime(path, (at.timestamp(), at.timestamp()))
+
+
+def _sync_directory(path):
+    """Make the replacement itself survive a power failure, where the file system supports it."""
+    try:
+        descriptor = os.open(Path(path).parent, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)
+
+
+# ---------------- DERIVED OUTPUTS (beep, forecast and temperature wording) ----------------
+
+#: The plain alert.txt/warn.txt markers carry no expiry.  They are used only while there is no valid state (until the
+#: first poll after an upgrade), and only while this fresh, so they can never outlive an outage.
+LEGACY_MARKER_FRESH_SECONDS = 15 * 60
 
 
 def legacy_marker_current(path, now):
@@ -736,7 +946,7 @@ def current_headlines(alerts, now):
 
 def active_headlines(data_dir, legacy_path, now):
     """What the temperature announcement may mention now, as the comma-separated text it has always parsed."""
-    alerts = read_outputs(Path(data_dir) / OUTPUTS_FILENAME)
+    alerts = current_alerts(data_dir)
     if alerts is not None:
         return ", ".join(current_headlines(alerts, now))
     if not legacy_marker_current(legacy_path, now):
@@ -749,5 +959,5 @@ def active_headlines(data_dir, legacy_path, now):
 
 def beep_due(data_dir, legacy_path, now):
     """Is a configured beep event in effect now?"""
-    alerts = read_outputs(Path(data_dir) / OUTPUTS_FILENAME)
+    alerts = current_alerts(data_dir)
     return beep_active(alerts, now) if alerts is not None else legacy_marker_current(legacy_path, now)

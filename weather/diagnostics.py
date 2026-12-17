@@ -326,6 +326,17 @@ def _check_nws_config(cfg: WeatherConfig | None) -> DiagnosticFact:
     )
 
 
+def _read_unverified_since(path: Path, now) -> datetime | None:
+    """Since when the updater cannot vouch for earlier endings (see "Cold start" in docs/WEATHER_ALERT_COMBINED.md), or
+    None. Only from a current record of a cycle without a complete answer. Never raises."""
+    if _read_nws_alert_fetch_failure(path, now) is None:
+        return None
+    try:
+        return _parse_aware_timestamp(json.loads(path.read_text()).get("unverified_since"))
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def _read_last_complete_poll(path: Path) -> tuple[list[str] | None, datetime | None]:
     """``(counties, time)`` of the last complete NWS answer, or ``(None, None)`` when not recorded."""
     data, error = _load_json_file(path)
@@ -355,6 +366,11 @@ def _check_nws_alert_coverage(cfg: WeatherConfig | None, status_path: Path, now)
         evidence["nws_alert_fetch"] = failure
     summary = f"Monitoring {', '.join(nws_counties.describe(code) for code in codes)}."
     state = "ready"
+    unverified = _read_unverified_since(status_path, now)
+    if unverified is not None:
+        state, evidence["unverified_since"] = "degraded", _iso(unverified)
+        summary += (" Earlier NWS cancellations may be unknown here (no usable alert state, or a long gap without "
+                    "answers), so an ended alert could be announced. The next complete answer clears this.")
     if failure is not None and failure["kind"] in ("config", "partial"):
         state = "needs_attention" if failure["kind"] == "config" else "degraded"
         summary += f" {_describe_nws_alert_fetch_failure(failure)}"

@@ -67,7 +67,7 @@ CONTROLS = {
         [(reconcile.SegmentTests, "test_different_instructions_are_different_spoken_text"),
          (pipeline.PipelineTests, "test_every_segment_is_spoken_in_one_recording_the_engine_may_play")]),
     "result depends on the feed order": (
-        {"_entry_order": lambda entry: 0, "merge_repeats": lambda messages: (list(messages), []),
+        {"_entry_order": lambda entry: 0, "_order": lambda message: 0, "merge_repeats": lambda messages: (list(messages), []),
          "build_entries": newest_message_per_event},
         [(reconcile.SegmentTests, "test_every_order_of_feed_and_counties_gives_the_same_bytes")]),
     "missing features read as empty": (
@@ -79,7 +79,7 @@ CONTROLS = {
             f"zone={c}" for c in sorted(set(codes)))},
         [(fetch.RequestTests, "test_one_sorted_duplicate_free_comma_separated_parameter")]),
     "a partial answer clears alerts": (
-        {"carried_messages": lambda entries, outputs, now: []},
+        {"carried_messages": lambda state, now: []},
         [(reconcile.PartialAnswerTests, "test_each_kind_of_damaged_record_keeps_earlier_alerts_and_adds_new_ones"),
          (fetch.EnvelopeTests, "test_a_next_page_means_absence_proves_nothing"),
          (pipeline.PipelineTests, "test_failed_and_partial_polls_change_nothing_that_is_still_in_effect")]),
@@ -115,7 +115,7 @@ CONTROLS = {
         {"effective_entries": lambda entries, now: list(entries)},
         [(outputs.ExpiryDuringOutageTests, "test_everything_stops_at_the_end_of_the_alert_even_without_another_poll")]),
     "failed polls leave the plain files": (
-        {"_expire_derived_outputs": lambda now: False},
+        {"_keep_alerts": lambda state, now: False},
         [(outputs.ExpiryDuringOutageTests, "test_failed_polls_also_clear_the_plain_files_at_the_end")]),
 }
 
