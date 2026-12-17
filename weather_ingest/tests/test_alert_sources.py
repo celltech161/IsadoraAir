@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, patch
 
 import requests
 
@@ -20,6 +20,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 import wxconfig  # noqa: E402
 # Same import ceremony as test_alert_beep_trigger (module-level CFG/DATA_DIR are read at import time).
 from weather_ingest.tests.test_alert_beep_trigger import update_local_wx_data  # noqa: E402
+import nws_alerts  # noqa: E402
 
 with patch.object(wxconfig, "resolve_weather_data_dir",
                   return_value=Path(tempfile.mkdtemp(prefix="isadoraair-amber-import-"))):
@@ -36,10 +37,13 @@ NOW = datetime.now(timezone.utc)
 
 def feature(event="Tornado Warning", *, etn="0042", phen="TO", sig="W", action="NEW", product_class="O",
             sent=None, expires=None, ends=None, status="Actual", message_type="Alert",
-            what="Tornado.", where="Saline County.", instruction="Take shelter now.", headline=None):
+            what="Tornado.", where="Saline County.", instruction="Take shelter now.", headline=None,
+            ugc=("KSC169",), same=("020169",), references=(), ident=None, vtec=True):
+    """One valid NWS feature; ``references`` are message ids, ``vtec=False`` omits the event identity."""
     description = f"* WHAT...{what}\n\n* WHERE...{where}"
-    return {"properties": {
-        "id": f"urn:oid:{event}:{etn}:{sent}",
+    parameters = {"VTEC": [f"/{product_class}.{action}.KTOP.{phen}.{sig}.{etn}.261113T2200Z-261113T2345Z/"]}
+    return {"type": "Feature", "properties": {
+        "id": ident or f"urn:oid:{event}:{etn}:{sent}",
         "event": event,
         "headline": headline or f"{event} issued November 13 at 4:00PM CST until 6:00PM CST by NWS Topeka KS",
         "description": description,
@@ -50,8 +54,28 @@ def feature(event="Tornado Warning", *, etn="0042", phen="TO", sig="W", action="
         "status": status,
         "messageType": message_type,
         "areaDesc": "Saline",
-        "parameters": {"VTEC": [f"/{product_class}.{action}.KTOP.{phen}.{sig}.{etn}.261113T2200Z-261113T2345Z/"]},
+        "geocode": {"UGC": list(ugc), "SAME": list(same)},
+        "references": [{"@id": f"https://api.weather.gov/alerts/{r}", "identifier": r} for r in references],
+        "parameters": parameters if vtec else {},
     }}
+
+
+class FakeResponse:
+    """The part of requests.Response the poller uses (streamed body)."""
+
+    def __init__(self, status_code=200, body=b""):
+        self.status_code, self.body, self.closed = status_code, body, False
+
+    def iter_content(self, size):
+        for start in range(0, len(self.body), size):
+            yield self.body[start:start + size]
+
+    def close(self):
+        self.closed = True
+
+
+def envelope(features, **extra):
+    return json.dumps({"type": "FeatureCollection", "features": list(features), **extra}).encode()
 
 
 class NwsHarness(unittest.TestCase):
@@ -66,10 +90,15 @@ class NwsHarness(unittest.TestCase):
             "ALERT_STATUS": self.tmp / "alert.txt",
             "ALERT_DESCRIPTION": self.tmp / "warn.txt",
             "ALERT_FINGERPRINT_FILE": self.tmp / "alert_fingerprint.txt",
+            "NWS_ALERT_FETCH_STATUS_FILE": self.tmp / "nws_alert_fetch_status.json",
+            "NWS_ALERT_OUTPUTS_FILE": self.tmp / "nws_alert_outputs.json",
         }
+        self.sleeps = []
         patches = [patch.object(update_local_wx_data, name, value) for name, value in targets.items()]
         patches += [
             patch.object(update_local_wx_data.session, "get", side_effect=lambda *a, **k: self.response),
+            patch.object(nws_alerts.fetch_alerts, "__kwdefaults__",
+                         dict(nws_alerts.fetch_alerts.__kwdefaults__, sleep=self.sleeps.append)),
             patch.object(update_local_wx_data, "_run_alert_coordinator", side_effect=self._coordinator),
             patch.object(update_local_wx_data, "_trigger_current_temp", side_effect=self._current_temp),
         ]
@@ -84,8 +113,7 @@ class NwsHarness(unittest.TestCase):
         self.current_temp_runs += 1
 
     def feed(self, *features, status_code=200):
-        self.response = Mock(status_code=status_code)
-        self.response.json.return_value = {"features": list(features)}
+        self.response = FakeResponse(status_code, envelope(features))
 
     def cycle(self, *features):
         self.feed(*features)

@@ -729,8 +729,8 @@ def _parse_aware_timestamp(value) -> datetime | None:
     return parsed
 
 
-#: The two failure kinds update_local_wx_data.py records (FETCH_FAILURE_UPSTREAM / FETCH_FAILURE_LOCAL).
-_FETCH_FAILURE_KINDS = ("upstream", "local")
+#: The failure kinds update_local_wx_data.py records (weather_ingest/lib/nws_alerts.py; a test pins them together).
+_FETCH_FAILURE_KINDS = ("upstream", "local", "config", "partial")
 
 
 def _read_nws_alert_fetch_failure(path: Path, now) -> dict[str, Any] | None:
@@ -778,6 +778,12 @@ def _describe_nws_alert_fetch_failure(failure: dict[str, Any]) -> str:
         # NWS answered; this station could not process or publish the answer. Never an NWS outage.
         return (f"The NWS alerts answer could not be processed or published on this station for {minutes:.0f} min "
                 f"({failure['error'] or 'error'}); the last snapshot is kept until it succeeds.")
+    if failure["kind"] == "config":
+        return (f"NWS alerts have not been polled for {minutes:.0f} min because the alert county setting is unusable "
+                f"or was refused ({failure['error'] or 'error'}); the last snapshot is kept.")
+    if failure["kind"] == "partial":
+        return (f"NWS answers have been incomplete for {minutes:.0f} min ({failure['error'] or 'error'}): new alerts "
+                "are added, and earlier ones stay until they expire or a complete answer arrives.")
     if failure["status_code"] not in (None, 200):
         how = f"HTTP {failure['status_code']}"
     else:

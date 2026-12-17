@@ -99,9 +99,9 @@ class FetchStatusTests(FetchStatusHarness):
         self.assertIn("no route to host", record["error"])
 
     def test_an_unreadable_200_answer_is_upstream_and_the_error_is_bounded(self):
-        self.response = Mock(status_code=200)
-        self.response.json.side_effect = ValueError("x" * 1000)
-        update_local_wx_data.update_wx_alerts()
+        self.response = sources.FakeResponse(200, b"x" * 1000)
+        with patch.object(sources.nws_alerts.json, "loads", side_effect=ValueError("x" * 1000)):
+            update_local_wx_data.update_wx_alerts()
         record = self.status()
         self.assertEqual((record["ok"], record["kind"], record["status_code"]), (False, "upstream", 200))
         self.assertLessEqual(len(record["error"]), 200)
@@ -337,7 +337,8 @@ class ContractPinTests(unittest.TestCase):
                          diagnostics.NWS_ALERT_FETCH_STATUS_FILENAME)
         self.assertEqual(diagnostics.NWS_ALERT_FETCH_STATUS_FILENAME, "nws_alert_fetch_status.json")
         self.assertEqual(update_local_wx_data.FETCH_STATUS_FRESH_SECONDS, CURRENT_DERIVED_FRESHNESS_SECONDS)
-        self.assertEqual({update_local_wx_data.FETCH_FAILURE_UPSTREAM, update_local_wx_data.FETCH_FAILURE_LOCAL},
+        alerts = sources.nws_alerts
+        self.assertEqual({alerts.UPSTREAM, alerts.LOCAL, alerts.CONFIG, alerts.PARTIAL},
                          set(diagnostics._FETCH_FAILURE_KINDS))
 
 

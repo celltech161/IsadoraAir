@@ -47,6 +47,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import nws_alerts
 from wxconfig import load_weather_config, resolve_weather_data_dir
 
 # ---------------- LOGGING ----------------
@@ -75,8 +76,11 @@ RDS_FILE_1 = DATA_DIR / "rds_temp.txt"
 RDS_FILE_2 = DATA_DIR / "rds_wind.txt"
 
 # Alerts
-ALERT_ZONE = CFG["nws_alert_zone"]
-ALERT_URL = f"https://api.weather.gov/alerts/active?zone={ALERT_ZONE}"
+# What is monitored: (codes, where the setting came from, problems). A
+# configuration with problems is a configuration FAILURE of the poll
+# (recorded, previous snapshot kept) -- never an empty, successful answer.
+ALERT_COVERAGE = nws_alerts.nws_counties.resolve_coverage(
+    CFG.get("nws_alert_counties_configured"), CFG.get("nws_alert_zone"))
 # Weather Alert Beep activation state (the repeating sonar/ping FX Cart
 # fired via wx_alert_beep.py -> fire_fx_cart -- see ALERT_SOUND_TRIGGER_
 # EVENTS below). Deliberately NOT the spoken WxAlert statement pipeline
@@ -107,6 +111,8 @@ WX_WATCHWARN_FILE = DATA_DIR / "active_watches_warnings.json"
 # WHY a stale watch/warning snapshot is stale (the NWS API is failing) instead of just that it is. It never
 # influences what is announced. weather/diagnostics.py reads the same file name (a test pins the two together).
 NWS_ALERT_FETCH_STATUS_FILE = DATA_DIR / "nws_alert_fetch_status.json"
+# Per-alert records (headline, beep flag, expiry) behind warn.txt and alert.txt, which carry no expiry themselves.
+NWS_ALERT_OUTPUTS_FILE = DATA_DIR / nws_alerts.OUTPUTS_FILENAME
 WX_ALERT_SCRIPT = str(BASE_DIR / "wx_alert.py")
 # Covers the coordinator's own bounded lock wait plus one synthesis/publication.
 COORDINATOR_TIMEOUT_SECONDS = 330
@@ -818,42 +824,35 @@ def _normalized_body_key(entry):
 
 
 def _dedup_similar_bodies(entries):
-    """Collapse entries whose normalized bodies are identical. Keep
-    highest-severity survivor per group. Preserves first-appearance
-    order of surviving entries. Empty bodies never dedup (each is
-    kept, assigned a unique key)."""
+    """Collapse sibling EVENTS whose normalized bodies are identical into the
+    most severe one, keeping the given order. The survivor keeps its own
+    identity and end; what it stands for is preserved whole in ``absorbed``.
+
+    Never collapsed: different segments of one event (same key, different
+    text), entries without a body, and events without VTEC identity -- equal
+    wording does not prove that two such alerts are the same event."""
     if len(entries) <= 1:
         return entries
 
-    from collections import OrderedDict
-    groups = OrderedDict()
+    groups = {}
     for entry in entries:
-        key = _normalized_body_key(entry)
-        if not key:
-            groups[("__empty__", len(groups))] = [entry]
-        else:
-            groups.setdefault(key, []).append(entry)
+        body = _normalized_body_key(entry)
+        if body and nws_alerts.VTEC_KEY_RE.match(entry.get("key") or ""):
+            groups.setdefault(body, []).append(entry)
 
-    result = []
-    collapsed = 0
-    for key, group in groups.items():
-        if len(group) == 1:
-            result.append(group[0])
-        else:
-            survivor = max(group, key=_alert_severity)
-            dropped_names = [e.get("event", "?") for e in group if e is not survivor]
-            log.info("wx dedup: '%s' body shared by %s; kept %s, dropped %s",
-                     survivor.get("event", "?"),
-                     ", ".join(dropped_names + [survivor.get("event", "?")]),
-                     survivor.get("event", "?"),
-                     ", ".join(dropped_names))
-            result.append(survivor)
-            collapsed += len(group) - 1
-
-    if collapsed:
-        log.info("wx dedup: collapsed %d duplicate-body entr%s",
-                 collapsed, "y" if collapsed == 1 else "ies")
-    return result
+    earliest = datetime.min.replace(tzinfo=timezone.utc)
+    dropped, survivors = set(), {}
+    for group in groups.values():
+        if len({e["key"] for e in group}) == 1:
+            continue
+        survivor = max(group, key=lambda e: (_alert_severity(e), nws_alerts.deadline_of(e) or earliest))
+        absorbed = [e for e in group if e["key"] != survivor["key"]]
+        survivors[id(survivor)] = absorbed
+        dropped.update(id(e) for e in absorbed)
+        log.info("wx dedup: body shared by several events; kept %s (%s), absorbed %s", survivor.get("event", "?"),
+                 survivor["key"], ", ".join(f"{e.get('event', '?')} ({e['key']})" for e in absorbed))
+    return [dict(e, absorbed=survivors[id(e)]) if id(e) in survivors else e
+            for e in entries if id(e) not in dropped]
 
 
 def build_watch_warning_text(props):
@@ -964,78 +963,6 @@ def _run_alert_coordinator():
     except Exception as e:
         log.error("Failed to run wx_alert.py (alert coordinator): %s", e)
 
-_VTEC_PATTERN = re.compile(r"^/[OTX]\.(\w+)\.([A-Z]{4})\.([A-Z]{2})\.([A-Z])\.(\d{4})\.")
-
-def _vtec_match(props):
-    params = props.get("parameters") or {}
-    vtec_list = params.get("VTEC")
-    if not isinstance(vtec_list, list) or not vtec_list:
-        return None
-    return _VTEC_PATTERN.match(str(vtec_list[0]).strip())
-
-
-def _vtec_identity(props):
-    m = _vtec_match(props)
-    if not m:
-        return None
-    _, office, phenomena, significance, tracking = m.groups()
-    return (office, phenomena, significance, tracking)
-
-
-# VTEC actions meaning "this event is no longer in effect" (cancelled,
-# expired, or upgraded into a different product).
-_ENDED_VTEC_ACTIONS = frozenset({"CAN", "EXP", "UPG"})
-
-
-def _spoken_alert_ended(props):
-    """Why a watch/warning message must not be spoken as in effect, or None.
-    Applied to the NEWEST message per (event, VTEC) identity, so a Cancel
-    supersedes the earlier issuance of the same event."""
-    status = (props.get("status") or "Actual").strip()
-    if status.lower() != "actual":
-        return f"status {status}"
-    message_type = (props.get("messageType") or "").strip()
-    if message_type.lower() == "cancel":
-        return "messageType Cancel"
-    m = _vtec_match(props)
-    if m:
-        product_class = m.group(0)[1]
-        if product_class != "O":
-            return f"VTEC product class {product_class}"
-        if m.group(1) in _ENDED_VTEC_ACTIONS:
-            return f"VTEC action {m.group(1)}"
-    return None
-
-
-def _alert_key(props):
-    """Stable identity of one NWS event across its updates: the VTEC
-    office.phenomenon.significance.event-number, else the feature id."""
-    vtec = _vtec_identity(props)
-    if vtec:
-        return ".".join(vtec)
-    return str(props.get("id") or props.get("@id") or props.get("event") or "")
-
-
-def _parse_iso(value):
-    if not value:
-        return None
-    try:
-        return datetime.fromisoformat(value)
-    except Exception:
-        return None
-
-
-def _alert_sent_dt(props):
-    for key in ("sent", "effective", "onset"):
-        val = props.get(key)
-        if not val:
-            continue
-        try:
-            return datetime.fromisoformat(val)
-        except Exception:
-            continue
-    return None
-
 def update_wx_alerts():
     """Refresh the NWS snapshots, then run the combined alert coordinator on
     EVERY cycle (also after a failed fetch, which keeps the previous
@@ -1053,9 +980,10 @@ def update_wx_alerts():
 FETCH_STATUS_FRESH_SECONDS = 15 * 60
 
 #: Failure kinds recorded in NWS_ALERT_FETCH_STATUS_FILE: the NWS side (HTTP status, network error, an
-#: unreadable answer) versus this station's own processing/publication of an answer NWS did give.
-FETCH_FAILURE_UPSTREAM = "upstream"
-FETCH_FAILURE_LOCAL = "local"
+#: unreadable answer) versus this station's own processing/publication of an answer NWS did give. The module also
+#: defines CONFIG (unusable or refused county list) and PARTIAL (an answer that can add alerts but clear none).
+FETCH_FAILURE_UPSTREAM = nws_alerts.UPSTREAM
+FETCH_FAILURE_LOCAL = nws_alerts.LOCAL
 
 
 def _parse_aware_timestamp(value):
@@ -1093,6 +1021,16 @@ def _previous_failure_start(kind, now):
     return failing_since.astimezone(timezone.utc).isoformat()
 
 
+def _last_complete_poll():
+    """``last_complete`` of the previous record: which counties the last complete answer covered, and when."""
+    try:
+        with open(NWS_ALERT_FETCH_STATUS_FILE, "r") as f:
+            last = json.load(f).get("last_complete")
+        return last if isinstance(last, dict) else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def _record_alert_fetch(ok, kind=None, status_code=None, error=None):
     """Record the outcome of this cycle's NWS alerts fetch in NWS_ALERT_FETCH_STATUS_FILE.
 
@@ -1116,6 +1054,9 @@ def _record_alert_fetch(ok, kind=None, status_code=None, error=None):
             "status_code": status_code,
             "error": (str(error)[:200] if error else None),
             "failing_since": failing_since,
+            "counties": ALERT_COVERAGE[0],
+            "last_complete": ({"checked_at": now.isoformat(), "counties": ALERT_COVERAGE[0]} if ok
+                              else _last_complete_poll()),
         })
     except Exception as e:  # evidence only
         log.warning("Could not record the NWS alerts fetch outcome: %s", e)
@@ -1123,132 +1064,166 @@ def _record_alert_fetch(ok, kind=None, status_code=None, error=None):
 
 def _refresh_wx_alerts():
     """Returns True when the cleaned-headline fingerprint changed (after the
-    first run), which only drives the current_temp.py trigger."""
-    outcome_recorded = False
-    status_code = None
-    from_nws = True        # True until NWS's answer has been fully read; after that a failure is this station's own
+    first run), which only drives the current_temp.py trigger.
+
+    A failed retrieval keeps the previous snapshot (it is not a cancellation)
+    and is recorded so Weather Health can explain it. Only a complete answer
+    can clear an alert by leaving it out; an incomplete one can add alerts."""
+    codes, _source, problems = ALERT_COVERAGE
+    now = datetime.now(timezone.utc)
     try:
-        r = session.get(ALERT_URL, timeout=10)
-        status_code = r.status_code
-        if r.status_code != 200:
-            # A retrieval failure keeps the previous snapshot (it is not a cancellation); say so, and record it
-            # so Weather Health can explain the resulting stale snapshot.
+        if problems:
+            raise nws_alerts.AlertFetchError("alert counties are not usable: " + " ".join(problems),
+                                             kind=nws_alerts.CONFIG)
+        body = nws_alerts.fetch_alerts(session.get, codes, log=log)
+        features, incomplete = nws_alerts.parse_envelope(body)
+    except nws_alerts.AlertFetchError as e:
+        if e.status_code not in (None, 200):
             log.warning("NWS alerts API returned HTTP %s; keeping the previous watch/warning snapshot.",
-                        r.status_code)
-            _record_alert_fetch(False, FETCH_FAILURE_UPSTREAM, status_code=r.status_code,
-                                error=f"HTTP {r.status_code}")
-            return False
-        alerts = r.json().get("features", [])
-        from_nws = False
-
-        latest_by_event = {}
-        severe_active = False  # Weather Alert Beep activation state ONLY -- see event_triggers_alert_beep()
-        for a in alerts:
-            p = a.get("properties", {})
-            event = p.get("event", "")
-            headline = p.get("headline", "")
-            if not headline:
-                continue
-            if event_triggers_alert_beep(event, ALERT_SOUND_TRIGGER_EVENTS):
-                severe_active = True
-
-            sent_dt = _alert_sent_dt(p)
-            if _is_watch_or_warning(event):
-                vtec_id = _vtec_identity(p)
-                sub_key = vtec_id if vtec_id else p.get("areaDesc", "")
-            else:
-                sub_key = None
-            dedup_key = (event, sub_key)
-            existing = latest_by_event.get(dedup_key)
-            if existing is None or (
-                sent_dt is not None and (existing["sent"] is None or sent_dt > existing["sent"])
-            ):
-                latest_by_event[dedup_key] = {"event": event, "headline": headline, "sent": sent_dt, "props": p}
-
-        all_alerts = [clean_alert_text(v["headline"]) for v in latest_by_event.values()]
-
-        watchwarn_entries = []
-        now_utc = datetime.now(timezone.utc)
-        for info in latest_by_event.values():
-            event = info["event"]
-            if not _is_watch_or_warning(event):
-                continue
-            props = info["props"]
-            ended = _spoken_alert_ended(props)
-            if ended:
-                log.info("Watch/warning %s (%s) is not in effect (%s); omitted.", event, _alert_key(props), ended)
-                continue
-            expires = props.get("expires")
-            ends = props.get("ends")
-            deadlines = [d for d in (_parse_iso(expires), _parse_iso(ends)) if d is not None and d.tzinfo]
-            if deadlines and min(deadlines) <= now_utc:
-                log.info("Watch/warning %s (%s) already ended at %s; omitted.", event, _alert_key(props),
-                         min(deadlines).isoformat())
-                continue
-            composed = build_watch_warning_text(props)
-            if not composed:
-                log.warning("No usable text extracted for active %s; omitting from wx statement.", event)
-                continue
-            watchwarn_entries.append({
-                "event": event,
-                "text": composed["text"],
-                "text_core": composed["text_core"],
-                # Additive (r0137): identity + authoritative validity for the
-                # combined announcement coordinator; text/text_core unchanged.
-                "key": _alert_key(props),
-                "expires": expires,
-                "ends": ends,
-            })
-        watchwarn_entries = _dedup_similar_bodies(watchwarn_entries)
-        # Deterministic spoken order (most severe first), independent of
-        # the feed's own ordering, so a reordered feed never reads as a
-        # content change.
-        watchwarn_entries.sort(key=lambda e: (-_alert_severity(e), e.get("event") or "", e.get("key") or ""))
-        try:
-            write_json_atomic(WX_WATCHWARN_FILE, watchwarn_entries)
-        except Exception as e:
-            # Same log line and same continuation as before (the rest of the cycle -- warn.txt, alert status,
-            # fingerprint, headline trigger, coordinator -- is unchanged); the previous snapshot is intact.
-            # What changes: this is recorded as a LOCAL publication failure, never as a success.
-            log.error("Error writing %s: %s", WX_WATCHWARN_FILE, e)
-            _record_alert_fetch(False, FETCH_FAILURE_LOCAL, status_code=200,
-                                error=f"snapshot publication failed: {type(e).__name__}: {e}")
-            outcome_recorded = True        # the failure above is recorded; the handler below must not add one
+                        e.status_code)
         else:
-            outcome_recorded = True
-            _record_alert_fetch(True, status_code=200)
-
-        warn_text = ", ".join(all_alerts) + "\n" if all_alerts else ""
-        safe_write_text(ALERT_DESCRIPTION, warn_text)
-        if severe_active:
-            safe_write_text(ALERT_STATUS, "Alert Active\n")
-        elif os.path.exists(ALERT_STATUS):
-            try:
-                os.remove(ALERT_STATUS)
-            except OSError as e:
-                log.error("Could not remove %s: %s", ALERT_STATUS, e)
-
-        changed = False
-        new_fp = _alert_fingerprint(all_alerts)
-        prior_fp = _read_prior_fingerprint()
-        if new_fp != prior_fp:
-            try:
-                safe_write_text(ALERT_FINGERPRINT_FILE, new_fp + "\n")
-            except Exception as e:
-                log.error("Could not write alert fingerprint: %s", e)
-            changed = prior_fp is not None
-
-        if VERBOSE:
-            log.info("Updated alerts: %d total, severe active: %s",
-                     len(all_alerts), severe_active)
-        return changed
+            log.error("NWS alerts not retrieved (%s: %s); keeping the previous watch/warning snapshot.", e.kind, e)
+        _record_alert_fetch(False, e.kind, status_code=e.status_code, error=e)
+        return False
     except Exception as e:
         log.error("Alert update error: %s", e)
+        _record_alert_fetch(False, FETCH_FAILURE_UPSTREAM, error=f"{type(e).__name__}: {e}")
+        return False
+
+    outcome_recorded = False
+    try:
+        entries, outputs, issues = _reconcile_alerts(features, incomplete, codes, now)
+        outcome_recorded = _publish_alert_snapshot(entries, issues)
+        return _write_derived_outputs(outputs, now)
+    except Exception as e:
+        # NWS answered; this station could not process it.
+        log.error("Alert update error: %s", e)
         if not outcome_recorded:
-            _record_alert_fetch(
-                False, FETCH_FAILURE_UPSTREAM if from_nws else FETCH_FAILURE_LOCAL, status_code=status_code,
-                error=f"{type(e).__name__}: {e}")
+            _record_alert_fetch(False, FETCH_FAILURE_LOCAL, status_code=200, error=f"{type(e).__name__}: {e}")
     return False
+
+
+def _reconcile_alerts(features, incomplete, codes, now):
+    """``(entries, outputs, issues)`` for one NWS answer: the spoken snapshot,
+    the records behind the beep and the headline wording, and the reasons the
+    answer is incomplete (empty when its omissions are authoritative).
+    ``entries`` is None when an unusable previous snapshot must not be
+    replaced by an incomplete answer without alerts."""
+    issues = [incomplete] if incomplete else []
+    messages = []
+    for feature in features:
+        message, problems = nws_alerts.parse_message(feature)
+        if message is not None:
+            if not message.ended and _is_watch_or_warning(message.event):
+                try:
+                    composed = build_watch_warning_text(message.props)
+                except Exception as e:
+                    composed = None
+                    problems.append(f"{message.event} {message.id}: text could not be read ({type(e).__name__})")
+                if composed and composed["text"]:
+                    message.text, message.text_core = composed["text"], composed["text_core"]
+                else:
+                    problems.append(f"{message.event} {message.id}: no usable text")
+            if problems:
+                message.evidence = False
+            messages.append(message)
+        issues.extend(problems)
+
+    previous, previous_status = nws_alerts.wx_alert_state.read_snapshot(WX_WATCHWARN_FILE, "nws")
+    live, ambiguous = nws_alerts.reconcile(messages)
+    if ambiguous or issues:
+        issues.extend(i for i in ambiguous if i not in issues)
+        carried = nws_alerts.carried_messages(previous, nws_alerts.read_outputs(NWS_ALERT_OUTPUTS_FILE), now)
+        live, _ambiguous = nws_alerts.reconcile(nws_alerts.merge_carried(messages, carried))
+        for issue in issues[:20]:
+            log.warning("NWS answer incomplete: %s", issue)
+
+    effective = []
+    for message, areas in live:
+        if message.deadline is None or message.deadline <= now:
+            log.info("%s (%s) is not in effect (end: %s); omitted.", message.event, message.key or message.id,
+                     message.deadline)
+            continue
+        if (message.matched_before or areas != message.ugc) and nws_alerts.outside(areas, message.same, codes):
+            log.info("%s (%s) no longer covers a monitored county; omitted.", message.event, message.key or message.id)
+            continue
+        effective.append((message, areas))
+
+    entries = nws_alerts.build_entries([m for m in effective if m[0].text], codes,
+                                       nws_alerts.previous_keys(previous))
+    # Deterministic spoken order (most severe first), independent of the
+    # feed's own ordering, so a reordered feed never reads as a content change.
+    entries.sort(key=_entry_order)
+    entries = _dedup_similar_bodies(entries)
+    if issues and not entries and previous_status != nws_alerts.wx_alert_state.OK:
+        entries = None
+
+    outputs = [{
+        "id": m.id, "event": m.event, "key": m.key or m.id, "sent": m.sent_raw, "ugc": sorted(areas),
+        "same": list(m.same), "counties": nws_alerts.monitored_counties(areas, m.same, codes), "expires": m.expires, "ends": m.ends, "spoken": _is_watch_or_warning(m.event),
+        "beep": event_triggers_alert_beep(m.event, ALERT_SOUND_TRIGGER_EVENTS), "headline_raw": m.headline,
+    } for m, areas in effective]
+    return entries, outputs, issues
+
+
+def _entry_order(entry):
+    return (-_alert_severity(entry), entry.get("event") or "", entry.get("key") or "", entry.get("text") or "")
+
+
+def _publish_alert_snapshot(entries, issues):
+    """Write the snapshot, then record the outcome. True once recorded."""
+    try:
+        if entries is not None:
+            write_json_atomic(WX_WATCHWARN_FILE, entries)
+    except Exception as e:
+        # The previous snapshot is intact. A LOCAL publication failure, never
+        # a success; the rest of the cycle continues.
+        log.error("Error writing %s: %s", WX_WATCHWARN_FILE, e)
+        _record_alert_fetch(False, FETCH_FAILURE_LOCAL, status_code=200,
+                            error=f"snapshot publication failed: {type(e).__name__}: {e}")
+    else:
+        if issues:
+            _record_alert_fetch(False, nws_alerts.PARTIAL, status_code=200,
+                                error=f"{len(issues)} problem(s): {issues[0]}")
+        else:
+            _record_alert_fetch(True, status_code=200)
+    return True
+
+
+def _write_derived_outputs(outputs, now):
+    """The records behind the beep and the headline wording, plus the plain
+    warn.txt/alert.txt files. Returns whether the headlines changed."""
+    for record in outputs:
+        # "until tomorrow" is relative to today, so it is worded every cycle.
+        record["headline"] = clean_alert_text(record.get("headline_raw") or f"{record['event']} is in effect")
+    outputs = sorted(outputs, key=lambda r: (-_alert_severity(r), r["event"], str(r["key"]), r["headline"],
+                                             str(r["id"])))
+    safe_write_json(NWS_ALERT_OUTPUTS_FILE, {"schema": 1, "written_at": now.isoformat(), "alerts": outputs})
+
+    headlines = nws_alerts.current_headlines(outputs, now)
+    severe_active = nws_alerts.beep_active(outputs, now)   # Weather Alert Beep only -- see event_triggers_alert_beep()
+    safe_write_text(ALERT_DESCRIPTION, ", ".join(headlines) + "\n" if headlines else "")
+    if severe_active:
+        safe_write_text(ALERT_STATUS, "Alert Active\n")
+    elif os.path.exists(ALERT_STATUS):
+        try:
+            os.remove(ALERT_STATUS)
+        except OSError as e:
+            log.error("Could not remove %s: %s", ALERT_STATUS, e)
+
+    changed = False
+    new_fp = _alert_fingerprint(headlines)
+    prior_fp = _read_prior_fingerprint()
+    if new_fp != prior_fp:
+        try:
+            safe_write_text(ALERT_FINGERPRINT_FILE, new_fp + "\n")
+        except Exception as e:
+            log.error("Could not write alert fingerprint: %s", e)
+        changed = prior_fp is not None
+
+    if VERBOSE:
+        log.info("Updated alerts: %d total, severe active: %s", len(headlines), severe_active)
+    return changed
 
 # ---------------- RDS & PROCESSED WEATHER ----------------
 
