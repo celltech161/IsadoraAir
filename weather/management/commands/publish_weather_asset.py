@@ -1,5 +1,8 @@
+import json
+
 from django.core.management.base import BaseCommand, CommandError
 
+from isadoraair import wx_alert_state
 from weather.publication import PublicationError, publish_weather_asset
 
 
@@ -49,8 +52,14 @@ class Command(BaseCommand):
             "--alert-family", default=None, dest="alert_family",
             help="For WxAlert only: nws_watch_warning or ipaws_amber.",
         )
+        parser.add_argument("--audio-identity", action="store_true",
+                            help="Return the confirmed canonical WxAlert audio identity as JSON.")
 
     def handle(self, *args, **options):
+        if options["audio_identity"] and (options["category_code"], options["filename"]) != (
+            wx_alert_state.CATEGORY_CODE, wx_alert_state.AUDIO_FILENAME,
+        ):
+            raise CommandError("--audio-identity is only available for the canonical WxAlert asset")
         try:
             result = publish_weather_asset(
                 options["candidate_path"], options["category_code"], options["filename"],
@@ -61,10 +70,13 @@ class Command(BaseCommand):
         except PublicationError as exc:
             raise CommandError(str(exc))
 
-        self.stdout.write(
-            f"{'Created' if result.created else 'Updated'} track {result.track.id} "
-            f"({options['category_code']}/{result.final_path.name})."
-        )
+        if options["audio_identity"]:
+            self.stdout.write(json.dumps({"audio": result.audio}))
+        else:
+            self.stdout.write(
+                f"{'Created' if result.created else 'Updated'} track {result.track_id} "
+                f"({options['category_code']}/{result.final_path.name})."
+            )
         if result.provenance_error:
             # Deliberately self.stderr, not self.stdout -- see the
             # class docstring. Plain text (no self.style.WARNING

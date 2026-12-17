@@ -6,7 +6,7 @@ The announcement is ONE canonical file and Track, rebuilt in place (atomic renam
 
 * ``audio_track()`` -- the exact canonical Track (never "first ready Track in the category", which could be a
   retired ``wx_alert.mp3``).
-* ``authorize_open()`` -- the binding check at deck open: holds the publication's own lock SHARED (never
+* ``authorize_open()`` -- the binding check at deck open: holds both publication locks SHARED (never
   blocking) through the file open, requires an active, unexpired generation whose recorded audio is the file on
   disk and whose content is still what the current source snapshots produce, refreshes the Track row
   (duration/next-start of the audio that will actually open) and refuses a generation another occurrence already
@@ -25,6 +25,7 @@ from django.utils import timezone
 
 from isadoraair import wx_alert_state
 from library.models import LogItem, Track
+from library.services import media_publication
 
 CATEGORY_CODE = wx_alert_state.CATEGORY_CODE
 
@@ -95,8 +96,8 @@ def generation_delivery(track_id, published_at, *, exclude_pk=None):
 
 def authorize_open(log_item, scope, live_occurrence_ids=()):
     """The final WxAlert deck-open authority.  Returns None when the occurrence may open (``log_item.track`` is
-    then the freshly read Track), else the refusal reason.  ``scope`` (an ExitStack) receives the shared
-    publication lock and must stay open until the deck's filesrc has opened the file.  ``live_occurrence_ids``
+    then the freshly read Track), else the refusal reason.  ``scope`` (an ExitStack) receives both shared
+    locks and must stay open until the deck's filesrc has opened the file.  ``live_occurrence_ids``
     are the LogItems currently owned by a live (not completed/retired) deck."""
     from weather.publication import destination_lock_path
 
@@ -105,6 +106,11 @@ def authorize_open(log_item, scope, live_occurrence_ids=()):
         return "the Weather/AMBER announcement has never been published"
     if not scope.enter_context(wx_alert_state.shared_publication_lock(destination_lock_path(path))):
         return "a Weather/AMBER announcement publication is in progress"
+    # Same order as Weather publishers. Recovery only takes the generic lock, so
+    # passing the Weather sidecar check alone says nothing about a recovered file.
+    refusal = media_publication.hold_open_fence(path, scope, require_lock=True)
+    if refusal is not None:
+        return refusal
     state, error = read_state()
     if state is None:
         return f"combined alert state {error}"

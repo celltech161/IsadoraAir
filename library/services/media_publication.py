@@ -38,6 +38,7 @@ import contextvars
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -49,7 +50,10 @@ from pathlib import Path
 from django.conf import settings
 from django.db import DatabaseError, OperationalError, connections, router, transaction
 
+from isadoraair import wx_alert_state
 from library.services import audio_identity, source_paths
+
+log = logging.getLogger(__name__)
 
 CONTROL_DIRNAME = ".media-publication"
 PUBLICATION_LOCK_TIMEOUT_SECONDS = 30.0
@@ -291,6 +295,24 @@ def _shared(path):
 
 # ------------------------------------------------------------------ the engine's deck-open check
 
+def hold_open_fence(path, scope, *, require_lock=False, on_lock=None):
+    """Hold the nonblocking publication lock through file open, or return a refusal.
+
+    Ordinary tracks retain their availability policy on lock I/O failure. WxAlert
+    requires the lock because its own authority cannot exclude asynchronous recovery.
+    """
+    held = scope.enter_context(_shared(path))
+    if held is False:
+        return Busy("its file is being replaced by a new delivery")
+    if held is None and require_lock:
+        return "the announcement's guarded publication lock is unavailable"
+    if held and on_lock is not None:
+        on_lock()
+    if os.path.lexists(_file(path, "json")):
+        return Busy("an interrupted delivery of its file has not been recovered yet")
+    return None
+
+
 def authorize_open(track, scope, *, on_lock=None):
     """``(track, None)`` when the Track's file may be opened, else ``(None, reason)``.
 
@@ -301,13 +323,9 @@ def authorize_open(track, scope, *, on_lock=None):
     from library.models import Track
 
     path = Path(track.filepath)
-    held = scope.enter_context(_shared(path))
-    if held is False:
-        return None, Busy("its file is being replaced by a new delivery")
-    if held and on_lock is not None:
-        on_lock()
-    if os.path.lexists(_file(path, "json")):
-        return None, Busy("an interrupted delivery of its file has not been recovered yet")
+    refusal = hold_open_fence(path, scope, on_lock=on_lock)
+    if refusal is not None:
+        return None, refusal
     if not os.path.lexists(_file(path, "done")):
         return track, None
     try:
@@ -383,7 +401,7 @@ def _decode(staged: Path, dest: Path, parameters, backend) -> Prepared:
     return Prepared(dest, staged, witness, started_ns, backend, parameters, times, levels, left, right, identity)
 
 
-def _prepare(source, dest: Path, folder: Path) -> Prepared:
+def _prepare(source, dest: Path, folder: Path, *, mtime_after_ns=None) -> Prepared:
     from library.models import AnalysisConfig
 
     prior, prior_track_id = audio_identity.stat_source(dest), _track_at(dest)
@@ -394,6 +412,14 @@ def _prepare(source, dest: Path, folder: Path) -> Prepared:
     fingerprint = ""
     try:
         shutil.copy2(source, staged)
+        if mtime_after_ns is not None:
+            # Alert state can still describe an earlier generation than the live file.
+            # Make the new timestamp distinct from both, even for same-sized media.
+            floor = max(mtime_after_ns, prior["mtime_ns"] if prior else 0)
+            stamp = max(time.time_ns(), floor + 1_000_000_000)
+            os.utime(staged, ns=(staged.stat().st_atime_ns, stamp))
+            if staged.stat().st_mtime_ns <= floor:
+                raise PublicationFailed("storage", "could not assign a distinct announcement timestamp")
         fingerprint = _digest(staged)
         _fsync(staged)
         _fsync_dir(folder)
@@ -446,17 +472,27 @@ def _sweep():
 
 # ------------------------------------------------------------------ commit
 
-def publish(items, program=""):
+def publish(items, program="", *, mtime_after_ns=None):
     """Publish ``[(source, destination), ...]`` together: all of them, or none.
 
     Returns ``[{"path", "track_id", "created"}, ...]``; raises PublicationFailed.  Must not be called inside
-    a transaction (its commit is what decides recovery).  ``program`` names the delivery in every report."""
+    a transaction (its commit is what decides recovery).  ``program`` names the delivery in every report.
+
+    Canonical WxAlert uses a single-file handoff with ``mtime_after_ns`` set to the timestamp of
+    its last authorized generation (or zero). Its result also contains the staged file's
+    ``audio`` identity (size and mtime_ns), captured before commit under the publication fences.
+    """
     stage = "checking the request"
     try:
         items = [(Path(source), _destination(dest)) for source, dest in items]
         destinations = [dest for _source, dest in items]
         if not items or len(set(destinations)) != len(items):
             raise PublicationFailed("configuration", "no files, or the same destination twice")
+        announcement = wx_alert_state.audio_path(_root())
+        if announcement in destinations and (destinations != [announcement] or mtime_after_ns is None):
+            raise PublicationFailed("configuration", "the canonical WxAlert asset requires publish_weather_asset")
+        if mtime_after_ns is not None and destinations != [announcement]:
+            raise PublicationFailed("configuration", "an alert timestamp applies only to the canonical WxAlert asset")
         _require_durable_database()
         with _exclusive(destinations, "delivery", DELIVERY_LOCK_TIMEOUT_SECONDS), _staging() as folder:
             stage = "settling an earlier interrupted delivery"
@@ -468,12 +504,16 @@ def publish(items, program=""):
                     raise PublicationFailed("recovery", "an earlier interrupted delivery could not be recovered",
                                             path=dest, last_good="uncertain")
             stage = "validating the new audio"
-            batch = [_prepare(source, dest, folder / str(number)) for number, (source, dest) in enumerate(items)]
+            batch = [_prepare(source, dest, folder / str(number), mtime_after_ns=mtime_after_ns)
+                     for number, (source, dest) in enumerate(items)]
             for prepared in batch:
                 prepared.program = program
             stage = "publishing the validated audio"
             with _exclusive(destinations, "lock", PUBLICATION_LOCK_TIMEOUT_SECONDS), _owning(destinations):
-                return _commit(batch)
+                results = _commit(batch)
+                if mtime_after_ns is not None:
+                    results[0]["audio"] = {field: batch[0].witness[field] for field in ("size", "mtime_ns")}
+                return results
     except PublicationFailed as failure:
         failure.stage = failure.stage or stage
         raise
@@ -585,7 +625,13 @@ def _commit(batch):
     else:
         for prepared in batch:
             _release(prepared, committed=True)
-            _finish(key(prepared.dest))
+            try:
+                _finish(key(prepared.dest))
+            except OSError:
+                # Commit is confirmed. Any remaining journal still fences the file,
+                # and recovery can verify the receipt before releasing the fence.
+                log.warning("Publication committed for %s but journal cleanup did not finish",
+                            prepared.dest, exc_info=True)
     return results
 
 

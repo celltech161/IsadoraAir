@@ -20,10 +20,10 @@ The record is the authority for WHAT should air:
   (``LogItem.playback_claimed_at``) at or after it proves the generation was handed to a deck: the engine opens
   the file only while this record names that file (see ``audio``) and while holding the publication lock
   shared, so an earlier generation's claim always precedes the later generation's ``published_at``.
-* ``audio`` -- the published file's (size, mtime_ns).  Used only to VALIDATE that the file a deck is about to
-  open is the one this record describes; never as the logical delivery identity.  ``publish_weather_asset``
-  copies with ``shutil.copy2`` (mtime preserved) and rolls back by restoring that copy, so a rollback keeps the
-  identity while a new publication changes it.
+* ``audio`` -- the published file's (size, mtime_ns). Used only to validate the file at deck open.
+  Guarded publication reserves a new mtime before decoding and returns that identity from the commit.
+  The staged inode keeps its identity when renamed. Abort recovery restores the last-good hard link
+  with its original size and mtime. Both deck-open locks cover recovery as well as publication.
 
 * ``fingerprint`` / ``sources`` -- the effective spoken content the generation was rendered from.  Playback is
   authorized only while the CURRENT source snapshots still produce that fingerprint (``playback_decision`` with
@@ -269,13 +269,11 @@ def playback_decision(state, identity, now: datetime, data_dir=None) -> Playback
 
 @contextmanager
 def shared_publication_lock(lock_path):
-    """Non-blocking SHARED flock on the publication's own destination lock file.
+    """Try the Weather sidecar before the generic fence, holding it through file open.
 
-    ``weather.publication.publish_weather_asset`` holds the same file EXCLUSIVELY from the backup through the
-    file replacement, Track/analysis commit (or rollback) and provenance.  Holding it shared while a deck is
-    authorized and its ``filesrc`` opens the file means the deck sees either the previous committed publication
-    or the next one -- never a file whose Track row is not yet committed or that is about to be rolled back.
-    Yields False (never blocks) when a publication currently holds it."""
+    It excludes Weather publishers, including legacy ones. The generic lock is separately
+    required to exclude asynchronous recovery. A busy sidecar returns False immediately.
+    """
     fd = os.open(str(lock_path), os.O_RDONLY | os.O_CREAT | os.O_CLOEXEC, 0o644)
     try:
         try:

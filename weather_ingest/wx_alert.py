@@ -268,7 +268,7 @@ def _refresh_observations(state, base):
 def coordinate(now=None):
     """One coordinator pass (caller holds the lock). Returns True on success
     (including every benign no-op), False on a failure the next cycle retries."""
-    now = now or wx_alert_state.now_utc()
+    fixed_now, now = now, now or wx_alert_state.now_utc()
     state, state_error = wx_alert_state.read_state(STATE_FILE)
     alerts, sources, excluded = effective_alerts(now)
     if alerts is None:
@@ -334,7 +334,7 @@ def coordinate(now=None):
             return True
         log.warning("Published wx_alert.flac no longer matches generation %d; republishing.", generation)
 
-    return _publish(state, generation, alerts, fingerprint, base, now)
+    return _publish(state, generation, alerts, fingerprint, base, fixed_now)
 
 
 def _publish(state, generation, alerts, fingerprint, base, now=None):
@@ -354,27 +354,30 @@ def _publish(state, generation, alerts, fingerprint, base, now=None):
         return True
 
     try:
-        dest = deliver(
+        dest, identity = deliver(
             output, CATEGORY_CODE, DEST_FILENAME,
             producer="wx_alert.py", voice=voice["name"],
-            source_kind="event", alert_family=_alert_family(alerts),
+            source_kind="event", alert_family=_alert_family(alerts), with_audio_identity=True,
         )
     except Exception as e:
-        log.error("Publication failed (%s); the previous announcement state is unchanged and retried next cycle.", e)
-        _note_error(state, f"publication failed: {e}")
+        log.error("Could not confirm announcement delivery (%s); generation unchanged, retrying next cycle.", e)
+        _note_error(state, f"publication not confirmed: {e}")
         return False
-    identity = wx_alert_state.audio_identity(dest)
-    if identity is None:
-        log.error("Publication reported success but %s is missing; retried next cycle.", dest)
-        _note_error(state, "published file missing after publication")
+    if wx_alert_state.audio_identity(dest) != identity:
+        log.error("The published audio no longer matches %s; generation unchanged, retrying next cycle.", dest)
+        _note_error(state, "published audio identity no longer matches the destination")
         return False
 
     new_generation = generation + 1
-    _write(state, generation=new_generation, fingerprint=fingerprint, active=True, baseline=False,
-           alerts=_alert_summary(alerts),
-           valid_until=wx_alert_state.format_ts(min(a["deadline"] for a in alerts)),
-           published_at=wx_alert_state.format_ts(wx_alert_state.now_utc()),
-           audio=identity, last_error=None, **base)
+    try:
+        _write(state, generation=new_generation, fingerprint=fingerprint, active=True, baseline=False,
+               alerts=_alert_summary(alerts),
+               valid_until=wx_alert_state.format_ts(min(a["deadline"] for a in alerts)),
+               published_at=wx_alert_state.format_ts(wx_alert_state.now_utc()),
+               audio=identity, last_error=None, **base)
+    except OSError:
+        log.exception("Announcement audio was published, but its state write failed; the next cycle will recheck it.")
+        return False
     log.info("Published announcement generation %d (%d alert(s): %s) to %s", new_generation, len(alerts),
              ", ".join(f"{a['source']}:{a['event'] or a['key']}" for a in alerts), dest)
     after, _sources, _excluded = effective_alerts(wx_alert_state.now_utc(), disabled=_disabled(base))

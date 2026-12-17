@@ -24,6 +24,7 @@ Django/library-app access at all. That command owns:
      kwargs and get plain publication with the same rollback safety.
 """
 
+import json
 import logging
 import os
 import subprocess
@@ -43,10 +44,15 @@ ISADORAAIR_PYTHON = ISADORAAIR_DIR / "venv" / "bin" / "python"
 LIBRARY_ROOT = Path(os.environ.get("LIBRARY_ROOT", "/srv/isadoraair/music"))
 
 
+class WeatherDeliveryFailed(subprocess.CalledProcessError):
+    def __str__(self):
+        return (self.stderr or "").strip() or f"Publication not confirmed ({super().__str__()})"
+
+
 def deliver(
     local_path, category_code, filename, *,
     producer=None, voice=None, source_kind=None, source_age_seconds=None,
-    used_fallback=False, alert_family=None,
+    used_fallback=False, alert_family=None, with_audio_identity=False,
 ):
     """Hand `local_path` (an already-rendered candidate file) to the
     main IsadoraAir app's `publish_weather_asset` command, which owns
@@ -55,13 +61,9 @@ def deliver(
     recording -- see weather/publication.py.
 
     Returns the final destination Path (LIBRARY_ROOT/<category_code>/
-    <filename>). Raises subprocess.CalledProcessError on any
-    publication failure -- callers (each show's run() function)
-    already wrap their own pipeline in try/except and email-alert on
-    failure, so this deliberately doesn't swallow errors itself. On
-    failure, the previous last-known-good artifact (if any) is left
-    exactly as it was; nothing here needs to clean up on this side,
-    since publish_weather_asset() never leaves partial state behind.
+    <filename>). WxAlert asks for (path, committed audio identity).
+    A nonzero exit raises CalledProcessError with the command diagnostic,
+    including an unknown outcome when recovery still needs to decide it.
 
     A SUCCESSFUL publish (return code 0) can still carry a non-fatal
     provenance-write warning on stderr (P1 2.4 Pass G -- see
@@ -99,14 +101,13 @@ def deliver(
         cmd += ["--used-fallback"]
     if alert_family:
         cmd += ["--alert-family", str(alert_family)]
+    if with_audio_identity:
+        cmd.append("--audio-identity")
 
-    result = subprocess.run(
-        cmd,
-        cwd=str(ISADORAAIR_DIR),
-        check=True,
-        capture_output=True,
-        text=True,
-    )
+    try:
+        result = subprocess.run(cmd, cwd=str(ISADORAAIR_DIR), check=True, capture_output=True, text=True)
+    except subprocess.CalledProcessError as exc:
+        raise WeatherDeliveryFailed(exc.returncode, exc.cmd, exc.output, exc.stderr) from exc
 
     if result.stderr:
         log.warning(
@@ -114,4 +115,13 @@ def deliver(
             category_code, filename, result.stderr.strip(),
         )
 
-    return dest_path
+    if not with_audio_identity:
+        return dest_path
+    try:
+        audio = json.loads(result.stdout.splitlines()[-1])["audio"]
+        if (not isinstance(audio, dict) or set(audio) != {"size", "mtime_ns"}
+                or any(type(value) is not int or value <= 0 for value in audio.values())):
+            raise ValueError("invalid audio identity")
+    except (IndexError, KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError("Publication returned success without a valid WxAlert audio identity") from exc
+    return dest_path, audio

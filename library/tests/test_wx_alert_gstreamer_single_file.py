@@ -26,11 +26,13 @@ import threading
 import time
 import unittest
 import unittest.mock
+from contextlib import ExitStack
 from pathlib import Path
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from isadoraair import wx_alert_state
+from library.services import media_publication
 
 try:
     import gi
@@ -224,10 +226,14 @@ class SingleFileDeckTests(SimpleTestCase):
         deck = self.build_deck()
         publisher = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o644)
         self.addCleanup(os.close, publisher)
-        with wx_alert_state.shared_publication_lock(self.lock_path) as held:
-            self.assertTrue(held)
+        with override_settings(LIBRARY_ROOT=str(self.root)), ExitStack() as scope:
+            self.assertTrue(scope.enter_context(wx_alert_state.shared_publication_lock(self.lock_path)))
+            self.assertIsNone(media_publication.hold_open_fence(self.dest, scope, require_lock=True))
             with self.assertRaises(BlockingIOError):      # publish_weather_asset would wait here
                 fcntl.flock(publisher, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaises(media_publication.PublicationFailed):
+                with media_publication._exclusive([self.dest], "lock", 0):
+                    self.fail("the generic recovery lock was granted before the file opened")
             self.open_deck(deck)
             self.assertEqual(len(self.fds_on_dest()), 1)
         fcntl.flock(publisher, fcntl.LOCK_EX | fcntl.LOCK_NB)   # the publication proceeds after the open
@@ -298,5 +304,5 @@ class EngineDeckConstructionUnchangedTests(SimpleTestCase):
         self.assertLess(source.index("self._claim_playback_occurrence(log_item)"),
                         source.index("deck_bin.sync_state_with_parent()"))
         wrapper = inspect.getsource(eng_module._require_deck_open_authority)
-        self.assertIn("with _deck_open_authority(log_item, _live_occurrence_ids(self))", wrapper)
-        self.assertIn("return method(", wrapper)
+        self.assertLess(wrapper.index("with _deck_open_authority(log_item, _live_occurrence_ids(self)"),
+                        wrapper.index("deck = method("))

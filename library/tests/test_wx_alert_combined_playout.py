@@ -18,7 +18,7 @@ from django.utils import timezone
 
 import library.services.engine as eng_module
 from library.models import Category, LogItem, Track
-from library.services import wx_alert_playout
+from library.services import media_publication, wx_alert_playout
 from library.tests import wx_alert_support
 from library.tests.cue_marker_support import set_markers
 from library.tests.test_engine_restart_resume import TwoHourFixture
@@ -353,6 +353,27 @@ class DeckOpenAuthorityTests(WxAlertPlayoutFixture):
         self.assertIsNone(track)
         self.assertIn("publication is in progress", reason)
         self.assertIsNone(self.open_row(row)[1])
+
+    def test_generic_recovery_fence_refuses_through_the_real_deck_open_entry_point(self):
+        _engine, row = self.pending()
+        path = wx_alert_playout.audio_path()
+        with media_publication._exclusive([path], "lock", 0):
+            track, reason = self.open_row(row)
+        self.assertIsNone(track)
+        self.assertIsInstance(reason, media_publication.Busy)
+        journal = media_publication._file(path, "json")
+        journal.write_text("{}")
+        self.assertIn("not been recovered", self.open_row(row)[1])
+        journal.unlink()
+        self.assertIsNone(self.open_row(row)[1])
+
+    def test_wxalert_fails_closed_if_the_generic_lock_cannot_be_established(self):
+        _engine, row = self.pending()
+        with patch.object(media_publication, "_shared") as shared:
+            shared.return_value.__enter__.return_value = None
+            track, reason = self.open_row(row)
+        self.assertIsNone(track)
+        self.assertIn("guarded publication lock is unavailable", reason)
 
     def test_the_shared_lock_is_held_until_the_deck_open_scope_ends(self):
         engine, row = self.pending()

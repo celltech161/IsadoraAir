@@ -55,6 +55,7 @@ class CoordinatorHarness(unittest.TestCase):
         self.publish_error = None
         self.on_render = None
         self.during_deliver = None
+        self.after_deliver = None
         self.amber_cfg = {"enabled": True}
         patches = [
             patch.object(wx_alert, "SOURCE_DIR", self.tmp),
@@ -91,7 +92,11 @@ class CoordinatorHarness(unittest.TestCase):
         shutil.copy2(local_path, staging)
         staging.replace(self.dest)
         self.published.append(Path(local_path).read_text().split("|"))
-        return self.dest
+        audio = wx_alert_state.audio_identity(self.dest)
+        if self.after_deliver:
+            self.after_deliver()
+        self.assertTrue(kwargs["with_audio_identity"])
+        return self.dest, audio
 
     def _nudge(self):
         self.nudges += 1
@@ -298,7 +303,7 @@ class FailureAndConcurrencyTests(CoordinatorHarness):
         failed = self.state()
         self.assertEqual({k: failed[k] for k in ("generation", "fingerprint", "audio", "published_at")},
                          {k: before[k] for k in ("generation", "fingerprint", "audio", "published_at")})
-        self.assertIn("publication failed", failed["last_error"])
+        self.assertIn("publication not confirmed", failed["last_error"])
         self.publish_error = None
         self.assertTrue(self.run_pass())
         self.assertEqual(self.published, [["First."], ["Second."]])
@@ -441,6 +446,32 @@ class SourceChangeDuringPublicationTests(CoordinatorHarness):
         self.run_pass(now=NOW)
         self.assertTrue(self.engine_may_play(now=NOW).allowed)
         self.assertFalse(self.engine_may_play(now=soon + timedelta(seconds=1)).allowed)
+
+    def test_expiration_during_render_discards_the_candidate(self):
+        soon = NOW + timedelta(minutes=5)
+        self.sources([nws("TOP.TO.W.1", "Short.", expires=soon)], [])
+        with patch.object(wx_alert_state, "now_utc", side_effect=(NOW, soon)):
+            self.assertTrue(self.run_pass())
+        self.assertEqual(self.rendered, [["Short."]])
+        self.assertEqual(self.published, [])
+
+    def test_expiration_during_publication_refuses_the_committed_generation(self):
+        soon = NOW + timedelta(minutes=5)
+        self.sources([nws("TOP.TO.W.1", "Short.", expires=soon)], [])
+        with patch.object(wx_alert_state, "now_utc", return_value=NOW) as clock:
+            self.during_deliver = lambda: setattr(clock, "return_value", soon)
+            self.assertTrue(self.run_pass())
+        self.assertEqual(self.published, [["Short."]])
+        self.assertEqual(self.nudges, 0)
+        self.assertIn("expired", self.engine_may_play(now=soon).reason)
+
+    def test_destination_swapped_after_success_does_not_bind_the_replacement_to_the_generation(self):
+        self.sources([nws("TOP.TO.W.1", "New announcement.")], [])
+        self.after_deliver = lambda: self.dest.write_bytes(b"something else")
+        self.assertFalse(self.run_pass())
+        self.assertEqual(self.state()["generation"], 0)
+        self.assertEqual(self.nudges, 0)
+        self.assertIn("identity no longer matches", self.state()["last_error"])
 
     def test_multiple_pollers_updating_near_simultaneously(self):
         changes = iter([lambda: self.sources(None, [amber("CAP-1", "Amber.")]),

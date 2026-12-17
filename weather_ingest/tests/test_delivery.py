@@ -25,6 +25,20 @@ def _completed(returncode=0, stdout="", stderr=""):
 
 
 class ProvenanceWarningVisibilityTests(unittest.TestCase):
+    def test_wxalert_requests_and_returns_the_confirmed_audio_identity(self):
+        completed = _completed(stdout='{"audio": {"size": 4096, "mtime_ns": 12345}}\n')
+        with patch.object(delivery.subprocess, "run", return_value=completed) as run:
+            dest, audio = delivery.deliver("alert.flac", "WxAlert", "wx_alert.flac", with_audio_identity=True)
+        self.assertIn("--audio-identity", run.call_args.args[0])
+        self.assertEqual(dest, delivery.LIBRARY_ROOT / "WxAlert" / "wx_alert.flac")
+        self.assertEqual(audio, {"size": 4096, "mtime_ns": 12345})
+
+    def test_success_without_bound_identity_leaves_the_outcome_unusable_for_alert_state(self):
+        completed = _completed(stdout="Updated track 12 (WxAlert/wx_alert.flac).\n")
+        with patch.object(delivery.subprocess, "run", return_value=completed):
+            with self.assertRaisesRegex(RuntimeError, "success without a valid WxAlert audio identity"):
+                delivery.deliver("alert.flac", "WxAlert", "wx_alert.flac", with_audio_identity=True)
+
     def test_successful_publish_with_provenance_warning_is_logged_not_raised(self):
         completed = _completed(
             stdout="Created track 1 (WxTemp/current_temp.mp3).\n",
@@ -62,7 +76,7 @@ class ProvenanceWarningVisibilityTests(unittest.TestCase):
             output="", stderr="CommandError: candidate is not a file\n",
         )
         with patch.object(delivery.subprocess, "run", side_effect=error):
-            with self.assertRaises(_subprocess.CalledProcessError):
+            with self.assertRaisesRegex(_subprocess.CalledProcessError, "candidate is not a file"):
                 delivery.deliver("/tmp/missing.mp3", "WxTemp", "current_temp.mp3")
 
     def test_non_weather_caller_omits_provenance_kwargs_without_error(self):

@@ -35,8 +35,8 @@ nothing is mixed over, ducked or interrupted, and the Weather Alert Beep is unch
    * **Nothing in effect**: new generation, `active: false`. No pending occurrence may start.
    * **Changed**: synthesize every clip (all-or-nothing), concatenate one calibrated FLAC, re-check that the sources
      did not change meanwhile (else discard the candidate unpublished; the next pass publishes the latest), publish
-     through `publish_weather_asset` (atomic rename, last-known-good rollback), record the new generation
-     (`published_at`, `audio`, `valid_until` = earliest end, `fingerprint`, `sources`), then nudge the engine --
+     through the guarded `publish_weather_asset` command, record the new generation
+     (`published_at`, confirmed `audio` identity, `valid_until` = earliest end, `fingerprint`, `sources`), then nudge the engine
      unless the sources changed while publication ran, in which case no nudge is sent (the generation is already
      refused by the engine) and the pass the changing poller started replaces it.
 
@@ -45,7 +45,7 @@ nothing is mixed over, ducked or interrupted, and the Weather Alert Beep is unch
    | Step | On success | On failure |
    |---|---|---|
    | Synthesis + concatenation | candidate FLAC | nothing published, record unchanged (`last_error`); next cycle retries |
-   | Publication (`publish_weather_asset`) | file + Track committed | previous file restored, record unchanged (`last_error`); next cycle retries |
+   | Publication (`publish_weather_asset`) | file, Track and waveform committed together | refusal or unknown outcome leaves the generation unchanged. Recovery uses the journal and receipt. The next cycle retries. |
    | State persistence | new generation recorded | the file is ahead of the record: the engine refuses it (audio mismatch) and the next cycle republishes |
    | Command enqueue (nudge) | queued for the engine | the generation STAYS recorded (publication succeeded); every later unchanged cycle re-sends the nudge |
    | Engine insertion | one LogItem queued | the engine retries briefly; every later nudge re-checks |
@@ -59,8 +59,8 @@ nothing is mixed over, ducked or interrupted, and the Weather Alert Beep is unch
   or expiry committed by a poller therefore takes effect immediately -- also while publication runs and in the
   interval before the coordinator has replaced the announcement -- without any lock shared between pollers and the
   coordinator (snapshots are replaced atomically and read whole). Unknown sources never authorize.
-* **Delivery**: an occurrence belongs to the generation published at or before its CLAIM (`playback_claimed_at`); this
-  is exact because a deck is authorized and claimed only under the shared publication lock and only while the record
+* **Delivery**: an occurrence belongs to the generation published at or before its CLAIM (`playback_claimed_at`). A
+  deck is authorized and claimed only under both shared publication locks and only while the record
   names the file on disk, and a newer generation's `published_at` is stamped after its publication finished. A
   generation is delivered only when such an occurrence has its own authoritative air-start evidence (`played_at`,
   the first real buffer) -- an earlier generation's late first buffer never counts. A claimed occurrence still owned
@@ -72,19 +72,97 @@ nothing is mixed over, ducked or interrupted, and the Weather Alert Beep is unch
   occurrence is already pending (that one will play the newest audio), the generation has not aired (persisted: an
   engine restart does not repeat it) and no live deck owns one of its occurrences. Other `insert_urgent` categories
   are unchanged.
-* **Deck open** (`_deck_open_authority`, WxAlert occurrences only): takes the publication's own lock
-  (`.wx_alert.flac.publish.lock`) SHARED and non-blocking and holds it until `filesrc` has opened the file; refuses
-  while a publication is in progress, when the record is missing/inactive/expired, when the file on disk is not the
-  recorded generation's audio, when the sources changed or cannot be verified, for any Track other than the canonical
-  FLAC, for a second occurrence of a generation that already aired or is on a live deck, and for a recreation (resume/seek) of an occurrence that began an earlier generation. It re-reads
-  the Track so the deck uses the duration/next-start of the audio it actually opens. A refused occurrence is skipped
-  (info event "Weather/AMBER announcement occurrence not opened"); the next nudge queues a current one if still due.
+* **Deck open** (`_deck_open_authority`, WxAlert occurrences only): takes the Weather sidecar
+  (`.wx_alert.flac.publish.lock`) and then the generic publication lock, both shared and nonblocking. It holds
+  both until `filesrc` opens the file. A generic lock conflict or unsettled journal can use the engine's existing
+  bounded media-admission retries. An unavailable generic lock fails closed. The Weather authority also checks
+  the active generation, deadline, audio identity, source fingerprint, canonical Track and prior delivery or live
+  deck claims. It reads fresh Track timing inside the locks. The next coordinator nudge can queue a still-due
+  current occurrence if the engine has skipped an earlier attempt.
 * **Hour adoption**: `_advance_to_next_hour_log` moves a pending, unclaimed occurrence into `_forced_next_items` (same
   LogItem, ahead of any other forced item, as an urgent insertion already is). The next hour's approved log is not
   modified. Exhausted-queue rollover has nothing ahead of the cursor to carry.
 
 Already opened or airing audio is never touched: the deck keeps the file it opened (atomic rename; see
 `library/tests/test_wx_alert_gstreamer_single_file.py`).
+
+## Guarded publication and lock order
+
+Routine Weather assets and the combined announcement use the same prepared decode, Track synchronization,
+waveform installation and journal/receipt transaction as other recurring media. FLAC and matching-extension
+MP3 still publish to their individual Tracks. Track synchronization continues to apply category cue thresholds
+and the existing Ready-to-Air policy. Weather provenance is written under the Weather destination sidecar after
+commit and failure to write it produces a nonfatal warning.
+
+- **Publisher.** The alert coordinator holds its coordinator flock, then the Weather command takes the destination
+  sidecar, generic delivery lock and generic publication lock in that order. The generic publication lock is held
+  only for initial recovery and final commit. The decoder runs during private preparation. The commit orders the
+  database path lock, Track row and waveform cache underneath the generic publication lock.
+- **Recovery.** The analyzer or recovery command takes the generic publication lock before the database and
+  waveform locks and never takes the Weather or coordinator lock. Both deck-open locks are necessary because a
+  crashed publisher releases its sidecar while recovery can still be fixing the file and waveform.
+- **Deck open.** The engine takes the Weather sidecar and then the generic publication lock, each with a
+  nonblocking shared flock. It checks the journal before reading the Weather state and Track. The admission
+  path performs no separate decode, content hash, recovery or network access.
+
+The announcement keeps the existing `{size, mtime_ns}` state format. Before decoding, the service assigns the
+staged file an mtime above both the previously authorized generation and the current last-good file. This
+separates successive announcements even if the renderer supplies the same size and mtime. The command's
+`--audio-identity` output describes the inode that the acknowledged transaction published. The coordinator
+checks that identity against the destination and records it before nudging the engine. Abort recovery restores
+the last-good hard link with its original size and mtime. Commit recovery verifies the receipt and trusted
+waveform and keeps the new inode. Recovery never updates the alert generation. If a writer died before handing
+off a confirmed identity, the old generation cannot authorize the recovered new inode. The next coordinator
+pass may render again and records the new generation only after its confirmed delivery.
+
+An acknowledged database commit remains a success if journal cleanup fails. A surviving journal keeps deck
+opening fenced until recovery verifies it. If PostgreSQL's outcome is unknown, the command returns a failure
+with an unconfirmed status and the coordinator retains its generation. Weather callers keep their existing
+error reporting. The Weather adapter does not send a second generic synchronous alert. Durable recovery still
+has the generic recovery diagnostics and overdue notifications.
+
+## KOGR cutover and rollback
+
+This is a later, separately authorized operation. An r0164 engine only takes the Weather sidecar for WxAlert.
+After a guarded publisher crashes, that engine cannot see a surviving generic journal or a recovery thread
+holding only the generic lock. Keep new Weather publishers quiesced until the new engine process is verified.
+
+1. Select an approved station maintenance window without an active or pending Weather/AMBER announcement.
+   Capture the clean installed revision, engine systemd `MainPID` and `InvocationID`, and the current producer and
+   analyzer timer states. Confirm the installed receipt migration and verify existing Weather files, Track IDs,
+   readiness, waveform trust and alert state for a comparison after installation.
+2. Temporarily pause the installed triggers for `wx-update-local-data`, `amber-alert-poll`, `wx-current-temp`,
+   and the four `wx-forecast-{1day,3day}-{day,night}` jobs. The NWS poll also launches temperature work when
+   headlines change. Wait for active services, coordinators and spawned publication commands to finish. Exclude
+   direct/manual Weather publication for the window. Pause `isadoraair-analyze.timer` and let the running analyzer
+   finish before the source handoff. Check both the systemd jobs and process inventory. The existing beep timer
+   fires an FX cart and does not publish an asset. Leave its cadence and settings in place. If urgent coverage
+   becomes necessary during the window, follow the station's approved maintenance decision before proceeding.
+3. Install the separately approved release with the engine restart declared and complete the established engine
+   restart-safety gate. Verify the fresh engine invocation and PID, exact installed source, and healthy downstream
+   playout. Confirm the deployed Weather scripts and their `manage.py` command resolve to that source. Resume
+   nothing while the r0164 engine is alive or the new engine's state is uncertain. Neither a changed checkout nor
+   a reloaded unit establishes that a running process loaded the dual fence.
+4. Verify that no Weather journal is unresolved, then restore the analyzer timer and the producer triggers to
+   their captured active states. Persistent timers may launch immediately, which is why this step follows the
+   engine check. Preserve the original schedules, source policies and analysis selector. Do not manually call
+   the alert coordinator or inject an announcement for acceptance.
+
+Record natural temperature and forecast deliveries, their unchanged filenames and Track IDs, updated metadata
+and provenance digest, Ready to Air, current marker revisions and trusted waveforms. Confirm the analyzer
+resumed and check the actual journal inventory. For spoken alerts, observe the next real eligible generation.
+Compare current source fingerprints and expiration with the stored generation, confirm the committed audio
+identity and exact canonical Track, then record one authoritative air-start for that generation. Confirm
+unchanged nudges did not produce a second air-start and that naturally cancelled, superseded or expired material
+did not receive a later admission. Leave spoken-alert acceptance pending until a natural event supplies evidence.
+
+For rollback, quiesce the same producers and wait for in-flight jobs. Keep the dual-fence engine in service
+while the guarded analyzer or separately approved recovery command settles all relevant journals. Verify the
+actual journal inventory, audio/Track/waveform agreement and current alert state. Preserve any unresolved
+journal and its receipt and hold the downgrade. A source restoration uses the approved consistent recovery
+procedure or a corrective forward release. Update Center installs forward only. Once the matching rollback
+source and engine are verified, resume the corresponding Weather producers. Keep confirmed media, alert state
+and the receipt table unless an independently authorized station recovery requires a coordinated restore.
 
 ## Why a stale watch/warning snapshot is stale: NWS fetch status (r0145)
 
