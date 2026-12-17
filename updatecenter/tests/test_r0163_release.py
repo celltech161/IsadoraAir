@@ -49,6 +49,9 @@ RELEASE_FILES = {
 }
 MIGRATIONS = ("aircheck.0007_manualrecordingissueacknowledgement", "library.0108_tuneinconfig_api_url")
 BASELINE_MIGRATIONS = (("aircheck", "0006_scheduled_recording"), ("library", "0107_remove_track_file_hash"))
+# Migrations introduced by later releases. They are not part of r0163's contract and are not applied at its baseline.
+LATER_MIGRATIONS = (("library", "0109_mediapublicationreceipt"),)
+LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)
 RESTARTS = ("isadoraair-gunicorn", "isadoraair-engine", "isadoraair-encoders")
 RECORDER = "isadoraair-manual-aircheck.service"
 RUNTIME_POLICY = "deploy/updater_runtime/protected-policy.json"
@@ -199,7 +202,7 @@ class R0163MigrationContractTests(TransactionTestCase):
         executor = MigrationExecutor(connection)
         leaves = executor.loader.graph.leaf_nodes()
         target_nodes = {tuple(ref.split(".", 1)) for ref in MIGRATIONS}
-        baseline = sorted(set(leaves).difference(target_nodes).union(BASELINE_MIGRATIONS))
+        baseline = sorted(set(leaves).difference(target_nodes, LATER_MIGRATIONS).union(BASELINE_MIGRATIONS))
         try:
             executor.migrate(baseline)
             apps = executor.loader.project_state(baseline).apps
@@ -210,6 +213,12 @@ class R0163MigrationContractTests(TransactionTestCase):
             raw = build_probe_payload(release_id="r0163", target_commit=release)
             probe = _strict_probe(json.dumps(raw).encode(), review_context=True)
             self.assertEqual(probe["manifest_sha256"], hashlib.sha256((ROOT / MANIFEST).read_bytes()).hexdigest())
+            # The probe describes the whole checkout, which may be newer than r0163. Everything it plans beyond
+            # r0163's own migrations must be exactly the later releases' migrations; r0163's contract is then
+            # verified on its own entries.
+            self.assertEqual(tuple(entry["ref"] for entry in probe["plan"]), MIGRATIONS + LATER_REFS)
+            probe = dict(probe, plan=[entry for entry in probe["plan"] if entry["ref"] in MIGRATIONS],
+                         nodes={ref: parents for ref, parents in probe["nodes"].items() if ref not in LATER_REFS})
             self.assertEqual(tuple(entry["ref"] for entry in probe["plan"]), MIGRATIONS)
             for entry, expected in zip(probe["plan"], (["CreateModel"], ["AddField"]), strict=True):
                 self.assertEqual([operation["operation"] for operation in entry["operations"]], expected)
@@ -234,6 +243,6 @@ class R0163MigrationContractTests(TransactionTestCase):
                              ("s1", "pid", "key", True, 7, SECURE_DEFAULT))
             final = build_probe_payload(release_id="r0163", target_commit=release)
             self.assertEqual(final["plan"], [])
-            self.assertEqual(final["applied"], sorted(probe["applied"] + list(MIGRATIONS)))
+            self.assertEqual(final["applied"], sorted(probe["applied"] + list(MIGRATIONS) + list(LATER_REFS)))
         finally:
             MigrationExecutor(connection).migrate(leaves)
