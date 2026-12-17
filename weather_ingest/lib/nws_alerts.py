@@ -24,6 +24,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
 
@@ -138,10 +139,24 @@ def parse_envelope(body):
     if not isinstance(data, dict) or data.get("type") != "FeatureCollection" or not isinstance(
             data.get("features"), list):
         raise AlertFetchError("the answer is not an alert list (no FeatureCollection with features)", status_code=200)
-    pagination = data.get("pagination")
-    if pagination is not None and (not isinstance(pagination, dict) or pagination.get("next")):
+    if "pagination" not in data:
+        return data["features"], None
+    if _valid_pagination(data["pagination"]):
         return data["features"], "the answer has further pages"
-    return data["features"], None
+    return data["features"], "the pagination information is not valid"
+
+
+def _valid_pagination(value):
+    """The NWS schema's PaginationInfo: exactly one member, ``next``, the address of a further page.  A complete answer
+    has no pagination member at all, so nothing else in its place can prove that the answer is complete."""
+    if not isinstance(value, dict) or set(value) != {"next"} or not isinstance(value["next"], str):
+        return False
+    try:
+        parts = urlsplit(value["next"])
+        return (parts.scheme in ("http", "https") and bool(parts.hostname)
+                and not re.search(r"[^!-~]", value["next"]))
+    except ValueError:
+        return False
 
 
 # ---------------- MESSAGES ----------------

@@ -4,12 +4,13 @@ import json
 import threading
 import time
 import unittest
+from datetime import timedelta
 from unittest.mock import patch
 
 import requests
 
 from weather_ingest.tests.nws_support import (
-    WRJE_COUNTIES, FakeResponse, PollerHarness, envelope, feature, nws_alerts, update_local_wx_data,
+    NOW, WRJE_COUNTIES, FakeResponse, PollerHarness, envelope, feature, nws_alerts, update_local_wx_data,
 )
 
 
@@ -171,9 +172,52 @@ class EnvelopeTests(PollerHarness):
         self.assertEqual([e["key"] for e in entries], ["KTOP.TO.W.0001", "KTOP.TO.W.0002"])
         self.assertEqual((self.status()["ok"], self.status()["kind"]), (False, "partial"))
 
-    def test_pagination_without_a_next_page_is_complete(self):
-        self.body(envelope([feature()], pagination={}))
-        self.assertIs(self.status()["ok"], True)
+    #: The NWS schema's PaginationInfo is an object with exactly one member, "next", a URI.
+    INVALID_PAGINATION = {
+        "null": None, "true": True, "false": False, "zero": 0, "number": 3, "empty text": "", "text": "next",
+        "empty list": [], "list": ["https://api.weather.gov/alerts?cursor=x"], "empty object": {},
+        "other member": {"previous": "https://api.weather.gov/alerts?cursor=x"},
+        "additional member": {"next": "https://api.weather.gov/alerts?cursor=x", "total": 3},
+        **{f"next {value!r}": {"next": value} for value in (
+            None, True, False, 0, 1, 2.5, "", " ", "next", "/alerts?cursor=x", "alerts", "https://", "https:///alerts",
+            "ftp://api.weather.gov/alerts", "javascript:0", "https://api.weather.gov/a b", "https://[bad/alerts",
+            "https://api.weather.gov/\n", [], ["https://api.weather.gov/alerts?cursor=x"], {},
+            {"href": "https://api.weather.gov/alerts?cursor=x"})},
+    }
+
+    def test_invalid_pagination_never_proves_that_an_answer_is_complete(self):
+        for name, value in self.INVALID_PAGINATION.items():
+            with self.subTest(pagination=name):
+                self.cycle(feature(ident="A", etn="0001"))
+                self.body(envelope([], pagination=value))
+                self.assertEqual([e["key"] for e in self.snapshot()], ["KTOP.TO.W.0001"])
+                self.assertTrue((self.tmp / "alert.txt").exists())
+                status = self.status()
+                self.assertEqual((status["ok"], status["kind"]), (False, "partial"))
+                self.assertIn("pagination information is not valid", status["error"])
+
+    def test_invalid_pagination_still_admits_additions_and_verified_cancellations(self):
+        for value in (None, {}, {"next": False}):
+            with self.subTest(pagination=value):
+                self.cycle(feature(ident="A", etn="0001", sent=NOW - timedelta(minutes=9)),
+                           feature(ident="B", etn="0002", sent=NOW - timedelta(minutes=9)))
+                self.body(envelope([feature(ident="C", etn="0003", what="Third tornado."),
+                                    feature(ident="A2", etn="0001", action="CAN", message_type="Cancel")],
+                                   pagination=value))
+                self.assertEqual([e["key"][-4:] for e in self.snapshot()], ["0002", "0003"])
+                (self.tmp / "nws_alert_history.json").unlink(missing_ok=True)
+
+    def test_a_valid_next_page_is_reported_as_such(self):
+        for address in ("https://api.weather.gov/alerts?cursor=eyJ0%3D&limit=500", "http://api.weather.gov/alerts"):
+            self.cycle(feature())
+            self.body(envelope([], pagination={"next": address}))
+            self.assertEqual(len(self.snapshot()), 1)
+            self.assertIn("further pages", self.status()["error"])
+
+    def test_an_answer_without_pagination_is_complete(self):
+        self.cycle(feature())
+        self.body(envelope([]))
+        self.assertEqual((self.snapshot(), self.status()["ok"]), ([], True))
 
     def test_recovery_after_each_kind_of_failure(self):
         self.cycle(feature())
