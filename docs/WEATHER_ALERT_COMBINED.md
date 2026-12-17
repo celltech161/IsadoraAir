@@ -261,22 +261,24 @@ code list was refused (`config`) and is not retried.
 | Partial: a damaged record, a further page, unusable pagination information, contradictory messages (kind `partial`) | yes | kept until its own end | applied as far as that message is valid evidence |
 | Failed: no answer, not a valid alert list, unusable setting | no | kept until its own end | none |
 
-* One event (VTEC office.phenomenon.significance.number, the entry's `key`) can consist of several live messages for
+* One event (VTEC office.phenomenon.significance.number, the entry's `key`, and its year: see "Identity") can consist of several live messages for
   different areas with different details. Each stays; they are never reduced to the newest message of the event.
 * An answer is complete only if it has no `pagination` member, as every recorded complete NWS answer. A valid
   `pagination.next` means further pages (they are not fetched). Anything else there, including `null`, `{}` and
   `"next": false`, is invalid and makes the answer partial.
 * A message loses an area only to a strictly newer message whose CAP fields are all valid, which names the same area
-  code and ends or restates the same VTEC event, or, where one of the two has no VTEC, references it. Areas are compared as NWS issued them: if
-  one of a county's forecast zones is cancelled, the rest of the county stays under the warning.
+  code and ends or restates the same event, or, where one of the two has no VTEC, references it and is a CAP cancellation
+  or about the same kind of alert. Areas are compared as NWS issued them: if one of a county's forecast zones is
+  cancelled, the rest of the county stays under the warning.
 * A VTEC element counts only as a whole (NWSI 10-1703: class, action, office, phenomenon, significance, number and both
-  time groups). A damaged one makes the answer partial and is never a reason to end, replace or extend anything. It
+  time groups). NWS omits the parameter when a message has no VTEC, so a supplied `null`, empty or otherwise unusable
+  value is damaged, not absent. A damaged one makes the answer partial and is never a reason to end, replace or extend anything. It
   does not weaken the valid elements beside it, nor a CAP cancellation that references its message.
 * Every element applies to its own event, in the areas of its message, whatever the order. A message with `UPG` or
   `CAN` for one event and `NEW`, `EXA`, `EXB`, `CON`, ... for another therefore ends the first and starts the second.
   An `UPG` ends nothing while the event it upgrades to may be the unreadable element. If one message both ends and
   continues an event, the event continues. A message about several events stays until all of them have ended.
-* What ended stays ended for older messages, also in later answers and after a restart: see "Message history".
+* What ended stays ended for older messages, also in later answers and after a restart: see "State".
 * What is left of a partly ended alert is dropped once it covers no monitored county. For county codes that is exact.
   For forecast zones it can only be proven by the state, so such an alert stays until NWS drops it or it ends; NWS
   normally removes the superseded message from the active list itself.
@@ -285,38 +287,104 @@ code list was refused (`config`) and is not retried.
 * An event without VTEC is identified by its CAP id. An update that references it keeps the key, also across the
   upgrade. Equal sender, name and text never make two such messages one event.
 * Segments of one event with the same text are one entry that lasts until the last of them ends. Different events
-  whose whole text after "... is in effect." is identical, protective instructions included (Extreme Heat Warning and
-  Watch), are spoken once, as the more severe one; the others are preserved in `absorbed` with their own area and
+  whose whole text is identical, places and protective instructions included (Extreme Heat Warning and Watch), are
+  spoken once, as the more severe one; the others are preserved in `absorbed` with their own area and
   deadline. Each is updated, cancelled and expired on its own. When the spoken one ends, the next poll gives the other
-  its own entry and it is announced, also when that poll fails. Events with different instructions are all spoken.
+  its own entry and it is announced, also when that poll fails. Only the generated opening "A <its own event> is in effect." is left out of
+  the comparison; any other difference, also in the first sentence, makes both be spoken. A text of one sentence is
+  never shared.
 
 The snapshot entries have the additional fields `ugc`, `counties`, `segments` and, where needed, `absorbed`. They are
 outside the spoken fingerprint: a different polling order or coverage alone never repeats an announcement. Removing a
 county that had an alert of its own does change the content, so the alerts still active are announced again.
 `counties` can name a county too many after a partial cancellation of forecast zones, never one too few.
 
-### Message history
+### Identity
 
-`WEATHER_DATA_DIR/nws_alert_history.json` keeps the evidence of earlier answers: for each valid message its id, `sent`
-time, area codes, the VTEC events it declared in effect or ended, the messages it may end by reference, and its own
-end. No text. It is used on every answer, complete or partial, together with the messages in the answer:
+* **A CAP id is one message with one content.** If an id returns with other content, the version received first counts
+  for endings; the new one is no evidence and the answer is partial.
+* **An event is its VTEC key and the year (UTC) NWS issued it in.** The numbers start again at 0000 UTC on January 1,
+  and an event that began before keeps its old number until it is over (NWSI 10-1703). The year comes from, in this
+  order: the action `NEW` (year of `sent`); a message it references; the earliest of its begin time and the `sent` times
+  of its references; an end in an earlier year; the end time it shares with a known event of that key (only `EXT` and
+  `EXB` change an event's end). Otherwise it is the current year, except in January: there an ending that fits no known
+  event ends nothing, and a live message is an event of its own.
+* The entry's `key` in the snapshot stays without the year, as before.
 
-* A message is refused only for an event and an area that a **newer** message has ended, or whose newer validity has
-  passed. Anything sent later (an extension, `EXA` after a cancellation, a new event number) is unaffected, as are
-  other areas and other events. It is not a list of blocked events.
-* A newer message that is still in effect does not refuse an older one from the history alone: the alert itself is in
-  the snapshot, and if that were lost, an older version is better than silence.
-* A record is kept 7 days after its message was sent, or until the message's own end if that is later, at most 30 days,
-  and at most 5,000 records. NWS messages expire about 30 hours after they are sent at the latest (recorded national
-  answers), so no older message can still be in effect then. A message dated more than an hour in the future is not
-  recorded.
-* The file is replaced atomically, only when it changes, and before the snapshot it affects. It belongs to the poller's
-  user like the files beside it; nothing else reads it.
-* Missing: an empty history (the normal state after the upgrade; no conversion). Damaged: logged as an error, usable
-  records still count, and the next answer rewrites the file. A write error is logged and never holds back an alert.
-  In all these cases the only consequence is that an older message could bring an ended alert back until its own end.
-* A backup is not needed. Restoring an old copy is harmless: outdated records are ignored. Do not delete the file
-  during active weather. Older software ignores it.
+### State
+
+`WEATHER_DATA_DIR/nws_alert_state.json` holds all that one answer led to: the snapshot entries, the beep and headline
+records, and the evidence (for each valid message its id, a digest of its content, times, areas, VTEC elements and
+references). `active_watches_warnings.json` is the part the coordinator, the engine and the forecast read, unchanged in
+place, name and format.
+
+**Commit point.** A revision of the state names the SHA-256 of its snapshot and is valid only while exactly that
+snapshot is in place. The poller first replaces the state file, which then holds the new revision and the one still
+valid, and then the snapshot. The replacement of the snapshot is the one moment at which the announcement, the beep,
+the wording and the history change.
+
+| Interrupted | Readers until the next poll | Next poll, also without an answer from NWS |
+|---|---|---|
+| before the state was replaced | old revision | old revision; the answer is fetched again |
+| after that, before the snapshot was replaced | old revision | finishes the prepared revision first |
+| after the snapshot was replaced | new revision | new revision; `warn.txt` and `alert.txt` are rewritten |
+
+* A failed write of the snapshot changes nothing; it is recorded as `local` and the next poll finishes it.
+* If the state itself cannot be written, an ending could not be remembered, so none is applied. New warnings are still
+  added to the snapshot, which keeps its old time and therefore soon shows as stale in Weather Health.
+* Evidence is used on every answer, complete or partial. A message is refused only for an event and an area that a
+  **newer** message has ended, or whose newer validity (the earlier of `expires` and `ends`) has passed. Anything sent
+  later, other areas and other events are unaffected. It is not a list of blocked events.
+* A newer message that is still in effect does not refuse an older one from the history alone: if the newer alert were
+  lost, an older version is better than silence.
+* **Evidence is kept for 7 days after a message was sent, and a message older than 7 days is not used.** The two limits
+  are one constant, so no message can outlive the evidence against it, whatever end it states. There is no limit by
+  number. Messages expire about 30 hours after they are sent at the latest (recorded national answers).
+* A message dated more than an hour in the future can be announced but ends nothing and is not remembered.
+
+### Cold start and recovery
+
+A missing, unusable or outdated state cannot say which alerts NWS has ended since. The poller then works with what it
+has, but marks it: `unverified_since` in `nws_alert_fetch_status.json`, and "NWS Alert Counties" in Weather Setup Status
+shows "Earlier NWS cancellations may be unknown here". **Only a complete answer from NWS clears this.** Until then
+warnings are announced and known ends apply, but an older message in a partial answer could announce an ended alert
+again, until that message's own end.
+
+| Situation | What happens |
+|---|---|
+| Fresh installation, first poll after the upgrade | No state. Entries of the old snapshot are carried. Unverified until the first complete answer. |
+| Normal restart | Nothing is lost; an interrupted publication is finished. |
+| State missing, unreadable or not valid | Logged. The snapshot's alerts are carried to their ends. Unverified. |
+| Snapshot missing or damaged | Restored from the state. |
+| Files from a backup | Alerts past their end stay ended. Unverified if the last answer in them is more than an hour old or the two files do not belong together; a younger copy counts like a short outage. |
+| NWS unreachable | Known alerts run to their ends. Unverified once the last answer is more than an hour old. |
+| NWS reachable again | The next complete answer replaces everything and clears the mark. |
+
+**Procedure** after an installation, a restore or a long outage:
+
+1. Keep an independent source of emergency alerts monitored (the EAS receiver, a NWS weather radio).
+2. Start the NWS poller and wait for one complete answer. In Weather Setup Status, "NWS Alert Counties" must be ready,
+   name the right counties and show a current time.
+3. Compare the alerts on the station with the current list for these counties at weather.gov.
+4. Only then end the independent monitoring.
+
+**Backups.** Do not add these files to the station backup, and do not copy them from an older station directory. They
+describe minutes, not configuration; a restored copy is at best unverified, and one complete answer rebuilds everything.
+If a copy was restored anyway, nothing needs to be deleted: follow the procedure. Do not delete the files during active
+weather.
+
+### Invariants
+
+Permanent tests: `test_nws_alerts_state.py` and `test_nws_alerts_authority.py`. `InvariantTests` checks them together,
+with random deliveries, partial answers, outages and interruptions across a new year.
+
+* **A.** Distinct events keep independent identities, also with the same number in another year.
+* **B.** A message changes only the areas it names.
+* **C.** Older or contradictory information never reverses a newer valid update.
+* **D.** An incomplete answer never establishes an all-clear.
+* **E.** An expired message is never eligible again, and none is eligible longer than 7 days.
+* **F.** What is spoken once for several events is identical in every word about place and protection.
+* **G.** Announcement, beep, wording and history belong to one revision at every moment, also after an interruption.
 
 ### Installation notes
 
@@ -324,8 +392,7 @@ end. No text. It is used on every answer, complete or partial, together with the
   station, so take it from `systemctl list-timers --all` and `list-units --all`, not from this list. On KOGR: the NWS
   and AMBER pollers, the temperature announcement, the four forecast timers and the WxAlert beep timer. Wait for running
   one-shot services to finish. Afterwards restore exactly the recorded states; a timer that was off stays off.
-* Until polling has resumed and Weather Setup Status shows a current complete answer, this software warns of nothing.
-  Keep an independent source of emergency alerts (the EAS receiver, a monitored NWS radio) for that time.
+* Until polling has resumed and Weather Setup Status shows a current complete answer, follow "Cold start and recovery".
 * Restart Gunicorn first, then Monitoring. The engine needs no restart for this change: it reads the same snapshot and
   state contracts as before. (It does load the Weather model and admin at its next start, like every Django process.)
 * The Update Center only moves forward. Recover an interrupted update by running the same target again or by installing
@@ -341,10 +408,10 @@ the unit, after the alerts were processed.
 
 ### End of the beep and of alert wording
 
-`nws_alert_outputs.json` holds every alert in effect with its headline, beep flag and deadline. The beep, the
+The state holds every alert in effect with its headline, beep flag and deadline. The beep, the
 temperature announcement and the forecast check the deadline when they run, so they stop on time during an NWS
-outage too. `alert.txt` and `warn.txt` are still written; they are read only until the first poll after an upgrade, and
-then only if at most 15 minutes old.
+outage too. `alert.txt` and `warn.txt` are still written; they are read only while no state belongs to the snapshot
+(first poll after an upgrade, lost state), and then only if at most 15 minutes old.
 
 The deadline is the existing one, the earlier of `expires` (when the message expires) and `ends` (when the event
 ends). For a long event, `expires` can come first: if NWS then cannot be reached, or still lists only the old message,

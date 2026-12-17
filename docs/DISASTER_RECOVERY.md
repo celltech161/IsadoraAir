@@ -104,6 +104,10 @@ station backup-v3 archive — has not been done yet either.
 - `/srv/isadoraair/music` — the audio library itself.
 - `/srv/isadoraair/waveforms` — regenerable (`manage.py analyze_tracks`).
 - `/srv/isadoraair/aircheck`, `rip_staging` — high-growth/transient.
+- The weather runtime files (`WEATHER_DATA_DIR`), among them the NWS alert
+  state — minutes old at best, and rebuilt by one complete NWS answer. After a
+  restore follow "Cold start and recovery" in
+  `docs/WEATHER_ALERT_COMBINED.md` before relying on weather alerts.
 - `/srv/isadoraair/mitd_artbell` and similar large syndicated-show
   staging trees — large, own future sizing decision.
 - The three companion ingest projects (`syndicated-ingest/`,
