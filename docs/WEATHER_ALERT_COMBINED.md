@@ -118,51 +118,70 @@ pass may render again and records the new generation only after its confirmed de
 An acknowledged database commit remains a success if journal cleanup fails. A surviving journal keeps deck
 opening fenced until recovery verifies it. If PostgreSQL's outcome is unknown, the command returns a failure
 with an unconfirmed status and the coordinator retains its generation. Weather callers keep their existing
-error reporting. The Weather adapter does not send a second generic synchronous alert. Durable recovery still
-has the generic recovery diagnostics and overdue notifications.
+error reporting. The Weather adapter avoids duplicate synchronous alerts. A confirmed, settled publication closes
+an open destination incident through the generic reporter. A surviving journal defers closure to receipt and
+waveform verification during recovery. A reporting failure cannot undo the media commit.
 
 ## KOGR cutover and rollback
 
-This is a later, separately authorized operation. An r0164 engine only takes the Weather sidecar for WxAlert.
-After a guarded publisher crashes, that engine cannot see a surviving generic journal or a recovery thread
-holding only the generic lock. Keep new Weather publishers quiesced until the new engine process is verified.
+Use the [r0165 installation procedure](releases/r0165_installation.md) for the executable inventory,
+drain, process verification and restoration steps. Update Center manages the release and service restarts.
+The station operator coordinates the Weather maintenance window separately.
 
-1. Select an approved station maintenance window without an active or pending Weather/AMBER announcement.
-   Capture the clean installed revision, engine systemd `MainPID` and `InvocationID`, and the current producer and
-   analyzer timer states. Confirm the installed receipt migration and verify existing Weather files, Track IDs,
-   readiness, waveform trust and alert state for a comparison after installation.
-2. Temporarily pause the installed triggers for `wx-update-local-data`, `amber-alert-poll`, `wx-current-temp`,
-   and the four `wx-forecast-{1day,3day}-{day,night}` jobs. The NWS poll also launches temperature work when
-   headlines change. Wait for active services, coordinators and spawned publication commands to finish. Exclude
-   direct/manual Weather publication for the window. Pause `isadoraair-analyze.timer` and let the running analyzer
-   finish before the source handoff. Check both the systemd jobs and process inventory. The existing beep timer
-   fires an FX cart and does not publish an asset. Leave its cadence and settings in place. If urgent coverage
-   becomes necessary during the window, follow the station's approved maintenance decision before proceeding.
-3. Install the separately approved release with the engine restart declared and complete the established engine
-   restart-safety gate. Verify the fresh engine invocation and PID, exact installed source, and healthy downstream
-   playout. Confirm the deployed Weather scripts and their `manage.py` command resolve to that source. Resume
-   nothing while the r0164 engine is alive or the new engine's state is uncertain. Neither a changed checkout nor
-   a reloaded unit establishes that a running process loaded the dual fence.
-4. Verify that no Weather journal is unresolved, then restore the analyzer timer and the producer triggers to
-   their captured active states. Persistent timers may launch immediately, which is why this step follows the
-   engine check. Preserve the original schedules, source policies and analysis selector. Do not manually call
-   the alert coordinator or inject an announcement for acceptance.
+Prepare the plan, restart-safety assessment and independent emergency coverage **before** pausing timers.
+Choose a quiet window with no active or pending spoken alert. Keep it brief. Pausing the NWS and AMBER pollers
+stops **new detection**, including cancellation and supersession updates. Stopping only the scheduled audio
+jobs would still let either poller invoke the coordinator. Retain both snapshots, the generation record and
+existing delivery evidence. Never reset the baseline to perform this upgrade.
 
-Record natural temperature and forecast deliveries, their unchanged filenames and Track IDs, updated metadata
-and provenance digest, Ready to Air, current marker revisions and trusted waveforms. Confirm the analyzer
-resumed and check the actual journal inventory. For spoken alerts, observe the next real eligible generation.
-Compare current source fingerprints and expiration with the stored generation, confirm the committed audio
-identity and exact canonical Track, then record one authoritative air-start for that generation. Confirm
-unchanged nudges did not produce a second air-start and that naturally cancelled, superseded or expired material
-did not receive a later admission. Leave spoken-alert acceptance pending until a natural event supplies evidence.
+1. Capture active and enabled states for `wx-update-local-data`, `amber-alert-poll`, `wx-current-temp`,
+   all four `wx-forecast-{1day,3day}-{day,night}` timers and `isadoraair-analyze.timer`. Stop those timers
+   without disabling them. Wait for services, queued starts, coordinator children, publication and recovery
+   work to drain. Inspect jobs and processes. Let in-flight publications finish. The FX cart beep timer
+   does not publish Weather assets.
+2. Exclude manual Weather work, `publish_media --recover`, `analyze_tracks` and any other global recovery
+   entry point until the refreshed processes are verified. Ordinary deliveries also recover the destinations
+   they target. Exclude every delivery or recall overlapping Weather paths, including aliases and batches.
+   Unrelated destinations have separate journals.
+3. Use the protected install. Verify replacement Gunicorn and engine PIDs, invocation IDs and start times
+   after source advancement, the exact release, independent downstream audio and empty journal inventory.
+   Restore only captured active timers, analyzer first. The persistent polling timers may catch up immediately.
+   Compare enablement and effective schedules with the capture, then verify natural jobs.
 
-For rollback, quiesce the same producers and wait for in-flight jobs. Keep the dual-fence engine in service
-while the guarded analyzer or separately approved recovery command settles all relevant journals. Verify the
-actual journal inventory, audio/Track/waveform agreement and current alert state. Preserve any unresolved
-journal and its receipt and hold the downgrade. A source restoration uses the approved consistent recovery
-procedure or a corrective forward release. Update Center installs forward only. Once the matching rollback
-source and engine are verified, resume the corresponding Weather producers. Keep confirmed media, alert state
-and the receipt table unless an independently authorized station recovery requires a coordinated restore.
+### Urgent coverage and interruption
+
+- **Before installation**, once there is no advancing job and r0164 source and engine are still authoritative,
+  abandon maintenance and restore the captured active timers immediately. Confirm polling resumed.
+- **After source advancement**, complete the authorized engine refresh, verify both services and healthy
+  downstream playout, then restore the captured triggers. An r0164 engine checks the Weather sidecar and
+  identity but cannot see the generic journal or recovery lock. It can admit a matching restored file while
+  recovery is still working, or a confirmed generation still fenced after a cleanup error.
+- **If refresh is unsafe or the job outcome is unclear**, keep guarded publishers and recovery excluded.
+  Escalate to the operator for a decision and activate the station emergency coverage procedure, including
+  independent NWS/AMBER monitoring and authorized alternate delivery. Never automatically resume guarded
+  publishing with the older engine. A job still able to advance source is part of this uncertain interval.
+
+For rollback, drain the same writers. Retain the dual-fence engine while authorized recovery settles outstanding
+journals. Check the on-disk inventory, waveform, Track timing, file identity and generation. Preserve unresolved
+journals and receipts and hold rollback on any uncertainty. Update Center advances forward only. Use a corrective
+release or separately authorized consistent station recovery. Verify a matching source and running engine
+before resuming producers. Preserve confirmed media and generation history.
+
+### Natural acceptance and damaged records
+
+Record deployment and routine Weather acceptance separately from spoken alerts. The pre-release KOGR review
+found a silent generation 0 baseline from 2026-11-14, no canonical FLAC and no WxAlert Track. Recheck at
+installation. If still absent, record the first genuine creation's ID, canonical path, category, readiness,
+metadata, marker revision, trusted waveform, confirmed size and mtime, generation, source fingerprint and expiry.
+Record the first real audio from the occurrence's `played_at` separately. Verify ID reuse on the second distinct
+natural publication. Keep missing evidence pending. Never manufacture an alert for acceptance.
+
+Invalid UTF-8 or an unrepresentable integer timestamp can stop publication before replacement. Last-good media
+and Track data survive. Unverifiable state denies admission. Preserve the original bytes, ownership, timestamps,
+source snapshots, file identity and logs. Investigate storage, clock and record provenance under operator control.
+Use verified consistent evidence for any authorized repair. Do not delete, reset or clamp a record. The coordinator
+can prefix a definite refusal with “publication not confirmed” and retain server paths in its error text. Keep
+that evidence private. Check the underlying command diagnostic and journal outcome before deciding what happened.
 
 ## Why a stale watch/warning snapshot is stale: NWS fetch status (r0145)
 
@@ -239,5 +258,5 @@ Not covered: `amber_poll.py` has its own failure handling and is unchanged.
 2. Only `amber_poll.py` is scheduled for AMBER (never `amber_alert.py` directly):
    `systemctl cat amber-alert-poll.service | grep ExecStart` and `grep -rl amber_alert /etc/systemd/system`.
    The AMBER poll timer/service are station-installed (not in `deploy/`); check KOGR and WRJE separately.
-3. After installation, the first coordinator pass (within 5 minutes) writes `wx_alert_state.json`; Weather
-   Diagnostics shows it as the `wx_alert_state` fact.
+3. After installation, inspect the existing `wx_alert_state.json` and Weather Diagnostics' `wx_alert_state`
+   fact. An unchanged silent baseline can legitimately survive the first coordinator pass.
