@@ -32,6 +32,11 @@ class Command(BaseCommand):
             "station_lon": cfg.station_lon,
             "sun_alt_threshold_deg": cfg.sun_alt_threshold_deg,
             "nws_alert_zone": cfg.nws_alert_zone,
+            # What is monitored (a list; empty only when the setting is unusable), and the stored
+            # setting itself (null = the single nws_alert_zone). The poller validates the stored
+            # setting again, so an unusable one is reported as such.
+            "nws_alert_counties": cfg.alert_coverage()[0],
+            "nws_alert_counties_configured": cfg.nws_alert_counties,
             "nws_forecast_office": cfg.nws_forecast_office,
             "nws_forecast_grid_x": cfg.nws_forecast_grid_x,
             "nws_forecast_grid_y": cfg.nws_forecast_grid_y,

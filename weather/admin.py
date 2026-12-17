@@ -7,7 +7,7 @@ from django.template.response import TemplateResponse
 from django.urls import path, reverse
 from django.utils.html import format_html, format_html_join
 
-from isadoraair import env_admin, env_config
+from isadoraair import env_admin, env_config, nws_counties
 from monitoring.services.config_audit import emit_config_change_event
 
 from .diagnostics import get_weather_diagnostics
@@ -28,7 +28,7 @@ _WEATHER_ENV_KEYS = ["WEATHER_DATA_DIR"]
 # before that write (see nws_discovery_view).
 _NWS_APPLY_FIELDS = ["nws_forecast_office", "nws_forecast_grid_x", "nws_forecast_grid_y", "nws_alert_zone"]
 _WEATHER_CONFIG_AUDIT_FIELDS = (
-    "station_lat", "station_lon", "sun_alt_threshold_deg", "nws_alert_zone",
+    "station_lat", "station_lon", "sun_alt_threshold_deg", "nws_alert_zone", "nws_alert_counties",
     "nws_forecast_office", "nws_forecast_grid_x", "nws_forecast_grid_y",
     "nws_cloud_stations", "voice_schedule", "notify_email",
     "alert_sound_enabled", "alert_sound_cart",
@@ -39,6 +39,7 @@ _WEATHER_CONFIG_APPLY_MODES = {
     "station_lon": "next_weather_ingest_cycle",
     "sun_alt_threshold_deg": "next_weather_ingest_cycle",
     "nws_alert_zone": "next_weather_ingest_cycle",
+    "nws_alert_counties": "next_weather_ingest_cycle",
     "nws_forecast_office": "next_forecast_cycle",
     "nws_forecast_grid_x": "next_forecast_cycle",
     "nws_forecast_grid_y": "next_forecast_cycle",
@@ -120,6 +121,17 @@ def _weather_alert_event_audit_summary(raw):
     }
 
 
+def _alert_counties_audit_value(raw):
+    """Named counties (at most 50 by validation); None means the single legacy code."""
+
+    if raw is None:
+        return None
+    codes, problems = nws_counties.validate_counties(raw)
+    if problems:
+        return {"count": None, "counties": [], "representation": "invalid_county_list_omitted"}
+    return {"count": len(codes), "counties": [nws_counties.describe(code) for code in codes]}
+
+
 def _voice_schedule_audit_value(raw):
     """Retain only the bounded validated schedule shape used by the form."""
 
@@ -165,6 +177,9 @@ def _weather_config_snapshot_values(obj, fields):
             audit[field] = _weather_alert_event_audit_summary(
                 obj.alert_sound_trigger_events
             )
+        elif field == "nws_alert_counties":
+            comparison[field] = obj.nws_alert_counties
+            audit[field] = _alert_counties_audit_value(obj.nws_alert_counties)
         elif field == "voice_schedule":
             comparison[field] = obj.voice_schedule
             audit[field] = _voice_schedule_audit_value(obj.voice_schedule)

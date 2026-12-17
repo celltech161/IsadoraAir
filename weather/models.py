@@ -1,4 +1,7 @@
+from django.core.exceptions import ValidationError
 from django.db import models, transaction
+
+from isadoraair import nws_counties
 
 
 # r0053: the Weather Alert Beep's qualifying-event list. Historically a
@@ -110,6 +113,13 @@ class WeatherConfig(models.Model):
                    "code. The NWS Setup discovery action above always discovers and "
                    "offers this same county UGC, never a forecast-zone code.",
     )
+    nws_alert_counties = models.JSONField(
+        null=True, blank=True, default=None,
+        verbose_name="NWS alert counties",
+        help_text="List of NWS county codes monitored for alerts, e.g. [\"MOC021\", \"KSC043\"]. "
+                   "NULL means the single nws_alert_zone above, exactly as before this field "
+                   "existed. See alert_coverage().",
+    )
     nws_forecast_office = models.CharField(
         max_length=8, default="TOP",
         help_text="NWS forecast office code, e.g. TOP (Topeka).",
@@ -186,8 +196,38 @@ class WeatherConfig(models.Model):
     def __str__(self):
         return "Weather Configuration"
 
+    def alert_coverage(self):
+        """``(codes, source, problems)``: the counties NWS alerts are monitored for -- the one
+        interpretation of nws_alert_counties/nws_alert_zone used by the bridge, admin and diagnostics."""
+        return nws_counties.resolve_coverage(self.nws_alert_counties, self.nws_alert_zone)
+
+    def clean(self):
+        super().clean()
+        self._normalize_alert_counties()
+
+    def _normalize_alert_counties(self):
+        """Validate an explicit county list and keep nws_alert_zone inside it, so software that only knows
+        the single code still watches a county the operator selected."""
+        if self.nws_alert_counties is None:
+            return
+        codes, problems = nws_counties.validate_counties(self.nws_alert_counties)
+        if problems:
+            raise ValidationError(problems)          # not keyed by field: admin edits it through another field
+        self.nws_alert_counties = codes
+        zone = (self.nws_alert_zone or "").strip().upper()
+        self.nws_alert_zone = zone if zone in codes else codes[0]
+
     def save(self, *args, **kwargs):
         self.pk = 1
+        # Enforced here too: scripts and shells do not run full_clean().
+        county_fields = {"nws_alert_counties", "nws_alert_zone"}
+        update_fields = kwargs.get("update_fields")
+        if self.nws_alert_counties is not None and (
+            update_fields is None or county_fields & set(update_fields)
+        ):
+            self._normalize_alert_counties()
+            if update_fields is not None:
+                kwargs["update_fields"] = set(update_fields) | county_fields
         super().save(*args, **kwargs)
 
     @classmethod

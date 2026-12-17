@@ -13,6 +13,8 @@ from decimal import ROUND_HALF_UP, Decimal
 from django import forms
 from django.utils import timezone
 
+from isadoraair import nws_counties
+
 from .models import WeatherConfig, WeatherVoicePersona, normalize_alert_sound_trigger_events
 from .persona_readiness import check_persona_slots
 from .voice_schedule import ScheduleError, compress_from_hours, expand_to_hours
@@ -255,9 +257,24 @@ class WeatherConfigForm(forms.ModelForm):
                    "was configurable. Leave blank so no NWS event triggers the beep.",
     )
 
+    nws_alert_counties_text = forms.CharField(
+        label="NWS alert counties",
+        required=False,
+        widget=forms.Textarea(attrs={"rows": 8, "cols": 40}),
+        help_text="NWS county codes, one per line or separated by commas, e.g. KSC143 or MOC021 "
+                   "(state, C, three digits). Counties may be in different states; at most 50. "
+                   "Use county codes, not forecast-zone codes (with a Z): a zone lookup leaves out "
+                   "tornado and severe thunderstorm warnings. This does not change AMBER alerts, "
+                   "which have their own six-digit SAME area codes. A change takes effect at the "
+                   "next alert poll, within about 5 minutes. Removing a county ends alerts that "
+                   "covered only that county; any alerts still active are then announced again. "
+                   "Never filled in: only the single alert county under Advanced Weather Settings "
+                   "is monitored.",
+    )
+
     class Meta:
         model = WeatherConfig
-        exclude = ["alert_sound_interval_seconds", "alert_sound_trigger_events"]
+        exclude = ["alert_sound_interval_seconds", "alert_sound_trigger_events", "nws_alert_counties"]
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -271,6 +288,30 @@ class WeatherConfigForm(forms.ModelForm):
             # four legacy defaults; a stored [] stays an empty textarea.
             events = normalize_alert_sound_trigger_events(self.instance.alert_sound_trigger_events)
             self.fields["alert_sound_trigger_events_text"].initial = "\n".join(events)
+            counties = self.instance.nws_alert_counties
+            if counties is not None:
+                # An unusable stored value is shown as it is, so it can be repaired.
+                self.fields["nws_alert_counties_text"].initial = "\n".join(
+                    str(c) for c in (counties if isinstance(counties, list) else [counties]))
+
+    def clean_nws_alert_counties_text(self):
+        codes = nws_counties.split_codes(self.cleaned_data.get("nws_alert_counties_text", ""))
+        if not codes:
+            if self.instance.nws_alert_counties is None:
+                return None
+            raise forms.ValidationError(
+                "At least one county is required. To monitor a single county, list only that one.")
+        codes, problems = nws_counties.validate_counties(codes)
+        if problems:
+            raise forms.ValidationError(problems)
+        return codes
+
+    def clean(self):
+        cleaned = super().clean()
+        # Before the instance is built and validated by the model form machinery.
+        if "nws_alert_counties_text" in cleaned:
+            self.instance.nws_alert_counties = cleaned["nws_alert_counties_text"]
+        return cleaned
 
     def clean_alert_sound_trigger_events_text(self):
         raw = self.cleaned_data.get("alert_sound_trigger_events_text", "")
