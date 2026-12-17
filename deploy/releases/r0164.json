@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "release_id": "r0164",
+  "previous_release_id": "r0163",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Guarded recurring-media publication core (2.7 / 2.29 R6): strict validation before a recurring delivered file is replaced, last-good preservation, all-or-none multipart publication, durable receipts with interrupted-publication recovery, engine deck-open fence and overdue alerts. One additive migration (library.0109), Gunicorn and engine restarts, no static collection, from r0163 only. Core only: publishers must adopt the companion separately.",
+  "migrations_required": [
+    "library.0109_mediapublicationreceipt"
+  ],
+  "migration_compatibility": "additive",
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-engine"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0163",
+  "protected_runtime": null
+}
