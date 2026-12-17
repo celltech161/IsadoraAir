@@ -24,16 +24,12 @@ from weather.publication import PublicationError, destination_lock_path, publish
 from .test_publication import PublicationTestCase
 
 
-class WxAlertSingleFilePublicationTests(PublicationTestCase):
+class WxAlertFixture(PublicationTestCase):
     def setUp(self):
         super().setUp()
         Category.objects.get_or_create(code="WxAlert", defaults={"name": "WxAlert", "kind": self.kind})
         self.dest = wx_alert_state.audio_path(self.library_root)
-        self.first = self.publish(self.make_candidate("first.flac"))
-        wx_alert_support.write_state(self.data_dir, self.library_root, generation=4)
-        self.old_state, _error = wx_alert_playout.read_state()
         self.candidate = self.make_candidate("next.flac", tone=710, seconds=4)
-        self.item = SimpleNamespace(track_id=self.first.track_id, pk=0, playback_claimed_at=None)
 
     def publish(self, source):
         return publish_weather_asset(source, "WxAlert", "wx_alert.flac", producer="wx_alert.py",
@@ -71,6 +67,71 @@ class WxAlertSingleFilePublicationTests(PublicationTestCase):
                 time.sleep(0.02)
             else:
                 self.fail("PostgreSQL did not observe the killed session's abort")
+
+
+class FirstAnnouncementTests(WxAlertFixture):
+    def test_interrupted_first_creation_recovers_and_retries_from_silent_baseline(self):
+        wx_alert_support.write_state(self.data_dir, self.library_root, generation=0, active=False, baseline=True)
+        baseline, _ = wx_alert_playout.read_state()
+        self.assertFalse(self.dest.exists())
+        self.kill_publisher("before commit")
+        self.assertTrue(self.journal().exists())
+        self.assertFalse(Track.objects.filter(filepath=str(self.dest)).exists())
+        with patch.object(mp, "_send", return_value="sent"):
+            first = self.publish(self.candidate)  # settles the interrupted creation before retrying
+        self.assertTrue(first.created)
+        self.assertFalse(self.journal().exists())
+        self.assertEqual(wx_alert_playout.read_state()[0], baseline)
+        self.assertEqual(wx_alert_playout.audio_track().pk, first.track_id)
+        self.item = SimpleNamespace(track_id=first.track_id, pk=0, playback_claimed_at=None)
+        self.assertIn("no Weather/AMBER alert is active", self.refusal())
+        wx_alert_support.write_state(self.data_dir, self.library_root, generation=1, audio=first.audio)
+        self.assertIsNone(self.refusal())
+        self.assert_trusted(first)
+
+
+class WxAlertSingleFilePublicationTests(WxAlertFixture):
+    def setUp(self):
+        super().setUp()
+        self.first = self.publish(self.make_candidate("first.flac"))
+        wx_alert_support.write_state(self.data_dir, self.library_root, generation=4)
+        self.old_state, _error = wx_alert_playout.read_state()
+        self.item = SimpleNamespace(track_id=self.first.track_id, pk=0, playback_claimed_at=None)
+
+    def test_record_ahead_of_live_file_and_clock_sets_the_timestamp_floor(self):
+        now = time.time_ns()
+        future = max(now, self.dest.stat().st_mtime_ns) + 10**15
+        audio = {"size": self.candidate.stat().st_size, "mtime_ns": future}
+        wx_alert_support.write_state(self.data_dir, self.library_root, generation=5, audio=audio)
+        with patch.object(mp.time, "time_ns", return_value=now):
+            result = self.publish(self.candidate)
+        self.assertGreater(result.audio["mtime_ns"], future)
+        self.assertEqual(result.audio, wx_alert_state.audio_identity(self.dest))
+        self.assertEqual(result.audio["size"], audio["size"])
+        self.assertIn("publication pending", self.refusal())
+        self.assert_trusted(result)
+
+    def test_unrepresentable_or_denied_timestamp_preserves_last_good(self):
+        original = self.dest.stat()
+        original_utime = os.utime
+
+        def set_time(path, *, ns, **kwargs):
+            # Let copy2 finish. Fault only the new timestamp assignment.
+            if ns[1] > original.st_mtime_ns and not kwargs:
+                if denied:
+                    raise PermissionError(1, "timestamp denied")
+                ns = (ns[0], original.st_mtime_ns)
+            original_utime(path, ns=ns, **kwargs)
+
+        for denied, reason in ((False, "distinct announcement timestamp"), (True, "could not be staged")):
+            with self.subTest(denied=denied), patch.object(mp.os, "utime", side_effect=set_time):
+                with self.assertRaisesRegex(PublicationError, reason):
+                    self.publish(self.candidate)
+            self.assertEqual(self.dest.stat().st_ino, original.st_ino)
+            self.assertEqual(wx_alert_state.audio_identity(self.dest), self.old_state["audio"])
+            self.assertFalse(self.journal().exists())
+            self.assertIsNone(self.refusal())
+            self.assert_trusted(self.first)
 
     def test_reused_candidate_cannot_reauthorize_the_previous_generation(self):
         # This exact input would collide in both size and mtime if the publisher merely copied it.
