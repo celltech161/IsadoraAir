@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import logging
 import os
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ from library.services import media_publication
 from . import provenance as provenance_mod
 
 PUBLISHABLE_SUFFIXES = (".flac", ".mp3")
+log = logging.getLogger(__name__)
 
 
 class PublicationError(RuntimeError):
@@ -109,9 +111,16 @@ def publish_weather_asset(
         dest_dir.mkdir(parents=True, exist_ok=True)
         with _destination_lock(dest_path):
             floor = _alert_mtime_floor(data_dir) if dest_path == wx_alert_state.audio_path(library_root) else None
-            [published] = media_publication.publish(
-                [(candidate, dest_path)], producer or f"Weather {category_code}", mtime_after_ns=floor,
-            )
+            program = producer or f"Weather {category_code}"
+            [published] = media_publication.publish([(candidate, dest_path)], program, mtime_after_ns=floor)
+            # A confirmed commit can still have a journal. In that case recovery
+            # closes the incident after verifying the receipt and waveform.
+            try:
+                if not media_publication.blocked(dest_path):
+                    media_publication.report_success([dest_path], program)
+            except Exception:
+                log.warning("Weather publication committed but recovery reporting failed for %s",
+                            dest_path, exc_info=True)
             provenance_path, provenance_error = None, None
             try:
                 provenance_path = provenance_mod.write_provenance(

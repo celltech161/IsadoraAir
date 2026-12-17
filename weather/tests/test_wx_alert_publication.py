@@ -27,7 +27,7 @@ from .test_publication import PublicationTestCase
 class WxAlertSingleFilePublicationTests(PublicationTestCase):
     def setUp(self):
         super().setUp()
-        Category.objects.create(code="WxAlert", name="WxAlert", kind=self.kind)
+        Category.objects.get_or_create(code="WxAlert", defaults={"name": "WxAlert", "kind": self.kind})
         self.dest = wx_alert_state.audio_path(self.library_root)
         self.first = self.publish(self.make_candidate("first.flac"))
         wx_alert_support.write_state(self.data_dir, self.library_root, generation=4)
@@ -220,3 +220,53 @@ class WxAlertSingleFilePublicationTests(PublicationTestCase):
         self.assertIsNone(failure.exception.published)
         self.assertFalse(report.called)
         self.assertEqual(self.first.provenance_path.read_bytes(), prior_provenance)
+
+    def test_recovery_incident_closes_once_and_another_abort_is_reportable(self):
+        incident = mp._file(self.dest, "incident")
+        with patch.object(mp, "_send", return_value="sent") as send:
+            self.kill_publisher("before commit")
+            self.assertEqual(mp.recover_all(), {mp.key(self.dest): mp.RESTORED})
+            self.assertTrue(incident.exists())
+            self.publish(self.candidate)
+            self.assertFalse(incident.exists())
+            self.publish(self.candidate)
+            self.kill_publisher("before commit")
+            self.assertEqual(mp.recover_all(), {mp.key(self.dest): mp.RESTORED})
+            self.assertTrue(incident.exists())
+        self.assertEqual([call.args[:2] for call in send.call_args_list], [
+            ("critical", "wx_alert.py NOT UPDATED"),
+            ("info", "wx_alert.py delivery recovered"),
+            ("critical", "wx_alert.py NOT UPDATED"),
+        ])
+        self.assertEqual(send.call_args_list[1].args[3]["path"], self.dest.name)
+
+    def test_refusal_unknown_and_unsettled_commit_leave_incident_for_recovery(self):
+        incident = mp._file(self.dest, "incident")
+        with patch.object(mp, "_send", return_value="sent") as send:
+            self.kill_publisher("before commit")
+            mp.recover_all()
+            for published in (False, None):
+                failure = mp.PublicationFailed("publication", "no confirmation", published=published)
+                with patch.object(mp, "publish", side_effect=failure), self.assertRaises(PublicationError):
+                    self.publish(self.candidate)
+                self.assertTrue(incident.exists())
+            with patch.object(mp, "_finish", side_effect=OSError("disk full")), self.assertLogs(mp.__name__):
+                confirmed = self.publish(self.candidate)
+            self.assertEqual(confirmed.audio, wx_alert_state.audio_identity(self.dest))
+            self.assertTrue(self.journal().exists())
+            self.assertTrue(incident.exists())
+            self.assertEqual(send.call_count, 1)
+            self.assertEqual(mp.recover_all(), {mp.key(self.dest): mp.COMPLETED})
+            self.assertFalse(incident.exists())
+            self.assertEqual(send.call_count, 2)
+            self.assertEqual(send.call_args.args[:2], ("info", "wx_alert.py delivery recovered"))
+
+    def test_reporting_failure_cannot_undo_a_confirmed_publication(self):
+        with patch.object(mp, "report_success", side_effect=OSError("bookkeeping unavailable")), \
+                self.assertLogs("weather.publication", "WARNING"):
+            result = self.publish(self.candidate)
+        self.assertEqual(result.audio, wx_alert_state.audio_identity(self.dest))
+        self.assertEqual(self.dest.read_bytes(), self.candidate.read_bytes())
+        self.assertEqual(result.track_id, self.first.track_id)
+        self.assert_trusted(result)
+        self.assertEqual(json.loads(result.provenance_path.read_text())["sha256"], provenance.sha256_of(self.dest))
