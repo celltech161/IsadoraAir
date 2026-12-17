@@ -812,19 +812,21 @@ def _alert_severity(entry):
 
 
 def _normalized_body_key(entry):
-    """Strip the leading 'An X is in effect.' sentence off the whole spoken
-    text (protective instructions included) and normalize whitespace/case.
-    Two entries whose bodies match after this transformation are NWS-sibling alerts (e.g. Extreme Heat Warning +
-    Extreme Heat Watch active in the same area) whose descriptions are
-    byte-identical past the opening declaration. Everything the listener
-    needs to know about the sibling events (their names + per-event
-    expirations) is already inside the shared body, so we can collapse
-    them to one spoken block without losing information. A different
-    instruction is different information, so such events all speak."""
-    text = entry.get("text") or entry.get("text_core") or ""
-    match = re.match(r"^[^.]*\.\s*", text)
-    body = text[match.end():] if match else text
-    return re.sub(r"\s+", " ", body).lower().strip()
+    """The whole spoken text without its own opening declaration ("A Tornado
+    Warning is in effect."), whitespace and case normalized. Two events whose
+    remaining text is identical are NWS siblings (e.g. Extreme Heat Warning +
+    Extreme Heat Watch active in the same area): everything the listener needs
+    to know is inside the shared text, so one spoken block is enough. Any
+    other difference -- a location, also in a first sentence that is not that
+    declaration, or a protective instruction -- is information of its own, so
+    such events all speak. Empty (never shared) for a text of one sentence
+    ("Gale warning today."): it holds nothing that shows the two belong
+    together."""
+    text = " ".join((entry.get("text") or entry.get("text_core") or "").split()).lower()
+    if not re.sub(r"^[^.]*\.?\s*", "", text):
+        return ""
+    event = re.escape(" ".join((entry.get("event") or "").split()).lower())
+    return re.sub(rf"^an? {event} is in effect\.\s*", "", text)
 
 
 def _dedup_similar_bodies(entries):

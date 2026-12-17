@@ -517,5 +517,55 @@ class ConsolidationTests(AuthorityHarness):
         self.assertTrue(seen[0] and seen[1])
 
 
+class GeographicWordingTests(AuthorityHarness):
+    """F (R1): only the generated opening sentence is left out of the comparison."""
+
+    def plain(self, ident, event, description, **fields):
+        f = message(ident, element("NEW", event), **{"sent": ago(5), "instruction": "Shelter now.", **fields})
+        f["properties"]["description"] = description
+        return f
+
+    def test_a_different_first_sentence_is_spoken(self):
+        entries = self.cycle(
+            self.plain("W", "KTOP.TO.W.0001", "Confirmed tornado west of the river.", ugc=["KSC143"]),
+            self.plain("E", "KTOP.TO.W.0002", "Confirmed tornado east of town.", ugc=["KSC169"]))
+        self.assertEqual(len(entries), 2)
+        spoken = " ".join(e["text"] for e in entries)
+        self.assertIn("west of the river", spoken)
+        self.assertIn("east of town", spoken)
+
+    def test_a_different_place_after_the_opening_sentence_is_spoken(self):
+        for field in ("what", "where"):
+            with self.subTest(field=field):
+                self.forget()
+                self.assertEqual(len(self.cycle(
+                    message("W", element("NEW"), sent=ago(5), ugc=["KSC143"], **{field: "West of the river."}),
+                    message("E", element("NEW", "KTOP.TO.W.0002"), sent=ago(5), **{field: "East of town."}))), 2)
+
+    def test_the_same_text_is_spoken_once(self):
+        entry, = self.cycle(self.plain("W", "KTOP.TO.W.0001", "Confirmed tornado near Salina.", ugc=["KSC143"]),
+                            self.plain("E", "KTOP.TO.W.0002", "Confirmed tornado near Salina.", ugc=["KSC169"]))
+        self.assertEqual([e["key"] for e in nws_alerts.all_entries([entry])], ["KTOP.TO.W.0001", "KTOP.TO.W.0002"])
+
+    def test_a_text_of_one_sentence_is_never_shared(self):
+        marine = dict(event="Gale Warning", sent=ago(5))
+        entries = []
+        for ident, event in (("G1", "PAFC.GL.W.0001"), ("G2", "PAFC.GL.W.0002")):
+            f = message(ident, element("NEW", event), **marine)
+            f["properties"].update(description="", instruction="", headline="Gale Warning")
+            entries.append(f)
+        self.assertEqual(len(self.cycle(*entries)), 2)
+        for text in ("Gale warning today.", "A Gale Warning is in effect.", "Gale warning"):
+            self.assertEqual(update_local_wx_data._normalized_body_key({"event": "Gale Warning", "text": text}), "")
+
+    def test_only_the_own_event_name_is_an_opening_sentence(self):
+        key = update_local_wx_data._normalized_body_key
+        self.assertEqual(key({"event": "Flood Watch", "text": "A Flood  Watch is in effect. Rain."}), "rain.")
+        self.assertEqual(key({"event": "Ice Storm Warning", "text": "An Ice Storm Warning is in effect. Ice."}), "ice.")
+        for text in ("A Flood Watch is in effect. Rain.", "The river is rising. Rain.", "A Tornado Watch is in effect."
+                     " Rain."):
+            self.assertEqual(key({"event": "Flood Warning", "text": text}), text.lower())
+
+
 if __name__ == "__main__":
     unittest.main()
