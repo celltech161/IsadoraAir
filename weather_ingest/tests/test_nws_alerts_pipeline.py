@@ -100,6 +100,24 @@ class PipelineTests(CoordinatorHarness, PollerHarness):
         self.assertEqual(self.state()["generation"], generation)
         self.assertTrue(self.engine_may_play().allowed)
 
+    def test_an_event_spoken_through_another_is_spoken_itself_when_the_other_ends_in_an_outage(self):
+        body = dict(phen="XH", what="Heat index up to 110.", instruction="Drink water.", sent=self.now)
+        self.poll(feature("Extreme Heat Warning", ident="W", etn="0001", expires=self.now + timedelta(hours=1), **body),
+                  feature("Extreme Heat Watch", ident="A", etn="0002", sig="A",
+                          expires=self.now + timedelta(hours=9), **body))
+        (text,), = self.published
+        self.assertIn("Extreme Heat Warning", text)
+        later = self.now + timedelta(hours=1, minutes=1)
+        self.at(later)
+        self.feed(status_code=503)
+        update_local_wx_data.update_wx_alerts()
+        self.assertTrue(self.run_pass(later))
+        self.assertEqual([a["key"] for a in self.state()["alerts"]], ["KTOP.XH.A.0002"])
+        (text,) = self.published[-1]
+        self.assertIn("Extreme Heat Watch", text)
+        self.assertIn("Drink water", text)
+        self.assertTrue(self.engine_may_play(later).allowed)
+
     def test_the_first_poll_after_the_upgrade_does_not_repeat_an_announced_alert(self):
         a, _b = self.segments()
         self.poll(a)

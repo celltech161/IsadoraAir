@@ -812,15 +812,16 @@ def _alert_severity(entry):
 
 
 def _normalized_body_key(entry):
-    """Strip the leading 'An X is in effect.' sentence off text_core and
-    normalize whitespace/case. Two entries whose bodies match after this
-    transformation are NWS-sibling alerts (e.g. Extreme Heat Warning +
+    """Strip the leading 'An X is in effect.' sentence off the whole spoken
+    text (protective instructions included) and normalize whitespace/case.
+    Two entries whose bodies match after this transformation are NWS-sibling alerts (e.g. Extreme Heat Warning +
     Extreme Heat Watch active in the same area) whose descriptions are
     byte-identical past the opening declaration. Everything the listener
     needs to know about the sibling events (their names + per-event
     expirations) is already inside the shared body, so we can collapse
-    them to one spoken block without losing information."""
-    text = entry.get("text_core") or entry.get("text") or ""
+    them to one spoken block without losing information. A different
+    instruction is different information, so such events all speak."""
+    text = entry.get("text") or entry.get("text_core") or ""
     match = re.match(r"^[^.]*\.\s*", text)
     body = text[match.end():] if match else text
     return re.sub(r"\s+", " ", body).lower().strip()
@@ -1210,10 +1211,31 @@ def _publish_alert_snapshot(entries, issues):
     return True
 
 
+def _restore_absorbed_alerts(now):
+    """Without a new answer, give an alert that was spoken through a more
+    severe one (see _dedup_similar_bodies) its own place in the snapshot once
+    the other has ended. The coordinator reads only such entries."""
+    try:
+        entries, status = nws_alerts.wx_alert_state.read_snapshot(WX_WATCHWARN_FILE, "nws")
+        if status != nws_alerts.wx_alert_state.OK or not any(
+                not nws_alerts.in_effect(e, now) and nws_alerts.effective_entries([e], now) for e in entries):
+            return
+        alerts = [{k: v for k, v in e.items() if k != "absorbed"} for e in nws_alerts.all_entries(entries)
+                  if nws_alerts.in_effect(e, now)]
+        stored = os.stat(WX_WATCHWARN_FILE)
+        write_json_atomic(WX_WATCHWARN_FILE, _dedup_similar_bodies(sorted(alerts, key=_entry_order)))
+        # Weather Health dates the last NWS answer by this file's time.
+        os.utime(WX_WATCHWARN_FILE, ns=(stored.st_atime_ns, stored.st_mtime_ns))
+        log.info("An alert spoken through a more severe one has its own entry again; the other has ended.")
+    except Exception as e:
+        log.error("Could not restore an alert spoken through one that has ended: %s", e)
+
+
 def _expire_derived_outputs(now):
     """Re-apply known alert ends to the beep and headline outputs when a cycle
     has no new answer. Before the first poll after an upgrade there are no
     records: the plain files stay, and their readers stop trusting them by age."""
+    _restore_absorbed_alerts(now)
     try:
         outputs = nws_alerts.read_outputs(NWS_ALERT_OUTPUTS_FILE)
         if outputs is None:

@@ -438,5 +438,84 @@ class HistoryTests(AuthorityHarness):
         self.assertEqual(self.areas(self.cycle(self.original())), {"KTOP.TO.W.0001": ["KSC169"]})
 
 
+class ConsolidationTests(AuthorityHarness):
+    """B1 (operator decision): identical wording may be spoken once; each event keeps its own authority."""
+
+    def siblings(self, **watch):
+        body = dict(phen="XH", what="Heat index up to 110.", instruction="Drink water.", sent=ago(5))
+        return (feature("Extreme Heat Warning", ident="W", etn="0001", expires=NOW + timedelta(hours=1), **body),
+                feature("Extreme Heat Watch", etn="0002", sig="A",
+                        **{**body, "ident": "A", "expires": NOW + timedelta(hours=9), "ugc": ["KSC143"], **watch}))
+
+    def events(self, entries):
+        return [e["event"] for e in entries]
+
+    def test_identical_wording_is_spoken_once_and_every_event_is_preserved(self):
+        entry, = self.cycle(*self.siblings())
+        other, = entry["absorbed"]
+        self.assertEqual((entry["key"], entry["ugc"], entry["expires"]),
+                         ("KTOP.XH.W.0001", ["KSC169"], iso(NOW + timedelta(hours=1))))
+        self.assertEqual((other["key"], other["event"], other["ugc"], other["expires"]),
+                         ("KTOP.XH.A.0002", "Extreme Heat Watch", ["KSC143"], iso(NOW + timedelta(hours=9))))
+        self.assertEqual(entry["text"].count("Drink water"), 1)
+
+    def test_different_instructions_are_both_spoken(self):
+        entries = self.cycle(*self.siblings(instruction="Check on neighbors."))
+        self.assertEqual(self.events(entries), ["Extreme Heat Warning", "Extreme Heat Watch"])
+        self.assertIn("Drink water.", entries[0]["text"])
+        self.assertIn("Check on neighbors.", entries[1]["text"])
+
+    def test_each_event_is_cancelled_on_its_own(self):
+        for cancelled, left in (("KTOP.XH.W.0001", "Extreme Heat Watch"), ("KTOP.XH.A.0002", "Extreme Heat Warning")):
+            with self.subTest(cancelled=cancelled):
+                self.forget()
+                self.cycle(*self.siblings())
+                entry, = self.partial(message("C", element("CAN", cancelled), message_type="Cancel", sent=ago(1),
+                                              ugc=["KSC143", "KSC169"]))
+                self.assertEqual((entry["event"], entry.get("absorbed")), (left, None))
+
+    def test_each_event_is_extended_on_its_own(self):
+        self.cycle(*self.siblings())
+        entry, = self.partial(*self.siblings(ident="A2", action="EXT", message_type="Update", sent=ago(1),
+                                             expires=NOW + timedelta(hours=20))[1:])
+        self.assertEqual((entry["expires"], entry["absorbed"][0]["expires"]),
+                         (iso(NOW + timedelta(hours=1)), iso(NOW + timedelta(hours=20))))
+
+    def test_an_outage_does_not_silence_the_event_that_is_still_in_effect(self):
+        self.at(NOW)
+        self.cycle(*self.siblings(), message("O", element("NEW"), expires=NOW + timedelta(hours=5)))
+        path = self.snapshot_path
+        os.utime(path, (1_000_000_000, 1_000_000_000))
+        before = path.read_bytes()
+        self.at(NOW + timedelta(minutes=59))
+        self.body(b"", 503)
+        self.assertEqual(path.read_bytes(), before)                           # nothing has ended yet
+        self.at(NOW + timedelta(minutes=61))
+        for body, status in ((b"", 503), (b"{}", 200)):
+            self.body(body, status)
+            self.assertEqual(self.events(self.snapshot()), ["Tornado Warning", "Extreme Heat Watch"])
+        self.assertEqual(path.stat().st_mtime, 1_000_000_000)                  # still the time of the last answer
+        self.at(NOW + timedelta(hours=10))
+        self.body(b"", 503)
+        effective, _sources, _ = nws_alerts.wx_alert_state.effective_alerts(self.tmp, NOW + timedelta(hours=10),
+                                                                            disabled=("amber",))
+        self.assertEqual(effective, [])
+
+    def test_three_events_hand_over_one_after_another(self):
+        warning, watch = self.siblings()
+        advisory = feature("Heat Warning", ident="B", etn="0003", phen="HT", what="Heat index up to 110.",
+                           instruction="Drink water.", expires=NOW + timedelta(hours=4))
+        self.at(NOW)
+        self.assertEqual(len(self.cycle(warning, watch, advisory)), 1)
+        seen = []
+        for hours in (0.5, 2, 5, 10):
+            self.at(NOW + timedelta(hours=hours))
+            self.body(b"", 503)
+            entry = nws_alerts.effective_entries(self.snapshot(), NOW + timedelta(hours=hours))
+            seen.append([e["event"] for e in entry])
+        self.assertEqual(seen[2:], [["Extreme Heat Watch"], []])
+        self.assertTrue(seen[0] and seen[1])
+
+
 if __name__ == "__main__":
     unittest.main()
