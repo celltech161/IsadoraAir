@@ -113,6 +113,9 @@ WX_WATCHWARN_FILE = DATA_DIR / "active_watches_warnings.json"
 NWS_ALERT_FETCH_STATUS_FILE = DATA_DIR / "nws_alert_fetch_status.json"
 # Per-alert records (headline, beep flag, expiry) behind warn.txt and alert.txt, which carry no expiry themselves.
 NWS_ALERT_OUTPUTS_FILE = DATA_DIR / nws_alerts.OUTPUTS_FILENAME
+# What NWS already ended or replaced, so that an older message in a later
+# answer cannot bring it back. Private to this updater.
+NWS_ALERT_HISTORY_FILE = DATA_DIR / nws_alerts.HISTORY_FILENAME
 WX_ALERT_SCRIPT = str(BASE_DIR / "wx_alert.py")
 # Covers the coordinator's own bounded lock wait plus one synthesis/publication.
 COORDINATOR_TIMEOUT_SECONDS = 330
@@ -1128,18 +1131,29 @@ def _reconcile_alerts(features, incomplete, codes, now):
                 if composed and composed["text"]:
                     message.text, message.text_core = composed["text"], composed["text_core"]
                 else:
+                    # Unable to speak for itself, it must not silence another.
                     problems.append(f"{message.event} {message.id}: no usable text")
-            if problems:
-                message.evidence = False
+                    message.evidence = False
             messages.append(message)
         issues.extend(problems)
 
     previous, previous_status = nws_alerts.wx_alert_state.read_snapshot(WX_WATCHWARN_FILE, "nws")
-    live, ambiguous = nws_alerts.reconcile(messages)
+    history, problem = nws_alerts.read_history(NWS_ALERT_HISTORY_FILE)
+    if problem:
+        log.error("The NWS message history %s is unusable (%s); it is rebuilt from the answers. Until then an older "
+                  "message could announce an ended alert again.", NWS_ALERT_HISTORY_FILE, problem)
+    earlier = nws_alerts.history_messages(history, now)
+    live, ambiguous = nws_alerts.reconcile(messages + earlier)
+    # Stored before anything that depends on it: after an interruption the
+    # next cycle still knows every ending that was applied.
+    # A failed write (logged) must never hold back a warning.
+    records = nws_alerts.update_history(history, messages, now)
+    if problem or records != history:
+        safe_write_json(NWS_ALERT_HISTORY_FILE, {"schema": 1, "messages": records})
     if ambiguous or issues:
         issues.extend(i for i in ambiguous if i not in issues)
         carried = nws_alerts.carried_messages(previous, nws_alerts.read_outputs(NWS_ALERT_OUTPUTS_FILE), now)
-        live, _ambiguous = nws_alerts.reconcile(nws_alerts.merge_carried(messages, carried))
+        live, _ambiguous = nws_alerts.reconcile(nws_alerts.merge_carried(messages, carried) + earlier)
         for issue in issues[:20]:
             log.warning("NWS answer incomplete: %s", issue)
 
@@ -1167,6 +1181,7 @@ def _reconcile_alerts(features, incomplete, codes, now):
         "id": m.id, "event": m.event, "key": m.key or m.id, "sent": m.sent_raw, "ugc": sorted(areas),
         "same": list(m.same), "counties": nws_alerts.monitored_counties(areas, m.same, codes), "expires": m.expires, "ends": m.ends, "spoken": _is_watch_or_warning(m.event),
         "beep": event_triggers_alert_beep(m.event, ALERT_SOUND_TRIGGER_EVENTS), "headline_raw": m.headline,
+        **nws_alerts.several_events(m),
     } for m, areas in effective]
     return entries, outputs, issues
 

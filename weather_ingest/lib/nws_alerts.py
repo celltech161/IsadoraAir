@@ -11,8 +11,11 @@ Vocabulary:
 * segment  -- one live message of an event.  NWS often describes one event with several live messages that cover
   different areas with different details, so an event is never reduced to a single message.
 * complete -- the answer was fully understood, so an alert that is absent from it is over.
-* evidence -- a fully valid message.  Only evidence can replace or cancel another message, and only in the areas
-  (UGC codes, as NWS issued them) both messages name.
+* evidence -- a message whose CAP fields are all valid.  Only evidence can replace or cancel another message, only in
+  the areas (UGC codes, as NWS issued them) both messages name, and only for the events that its valid VTEC elements
+  or its explicit references name.
+* history  -- the evidence of earlier answers, kept in a file, so an older message cannot bring back what a newer one
+  ended, whatever the later answers contain.
 """
 from __future__ import annotations
 
@@ -163,7 +166,13 @@ def _valid_pagination(value):
 
 _UGC_RE = re.compile(r"^[A-Z]{2}[CZ][0-9]{3}$")
 _SAME_RE = re.compile(r"^[0-9]{6}$")
-_VTEC_RE = re.compile(r"^/([OTEX])\.(\w+)\.([A-Z]{4})\.([A-Z]{2})\.([A-Z])\.(\d{4})\.")
+#: One whole P-VTEC element (NWSI 10-1703, 2.1 and appendix A).  An element that does not match completely says nothing.
+_VTEC_RE = re.compile(r"/([OTEX])\.(NEW|CON|EXT|EXA|EXB|UPG|CAN|EXP|COR|ROU)\.([A-Z]{4}\.[A-Z]{2}\.[WAYSFON]\.[0-9]{4})"
+                      r"\.([0-9]{6}T[0-9]{4}Z)-([0-9]{6}T[0-9]{4}Z)/")
+#: A damaged element that still plainly reads as an ending, or as not operational: no reason to announce its message.
+_VTEC_NOT_LIVE_RE = re.compile(r"/(?:[TEX]\.|O\.(?:CAN|EXP|UPG)\.)")
+_VTEC_OPEN_TIME = "000000T0000Z"      # already begun, or until further notice
+_SIGNIFICANCE = {"warning": "W", "watch": "A", "advisory": "Y", "statement": "S"}
 VTEC_KEY_RE = re.compile(r"^[A-Z]{4}\.[A-Z]{2}\.[A-Z]\.[0-9]{4}$")
 #: VTEC actions meaning "no longer in effect" (cancelled, expired, or upgraded into a different product).
 _ENDED_ACTIONS = frozenset({"CAN", "EXP", "UPG"})
@@ -175,7 +184,9 @@ _TYPES = frozenset({"alert", "update", "cancel", "ack", "error"})
 class Message:
     id: str | None
     event: str
-    key: str | None = None            # VTEC identity; None when the message has none
+    key: str | None = None            # VTEC identity it is announced under; None when the message has none
+    events: frozenset = frozenset()   # every VTEC event it says is in effect
+    closes: frozenset = frozenset()   # every VTEC event it ends (CAN, EXP, UPG) in its areas
     sent: datetime | None = None
     sent_raw: str | None = None
     expires: str | None = None
@@ -183,6 +194,8 @@ class Message:
     ugc: frozenset = frozenset()
     same: tuple = ()
     references: frozenset = frozenset()
+    supersedes: frozenset = frozenset()   # the references that may end or replace the message they name
+    damaged: bool = False             # some VTEC element is unreadable
     ended: str | None = None          # why it is not in effect, regardless of time
     evidence: bool = False
     issues: list = field(default_factory=list)
@@ -191,6 +204,7 @@ class Message:
     text_core: str | None = None
     props: dict | None = None         # None for an entry carried from the previous snapshot
     matched_before: bool = False      # carried: it covered a monitored county when it was stored
+    from_history: bool = False        # only what an earlier message ended; never announced
 
     @property
     def deadline(self):
@@ -268,33 +282,86 @@ def parse_message(feature):
     if p.get("parameters") is not None and not isinstance(p.get("parameters"), dict):
         issues.append("unreadable parameters")
 
-    key, ended, operational = None, None, True
     parameters = p.get("parameters") if isinstance(p.get("parameters"), dict) else {}
-    raw_vtec = parameters.get("VTEC")
-    vtec = [m for m in (_VTEC_RE.match(str(v).strip()) for v in (raw_vtec if isinstance(raw_vtec, list) else [])) if m]
-    if raw_vtec and not vtec:
+    evidence = not issues
+    vtec = _read_vtec(parameters.get("VTEC"))
+    if vtec.damaged:
         issues.append("unreadable VTEC")
-    if vtec:
-        live = [m for m in vtec if m.group(1) == "O" and m.group(2) not in _ENDED_ACTIONS]
-        chosen = (live or vtec)[0]
-        key = ".".join(chosen.groups()[2:])
-        operational = chosen.group(1) == "O"
-        if not operational:
-            ended = f"VTEC product class {chosen.group(1)}"
-        elif not live:
-            ended = f"VTEC action {chosen.group(2)}"
+    key, ended, operational = _primary_event(event, vtec.live), None, True
+    if not vtec.live and not vtec.hides_live:
+        if vtec.ended:
+            key, ended = _primary_event(event, vtec.ended), "VTEC action " + "/".join(sorted(set(vtec.ended.values())))
+        elif vtec.other:
+            ended, operational = f"VTEC product class {min(vtec.other)}", False
+        elif vtec.damaged:
+            ended = "unreadable VTEC ending"
     if message_type in ("cancel", "ack", "error"):
         ended = f"messageType {message_type.capitalize()}"
     if status and status != "actual":
         ended = f"status {status.capitalize()}"
 
     message = Message(
-        id=ident, event=event, key=key, sent=sent, sent_raw=sent_raw, expires=times["expires"], ends=times["ends"],
-        ugc=ugc, same=same, references=frozenset(references), ended=ended, issues=issues,
+        id=ident, event=event, key=key, events=frozenset(vtec.live), closes=frozenset(vtec.ended), sent=sent,
+        sent_raw=sent_raw, expires=times["expires"], ends=times["ends"], ugc=ugc, same=same,
+        references=frozenset(references), damaged=bool(vtec.damaged), ended=ended, issues=issues,
+        # An unreadable element leaves open which event an update speaks for; a CAP cancellation that names its
+        # message needs no VTEC.
+        supersedes=frozenset(references if message_type == "cancel" or not vtec.damaged else ()),
         headline=_text(p.get("headline")), props=p,
-        evidence=not issues and operational and status == "actual" and message_type in ("alert", "update", "cancel"),
+        evidence=evidence and operational and status == "actual" and message_type in ("alert", "update", "cancel"),
     )
     return message, [f"{event} {ident or '(no id)'}: {issue}" for issue in issues]
+
+
+@dataclass
+class _Vtec:
+    live: set = field(default_factory=set)         # event keys in effect
+    ended: dict = field(default_factory=dict)      # event key -> CAN, EXP or UPG
+    other: set = field(default_factory=set)        # product classes of test and experimental elements
+    damaged: int = 0
+    hides_live: bool = False                       # a damaged element may have named an event in effect
+
+
+def _read_vtec(raw):
+    """Every element on its own, independent of their order.  A damaged one says nothing about any event and takes
+    nothing away from the valid ones, with one exception: an upgrade always comes with the event it upgrades to
+    (NWSI 10-1703, 2.1.2), so it ends nothing while that may be the unreadable part."""
+    result = _Vtec()
+    if raw is None or raw == []:
+        return result
+    for element in raw if isinstance(raw, list) else [None]:
+        match = _VTEC_RE.fullmatch(element.strip()) if isinstance(element, str) else None
+        if match is None or not all(_vtec_time(t) for t in match.groups()[3:]) or (
+                match[3].endswith(".0000") and match[2] != "ROU"):
+            result.damaged += 1
+            result.hides_live |= not (isinstance(element, str) and _VTEC_NOT_LIVE_RE.match(element.strip()))
+        elif match[1] != "O":
+            result.other.add(match[1])
+        elif match[2] in _ENDED_ACTIONS:
+            result.ended[match[3]] = match[2]
+        elif match[2] != "ROU":                    # a routine segment has no event
+            result.live.add(match[3])
+    if result.hides_live and not result.live:
+        result.ended = {key: action for key, action in result.ended.items() if action != "UPG"}
+    for key in result.live & set(result.ended):    # contradictory: it stays in effect
+        del result.ended[key]
+    return result
+
+
+def _vtec_time(value):
+    if value == _VTEC_OPEN_TIME:
+        return True
+    try:
+        datetime.strptime(value, "%y%m%dT%H%MZ")
+        return True
+    except ValueError:
+        return False
+
+
+def _primary_event(name, keys):
+    """The event a message is announced under: the one whose significance its CAP event name states."""
+    significance = _SIGNIFICANCE.get(name.split()[-1].lower())
+    return min(keys, key=lambda key: (key.split(".")[2] != significance, key), default=None)
 
 
 def _content(message):
@@ -335,34 +402,121 @@ def merge_repeats(messages):
 def reconcile(messages):
     """``(live, issues)``: ``live`` is ``[(message, areas)]`` for every message that still says something.
 
-    A message loses an area only to evidence that names the same area code and is newer: a message of the same VTEC
-    event, or -- where one side has no VTEC identity -- one that references it.  Areas are compared as NWS issued
-    them, never per county: a county can contain several forecast zones, and cancelling one of them leaves the rest
-    of the county under the warning.  Whatever cannot be decided keeps the alert."""
+    A message loses an area only to evidence that names the same area code, is newer, and speaks about the same VTEC
+    event -- by ending it or by restating it -- or, where one side has no VTEC identity, references the message.  Areas
+    are compared as NWS issued them, never per county: a county can contain several forecast zones, and cancelling
+    one of them leaves the rest of the county under the warning.  A message about several events keeps an area while
+    one of them is still in effect there.  Whatever cannot be decided keeps the alert."""
     messages, issues = merge_repeats(messages)
     live = []
     for message in messages:
         if message.ended:
             continue
-        areas = set(message.ugc)
+        left = {event: set(message.ugc) for event in message.events or (None,)}
         for other in messages:
             if other is message or not other.evidence or not (other.ugc & message.ugc):
                 continue
-            same_event = message.key is not None and other.key == message.key
-            referenced = message.id is not None and message.id in other.references and (
-                message.key is None or other.key is None)
-            if not same_event and not referenced:
+            named = message.id is not None and message.id in other.supersedes
+            if message.sent is None and not named:
                 continue
-            if message.sent is None and not (message.id and message.id in other.references):
-                continue
-            if message.sent is None or other.sent > message.sent:
-                areas -= other.ugc
-            elif other.ended and other.sent == message.sent:
-                issues.append(f"{message.event} {message.key or message.id}: an equally old message ends the same "
-                              "area; the alert is kept")
+            for event, areas in left.items():
+                ends = event in other.closes
+                if not (ends or (named and _same_subject(other, event)) or (
+                        not other.ended and event in other.events)):
+                    continue
+                if message.sent is None or other.sent > message.sent:
+                    areas -= other.ugc
+                elif (ends or other.ended) and other.sent == message.sent and not other.from_history:
+                    issues.append(f"{message.event} {message.key or message.id}: an equally old message ends the same "
+                                  "area; the alert is kept")
+        areas = frozenset().union(*left.values())
         if areas or not message.ugc:
-            live.append((message, frozenset(areas)))
+            live.append((message, areas))
     return live, sorted(set(issues))
+
+
+def _same_subject(other, event):
+    """May ``other``, which references a message about ``event`` (None: no VTEC identity), speak for it?  Where both
+    have VTEC, only for an event that both name."""
+    stated = other.events | other.closes
+    return event is None or not stated or event in stated
+
+
+# ---------------- HISTORY ----------------
+
+HISTORY_FILENAME = "nws_alert_history.json"
+#: How long an ending is remembered after it was sent: until no older message about it can still be in effect.  NWS
+#: messages expire at most about 30 hours after they were sent (recorded national answers); an ending with a later
+#: stated end is kept until then, but never longer than the maximum.
+HISTORY_RETENTION, HISTORY_MAXIMUM = timedelta(days=7), timedelta(days=30)
+HISTORY_LIMIT = 5000                  # records; far above what 50 counties can produce in that time
+_CLOCK_TOLERANCE = timedelta(hours=1)
+
+
+def _history_message(record, now):
+    """A stored record as the message that ends what it ended, or None when the record is unusable or outdated.
+
+    A message that declared an event in effect ends it once its own stated end has passed: an older message cannot
+    extend it.  Until then it ends only what it ended explicitly -- the alert itself is in the snapshot, and an older
+    version of it must remain usable should that be lost."""
+    try:
+        def texts(name, pattern=None):
+            values = record[name]
+            if not isinstance(values, list) or not all(isinstance(v, str) and v and (
+                    pattern is None or pattern.match(v)) for v in values):
+                raise ValueError(name)
+            return frozenset(values)
+        sent = wx_alert_state.parse_ts(record["sent"])
+        over = wx_alert_state.parse_ts(record["over"])
+        events, closes = texts("events", VTEC_KEY_RE), texts("closes", VTEC_KEY_RE)
+        ugc, supersedes = texts("ugc", _UGC_RE), texts("supersedes")
+        ident = _text(record["id"])
+        if ident is None or sent is None or over is None or not ugc or not isinstance(record["ended"], bool):
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    if sent > now + _CLOCK_TOLERANCE or now >= min(max(sent + HISTORY_RETENTION, over), sent + HISTORY_MAXIMUM):
+        return None
+    if not record["ended"]:
+        if over <= now:
+            closes |= events
+        else:
+            supersedes = frozenset()
+    return Message(id=ident, event="", events=events, closes=closes, sent=sent, sent_raw=record["sent"], ugc=ugc,
+                   supersedes=supersedes, ended="history", evidence=True, from_history=True)
+
+
+def read_history(path):
+    """``(records, problem)``, records as stored.  A missing file is an empty history (first poll after the upgrade).
+    An unusable file or record ends nothing: then an older message can bring an ended alert back, which is the safe
+    direction, and the next answers rebuild the history."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return [], None
+    except (OSError, ValueError, RecursionError) as exc:
+        return [], f"{type(exc).__name__}: {exc}"
+    records = data.get("messages") if isinstance(data, dict) and data.get("schema") == 1 else None
+    if not isinstance(records, list):
+        return [], "not a message history"
+    return records, None
+
+
+def history_messages(records, now):
+    return [m for m in (_history_message(r, now) for r in records) if m is not None]
+
+
+def update_history(records, messages, now):
+    """The records to keep after an answer: its evidence added, outdated and unusable records dropped."""
+    merged = {r["id"]: r for r in records if _history_message(r, now) is not None}
+    for m in messages:
+        if m.evidence and m.props is not None and (m.events or m.closes or m.supersedes):
+            merged[m.id] = {"id": m.id, "sent": m.sent_raw, "over": m.ends or m.expires, "ended": bool(m.ended),
+                            "events": sorted(m.events), "closes": sorted(m.closes), "ugc": sorted(m.ugc),
+                            "supersedes": sorted(m.supersedes)}
+    kept = [r for r in merged.values() if _history_message(r, now) is not None]
+    kept.sort(key=lambda r: (wx_alert_state.parse_ts(r["sent"]), r["id"]))
+    return kept[-HISTORY_LIMIT:]
 
 
 # ---------------- SNAPSHOT ----------------
@@ -393,7 +547,7 @@ def outside(ugc, same, codes):
 def previous_keys(entries):
     """``{message id: spoken key}`` of the previous snapshot, for events without VTEC identity."""
     keys = {}
-    for entry in _flatten(entries):
+    for entry in all_entries(entries):
         key = str(entry.get("key") or "")
         if not key or VTEC_KEY_RE.match(key):
             continue
@@ -431,7 +585,8 @@ def build_entries(live, codes, known_keys):
         earliest = datetime.min.replace(tzinfo=timezone.utc)
         longest = max((m for m, _ in members), key=lambda m: m.deadline or earliest)
         segments = [{"id": m.id, "sent": m.sent_raw, "ugc": sorted(areas), "same": list(m.same),
-                     "counties": monitored_counties(areas, m.same, codes), "expires": m.expires, "ends": m.ends}
+                     "counties": monitored_counties(areas, m.same, codes), "expires": m.expires, "ends": m.ends,
+                     **several_events(m)}
                     for m, areas in members]
         entries.append({
             "event": min(m.event for m, _ in members), "text": text,
@@ -444,12 +599,17 @@ def build_entries(live, codes, known_keys):
     return entries
 
 
+def several_events(message):
+    """The stored events of the rare message about more than one; ``key`` alone names the usual single one."""
+    return {"events": sorted(message.events)} if len(message.events) > 1 else {}
+
+
 def _segments(entry):
     segments = entry.get("segments")
     return [s for s in segments if isinstance(s, dict)] if isinstance(segments, list) else []
 
 
-def _flatten(entries):
+def all_entries(entries):
     """Entries plus the siblings each one absorbed (same spoken body under another event)."""
     for entry in entries or ():
         if isinstance(entry, dict):
@@ -466,7 +626,7 @@ def effective_entries(entries, now):
     result = []
     for entry in entries or ():
         if isinstance(entry, dict):
-            result.extend([e for e in _flatten([entry]) if in_effect(e, now)][:1])
+            result.extend([e for e in all_entries([entry]) if in_effect(e, now)][:1])
     return result
 
 
@@ -477,7 +637,7 @@ def carried_messages(entries, outputs, now):
     it; otherwise it stays until its own end or the next complete answer."""
     headlines = {o.get("id"): o.get("headline_raw") for o in outputs or () if o.get("id")}
     carried = []
-    for entry in _flatten(entries):
+    for entry in all_entries(entries):
         key = str(entry.get("key") or "")
         vtec = key if VTEC_KEY_RE.match(key) else None
         legacy = [{"id": None if vtec else key or None, "expires": entry.get("expires"), "ends": entry.get("ends")}]
@@ -503,6 +663,7 @@ def _carried(source, event, vtec, headline, text=None, text_core=None):
                       sent=wx_alert_state.parse_ts(sent_raw), expires=source.get("expires"), ends=source.get("ends"),
                       ugc=frozenset(codes("ugc")), same=tuple(codes("same")), headline=headline, text=text,
                       text_core=text_core)
+    message.events = frozenset(c for c in codes("events") if VTEC_KEY_RE.match(c)) or frozenset([vtec] if vtec else ())
     message.evidence = bool(message.id and message.sent and message.ugc)
     message.matched_before = bool(codes("counties"))
     return message
@@ -510,7 +671,7 @@ def _carried(source, event, vtec, headline, text=None, text_core=None):
 
 def merge_carried(messages, carried):
     """Current messages plus every carried one the answer does not itself contain in usable form."""
-    current = {m.id for m in messages if m.evidence}
+    current = {m.id for m in messages if m.evidence and not m.damaged}
     texts = {(m.key, m.text) for m in messages if m.text and not m.ended}
     return messages + [c for c in carried if not (c.id and c.id in current)
                        and not (not c.ugc and c.text and (c.key, c.text) in texts)]
