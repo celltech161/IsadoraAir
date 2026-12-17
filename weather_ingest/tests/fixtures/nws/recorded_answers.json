@@ -1,0 +1,1556 @@
+{
+ "source": "https://api.weather.gov/alerts/active, recorded 2026-12-17; expected values produced by r0165 (d0308be)",
+ "at": "2026-12-17T18:25:00+00:00",
+ "cases": [
+  {
+   "county": "AKC013",
+   "features": [
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.eb8f443e5972489c4021bd0039369eb0ac8074ff.001.1",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:2.49.0.1.840.0.eb8f443e5972489c4021bd0039369eb0ac8074ff.001.1",
+      "areaDesc": "San Pablo Bay, Suisun Bay, the West Delta and  the San Francisco Bay north of the Bay Bridge; San Francisco Bay South of the Bay Bridge; San Diego County Coastal Areas; Ventura County Beaches; Malibu Coast; Los Angeles County Beaches; Palos Verdes Hills; Orange County Coastal; Catalina and Santa Barbara Islands; San Miguel and Santa Rosa Islands; Santa Cruz and Anacapa Islands; Santa Barbara County Southwestern Coast; Santa Barbara County Southeastern Coast; San Luis Obispo County Beaches; San Luis Obispo County Inland Central Coast; Santa Lucia Mountains; Santa Barbara County Central Coast Beaches; Northern Monterey Bay; Southern Monterey Bay and Big Sur Coast; San Francisco; Southwestern Solano County Including Vallejo; Coastal North Bay Including Point Reyes National Seashore; North Bay Interior Valleys; San Francisco Bay Shoreline; San Francisco Peninsula Coast; East Bay Interior Valleys; Coastal Mendocino; Southwestern Humboldt; Northern Coastal Humboldt; Coastal Del Norte; South Central Oregon Coast; Curry County Coast; Central Coast of Oregon; Clatsop County Coast; Tillamook County Coast; San Juan County; South Washington Coast; Lowlands of Western Whatcom County; Lowlands of Western Skagit and Northwestern Snohomish Counties; Port Townsend Area; Eastern Strait of Juan de Fuca; Western Strait of Juan de Fuca; Northern Washington Coast; Grays Harbor County Coast; Lower Chehalis River Valley; Island County; Prince of Wales Island; City and Borough of Wrangell; Ketchikan Gateway Borough; City of Hyder; Annette Island; City and Borough of Sitka; Admiralty Island; Petersburg Borough; Western Kupreanof and Kuiu Island; Municipality of Skagway; Haines Borough and Klukwan; Glacier Bay; Eastern Chichagof Island; Cape Fairweather to Lisianski Strait; City and Borough of Juneau; City and Borough of Yakutat; Valdez; Cordova; Southern Kachemak Bay; SW Kenai Peninsula; NW Kenai Peninsula; Southern Kenai Mtns; West Prince William Sound & Whittier; Tyonek; Kodiak Island Northeast; Kodiak Island Southwest; Chignik and Perryville; Aleutians East Borough; Unalaska and Nikolski; Atka and Adak; Pribilof Islands; Shemya and Attu Islands",
+      "geocode": {
+       "SAME": [
+        "057530",
+        "057531",
+        "006073",
+        "006111",
+        "006037",
+        "006059",
+        "006083",
+        "006079",
+        "006087",
+        "006053",
+        "006075",
+        "006095",
+        "006041",
+        "006097",
+        "006055",
+        "006001",
+        "006013",
+        "006081",
+        "006085",
+        "006045",
+        "006023",
+        "006015",
+        "041011",
+        "041015",
+        "041019",
+        "041041",
+        "041039",
+        "041007",
+        "041057",
+        "053055",
+        "053049",
+        "053073",
+        "053057",
+        "053061",
+        "053031",
+        "053009",
+        "053027",
+        "053029",
+        "002198",
+        "002275",
+        "002130",
+        "002220",
+        "002105",
+        "002195",
+        "002230",
+        "002100",
+        "002110",
+        "002282",
+        "002063",
+        "002122",
+        "002150",
+        "002164",
+        "002013",
+        "002016"
+       ],
+       "UGC": [
+        "PZZ530",
+        "PZZ531",
+        "CAZ043",
+        "CAZ354",
+        "CAZ362",
+        "CAZ366",
+        "CAZ367",
+        "CAZ552",
+        "CAZ087",
+        "CAZ549",
+        "CAZ550",
+        "CAZ349",
+        "CAZ350",
+        "CAZ340",
+        "CAZ341",
+        "CAZ342",
+        "CAZ346",
+        "CAZ529",
+        "CAZ530",
+        "CAZ006",
+        "CAZ156",
+        "CAZ505",
+        "CAZ506",
+        "CAZ508",
+        "CAZ509",
+        "CAZ510",
+        "CAZ109",
+        "CAZ104",
+        "CAZ103",
+        "CAZ101",
+        "ORZ021",
+        "ORZ022",
+        "ORZ103",
+        "ORZ101",
+        "ORZ102",
+        "WAZ001",
+        "WAZ201",
+        "WAZ310",
+        "WAZ311",
+        "WAZ324",
+        "WAZ325",
+        "WAZ326",
+        "WAZ330",
+        "WAZ331",
+        "WAZ332",
+        "WAZ333",
+        "BCZ098",
+        "BCZ099",
+        "BCZ096",
+        "BCZ097",
+        "AKZ328",
+        "AKZ329",
+        "AKZ330",
+        "AKZ331",
+        "AKZ332",
+        "AKZ323",
+        "AKZ324",
+        "AKZ326",
+        "AKZ327",
+        "AKZ318",
+        "AKZ319",
+        "AKZ320",
+        "AKZ321",
+        "AKZ322",
+        "AKZ325",
+        "AKZ317",
+        "AKZ731",
+        "AKZ735",
+        "AKZ721",
+        "AKZ722",
+        "AKZ723",
+        "AKZ725",
+        "AKZ728",
+        "AKZ729",
+        "AKZ771",
+        "AKZ772",
+        "AKZ773",
+        "AKZ781",
+        "AKZ785",
+        "AKZ787",
+        "AKZ795",
+        "AKZ791"
+       ]
+      },
+      "references": [],
+      "sent": "2026-12-17T09:30:00-08:00",
+      "effective": "2026-12-17T09:30:00-08:00",
+      "onset": "2026-12-17T09:30:00-08:00",
+      "expires": "2026-12-17T10:30:00-08:00",
+      "ends": "2026-12-17T10:30:00-08:00",
+      "status": "Test",
+      "messageType": "Alert",
+      "severity": "Extreme",
+      "event": "Tsunami Warning",
+      "senderName": "NWS National Tsunami Warning Center",
+      "headline": "TEST Tsunami Warning issued December 17 at 9:30AM PST until December 17 at 10:30AM PST by NWS National Tsunami Warning Center",
+      "description": "PZZ530-531-CAZ043-354-362-366-367-552-087-549-550-349-350-\n340>342-346-529-530-006-156-505-506-508>510-109-104-103-101-\nORZ021-022-103-101-102-WAZ001-201-310-311-324>326-330>333-\nBCZ098-099-096-097-AKZ328>332-323-324-326-327-318>322-325-\n317-731-735-721>723-725-728-729-771>773-781-785-787-795-791-\n171830-\n/T.NEW.PAAQ.TS.W.9023.261217T1730Z-261217T1830Z/\nAlaska, British Columbia, Washington, Oregon and California\ncoastal areas\n\n...THIS_MESSAGE_IS_FOR_TEST_PURPOSES_ONLY...\n\n...THIS IS A TEST TO DETERMINE TRANSMISSION TIMES INVOLVED IN THE\nDISSEMINATION OF TSUNAMI INFORMATION...\n\n\nRESPONSES ARE REQUIRED FROM\n---------------------------\n* All Coastal Weather Forecast Offices in Alaska, Washington,\nOregon and California\n\n* USAF 11th Rescue Coordination Center at Elmendorf AFB\n\n* California, Oregon, Washington and Alaska State Warning Points\n\n* Emergency Management British Columbia\n\n* The Pacific Storm Prediction Centre in British Columbia\n\n* Joint Typhoon Warning Center in Hawaii\n\n* U.S. Coast Guard 11th, 13th, 17th District Offices\n\n* U.S. Coast Guard Kodiak COMMSTA and CAMSPAC Point Reyes, CA\n\n* Canadian Coast Guard MCTS COMOX and/or Victoria\n\n* FAA Regional Operations Center in Seattle\n\n* All Pacific Coast Tsunamiready Community Warning Points.\n\n\nRESPONSES SHOULD INCLUDE\n------------------------\n* Time-of-receipt\n* Agency name\n* Email address\n* Phone number\n\n\nWeather Service Offices should respond in accordance with local\ndirectives. All others should reply by one of the available methods\nbelow.\n\n\nSEND RESPONSE BY\n----------------\n* Email address - ntwc@noaa.gov\n* AFTN address  - PAAQYQYX\n* AWIPS         - TMA\n* Fax           - 907-745-6071\n\n...THIS_MESSAGE_IS_FOR_TEST_PURPOSES_ONLY...\n\n...THIS IS A TEST TO DETERMINE TRANSMISSION TIMES INVOLVED IN THE\nDISSEMINATION OF TSUNAMI INFORMATION...",
+      "instruction": null,
+      "parameters": {
+       "VTEC": [
+        "/T.NEW.PAAQ.TS.W.9023.261217T1730Z-261217T1830Z/"
+       ]
+      }
+     }
+    },
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.594a3aceeb115a79c2243aecbfaeeecd5e35c32b.002.1",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:2.49.0.1.840.0.594a3aceeb115a79c2243aecbfaeeecd5e35c32b.002.1",
+      "areaDesc": "Aleutians East Borough",
+      "geocode": {
+       "SAME": [
+        "002013"
+       ],
+       "UGC": [
+        "AKZ781"
+       ]
+      },
+      "references": [
+       {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.6685f904e195f562d334c258501d0efbf606666a.002.1",
+        "identifier": "urn:oid:2.49.0.1.840.0.6685f904e195f562d334c258501d0efbf606666a.002.1",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-12-16T17:46:00-09:00"
+       },
+       {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.62db56985dca45d2caa1fe1363cb718c23d630ff.002.1",
+        "identifier": "urn:oid:2.49.0.1.840.0.62db56985dca45d2caa1fe1363cb718c23d630ff.002.1",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-12-16T11:59:00-09:00"
+       }
+      ],
+      "sent": "2026-12-17T00:59:00-09:00",
+      "effective": "2026-12-17T00:59:00-09:00",
+      "onset": "2026-12-17T00:59:00-09:00",
+      "expires": "2026-12-17T17:00:00-09:00",
+      "ends": "2026-12-17T21:00:00-09:00",
+      "status": "Actual",
+      "messageType": "Update",
+      "severity": "Extreme",
+      "event": "Blizzard Warning",
+      "senderName": "NWS Anchorage AK",
+      "headline": "Blizzard Warning issued December 17 at 12:59AM AKST until December 17 at 9:00PM AKST by NWS Anchorage AK",
+      "description": "* WHAT...Blizzard conditions. Additional snow accumulations of 3 to 7\ninches. North winds gusting as high as 65 mph. Visibility reduced\nto one-quarter mile at times.\n\n* WHERE...Aleutians East Borough, including Akutan, Cold Bay, and\nNelson Lagoon.\n\n* WHEN...Until 9 PM AKST this evening.\n\n* IMPACTS...Travel could be very difficult. Areas of blowing snow\ncould significantly reduce visibility.\n\n* ADDITIONAL DETAILS...The worst conditions are expected through\nearly this afternoon. Precipitation will taper off beginning early\nthis evening. However, northerly winds will remain gusty into\nFriday morning.",
+      "instruction": "A Blizzard Warning means severe winter weather conditions are\nexpected or occurring. Falling and blowing snow with strong winds and\npoor visibilities are likely. This will lead to whiteout conditions,\nmaking travel very hazardous. If you must travel, have a winter\nsurvival kit with you. If you get stranded, stay with your vehicle.",
+      "parameters": {
+       "NWSheadline": [
+        "BLIZZARD WARNING REMAINS IN EFFECT UNTIL 9 PM AKST THIS EVENING"
+       ],
+       "VTEC": [
+        "/O.CON.PAFC.BZ.W.0015.000000T0000Z-261218T0600Z/"
+       ]
+      }
+     }
+    }
+   ],
+   "r0165_entries": [
+    {
+     "event": "Blizzard Warning",
+     "text": "A Blizzard Warning is in effect. Blizzard conditions. Additional snow accumulations of 3 to 7 inches. North winds gusting as high as 65 mph. Visibility reduced to one-quarter mile at times. This affects Aleutians East Borough, including Akutan, Cold Bay, and Nelson Lagoon. This is expected until 9 PM AKST this evening. Travel could be very difficult. Areas of blowing snow could significantly reduce visibility. A Blizzard Warning means severe winter weather conditions are expected or occurring. Falling and blowing snow with strong winds and poor visibilities are likely. This will lead to whiteout conditions, making travel very hazardous. If you must travel, have a winter survival kit with you. If you get stranded, stay with your vehicle.",
+     "text_core": "A Blizzard Warning is in effect. Blizzard conditions. Additional snow accumulations of 3 to 7 inches. North winds gusting as high as 65 mph. Visibility reduced to one-quarter mile at times. This affects Aleutians East Borough, including Akutan, Cold Bay, and Nelson Lagoon. This is expected until 9 PM AKST this evening. Travel could be very difficult. Areas of blowing snow could significantly reduce visibility.",
+     "key": "PAFC.BZ.W.0015",
+     "expires": "2026-12-17T17:00:00-09:00",
+     "ends": "2026-12-17T21:00:00-09:00"
+    }
+   ],
+   "r0165_fingerprint": "015f77b629ee992af671746aff14fd7d5e05206a886f1c2235bf3d167d8b3d6b"
+  },
+  {
+   "county": "AKC100",
+   "features": [
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.ca0ba36e38a150a8570da2d12de90d93b0899944.002.1",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:2.49.0.1.840.0.ca0ba36e38a150a8570da2d12de90d93b0899944.002.1",
+      "areaDesc": "Haines Borough and Klukwan",
+      "geocode": {
+       "SAME": [
+        "002100"
+       ],
+       "UGC": [
+        "AKZ319"
+       ]
+      },
+      "references": [
+       {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.0926f984a7ec69307023fa11ddb3eeb7dd0cd2ba.002.1",
+        "identifier": "urn:oid:2.49.0.1.840.0.0926f984a7ec69307023fa11ddb3eeb7dd0cd2ba.002.1",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-12-17T01:01:00-09:00"
+       }
+      ],
+      "sent": "2026-12-17T09:07:00-09:00",
+      "effective": "2026-12-17T09:07:00-09:00",
+      "onset": "2026-12-17T09:07:00-09:00",
+      "expires": "2026-12-17T17:15:00-09:00",
+      "ends": "2026-12-17T18:00:00-09:00",
+      "status": "Actual",
+      "messageType": "Update",
+      "severity": "Severe",
+      "event": "Winter Storm Warning",
+      "senderName": "NWS Juneau AK",
+      "headline": "Winter Storm Warning issued December 17 at 9:07AM AKST until December 17 at 6:00PM AKST by NWS Juneau AK",
+      "description": "...WINTER STORM WARNING CONTINUED FOR HAINES AND KLONDIKE HIGHWAY...\n...WINTER WEATHER ADVISORY FOR HYDER...\n\n.A front pushing into the panhandle Thursday will bring snow through\ntonight and Friday to the upper elevations of the highways and Hyder.\nThis front looks to bring moderate moisture to the panhandle, with 1\nto 2 inches of rain at sea level. There is increasing confidence in\nthe highest accumulations in the upper elevations along the Haines\nand Klondike Highways. Deep moisture is also expected to make its way\ntoward Hyder with multiple waves of precipitation looking to move\nthrough after the main front.\n\n* WHAT...Heavy snow. Additional snow accumulations near 2 to 4\ninches.\n\n* WHERE...Haines Highway past milepost 28.\n\n* WHEN...Until 6 PM AKST this evening.\n\n* IMPACTS...Travel could be difficult.",
+      "instruction": "If you must travel, keep an extra flashlight, food, and water in your\nvehicle in case of an emergency. For the latest road conditions where\navailable call 511 or visit 511.alaska.gov.",
+      "parameters": {
+       "NWSheadline": [
+        "WINTER STORM WARNING REMAINS IN EFFECT UNTIL 6 PM AKST THIS EVENING"
+       ],
+       "VTEC": [
+        "/O.CON.PAJK.WS.W.0021.000000T0000Z-261218T0300Z/"
+       ]
+      }
+     }
+    },
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.eb8f443e5972489c4021bd0039369eb0ac8074ff.001.1",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:2.49.0.1.840.0.eb8f443e5972489c4021bd0039369eb0ac8074ff.001.1",
+      "areaDesc": "San Pablo Bay, Suisun Bay, the West Delta and  the San Francisco Bay north of the Bay Bridge; San Francisco Bay South of the Bay Bridge; San Diego County Coastal Areas; Ventura County Beaches; Malibu Coast; Los Angeles County Beaches; Palos Verdes Hills; Orange County Coastal; Catalina and Santa Barbara Islands; San Miguel and Santa Rosa Islands; Santa Cruz and Anacapa Islands; Santa Barbara County Southwestern Coast; Santa Barbara County Southeastern Coast; San Luis Obispo County Beaches; San Luis Obispo County Inland Central Coast; Santa Lucia Mountains; Santa Barbara County Central Coast Beaches; Northern Monterey Bay; Southern Monterey Bay and Big Sur Coast; San Francisco; Southwestern Solano County Including Vallejo; Coastal North Bay Including Point Reyes National Seashore; North Bay Interior Valleys; San Francisco Bay Shoreline; San Francisco Peninsula Coast; East Bay Interior Valleys; Coastal Mendocino; Southwestern Humboldt; Northern Coastal Humboldt; Coastal Del Norte; South Central Oregon Coast; Curry County Coast; Central Coast of Oregon; Clatsop County Coast; Tillamook County Coast; San Juan County; South Washington Coast; Lowlands of Western Whatcom County; Lowlands of Western Skagit and Northwestern Snohomish Counties; Port Townsend Area; Eastern Strait of Juan de Fuca; Western Strait of Juan de Fuca; Northern Washington Coast; Grays Harbor County Coast; Lower Chehalis River Valley; Island County; Prince of Wales Island; City and Borough of Wrangell; Ketchikan Gateway Borough; City of Hyder; Annette Island; City and Borough of Sitka; Admiralty Island; Petersburg Borough; Western Kupreanof and Kuiu Island; Municipality of Skagway; Haines Borough and Klukwan; Glacier Bay; Eastern Chichagof Island; Cape Fairweather to Lisianski Strait; City and Borough of Juneau; City and Borough of Yakutat; Valdez; Cordova; Southern Kachemak Bay; SW Kenai Peninsula; NW Kenai Peninsula; Southern Kenai Mtns; West Prince William Sound & Whittier; Tyonek; Kodiak Island Northeast; Kodiak Island Southwest; Chignik and Perryville; Aleutians East Borough; Unalaska and Nikolski; Atka and Adak; Pribilof Islands; Shemya and Attu Islands",
+      "geocode": {
+       "SAME": [
+        "057530",
+        "057531",
+        "006073",
+        "006111",
+        "006037",
+        "006059",
+        "006083",
+        "006079",
+        "006087",
+        "006053",
+        "006075",
+        "006095",
+        "006041",
+        "006097",
+        "006055",
+        "006001",
+        "006013",
+        "006081",
+        "006085",
+        "006045",
+        "006023",
+        "006015",
+        "041011",
+        "041015",
+        "041019",
+        "041041",
+        "041039",
+        "041007",
+        "041057",
+        "053055",
+        "053049",
+        "053073",
+        "053057",
+        "053061",
+        "053031",
+        "053009",
+        "053027",
+        "053029",
+        "002198",
+        "002275",
+        "002130",
+        "002220",
+        "002105",
+        "002195",
+        "002230",
+        "002100",
+        "002110",
+        "002282",
+        "002063",
+        "002122",
+        "002150",
+        "002164",
+        "002013",
+        "002016"
+       ],
+       "UGC": [
+        "PZZ530",
+        "PZZ531",
+        "CAZ043",
+        "CAZ354",
+        "CAZ362",
+        "CAZ366",
+        "CAZ367",
+        "CAZ552",
+        "CAZ087",
+        "CAZ549",
+        "CAZ550",
+        "CAZ349",
+        "CAZ350",
+        "CAZ340",
+        "CAZ341",
+        "CAZ342",
+        "CAZ346",
+        "CAZ529",
+        "CAZ530",
+        "CAZ006",
+        "CAZ156",
+        "CAZ505",
+        "CAZ506",
+        "CAZ508",
+        "CAZ509",
+        "CAZ510",
+        "CAZ109",
+        "CAZ104",
+        "CAZ103",
+        "CAZ101",
+        "ORZ021",
+        "ORZ022",
+        "ORZ103",
+        "ORZ101",
+        "ORZ102",
+        "WAZ001",
+        "WAZ201",
+        "WAZ310",
+        "WAZ311",
+        "WAZ324",
+        "WAZ325",
+        "WAZ326",
+        "WAZ330",
+        "WAZ331",
+        "WAZ332",
+        "WAZ333",
+        "BCZ098",
+        "BCZ099",
+        "BCZ096",
+        "BCZ097",
+        "AKZ328",
+        "AKZ329",
+        "AKZ330",
+        "AKZ331",
+        "AKZ332",
+        "AKZ323",
+        "AKZ324",
+        "AKZ326",
+        "AKZ327",
+        "AKZ318",
+        "AKZ319",
+        "AKZ320",
+        "AKZ321",
+        "AKZ322",
+        "AKZ325",
+        "AKZ317",
+        "AKZ731",
+        "AKZ735",
+        "AKZ721",
+        "AKZ722",
+        "AKZ723",
+        "AKZ725",
+        "AKZ728",
+        "AKZ729",
+        "AKZ771",
+        "AKZ772",
+        "AKZ773",
+        "AKZ781",
+        "AKZ785",
+        "AKZ787",
+        "AKZ795",
+        "AKZ791"
+       ]
+      },
+      "references": [],
+      "sent": "2026-12-17T09:30:00-08:00",
+      "effective": "2026-12-17T09:30:00-08:00",
+      "onset": "2026-12-17T09:30:00-08:00",
+      "expires": "2026-12-17T10:30:00-08:00",
+      "ends": "2026-12-17T10:30:00-08:00",
+      "status": "Test",
+      "messageType": "Alert",
+      "severity": "Extreme",
+      "event": "Tsunami Warning",
+      "senderName": "NWS National Tsunami Warning Center",
+      "headline": "TEST Tsunami Warning issued December 17 at 9:30AM PST until December 17 at 10:30AM PST by NWS National Tsunami Warning Center",
+      "description": "PZZ530-531-CAZ043-354-362-366-367-552-087-549-550-349-350-\n340>342-346-529-530-006-156-505-506-508>510-109-104-103-101-\nORZ021-022-103-101-102-WAZ001-201-310-311-324>326-330>333-\nBCZ098-099-096-097-AKZ328>332-323-324-326-327-318>322-325-\n317-731-735-721>723-725-728-729-771>773-781-785-787-795-791-\n171830-\n/T.NEW.PAAQ.TS.W.9023.261217T1730Z-261217T1830Z/\nAlaska, British Columbia, Washington, Oregon and California\ncoastal areas\n\n...THIS_MESSAGE_IS_FOR_TEST_PURPOSES_ONLY...\n\n...THIS IS A TEST TO DETERMINE TRANSMISSION TIMES INVOLVED IN THE\nDISSEMINATION OF TSUNAMI INFORMATION...\n\n\nRESPONSES ARE REQUIRED FROM\n---------------------------\n* All Coastal Weather Forecast Offices in Alaska, Washington,\nOregon and California\n\n* USAF 11th Rescue Coordination Center at Elmendorf AFB\n\n* California, Oregon, Washington and Alaska State Warning Points\n\n* Emergency Management British Columbia\n\n* The Pacific Storm Prediction Centre in British Columbia\n\n* Joint Typhoon Warning Center in Hawaii\n\n* U.S. Coast Guard 11th, 13th, 17th District Offices\n\n* U.S. Coast Guard Kodiak COMMSTA and CAMSPAC Point Reyes, CA\n\n* Canadian Coast Guard MCTS COMOX and/or Victoria\n\n* FAA Regional Operations Center in Seattle\n\n* All Pacific Coast Tsunamiready Community Warning Points.\n\n\nRESPONSES SHOULD INCLUDE\n------------------------\n* Time-of-receipt\n* Agency name\n* Email address\n* Phone number\n\n\nWeather Service Offices should respond in accordance with local\ndirectives. All others should reply by one of the available methods\nbelow.\n\n\nSEND RESPONSE BY\n----------------\n* Email address - ntwc@noaa.gov\n* AFTN address  - PAAQYQYX\n* AWIPS         - TMA\n* Fax           - 907-745-6071\n\n...THIS_MESSAGE_IS_FOR_TEST_PURPOSES_ONLY...\n\n...THIS IS A TEST TO DETERMINE TRANSMISSION TIMES INVOLVED IN THE\nDISSEMINATION OF TSUNAMI INFORMATION...",
+      "instruction": null,
+      "parameters": {
+       "VTEC": [
+        "/T.NEW.PAAQ.TS.W.9023.261217T1730Z-261217T1830Z/"
+       ]
+      }
+     }
+    }
+   ],
+   "r0165_entries": [
+    {
+     "event": "Winter Storm Warning",
+     "text": "A Winter Storm Warning is in effect. Heavy snow. Additional snow accumulations near 2 to 4 inches. This affects Haines Highway past milepost 28. This is expected until 6 PM AKST this evening. Travel could be difficult. If you must travel, keep an extra flashlight, food, and water in your vehicle in case of an emergency.",
+     "text_core": "A Winter Storm Warning is in effect. Heavy snow. Additional snow accumulations near 2 to 4 inches. This affects Haines Highway past milepost 28. This is expected until 6 PM AKST this evening. Travel could be difficult.",
+     "key": "PAJK.WS.W.0021",
+     "expires": "2026-12-17T17:15:00-09:00",
+     "ends": "2026-12-17T18:00:00-09:00"
+    }
+   ],
+   "r0165_fingerprint": "037f8f86785e952eecd23c68de5e1cb4170f86e8399ba98ab81f4c3774c2690e"
+  },
+  {
+   "county": "AKC130",
+   "features": [
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.eb8f443e5972489c4021bd0039369eb0ac8074ff.001.1",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:2.49.0.1.840.0.eb8f443e5972489c4021bd0039369eb0ac8074ff.001.1",
+      "areaDesc": "San Pablo Bay, Suisun Bay, the West Delta and  the San Francisco Bay north of the Bay Bridge; San Francisco Bay South of the Bay Bridge; San Diego County Coastal Areas; Ventura County Beaches; Malibu Coast; Los Angeles County Beaches; Palos Verdes Hills; Orange County Coastal; Catalina and Santa Barbara Islands; San Miguel and Santa Rosa Islands; Santa Cruz and Anacapa Islands; Santa Barbara County Southwestern Coast; Santa Barbara County Southeastern Coast; San Luis Obispo County Beaches; San Luis Obispo County Inland Central Coast; Santa Lucia Mountains; Santa Barbara County Central Coast Beaches; Northern Monterey Bay; Southern Monterey Bay and Big Sur Coast; San Francisco; Southwestern Solano County Including Vallejo; Coastal North Bay Including Point Reyes National Seashore; North Bay Interior Valleys; San Francisco Bay Shoreline; San Francisco Peninsula Coast; East Bay Interior Valleys; Coastal Mendocino; Southwestern Humboldt; Northern Coastal Humboldt; Coastal Del Norte; South Central Oregon Coast; Curry County Coast; Central Coast of Oregon; Clatsop County Coast; Tillamook County Coast; San Juan County; South Washington Coast; Lowlands of Western Whatcom County; Lowlands of Western Skagit and Northwestern Snohomish Counties; Port Townsend Area; Eastern Strait of Juan de Fuca; Western Strait of Juan de Fuca; Northern Washington Coast; Grays Harbor County Coast; Lower Chehalis River Valley; Island County; Prince of Wales Island; City and Borough of Wrangell; Ketchikan Gateway Borough; City of Hyder; Annette Island; City and Borough of Sitka; Admiralty Island; Petersburg Borough; Western Kupreanof and Kuiu Island; Municipality of Skagway; Haines Borough and Klukwan; Glacier Bay; Eastern Chichagof Island; Cape Fairweather to Lisianski Strait; City and Borough of Juneau; City and Borough of Yakutat; Valdez; Cordova; Southern Kachemak Bay; SW Kenai Peninsula; NW Kenai Peninsula; Southern Kenai Mtns; West Prince William Sound & Whittier; Tyonek; Kodiak Island Northeast; Kodiak Island Southwest; Chignik and Perryville; Aleutians East Borough; Unalaska and Nikolski; Atka and Adak; Pribilof Islands; Shemya and Attu Islands",
+      "geocode": {
+       "SAME": [
+        "057530",
+        "057531",
+        "006073",
+        "006111",
+        "006037",
+        "006059",
+        "006083",
+        "006079",
+        "006087",
+        "006053",
+        "006075",
+        "006095",
+        "006041",
+        "006097",
+        "006055",
+        "006001",
+        "006013",
+        "006081",
+        "006085",
+        "006045",
+        "006023",
+        "006015",
+        "041011",
+        "041015",
+        "041019",
+        "041041",
+        "041039",
+        "041007",
+        "041057",
+        "053055",
+        "053049",
+        "053073",
+        "053057",
+        "053061",
+        "053031",
+        "053009",
+        "053027",
+        "053029",
+        "002198",
+        "002275",
+        "002130",
+        "002220",
+        "002105",
+        "002195",
+        "002230",
+        "002100",
+        "002110",
+        "002282",
+        "002063",
+        "002122",
+        "002150",
+        "002164",
+        "002013",
+        "002016"
+       ],
+       "UGC": [
+        "PZZ530",
+        "PZZ531",
+        "CAZ043",
+        "CAZ354",
+        "CAZ362",
+        "CAZ366",
+        "CAZ367",
+        "CAZ552",
+        "CAZ087",
+        "CAZ549",
+        "CAZ550",
+        "CAZ349",
+        "CAZ350",
+        "CAZ340",
+        "CAZ341",
+        "CAZ342",
+        "CAZ346",
+        "CAZ529",
+        "CAZ530",
+        "CAZ006",
+        "CAZ156",
+        "CAZ505",
+        "CAZ506",
+        "CAZ508",
+        "CAZ509",
+        "CAZ510",
+        "CAZ109",
+        "CAZ104",
+        "CAZ103",
+        "CAZ101",
+        "ORZ021",
+        "ORZ022",
+        "ORZ103",
+        "ORZ101",
+        "ORZ102",
+        "WAZ001",
+        "WAZ201",
+        "WAZ310",
+        "WAZ311",
+        "WAZ324",
+        "WAZ325",
+        "WAZ326",
+        "WAZ330",
+        "WAZ331",
+        "WAZ332",
+        "WAZ333",
+        "BCZ098",
+        "BCZ099",
+        "BCZ096",
+        "BCZ097",
+        "AKZ328",
+        "AKZ329",
+        "AKZ330",
+        "AKZ331",
+        "AKZ332",
+        "AKZ323",
+        "AKZ324",
+        "AKZ326",
+        "AKZ327",
+        "AKZ318",
+        "AKZ319",
+        "AKZ320",
+        "AKZ321",
+        "AKZ322",
+        "AKZ325",
+        "AKZ317",
+        "AKZ731",
+        "AKZ735",
+        "AKZ721",
+        "AKZ722",
+        "AKZ723",
+        "AKZ725",
+        "AKZ728",
+        "AKZ729",
+        "AKZ771",
+        "AKZ772",
+        "AKZ773",
+        "AKZ781",
+        "AKZ785",
+        "AKZ787",
+        "AKZ795",
+        "AKZ791"
+       ]
+      },
+      "references": [],
+      "sent": "2026-12-17T09:30:00-08:00",
+      "effective": "2026-12-17T09:30:00-08:00",
+      "onset": "2026-12-17T09:30:00-08:00",
+      "expires": "2026-12-17T10:30:00-08:00",
+      "ends": "2026-12-17T10:30:00-08:00",
+      "status": "Test",
+      "messageType": "Alert",
+      "severity": "Extreme",
+      "event": "Tsunami Warning",
+      "senderName": "NWS National Tsunami Warning Center",
+      "headline": "TEST Tsunami Warning issued December 17 at 9:30AM PST until December 17 at 10:30AM PST by NWS National Tsunami Warning Center",
+      "description": "PZZ530-531-CAZ043-354-362-366-367-552-087-549-550-349-350-\n340>342-346-529-530-006-156-505-506-508>510-109-104-103-101-\nORZ021-022-103-101-102-WAZ001-201-310-311-324>326-330>333-\nBCZ098-099-096-097-AKZ328>332-323-324-326-327-318>322-325-\n317-731-735-721>723-725-728-729-771>773-781-785-787-795-791-\n171830-\n/T.NEW.PAAQ.TS.W.9023.261217T1730Z-261217T1830Z/\nAlaska, British Columbia, Washington, Oregon and California\ncoastal areas\n\n...THIS_MESSAGE_IS_FOR_TEST_PURPOSES_ONLY...\n\n...THIS IS A TEST TO DETERMINE TRANSMISSION TIMES INVOLVED IN THE\nDISSEMINATION OF TSUNAMI INFORMATION...\n\n\nRESPONSES ARE REQUIRED FROM\n---------------------------\n* All Coastal Weather Forecast Offices in Alaska, Washington,\nOregon and California\n\n* USAF 11th Rescue Coordination Center at Elmendorf AFB\n\n* California, Oregon, Washington and Alaska State Warning Points\n\n* Emergency Management British Columbia\n\n* The Pacific Storm Prediction Centre in British Columbia\n\n* Joint Typhoon Warning Center in Hawaii\n\n* U.S. Coast Guard 11th, 13th, 17th District Offices\n\n* U.S. Coast Guard Kodiak COMMSTA and CAMSPAC Point Reyes, CA\n\n* Canadian Coast Guard MCTS COMOX and/or Victoria\n\n* FAA Regional Operations Center in Seattle\n\n* All Pacific Coast Tsunamiready Community Warning Points.\n\n\nRESPONSES SHOULD INCLUDE\n------------------------\n* Time-of-receipt\n* Agency name\n* Email address\n* Phone number\n\n\nWeather Service Offices should respond in accordance with local\ndirectives. All others should reply by one of the available methods\nbelow.\n\n\nSEND RESPONSE BY\n----------------\n* Email address - ntwc@noaa.gov\n* AFTN address  - PAAQYQYX\n* AWIPS         - TMA\n* Fax           - 907-745-6071\n\n...THIS_MESSAGE_IS_FOR_TEST_PURPOSES_ONLY...\n\n...THIS IS A TEST TO DETERMINE TRANSMISSION TIMES INVOLVED IN THE\nDISSEMINATION OF TSUNAMI INFORMATION...",
+      "instruction": null,
+      "parameters": {
+       "VTEC": [
+        "/T.NEW.PAAQ.TS.W.9023.261217T1730Z-261217T1830Z/"
+       ]
+      }
+     }
+    },
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.56418e089fbb0506914c72186cffbdd534682f98.002.1",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:2.49.0.1.840.0.56418e089fbb0506914c72186cffbdd534682f98.002.1",
+      "areaDesc": "Ketchikan Gateway Borough; Annette Island",
+      "geocode": {
+       "SAME": [
+        "002130",
+        "002198"
+       ],
+       "UGC": [
+        "AKZ330",
+        "AKZ332"
+       ]
+      },
+      "references": [
+       {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.f4e7b6ec5e2b989703c42c35bfc832d1aa858c2f.001.1",
+        "identifier": "urn:oid:2.49.0.1.840.0.f4e7b6ec5e2b989703c42c35bfc832d1aa858c2f.001.1",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-12-16T21:41:00-09:00"
+       }
+      ],
+      "sent": "2026-12-17T05:01:00-09:00",
+      "effective": "2026-12-17T05:01:00-09:00",
+      "onset": "2026-12-17T05:01:00-09:00",
+      "expires": "2026-12-17T13:15:00-09:00",
+      "ends": "2026-12-17T15:00:00-09:00",
+      "status": "Actual",
+      "messageType": "Update",
+      "severity": "Severe",
+      "event": "High Wind Warning",
+      "senderName": "NWS Juneau AK",
+      "headline": "High Wind Warning issued December 17 at 5:01AM AKST until December 17 at 3:00PM AKST by NWS Juneau AK",
+      "description": "* WHAT...South winds 25 to 35 mph with gusts up to 65 mph.\n\n* WHERE...Annette Island and Ketchikan Gateway Borough.\n\n* WHEN...Until 3 PM AKST this afternoon.\n\n* IMPACTS...High winds will blow around unsecured objects, damage\nproperty and cause power outages. Travel will be difficult.\n\n* ADDITIONAL DETAILS...A front will quickly move across the area with\nstrongest wind gusts occurring early Thursday morning before\ndiminishing into the afternoon.",
+      "instruction": "Report any damage to the National Weather Service by visiting\nweather.gov/Juneau/StormReports.",
+      "parameters": {
+       "NWSheadline": [
+        "HIGH WIND WARNING REMAINS IN EFFECT UNTIL 3 PM AKST THIS AFTERNOON"
+       ],
+       "VTEC": [
+        "/O.CON.PAJK.HW.W.0019.000000T0000Z-261218T0000Z/"
+       ]
+      }
+     }
+    }
+   ],
+   "r0165_entries": [
+    {
+     "event": "High Wind Warning",
+     "text": "A High Wind Warning is in effect. South winds 25 to 35 mph with gusts up to 65 mph. This affects Annette Island and Ketchikan Gateway Borough. This is expected until 3 PM AKST this afternoon. High winds will blow around unsecured objects, damage property and cause power outages. Travel will be difficult.",
+     "text_core": "A High Wind Warning is in effect. South winds 25 to 35 mph with gusts up to 65 mph. This affects Annette Island and Ketchikan Gateway Borough. This is expected until 3 PM AKST this afternoon. High winds will blow around unsecured objects, damage property and cause power outages. Travel will be difficult.",
+     "key": "PAJK.HW.W.0019",
+     "expires": "2026-12-17T13:15:00-09:00",
+     "ends": "2026-12-17T15:00:00-09:00"
+    }
+   ],
+   "r0165_fingerprint": "dc2f369b8bf4e56d030d968f987d67d4f5bf7e06cfd557ffa0a38b38368116cc"
+  },
+  {
+   "county": "ARC067",
+   "features": [
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.75702a320996fc44aae9de3822a9171b932e3414.001.1",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:2.49.0.1.840.0.75702a320996fc44aae9de3822a9171b932e3414.001.1",
+      "areaDesc": "Jackson, AR; Woodruff, AR",
+      "geocode": {
+       "SAME": [
+        "005067",
+        "005147"
+       ],
+       "UGC": [
+        "ARC067",
+        "ARC147"
+       ]
+      },
+      "references": [
+       {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.a3ca21ccc503d96b23c8508537667c8ac877f34b.001.1",
+        "identifier": "urn:oid:2.49.0.1.840.0.a3ca21ccc503d96b23c8508537667c8ac877f34b.001.1",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-12-16T19:55:00-06:00"
+       }
+      ],
+      "sent": "2026-12-17T10:58:00-06:00",
+      "effective": "2026-12-17T10:58:00-06:00",
+      "onset": "2026-12-17T10:58:00-06:00",
+      "expires": "2026-12-18T06:00:00-06:00",
+      "ends": null,
+      "status": "Actual",
+      "messageType": "Update",
+      "severity": "Severe",
+      "event": "Flood Warning",
+      "senderName": "NWS Little Rock AR",
+      "headline": "Flood Warning issued December 17 at 10:58AM CST by NWS Little Rock AR",
+      "description": "...The Flood Warning continues for the following rivers in\nArkansas...\n\nCache River Near Patterson affecting Woodruff and Jackson Counties.\n\nFor the Cache River...including Patterson...Minor flooding is\nforecast.\n\n* WHAT...Minor flooding is occurring and minor flooding is forecast.\n\n* WHERE...Cache River near Patterson.\n\n* WHEN...Until further notice.\n\n* IMPACTS...At 8.0 feet, Low swampy timberland along the river begins\nto flood. At 9.0 feet, Low swampy timberland along the river begins\nto flood. Flood gates should be closed and equipment moved out of\nthe low grounds along the river and tributaries. At 10.0 feet,\nPastureland and cropland not protected by levees in Jackson and\nWoodruff counties affected. Water is over portions of State Highway\n37 and deep along the shoulders of State Highway 18 near Grubbs.\nWater over portions of Woodruff County Road 775 north of State\nHighway 260.\n\n* ADDITIONAL DETAILS...\n- At 10:15 AM CST Thursday the stage was 9.6 feet.\n- Bankfull stage is 9.0 feet.\n- Recent Activity...The maximum river stage in the 24 hours ending\nat 10:15 AM CST Thursday was 9.6 feet.\n- Forecast...The river is expected to rise to a crest of 9.7 feet\ntomorrow morning.\n- Flood stage is 9.0 feet.\n- Flood History...This crest compares to a previous crest of 9.7\nfeet on 05/23/2024.\n- http://www.weather.gov/safety/flood",
+      "instruction": "Turn around, don't drown when encountering flooded roads. Most flood\ndeaths occur in vehicles.\n\nMotorists should not attempt to drive around barricades or drive cars\nthrough flooded areas.\n\nBe especially cautious at night when it is harder to recognize the\ndangers of flooding.\n\nRiver forecasts are based on current conditions and rainfall\nforecasted to occur over the next 24 hours. During periods of\nflooding...Evening forecasts are reissued with updated rainfall\nforecasts.\n\nObserved and forecasted stage data plots are available on our\nAdvanced Hydrologic Prediction Service web page at...\nwww.weather.gov/lzk\n\nUnder the Current Conditions section...Select River and Lakes AHPS.\n\nThe next statement will be issued Friday morning at 600 AM CST.",
+      "parameters": {
+       "NWSheadline": [
+        "FLOOD WARNING REMAINS IN EFFECT UNTIL FURTHER NOTICE"
+       ],
+       "VTEC": [
+        "/O.CON.KLZK.FL.W.0015.000000T0000Z-000000T0000Z/"
+       ]
+      }
+     }
+    }
+   ],
+   "r0165_entries": [
+    {
+     "event": "Flood Warning",
+     "text": "A Flood Warning is in effect. Minor flooding is occurring and minor flooding is forecast. This affects Cache River near Patterson. This is expected until further notice. At 8 feet, Low swampy timberland along the river begins to flood. At 9 feet, Low swampy timberland along the river begins to flood. Flood gates should be closed and equipment moved out of the low grounds along the river and tributaries. At 10 feet, Pastureland and cropland not protected by levees in Jackson and Woodruff counties affected. Water is over portions of State Highway 37 and deep along the shoulders of State Highway 18 near Grubbs. Water over portions of Woodruff County Road 775 north of State Highway 260. Turn around, don't drown when encountering flooded roads. Most flood deaths occur in vehicles. Motorists should not attempt to drive around barricades or drive cars through flooded areas. Be especially cautious at night when it is harder to recognize the dangers of flooding. River forecasts are based on current conditions and rainfall forecasted to occur over the next 24 hours. During periods of flooding...Evening forecasts are reissued with updated rainfall forecasts. Observed and forecasted stage data plots are available on our Advanced Hydrologic Prediction Service web page at... The next statement will be issued Friday morning at 600 AM.",
+     "text_core": "A Flood Warning is in effect. Minor flooding is occurring and minor flooding is forecast. This affects Cache River near Patterson. This is expected until further notice. At 8 feet, Low swampy timberland along the river begins to flood. At 9 feet, Low swampy timberland along the river begins to flood. Flood gates should be closed and equipment moved out of the low grounds along the river and tributaries. At 10 feet, Pastureland and cropland not protected by levees in Jackson and Woodruff counties affected. Water is over portions of State Highway 37 and deep along the shoulders of State Highway 18 near Grubbs. Water over portions of Woodruff County Road 775 north of State Highway 260.",
+     "key": "KLZK.FL.W.0015",
+     "expires": "2026-12-18T06:00:00-06:00",
+     "ends": null
+    }
+   ],
+   "r0165_fingerprint": "b38a750d96120d7cb389c6467afbe5f2d43376530c20db696efb17548c13ac63"
+  },
+  {
+   "county": "CAC003",
+   "features": [
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.526bab37e8d7f08de917fcc5b13c3c9b6d10f668.001.1",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:2.49.0.1.840.0.526bab37e8d7f08de917fcc5b13c3c9b6d10f668.001.1",
+      "areaDesc": "Greater Lake Tahoe Area; Greater Lake Tahoe Area",
+      "geocode": {
+       "SAME": [
+        "006003",
+        "006017",
+        "006057",
+        "006061",
+        "032005",
+        "032031",
+        "032510"
+       ],
+       "UGC": [
+        "CAZ072",
+        "NVZ002"
+       ]
+      },
+      "references": [],
+      "sent": "2026-12-17T08:50:00-08:00",
+      "effective": "2026-12-17T08:50:00-08:00",
+      "onset": "2026-12-20T16:00:00-08:00",
+      "expires": "2026-12-18T15:15:00-08:00",
+      "ends": "2026-12-21T04:00:00-08:00",
+      "status": "Actual",
+      "messageType": "Alert",
+      "severity": "Severe",
+      "event": "Winter Storm Watch",
+      "senderName": "NWS Reno NV",
+      "headline": "Winter Storm Watch issued December 17 at 8:50AM PST until December 21 at 4:00AM PST by NWS Reno NV",
+      "description": "* WHAT...Heavy snow. Snow accumulations between 3 and 8 inches, with\nup to 12 inches above 7000 feet. Winds gusting as high as 60 mph,\nwith ridge top gusts over 100 mph.\n\n* WHERE...Greater Lake Tahoe Area.\n\n* WHEN...From late Sunday afternoon through late Sunday night.\n\n* IMPACTS...Travel could be very difficult. Strong winds could cause\ndamage to trees and power lines. Whiteout conditions are possible\nand may make travel treacherous and potentially life-threatening.\n\n* ADDITIONAL DETAILS...Prepare for rapidly worsening travel\nconditions by Sunday evening as snowfall rates of 2 or more inches\nper hour combine with strong winds. Much colder conditions will\narrive Sunday night, resulting in icy road conditions even after\nthe snow diminishes.",
+      "instruction": "Monitor the latest forecasts for updates on this situation.",
+      "parameters": {
+       "NWSheadline": [
+        "WINTER STORM WATCH IN EFFECT FROM SUNDAY AFTERNOON THROUGH LATE SUNDAY NIGHT"
+       ],
+       "VTEC": [
+        "/O.NEW.KREV.WS.A.0007.261221T0000Z-261221T1200Z/"
+       ]
+      }
+     }
+    },
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.d286508eb6a7d5d99d0ee00c338e34374d935395.003.1",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:2.49.0.1.840.0.d286508eb6a7d5d99d0ee00c338e34374d935395.003.1",
+      "areaDesc": "Greater Lake Tahoe Area; Greater Lake Tahoe Area",
+      "geocode": {
+       "SAME": [
+        "006003",
+        "006017",
+        "006057",
+        "006061",
+        "032005",
+        "032031",
+        "032510"
+       ],
+       "UGC": [
+        "CAZ072",
+        "NVZ002"
+       ]
+      },
+      "references": [
+       {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.9a0f7b20dbc72c70357ed6906510f1e110e020c3.001.1",
+        "identifier": "urn:oid:2.49.0.1.840.0.9a0f7b20dbc72c70357ed6906510f1e110e020c3.001.1",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-12-16T11:13:00-08:00"
+       }
+      ],
+      "sent": "2026-12-17T01:13:00-08:00",
+      "effective": "2026-12-17T01:13:00-08:00",
+      "onset": "2026-12-20T04:00:00-08:00",
+      "expires": "2026-12-18T03:15:00-08:00",
+      "ends": "2026-12-21T04:00:00-08:00",
+      "status": "Actual",
+      "messageType": "Update",
+      "severity": "Severe",
+      "event": "High Wind Watch",
+      "senderName": "NWS Reno NV",
+      "headline": "High Wind Watch issued December 17 at 1:13AM PST until December 21 at 4:00AM PST by NWS Reno NV",
+      "description": "* CHANGES...No significant changes.\n\n* WHAT...Southwest winds 30 to 40 mph with gusts up to 60 mph. Waves\non Lake Tahoe 3 to 6 feet. Highest waves along northeastern shores.\nRidge top winds over 100 mph.\n\n* WHERE...Greater Lake Tahoe Area.\n\n* WHEN...From early Sunday morning through late Sunday night.\n\n* IMPACTS...Gusty winds will blow around unsecured objects. Strong\nwinds and rough waves on area lakes will create dangerous\nconditions for small craft. Tree limbs could be blown down and a\nfew power outages may result. Consider postponing boating\nactivities on the lake until a day with less wind.",
+      "instruction": "Now is the time to secure loose outdoor items such as patio\nfurniture, holiday decorations, and trash cans before winds increase\nwhich could blow these items away. The best thing to do is prepare\nahead of time by making sure you have extra food and water on hand,\nflashlights with spare batteries and/or candles in the event of a\npower outage. Consider postponing boating activities on the lake\nuntil a day with less wind.",
+      "parameters": {
+       "NWSheadline": [
+        "HIGH WIND WATCH REMAINS IN EFFECT FROM EARLY SUNDAY MORNING THROUGH LATE SUNDAY NIGHT"
+       ],
+       "VTEC": [
+        "/O.CON.KREV.HW.A.0005.261220T1200Z-261221T1200Z/"
+       ]
+      }
+     }
+    }
+   ],
+   "r0165_entries": [
+    {
+     "event": "High Wind Watch",
+     "text": "A High Wind Watch is in effect. Southwest winds 30 to 40 mph with gusts up to 60 mph. Waves on Lake Tahoe 3 to 6 feet. Highest waves along northeastern shores. Ridge top winds over 100 mph. This affects Greater Lake Tahoe Area. This is expected from early Sunday morning through late Sunday night. Gusty winds will blow around unsecured objects. Strong winds and rough waves on area lakes will create dangerous conditions for small craft. Tree limbs could be blown down and a few power outages may result. Consider postponing boating activities on the lake until a day with less wind. Now is the time to secure loose outdoor items such as patio furniture, holiday decorations, and trash cans before winds increase which could blow these items away. The best thing to do is prepare ahead of time by making sure you have extra food and water on hand, flashlights with spare batteries and/or candles in the event of a power outage. Consider postponing boating activities on the lake until a day with less wind.",
+     "text_core": "A High Wind Watch is in effect. Southwest winds 30 to 40 mph with gusts up to 60 mph. Waves on Lake Tahoe 3 to 6 feet. Highest waves along northeastern shores. Ridge top winds over 100 mph. This affects Greater Lake Tahoe Area. This is expected from early Sunday morning through late Sunday night. Gusty winds will blow around unsecured objects. Strong winds and rough waves on area lakes will create dangerous conditions for small craft. Tree limbs could be blown down and a few power outages may result. Consider postponing boating activities on the lake until a day with less wind.",
+     "key": "KREV.HW.A.0005",
+     "expires": "2026-12-18T03:15:00-08:00",
+     "ends": "2026-12-21T04:00:00-08:00"
+    },
+    {
+     "event": "Winter Storm Watch",
+     "text": "A Winter Storm Watch is in effect. Heavy snow. Snow accumulations between 3 and 8 inches, with up to 12 inches above 7000 feet. Winds gusting as high as 60 mph, with ridge top gusts over 100 mph. This affects Greater Lake Tahoe Area. This is expected from late Sunday afternoon through late Sunday night. Travel could be very difficult. Strong winds could cause damage to trees and power lines. Whiteout conditions are possible and may make travel treacherous and potentially life-threatening. Monitor the latest forecasts for updates on this situation.",
+     "text_core": "A Winter Storm Watch is in effect. Heavy snow. Snow accumulations between 3 and 8 inches, with up to 12 inches above 7000 feet. Winds gusting as high as 60 mph, with ridge top gusts over 100 mph. This affects Greater Lake Tahoe Area. This is expected from late Sunday afternoon through late Sunday night. Travel could be very difficult. Strong winds could cause damage to trees and power lines. Whiteout conditions are possible and may make travel treacherous and potentially life-threatening.",
+     "key": "KREV.WS.A.0007",
+     "expires": "2026-12-18T15:15:00-08:00",
+     "ends": "2026-12-21T04:00:00-08:00"
+    }
+   ],
+   "r0165_fingerprint": "d9817751386a4b7d7b836472ada8d3cfdd26f21b17473d1915bb3201dbf8f9dd"
+  },
+  {
+   "county": "FLC009",
+   "features": [
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.d0985dcc672e4b3fa69547e70917b3019fe780b0.001.1",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:2.49.0.1.840.0.d0985dcc672e4b3fa69547e70917b3019fe780b0.001.1",
+      "areaDesc": "Brevard, FL",
+      "geocode": {
+       "SAME": [
+        "012009"
+       ],
+       "UGC": [
+        "FLC009"
+       ]
+      },
+      "references": [
+       {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.fcf572e8b198d35312b72668479c8bddecf54565.001.1",
+        "identifier": "urn:oid:2.49.0.1.840.0.fcf572e8b198d35312b72668479c8bddecf54565.001.1",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-12-16T20:34:00-05:00"
+       }
+      ],
+      "sent": "2026-12-17T09:06:00-05:00",
+      "effective": "2026-12-17T09:06:00-05:00",
+      "onset": "2026-12-17T09:06:00-05:00",
+      "expires": "2026-12-18T12:00:00-05:00",
+      "ends": null,
+      "status": "Actual",
+      "messageType": "Update",
+      "severity": "Severe",
+      "event": "Flood Warning",
+      "senderName": "NWS Melbourne FL",
+      "headline": "Flood Warning issued December 17 at 9:06AM EST by NWS Melbourne FL",
+      "description": "...The Flood Warning continues for the following rivers in Florida...\n\nSt Johns River Near Cocoa 9w affecting Brevard County.\n\n.Water levels on the St Johns River near Cocoa are forecast to remain\nnearly steady through early next week at a high level within moderate\nflood stage.\n\nFor the St. Johns River...including Cocoa 9w...Moderate flooding is\nforecast.\n\n* WHAT...Moderate flooding is occurring and moderate flooding is\nforecast.\n\n* WHERE...St Johns River near Cocoa 9w.\n\n* WHEN...Until further notice.\n\n* IMPACTS...At 17.0 feet, Flooding to some roads and water\napproaching low lying homes in the Silver Pines subdivision in\nRockledge. Many yards, ditches and pastures flooded and water\napproaching low lying structures along Pluckebaum Road in Cocoa and\nRockledge. Flooding to low lying structures in the Lake Washington\narea of Melbourne.\n\n* ADDITIONAL DETAILS...\n- At 8:15 AM EST Thursday the stage was 16.9 feet.\n- Bankfull stage is 15.8 feet.\n- Recent Activity...The maximum river stage in the 24 hours ending\nat 8:15 AM EST Thursday was 16.9 feet.\n- Forecast...The river is expected to remain near 16.9 feet through\nthe weekend and into early next week.\n- Flood stage is 16.0 feet.\n- http://www.weather.gov/safety/flood",
+      "instruction": "Turn around, don't drown when encountering flooded roads. Most flood\ndeaths occur in vehicles.\n\nMotorists should not attempt to drive around barricades or drive cars\nthrough flooded areas.\n\nCaution is urged when walking near riverbanks.\n\nAdditional information is available at www.weather.gov.\n\nThe next statement will be issued Friday afternoon at noon EST.",
+      "parameters": {
+       "NWSheadline": [
+        "FLOOD WARNING REMAINS IN EFFECT UNTIL FURTHER NOTICE"
+       ],
+       "VTEC": [
+        "/O.CON.KMLB.FL.W.0006.000000T0000Z-000000T0000Z/"
+       ]
+      }
+     }
+    },
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.35a5897ec55f164bd17fda824a9df891f1ab75d2.001.2",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:2.49.0.1.840.0.35a5897ec55f164bd17fda824a9df891f1ab75d2.001.2",
+      "areaDesc": "Coastal Indian River; Coastal St. Lucie; Coastal Martin; Mainland Southern Brevard; Southern Brevard Barrier Islands",
+      "geocode": {
+       "SAME": [
+        "012061",
+        "012111",
+        "012085",
+        "012009"
+       ],
+       "UGC": [
+        "FLZ154",
+        "FLZ159",
+        "FLZ164",
+        "FLZ647",
+        "FLZ747"
+       ]
+      },
+      "references": [],
+      "sent": "2026-12-17T01:21:00-05:00",
+      "effective": "2026-12-17T01:21:00-05:00",
+      "onset": "2026-12-17T01:21:00-05:00",
+      "expires": "2026-12-18T03:00:00-05:00",
+      "ends": "2026-12-18T03:00:00-05:00",
+      "status": "Actual",
+      "messageType": "Alert",
+      "severity": "Moderate",
+      "event": "Rip Current Statement",
+      "senderName": "NWS Melbourne FL",
+      "headline": "Rip Current Statement issued December 17 at 1:21AM EST until December 18 at 3:00AM EST by NWS Melbourne FL",
+      "description": "* WHAT...Dangerous, life threatening rip currents.\n\n* WHERE...Indian River, Saint Lucie, Martin, and southern Brevard\nCounties.\n\n* WHEN...Through late tonight.\n\n* IMPACTS...Rip currents can sweep even the best swimmers away\nfrom shore into deeper water.",
+      "instruction": "Rip currents are powerful channels of water flowing quickly away\nfrom shore, which occur most often at low spots or breaks in the\nsandbar and in the vicinity of structures such as jetties and\npiers. Heed the advice of lifeguards, beach patrol flags and\nsigns.\n\nEntering the surf is strongly discouraged. If caught in a rip\ncurrent, relax and float. Don't swim against the current. If\nable, swim in a direction following the shoreline. If unable to\nescape, face the shore and call or wave for help.",
+      "parameters": {
+       "NWSheadline": [
+        "HIGH RIP CURRENT RISK IN EFFECT THROUGH LATE TONIGHT"
+       ],
+       "VTEC": [
+        "/O.NEW.KMLB.RP.S.0043.261217T0621Z-261218T0800Z/"
+       ]
+      }
+     }
+    }
+   ],
+   "r0165_entries": [
+    {
+     "event": "Flood Warning",
+     "text": "A Flood Warning is in effect. Moderate flooding is occurring and moderate flooding is forecast. This affects St Johns River near Cocoa 9w. This is expected until further notice. At 17 feet, Flooding to some roads and water approaching low lying homes in the Silver Pines subdivision in Rockledge. Many yards, ditches and pastures flooded and water approaching low lying structures along Pluckebaum Road in Cocoa and Rockledge. Flooding to low lying structures in the Lake Washington area of Melbourne. Turn around, don't drown when encountering flooded roads. Most flood deaths occur in vehicles. Motorists should not attempt to drive around barricades or drive cars through flooded areas. Caution is urged when walking near riverbanks. The next statement will be issued Friday afternoon at noon EST.",
+     "text_core": "A Flood Warning is in effect. Moderate flooding is occurring and moderate flooding is forecast. This affects St Johns River near Cocoa 9w. This is expected until further notice. At 17 feet, Flooding to some roads and water approaching low lying homes in the Silver Pines subdivision in Rockledge. Many yards, ditches and pastures flooded and water approaching low lying structures along Pluckebaum Road in Cocoa and Rockledge. Flooding to low lying structures in the Lake Washington area of Melbourne.",
+     "key": "KMLB.FL.W.0006",
+     "expires": "2026-12-18T12:00:00-05:00",
+     "ends": null
+    }
+   ],
+   "r0165_fingerprint": "06a9d1d38383c696eca44aa3420f771d97eb6153ab2780b0912e3e39ba5a5d54"
+  },
+  {
+   "county": "FLC011",
+   "features": [
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.a711c8330d10afaa43e72ec529b2e2efbd5ccd11.001.1",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:2.49.0.1.840.0.a711c8330d10afaa43e72ec529b2e2efbd5ccd11.001.1",
+      "areaDesc": "Broward, FL",
+      "geocode": {
+       "SAME": [
+        "012011"
+       ],
+       "UGC": [
+        "FLC011"
+       ]
+      },
+      "references": [
+       {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.0212194894f48c1bbf28e23ab4d4af7cf2cb9aa4.001.1",
+        "identifier": "urn:oid:2.49.0.1.840.0.0212194894f48c1bbf28e23ab4d4af7cf2cb9aa4.001.1",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-12-17T11:52:00-05:00"
+       }
+      ],
+      "sent": "2026-12-17T13:00:00-05:00",
+      "effective": "2026-12-17T13:00:00-05:00",
+      "onset": "2026-12-17T13:00:00-05:00",
+      "expires": "2026-12-17T14:00:00-05:00",
+      "ends": "2026-12-17T14:00:00-05:00",
+      "status": "Actual",
+      "messageType": "Update",
+      "severity": "Severe",
+      "event": "Flash Flood Warning",
+      "senderName": "NWS Miami FL",
+      "headline": "Flash Flood Warning issued December 17 at 1:00PM EST until December 17 at 2:00PM EST by NWS Miami FL",
+      "description": "FFWMFL\n\nThe National Weather Service in Miami has extended the\n\n* Flash Flood Warning for...\nCentral Broward County in southeastern Florida...\n\n* Until 200 PM EST.\n\n* At 100 PM EST, Doppler radar and automated rain gauges indicated\nthunderstorms producing heavy rain near Port Everglades, or near\nFort Lauderdale, moving northeast at 5 mph. Between 4 and 5 inches\nof rain have fallen. Additional rainfall amounts of 1 to 2 inches\nare possible in the warned area. Flash flooding is ongoing or\nexpected to begin shortly.\n\nHAZARD...Flash flooding caused by thunderstorms.\n\nSOURCE...Radar and automated gauges.\n\nIMPACT...Flash flooding of small creeks and streams, urban areas,\nhighways, streets and underpasses as well as other poor\ndrainage and low-lying areas.\n\n* Some locations that will experience flash flooding include...\nFort Lauderdale, Hollywood, Dania Beach, Fort Lauderdale -\nHollywood International Airport and Port Everglades.",
+      "instruction": "Turn around, don't drown when encountering flooded roads. Most flood\ndeaths occur in vehicles.\n\nBe aware of your surroundings and do not drive on flooded roads.",
+      "parameters": {
+       "VTEC": [
+        "/O.EXT.KMFL.FF.W.0025.000000T0000Z-261217T1900Z/"
+       ]
+      }
+     }
+    },
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.da7d1527ef2a91468e50719661129ec56c948346.001.1",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:2.49.0.1.840.0.da7d1527ef2a91468e50719661129ec56c948346.001.1",
+      "areaDesc": "Broward, FL",
+      "geocode": {
+       "SAME": [
+        "012011"
+       ],
+       "UGC": [
+        "FLC011"
+       ]
+      },
+      "references": [],
+      "sent": "2026-12-17T11:43:00-05:00",
+      "effective": "2026-12-17T11:43:00-05:00",
+      "onset": "2026-12-17T11:43:00-05:00",
+      "expires": "2026-12-17T13:45:00-05:00",
+      "ends": "2026-12-17T13:45:00-05:00",
+      "status": "Actual",
+      "messageType": "Alert",
+      "severity": "Minor",
+      "event": "Flood Advisory",
+      "senderName": "NWS Miami FL",
+      "headline": "Flood Advisory issued December 17 at 11:43AM EST until December 17 at 1:45PM EST by NWS Miami FL",
+      "description": "* WHAT...Flooding caused by excessive rainfall is expected.\n\n* WHERE...Central Broward County in southeastern Florida...\n\n* WHEN...Until 145 PM EST.\n\n* IMPACTS...Minor flooding in low-lying and poor drainage areas.\n\n* ADDITIONAL DETAILS...\n- At 1143 AM EST, Doppler radar indicated heavy rain due to\nthunderstorms. Minor flooding is ongoing or expected to begin\nshortly in the advisory area. Between 2 and 3 inches of rain have\nfallen.\n- Additional rainfall amounts of 1 to 2 inches are expected over\nthe area. This additional rain will result in minor flooding.\n- Some locations that will experience flooding include...\nFort Lauderdale, Hollywood, Port Everglades, Fort Lauderdale -\nHollywood International Airport and Downtown Fort Lauderdale.\n- http://www.weather.gov/safety/flood",
+      "instruction": "Turn around, don't drown when encountering flooded roads. Most flood\ndeaths occur in vehicles.\n\nBe aware of your surroundings and do not drive on flooded roads.",
+      "parameters": {
+       "NWSheadline": [
+        "FLOOD ADVISORY IN EFFECT UNTIL 145 PM EST THIS AFTERNOON"
+       ],
+       "VTEC": [
+        "/O.NEW.KMFL.FA.Y.0225.261217T1643Z-261217T1845Z/"
+       ]
+      }
+     }
+    },
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.4efb85b5b8a6999249cfdd842034ffdbe63e44ad.002.1",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:2.49.0.1.840.0.4efb85b5b8a6999249cfdd842034ffdbe63e44ad.002.1",
+      "areaDesc": "Coastal Broward County; Coastal Miami Dade County",
+      "geocode": {
+       "SAME": [
+        "012011",
+        "012086"
+       ],
+       "UGC": [
+        "FLZ172",
+        "FLZ173"
+       ]
+      },
+      "references": [
+       {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.3e8841aaab1f1aaac6521ad4afb97c114d8ca07b.002.1",
+        "identifier": "urn:oid:2.49.0.1.840.0.3e8841aaab1f1aaac6521ad4afb97c114d8ca07b.002.1",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-12-16T16:24:00-05:00"
+       },
+       {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.c7b4bfde10035159892b8f99a7628f931520cdce.003.1",
+        "identifier": "urn:oid:2.49.0.1.840.0.c7b4bfde10035159892b8f99a7628f931520cdce.003.1",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-12-16T18:51:00-05:00"
+       }
+      ],
+      "sent": "2026-12-17T00:50:00-05:00",
+      "effective": "2026-12-17T00:50:00-05:00",
+      "onset": "2026-12-17T00:50:00-05:00",
+      "expires": "2026-12-17T16:30:00-05:00",
+      "ends": "2026-12-18T19:00:00-05:00",
+      "status": "Actual",
+      "messageType": "Update",
+      "severity": "Moderate",
+      "event": "Rip Current Statement",
+      "senderName": "NWS Miami FL",
+      "headline": "Rip Current Statement issued December 17 at 12:50AM EST until December 18 at 7:00PM EST by NWS Miami FL",
+      "description": "* WHAT...Dangerous rip currents.\n\n* WHERE...Coastal Broward County and Coastal Miami Dade County.\n\n* WHEN...Through Friday evening.\n\n* IMPACTS...Rip currents can sweep even the best swimmers away\nfrom shore into deeper water.",
+      "instruction": "Swim near a lifeguard. If caught in a rip current, relax and\nfloat. Don't swim against the current. If able, swim in a\ndirection following the shoreline. If unable to escape, face the\nshore and call or wave for help.",
+      "parameters": {
+       "NWSheadline": [
+        "HIGH RIP CURRENT RISK NOW IN EFFECT THROUGH FRIDAY EVENING"
+       ],
+       "VTEC": [
+        "/O.EXT.KMFL.RP.S.0037.000000T0000Z-261219T0000Z/"
+       ]
+      }
+     }
+    }
+   ],
+   "r0165_entries": [
+    {
+     "event": "Flash Flood Warning",
+     "text": "A Flash Flood Warning is in effect. At 100 PM EST, Doppler radar and automated rain gauges indicated thunderstorms producing heavy rain near Port Everglades, or near Fort Lauderdale, moving northeast at 5 mph. Between 4 and 5 inches of rain have fallen. Additional rainfall amounts of 1 to 2 inches are possible in the warned area. Flash flooding is ongoing or expected to begin shortly. The hazard is flash flooding caused by thunderstorms. This is based on radar and automated gauges. Flash flooding of small creeks and streams, urban areas, highways, streets and underpasses as well as other poor drainage and low-lying areas. Turn around, don't drown when encountering flooded roads. Most flood deaths occur in vehicles. Be aware of your surroundings and do not drive on flooded roads.",
+     "text_core": "A Flash Flood Warning is in effect. At 100 PM EST, Doppler radar and automated rain gauges indicated thunderstorms producing heavy rain near Port Everglades, or near Fort Lauderdale, moving northeast at 5 mph. Between 4 and 5 inches of rain have fallen. Additional rainfall amounts of 1 to 2 inches are possible in the warned area. Flash flooding is ongoing or expected to begin shortly. The hazard is flash flooding caused by thunderstorms. This is based on radar and automated gauges. Flash flooding of small creeks and streams, urban areas, highways, streets and underpasses as well as other poor drainage and low-lying areas.",
+     "key": "KMFL.FF.W.0025",
+     "expires": "2026-12-17T14:00:00-05:00",
+     "ends": "2026-12-17T14:00:00-05:00"
+    }
+   ],
+   "r0165_fingerprint": "0124668c44e5fe6d6e6e117f1b19ec33911ab6cc1c88a5995493768c07f120f3"
+  },
+  {
+   "county": "GUC010",
+   "features": [
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.fa844d16f9db16e86bd5771b03a350d05b3e9105.001.1",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:2.49.0.1.840.0.fa844d16f9db16e86bd5771b03a350d05b3e9105.001.1",
+      "areaDesc": "Guam; Rota; Tinian; Saipan",
+      "geocode": {
+       "SAME": [
+        "066010",
+        "069100",
+        "069120",
+        "069110"
+       ],
+       "UGC": [
+        "GUZ001",
+        "MPZ001",
+        "MPZ002",
+        "MPZ003"
+       ]
+      },
+      "references": [
+       {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.8a3f27bc1d492887e33446599fe87dd0c84dddfa.001.1",
+        "identifier": "urn:oid:2.49.0.1.840.0.8a3f27bc1d492887e33446599fe87dd0c84dddfa.001.1",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-12-18T03:55:00+10:00"
+       },
+       {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.31311ece9d5a247c21199a012eb923a7ec4370d9.001.1",
+        "identifier": "urn:oid:2.49.0.1.840.0.31311ece9d5a247c21199a012eb923a7ec4370d9.001.1",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-12-17T15:12:00+10:00"
+       }
+      ],
+      "sent": "2026-12-18T03:59:00+10:00",
+      "effective": "2026-12-18T03:59:00+10:00",
+      "onset": "2026-12-18T03:59:00+10:00",
+      "expires": "2026-12-18T18:00:00+10:00",
+      "ends": "2026-12-21T16:00:00+10:00",
+      "status": "Actual",
+      "messageType": "Update",
+      "severity": "Moderate",
+      "event": "Rip Current Statement",
+      "senderName": "NWS Tiyan GU",
+      "headline": "Rip Current Statement issued December 18 at 3:59AM ChST until December 21 at 4:00PM ChST by NWS Tiyan GU",
+      "description": "* WHAT...Dangerous rip currents expected.\n\n* WHERE...East facing reefs of the Marianas.\n\n* WHEN...Through Monday afternoon.\n\n* IMPACTS...Rip currents can sweep even the best swimmers away from\nshore into deeper water.\n\n* ADDITIONAL DETAILS...Elevated easterly trade swell will continue to\nproduce surf of at least 9 feet along east-facing reefs into early\nnext week, leading to a high risk of rip currents. The high rip\nrisk will likely continue for much of next week as the trade swell\nremains elevated.",
+      "instruction": "Rip currents will be life threatening. If caught in a rip current,\nrelax and float. Don't swim against the current. If able, swim in a\ndirection following the shoreline. If unable to escape, face the\nshore and call or wave for help.",
+      "parameters": {
+       "NWSheadline": [
+        "HIGH RIP CURRENT RISK REMAINS IN EFFECT THROUGH MONDAY AFTERNOON"
+       ],
+       "VTEC": [
+        "/O.CON.PGUM.RP.S.0028.000000T0000Z-261221T0600Z/"
+       ]
+      }
+     }
+    },
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.439b87943dea675203386877c1e4f9d88b93d7f2.001.1",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:2.49.0.1.840.0.439b87943dea675203386877c1e4f9d88b93d7f2.001.1",
+      "areaDesc": "Guam",
+      "geocode": {
+       "SAME": [
+        "066010"
+       ],
+       "UGC": [
+        "GUZ001"
+       ]
+      },
+      "references": [
+       {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.943875134dc23af5a79e688d8b31c8d98f8308dc.001.1",
+        "identifier": "urn:oid:2.49.0.1.840.0.943875134dc23af5a79e688d8b31c8d98f8308dc.001.1",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-12-16T16:05:00+10:00"
+       },
+       {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.8d501adaaf41dfa79d318947ff4f75203eed5a79.001.1",
+        "identifier": "urn:oid:2.49.0.1.840.0.8d501adaaf41dfa79d318947ff4f75203eed5a79.001.1",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-12-17T03:57:00+10:00"
+       }
+      ],
+      "sent": "2026-12-17T15:12:00+10:00",
+      "effective": "2026-12-17T15:12:00+10:00",
+      "onset": "2026-12-17T15:12:00+10:00",
+      "expires": "2026-12-18T15:15:00+10:00",
+      "ends": "2026-12-19T18:00:00+10:00",
+      "status": "Actual",
+      "messageType": "Update",
+      "severity": "Severe",
+      "event": "Fire Weather Watch",
+      "senderName": "NWS Tiyan GU",
+      "headline": "Fire Weather Watch issued December 17 at 3:12PM ChST until December 19 at 6:00PM ChST by NWS Tiyan GU",
+      "description": "...INCREASED FIRE THREAT FOR THE NEXT SEVERAL DAYS...\n\n* AFFECTED AREA...Guam, especially in the southern mountains.\n\n* WIND...15 to 20 mph with gusts to 30 mph, increasing to 20 to\n25 mph with gusts to 35 mph starting Friday.\n\n* HUMIDITY...55 to 65 percent.\n\n* IMPACTS...Any fires that develop will likely spread rapidly.\nOutdoor burning is not recommended.",
+      "instruction": "A Fire Weather Watch means that critical fire weather conditions\nare forecast to occur. Listen for later forecasts and possible\nRed Flag Warnings.",
+      "parameters": {
+       "NWSheadline": [
+        "FIRE WEATHER WATCH REMAINS IN EFFECT THROUGH SATURDAY AFTERNOON FOR HIGH WIND AND LOW HUMIDITY FOR GUAM"
+       ],
+       "VTEC": [
+        "/O.CON.PGUM.FW.A.0002.000000T0000Z-261219T0800Z/"
+       ]
+      }
+     }
+    }
+   ],
+   "r0165_entries": [
+    {
+     "event": "Fire Weather Watch",
+     "text": "A Fire Weather Watch is in effect. Any fires that develop will likely spread rapidly. Outdoor burning is not recommended. A Fire Weather Watch means that critical fire weather conditions are forecast to occur. Listen for later forecasts and possible Red Flag Warnings.",
+     "text_core": "A Fire Weather Watch is in effect. Any fires that develop will likely spread rapidly. Outdoor burning is not recommended.",
+     "key": "PGUM.FW.A.0002",
+     "expires": "2026-12-18T15:15:00+10:00",
+     "ends": "2026-12-19T18:00:00+10:00"
+    }
+   ],
+   "r0165_fingerprint": "8fc88d4c3b3e4d610e417863b74359bb522a05f99c4c49cf5becd1a8cc003351"
+  },
+  {
+   "county": "HIC003",
+   "features": [
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.4c4bc8d9aef05385f51590a3fff1624e26f86cd5.001.1",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:2.49.0.1.840.0.4c4bc8d9aef05385f51590a3fff1624e26f86cd5.001.1",
+      "areaDesc": "Niihau; Kauai Southwest; Waianae Coast; Oahu North Shore; Maui Windward West; Kauai North; Molokai Windward; Molokai North; Molokai West; Maui Central Valley North; Windward Haleakala",
+      "geocode": {
+       "SAME": [
+        "015007",
+        "015003",
+        "015009"
+       ],
+       "UGC": [
+        "HIZ001",
+        "HIZ003",
+        "HIZ006",
+        "HIZ007",
+        "HIZ017",
+        "HIZ029",
+        "HIZ037",
+        "HIZ039",
+        "HIZ040",
+        "HIZ045",
+        "HIZ047"
+       ]
+      },
+      "references": [
+       {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.5ec39654fccd56a402274ff298b5f0a364137520.001.1",
+        "identifier": "urn:oid:2.49.0.1.840.0.5ec39654fccd56a402274ff298b5f0a364137520.001.1",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-12-16T15:47:00-10:00"
+       }
+      ],
+      "sent": "2026-12-17T03:31:00-10:00",
+      "effective": "2026-12-17T03:31:00-10:00",
+      "onset": "2026-12-17T03:31:00-10:00",
+      "expires": "2026-12-17T16:45:00-10:00",
+      "ends": "2026-12-18T06:00:00-10:00",
+      "status": "Actual",
+      "messageType": "Update",
+      "severity": "Moderate",
+      "event": "High Surf Warning",
+      "senderName": "NWS Honolulu HI",
+      "headline": "High Surf Warning issued December 17 at 3:31AM HST until December 18 at 6:00AM HST by NWS Honolulu HI",
+      "description": "...HIGH SURF WARNING FOR NORTH AND WEST FACING SHORES OF NIIHAU\nKAUAI OAHU MOLOKAI AND NORTH FACING SHORES OF MAUI...\n\n.A large northwest (330 deg) swell will bring lingering warning\nlevel surf to north and west facing shores this morning. Surf\nwill fall to, then remain at advisory levels today, before\nreturning to warning levels again tonight with the arrival of a\nnew large northwest (330 deg) swell.\n\n* WHAT...Along north facing shores of Niihau, Kauai, Oahu, Molokai\nand Maui, surf of 20 to 25 feet early this morning declining to\n10 to 15 feet this afternoon before increasing again tonight.\nAlong west facing shores Niihau, Kauai, Oahu, and Molokai, surf\nof 15 to 20 feet early this morning declining to 7 to 10 feet\nthis afternoon before increasing again tonight.\n\n* WHERE...North and west facing shores of Niihau, Kauai, Oahu,\nand Molokai. North facing shores of Maui.\n\n* WHEN...Until 6 AM HST Friday.\n\n* IMPACTS...High. Expect very strong breaking waves and powerful\ncurrents. Waves breaking in channel entrances may make\nnavigating the channels dangerous.",
+      "instruction": "Stay away from the shoreline along the affected coasts. Be\nprepared for road closures. Postpone entering or leaving channels\naffected by the high surf until the surf subsides.",
+      "parameters": {
+       "NWSheadline": [
+        "HIGH SURF WARNING REMAINS IN EFFECT UNTIL 6 AM HST FRIDAY"
+       ],
+       "VTEC": [
+        "/O.CON.PHFO.SU.W.0015.000000T0000Z-261218T1600Z/"
+       ]
+      }
+     }
+    }
+   ],
+   "r0165_entries": [
+    {
+     "event": "High Surf Warning",
+     "text": "A High Surf Warning is in effect. Along north facing shores of Niihau, Kauai, Oahu, Molokai and Maui, surf of 20 to 25 feet early this morning declining to 10 to 15 feet this afternoon before increasing again tonight. Along west facing shores Niihau, Kauai, Oahu, and Molokai, surf of 15 to 20 feet early this morning declining to 7 to 10 feet this afternoon before increasing again tonight. This affects north and west facing shores of Niihau, Kauai, Oahu, and Molokai. North facing shores of Maui. This is expected until 6 AM HST Friday. High. Expect very strong breaking waves and powerful currents. Waves breaking in channel entrances may make navigating the channels dangerous. Stay away from the shoreline along the affected coasts. Be prepared for road closures. Postpone entering or leaving channels affected by the high surf until the surf subsides.",
+     "text_core": "A High Surf Warning is in effect. Along north facing shores of Niihau, Kauai, Oahu, Molokai and Maui, surf of 20 to 25 feet early this morning declining to 10 to 15 feet this afternoon before increasing again tonight. Along west facing shores Niihau, Kauai, Oahu, and Molokai, surf of 15 to 20 feet early this morning declining to 7 to 10 feet this afternoon before increasing again tonight. This affects north and west facing shores of Niihau, Kauai, Oahu, and Molokai. North facing shores of Maui. This is expected until 6 AM HST Friday. High. Expect very strong breaking waves and powerful currents. Waves breaking in channel entrances may make navigating the channels dangerous.",
+     "key": "PHFO.SU.W.0015",
+     "expires": "2026-12-17T16:45:00-10:00",
+     "ends": "2026-12-18T06:00:00-10:00"
+    }
+   ],
+   "r0165_fingerprint": "642ec403b16073b56d9eb1ba90e8c546d94a42859edf2483b6afa34bc1d59bf3"
+  },
+  {
+   "county": "MTC097",
+   "features": [
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.aa7e8f80f791077ab0c44f6887156467037d90c4.001.2",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:2.49.0.1.840.0.aa7e8f80f791077ab0c44f6887156467037d90c4.001.2",
+      "areaDesc": "Livingston Area; Beartooth Foothills",
+      "geocode": {
+       "SAME": [
+        "030067",
+        "030095",
+        "030097"
+       ],
+       "UGC": [
+        "MTZ065",
+        "MTZ066"
+       ]
+      },
+      "references": [
+       {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.a0dbb15532837b0443da0a97d2e0044ab8bd7c1e.001.1",
+        "identifier": "urn:oid:2.49.0.1.840.0.a0dbb15532837b0443da0a97d2e0044ab8bd7c1e.001.1",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-12-16T22:08:00-07:00"
+       }
+      ],
+      "sent": "2026-12-17T04:54:00-07:00",
+      "effective": "2026-12-17T04:54:00-07:00",
+      "onset": "2026-12-17T21:00:00-07:00",
+      "expires": "2026-12-18T05:00:00-07:00",
+      "ends": "2026-12-19T01:00:00-07:00",
+      "status": "Actual",
+      "messageType": "Update",
+      "severity": "Moderate",
+      "event": "Wind Advisory",
+      "senderName": "NWS Billings MT",
+      "headline": "Wind Advisory issued December 17 at 4:54AM MST until December 19 at 1:00AM MST by NWS Billings MT",
+      "description": "* WHAT...Southwest winds 30 to 40 mph with gusts up to 60 mph\nexpected.\n\n* WHERE...Beartooth Foothills and Livingston Area.\n\n* WHEN...From 9 PM this evening to 1 AM MST Saturday.\n\n* IMPACTS...Strong crosswinds will make travel difficult along\nInterstate 90 from Livingston to Big Timber, and roads along the\nBeartooth Foothills.",
+      "instruction": "Winds this strong can make driving difficult, especially for high\nprofile vehicles. Use extra caution and consider postponing travel\nuntil winds subside, or take an alternate route. Secure outdoor\nobjects, such as holiday decorations.",
+      "parameters": {
+       "NWSheadline": [
+        "WIND ADVISORY WILL EXPIRE AT 5 AM MST EARLY THIS MORNING... ...WIND ADVISORY REMAINS IN EFFECT FROM 9 PM THIS EVENING TO 1 AM MST SATURDAY"
+       ],
+       "VTEC": [
+        "/O.CON.KBYZ.WI.Y.0024.261218T0400Z-261219T0800Z/"
+       ]
+      }
+     }
+    },
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.aa7e8f80f791077ab0c44f6887156467037d90c4.002.1",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:2.49.0.1.840.0.aa7e8f80f791077ab0c44f6887156467037d90c4.002.1",
+      "areaDesc": "Judith Gap; Northern Sweet Grass; Melville Foothills; Southern Wheatland",
+      "geocode": {
+       "SAME": [
+        "030037",
+        "030107",
+        "030097"
+       ],
+       "UGC": [
+        "MTZ063",
+        "MTZ141",
+        "MTZ172",
+        "MTZ228"
+       ]
+      },
+      "references": [],
+      "sent": "2026-12-17T04:54:00-07:00",
+      "effective": "2026-12-17T04:54:00-07:00",
+      "onset": "2026-12-18T05:00:00-07:00",
+      "expires": "2026-12-18T05:00:00-07:00",
+      "ends": "2026-12-18T20:00:00-07:00",
+      "status": "Actual",
+      "messageType": "Alert",
+      "severity": "Severe",
+      "event": "High Wind Watch",
+      "senderName": "NWS Billings MT",
+      "headline": "High Wind Watch issued December 17 at 4:54AM MST until December 18 at 8:00PM MST by NWS Billings MT",
+      "description": "* WHAT...West winds gusting up to 60 mph.\n\n* WHERE...Judith Gap, Southern Wheatland, Melville Foothills, and\nNorthern Sweet Grass. Strong crosswinds are expected on US-191.\n\n* WHEN...From late tonight through Friday evening.\n\n* IMPACTS...Travel could be difficult, especially for high profile\nvehicles. Strong crosswinds are possible on US-191.",
+      "instruction": "Monitor the latest forecasts and warnings for updates.",
+      "parameters": {
+       "NWSheadline": [
+        "HIGH WIND WATCH IN EFFECT FROM LATE TONIGHT THROUGH FRIDAY EVENING"
+       ],
+       "VTEC": [
+        "/O.NEW.KBYZ.HW.A.0019.261218T1200Z-261219T0300Z/"
+       ]
+      }
+     }
+    }
+   ],
+   "r0165_entries": [
+    {
+     "event": "High Wind Watch",
+     "text": "A High Wind Watch is in effect. West winds gusting up to 60 mph. This affects Judith Gap, Southern Wheatland, Melville Foothills, and Northern Sweet Grass. Strong crosswinds are expected on US-191. This is expected from late tonight through Friday evening. Travel could be difficult, especially for high profile vehicles. Strong crosswinds are possible on US-191. Monitor the latest forecasts and warnings for updates.",
+     "text_core": "A High Wind Watch is in effect. West winds gusting up to 60 mph. This affects Judith Gap, Southern Wheatland, Melville Foothills, and Northern Sweet Grass. Strong crosswinds are expected on US-191. This is expected from late tonight through Friday evening. Travel could be difficult, especially for high profile vehicles. Strong crosswinds are possible on US-191.",
+     "key": "KBYZ.HW.A.0019",
+     "expires": "2026-12-18T05:00:00-07:00",
+     "ends": "2026-12-18T20:00:00-07:00"
+    }
+   ],
+   "r0165_fingerprint": "69f97fc1f4d00e924898872f3b760f2541f9483ebbf923cee783e683de07c978"
+  },
+  {
+   "county": "WAC045",
+   "features": [
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.359e58bdf15002156f92baee272c52f94d4ce717.002.1",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:2.49.0.1.840.0.359e58bdf15002156f92baee272c52f94d4ce717.002.1",
+      "areaDesc": "Olympics",
+      "geocode": {
+       "SAME": [
+        "053009",
+        "053031",
+        "053027",
+        "053045"
+       ],
+       "UGC": [
+        "WAZ328"
+       ]
+      },
+      "references": [
+       {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.4c7804de73928d5fd67d1b1688ae0886496319e0.001.2",
+        "identifier": "urn:oid:2.49.0.1.840.0.4c7804de73928d5fd67d1b1688ae0886496319e0.001.2",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-12-17T00:05:00-08:00"
+       }
+      ],
+      "sent": "2026-12-17T09:41:00-08:00",
+      "effective": "2026-12-17T09:41:00-08:00",
+      "onset": "2026-12-18T10:00:00-08:00",
+      "expires": "2026-12-17T17:45:00-08:00",
+      "ends": "2026-12-20T10:00:00-08:00",
+      "status": "Actual",
+      "messageType": "Update",
+      "severity": "Moderate",
+      "event": "Winter Weather Advisory",
+      "senderName": "NWS Seattle WA",
+      "headline": "Winter Weather Advisory issued December 17 at 9:41AM PST until December 20 at 10:00AM PST by NWS Seattle WA",
+      "description": "* WHAT...Snow expected. Total snow accumulations of 7 to 12 inches.\n\n* WHERE...Olympics.\n\n* WHEN...From 10 AM Friday to 10 AM PST Sunday.\n\n* IMPACTS...Travel could be very difficult to impossible.\n\n* ADDITIONAL DETAILS...Periods of snow Friday into Friday evening,\nwith another round of heavier snow Saturday night. Snowfall\naccumulations of 1 to 2 feet are expected for the highest peaks of\nthe Olympics.",
+      "instruction": "Slow down and use caution while traveling. The latest road conditions\nfor the state you are calling from can be obtained by calling 5 1 1.",
+      "parameters": {
+       "NWSheadline": [
+        "WINTER WEATHER ADVISORY REMAINS IN EFFECT FROM 10 AM FRIDAY TO 10 AM PST SUNDAY"
+       ],
+       "VTEC": [
+        "/O.CON.KSEW.WW.Y.0023.261218T1800Z-261220T1800Z/"
+       ]
+      }
+     }
+    },
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.1820f1cd40a9679f6688685de525449beb1d5e67.001.1",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:2.49.0.1.840.0.1820f1cd40a9679f6688685de525449beb1d5e67.001.1",
+      "areaDesc": "Mason, WA",
+      "geocode": {
+       "SAME": [
+        "053045"
+       ],
+       "UGC": [
+        "WAC045"
+       ]
+      },
+      "references": [
+       {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.6df5f95a47f683fb1b4ec17efe383592cb692e19.001.1",
+        "identifier": "urn:oid:2.49.0.1.840.0.6df5f95a47f683fb1b4ec17efe383592cb692e19.001.1",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-12-16T15:02:00-08:00"
+       }
+      ],
+      "sent": "2026-12-17T03:40:00-08:00",
+      "effective": "2026-12-17T03:40:00-08:00",
+      "onset": "2026-12-17T19:00:00-08:00",
+      "expires": "2026-12-17T16:00:00-08:00",
+      "ends": "2026-12-20T16:00:00-08:00",
+      "status": "Actual",
+      "messageType": "Update",
+      "severity": "Severe",
+      "event": "Flood Watch",
+      "senderName": "NWS Seattle WA",
+      "headline": "Flood Watch issued December 17 at 3:40AM PST until December 20 at 4:00PM PST by NWS Seattle WA",
+      "description": "A series of weather systems beginning tonight will bring periods of\nmoderate to heavy precipitation across the Olympics including the\nSkokomish River basin. Snow levels will start off around 5,000 to\n6,000 feet before falling to 2,500 feet by Saturday morning. Total\nrainfall amounts are expected to range between 2 to 4 inches\nthroughout the duration of this event. As a result, the Skokomish\nRiver will begin to rise tonight with potential to reach flood stage\nFriday into the weekend.\n\n* WHAT...Flooding caused by excessive rainfall continues to be\npossible.\n\n* WHERE...A portion of northwest Washington, including the following\ncounty, Mason.\n\n* WHEN...From this evening through Sunday afternoon.\n\n* IMPACTS...Excessive runoff may result in flooding of rivers,\ncreeks, streams, and other low-lying and flood-prone locations.\nCreeks and streams may rise out of their banks.\n\n* ADDITIONAL DETAILS...\n- The Skokomish River is forecast to rise above flood stage early\nFriday, remaining near or above flood stage through the weekend.\n- http://www.weather.gov/safety/flood",
+      "instruction": "You should monitor later forecasts and be alert for possible Flood\nWarnings. Those living in areas prone to flooding should be prepared\nto take action should flooding develop.",
+      "parameters": {
+       "NWSheadline": [
+        "FLOOD WATCH NOW IN EFFECT FROM THIS EVENING THROUGH SUNDAY AFTERNOON"
+       ],
+       "VTEC": [
+        "/O.EXT.KSEW.FA.A.0016.261218T0300Z-261221T0000Z/"
+       ]
+      }
+     }
+    }
+   ],
+   "r0165_entries": [
+    {
+     "event": "Flood Watch",
+     "text": "A Flood Watch is in effect. Flooding caused by excessive rainfall continues to be possible. This affects a portion of northwest Washington, including the following county, Mason. This is expected from this evening through Sunday afternoon. Excessive runoff may result in flooding of rivers, creeks, streams, and other low-lying and flood-prone locations. Creeks and streams may rise out of their banks. You should monitor later forecasts and be alert for possible Flood Warnings. Those living in areas prone to flooding should be prepared to take action should flooding develop.",
+     "text_core": "A Flood Watch is in effect. Flooding caused by excessive rainfall continues to be possible. This affects a portion of northwest Washington, including the following county, Mason. This is expected from this evening through Sunday afternoon. Excessive runoff may result in flooding of rivers, creeks, streams, and other low-lying and flood-prone locations. Creeks and streams may rise out of their banks.",
+     "key": "KSEW.FA.A.0016",
+     "expires": "2026-12-17T16:00:00-08:00",
+     "ends": "2026-12-20T16:00:00-08:00"
+    }
+   ],
+   "r0165_fingerprint": "10cd8c2f874cf33dceeb7a7d8c252730322784cf011445d1e1bdc392a0678c6a"
+  }
+ ]
+}

@@ -1,0 +1,90 @@
+{
+ "source": "https://api.weather.gov/alerts/active, recorded 2026-12-17",
+ "features": [
+  {
+   "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.bf05410200ccfaab315adace69dec2821d966914.001.2",
+   "type": "Feature",
+   "properties": {
+    "id": "urn:oid:2.49.0.1.840.0.bf05410200ccfaab315adace69dec2821d966914.001.2",
+    "areaDesc": "Central Chelan County; Western Chelan County; Western Okanogan County",
+    "geocode": {
+     "SAME": [
+      "053007",
+      "053047"
+     ],
+     "UGC": [
+      "WAZ047",
+      "WAZ048",
+      "WAZ049"
+     ]
+    },
+    "references": [],
+    "sent": "2026-12-17T10:16:00-08:00",
+    "effective": "2026-12-17T10:16:00-08:00",
+    "onset": "2026-12-17T16:00:00-08:00",
+    "expires": "2026-12-17T23:30:00-08:00",
+    "ends": "2026-12-20T16:00:00-08:00",
+    "status": "Actual",
+    "messageType": "Alert",
+    "severity": "Severe",
+    "event": "Winter Storm Warning",
+    "senderName": "NWS Spokane WA",
+    "headline": "Winter Storm Warning issued December 17 at 10:16AM PST until December 20 at 4:00PM PST by NWS Spokane WA",
+    "description": "* WHAT...Heavy snow expected. Total snow accumulations between 1 and\n3 feet in the mountains and 4 to 12 inches in the valleys. Winds\ncould gust as high as 40 mph.\n\n* WHERE...Holden Village, Stehekin, Stevens Pass, Twisp, Methow,\nWinthrop, Conconully, Mazama, Plain, Leavenworth, and Loup Loup\nPass.\n\n* WHEN...From 4 PM this afternoon to 4 PM PST Sunday.\n\n* IMPACTS...Expected hazardous driving conditions in the mountains\nand difficult travel at times in the valleys. Gusty winds could\nbring down tree branches.\n\n* ADDITIONAL DETAILS...Snow levels Thursday Night will range from\n3000 to 4000 feet except locally down to the valley floor in the\nMethow Valley.  Snow levels lower to 2000 to 3500 feet Friday, 1000\nto 2000 feet Saturday, and then down to all valley floors by\nSunday.",
+    "instruction": "If you must travel, keep an extra flashlight, food, and water in your\nvehicle in case of an emergency. For the latest travel information in\nWashington, go to https://wsdot.wa.gov/travel",
+    "parameters": {
+     "NWSheadline": [
+      "WINTER STORM WARNING IN EFFECT FROM 4 PM THIS AFTERNOON TO 4 PM PST SUNDAY"
+     ],
+     "VTEC": [
+      "/O.NEW.KOTX.WS.W.0009.261218T0000Z-261221T0000Z/"
+     ]
+    }
+   }
+  },
+  {
+   "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.bf05410200ccfaab315adace69dec2821d966914.002.2",
+   "type": "Feature",
+   "properties": {
+    "id": "urn:oid:2.49.0.1.840.0.bf05410200ccfaab315adace69dec2821d966914.002.2",
+    "areaDesc": "Northern Panhandle; Central Panhandle Mountains",
+    "geocode": {
+     "SAME": [
+      "016017",
+      "016021",
+      "016055",
+      "016009",
+      "016057",
+      "016079"
+     ],
+     "UGC": [
+      "IDZ001",
+      "IDZ004"
+     ]
+    },
+    "references": [],
+    "sent": "2026-12-17T10:16:00-08:00",
+    "effective": "2026-12-17T10:16:00-08:00",
+    "onset": "2026-12-18T04:00:00-08:00",
+    "expires": "2026-12-17T23:30:00-08:00",
+    "ends": "2026-12-21T04:00:00-08:00",
+    "status": "Actual",
+    "messageType": "Alert",
+    "severity": "Severe",
+    "event": "Winter Storm Warning",
+    "senderName": "NWS Spokane WA",
+    "headline": "Winter Storm Warning issued December 17 at 10:16AM PST until December 21 at 4:00AM PST by NWS Spokane WA",
+    "description": "* WHAT...Heavy snow expected. Total snow accumulations 1 to 2 feet\nabove 3000 feet, with higher amounts toward Lookout Pass. Snow\naccumulations up to 6 inches in the valleys. Winds could gust as\nhigh as 40 mph.\n\n* WHERE...Dobson Pass, Bonners Ferry, Osburn, Sandpoint, St. Maries,\nAthol, Eastport, Fourth Of July Pass, Clark Fork, Kellogg, Wallace,\nFernwood, Lookout Pass, Mullan, Pinehurst, Priest River, and\nSchweitzer Mountain Road.\n\n* WHEN...From 4 AM Friday to 4 AM PST Monday.\n\n* IMPACTS...Expected hazardous driving conditions in the mountains.\nExpected difficult travel in the valleys Sunday and Sunday Night.\nGusty winds could bring down tree branches.\n\n* ADDITIONAL DETAILS...The highest snow intensity is expected\nSaturday and Sunday. Expect snow levels of 2500 to 4000 feet Friday\nand Saturday. Snow levels then drop to the valley floors Sunday\ninto Sunday night, bringing snow to all elevations.",
+    "instruction": "If you must travel, keep an extra flashlight, food, and water in your\nvehicle in case of an emergency. For the latest road information in\nIdaho, call 5 1 1.",
+    "parameters": {
+     "NWSheadline": [
+      "WINTER STORM WARNING IN EFFECT FROM 4 AM FRIDAY TO 4 AM PST MONDAY"
+     ],
+     "VTEC": [
+      "/O.NEW.KOTX.WS.W.0009.261218T1200Z-261221T1200Z/"
+     ]
+    }
+   }
+  }
+ ]
+}

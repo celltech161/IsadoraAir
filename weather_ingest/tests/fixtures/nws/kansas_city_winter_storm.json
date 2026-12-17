@@ -1,0 +1,725 @@
+{
+ "source": "NWS Kansas City product WSWEAX, winter storm warning EAX 0001 of January 2026, text from the Iowa Environmental Mesonet archive; converted to API features (message ids and references are synthetic) and limited to the eight counties under test",
+ "polls": [
+  {
+   "product": "1221 PM CST Thu Jan 22 2026",
+   "sent": "2026-01-22T12:21:00-06:00",
+   "active": [
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:test.eax.0.0.WS.W",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:test.eax.0.0.WS.W",
+      "areaDesc": "KSZ025; KSZ103; KSZ104; MOZ028",
+      "geocode": {
+       "SAME": [
+        "020005",
+        "020103",
+        "020209",
+        "029165"
+       ],
+       "UGC": [
+        "KSZ025",
+        "KSZ103",
+        "KSZ104",
+        "MOZ028"
+       ]
+      },
+      "references": [],
+      "sent": "2026-01-22T12:21:00-06:00",
+      "effective": "2026-01-22T12:21:00-06:00",
+      "expires": "2026-01-23T02:30:00+00:00",
+      "ends": "2026-01-26T00:00:00+00:00",
+      "status": "Actual",
+      "messageType": "Alert",
+      "event": "Winter Storm Warning",
+      "senderName": "NWS Kansas City/Pleasant Hill MO",
+      "headline": "Winter Storm Warning issued January 22 at 12:21PM CST until January 25 at 6:00PM CST by NWS Kansas City/Pleasant Hill MO",
+      "description": "* WHAT...Heavy snow expected. Total snow accumulations between 5 and \n  7 inches.\n\n* WHERE...Portions of east central and northeast Kansas and central, \n  north central, and west central Missouri.\n\n* WHEN...From 6 PM Friday to 6 PM CST Sunday.\n\n* IMPACTS...Travel could be very difficult.",
+      "instruction": "If you must travel, keep an extra flashlight, food, and water in your vehicle in case of an emergency. The latest road conditions in Kansas can be obtained by calling 5 1 1 and in Missouri by visiting traveler.modot.org.",
+      "parameters": {
+       "VTEC": [
+        "/O.NEW.KEAX.WS.W.0001.260124T0000Z-260126T0000Z/"
+       ],
+       "NWSheadline": [
+        "WINTER STORM WARNING IN EFFECT FROM 6 PM FRIDAY TO 6 PM CST SUNDAY"
+       ]
+      }
+     }
+    },
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:test.eax.0.1.WS.W",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:test.eax.0.1.WS.W",
+      "areaDesc": "KSZ102; MOZ020",
+      "geocode": {
+       "SAME": [
+        "020043",
+        "029021"
+       ],
+       "UGC": [
+        "KSZ102",
+        "MOZ020"
+       ]
+      },
+      "references": [],
+      "sent": "2026-01-22T12:21:00-06:00",
+      "effective": "2026-01-22T12:21:00-06:00",
+      "expires": "2026-01-23T02:30:00+00:00",
+      "ends": "2026-01-26T00:00:00+00:00",
+      "status": "Actual",
+      "messageType": "Alert",
+      "event": "Winter Storm Warning",
+      "senderName": "NWS Kansas City/Pleasant Hill MO",
+      "headline": "Winter Storm Warning issued January 22 at 12:21PM CST until January 25 at 6:00PM CST by NWS Kansas City/Pleasant Hill MO",
+      "description": "* WHAT...Heavy snow expected. Total snow accumulations between 4 and \n  6 inches.\n\n* WHERE...Portions of northeast Kansas and north central and \n  northwest Missouri.\n\n* WHEN...From 6 PM Friday to 6 PM CST Sunday.\n\n* IMPACTS...Plan on slippery road conditions.",
+      "instruction": "If you must travel, keep an extra flashlight, food, and water in your vehicle in case of an emergency. The latest road conditions in Kansas can be obtained by calling 5 1 1 and in Missouri by visiting traveler.modot.org.",
+      "parameters": {
+       "VTEC": [
+        "/O.NEW.KEAX.WS.W.0001.260124T0000Z-260126T0000Z/"
+       ],
+       "NWSheadline": [
+        "WINTER STORM WARNING IN EFFECT FROM 6 PM FRIDAY TO 6 PM CST SUNDAY"
+       ]
+      }
+     }
+    },
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:test.eax.0.2.WW.Y",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:test.eax.0.2.WW.Y",
+      "areaDesc": "MOZ011; MOZ012",
+      "geocode": {
+       "SAME": [
+        "029003",
+        "029087"
+       ],
+       "UGC": [
+        "MOZ011",
+        "MOZ012"
+       ]
+      },
+      "references": [],
+      "sent": "2026-01-22T12:21:00-06:00",
+      "effective": "2026-01-22T12:21:00-06:00",
+      "expires": "2026-01-23T02:30:00+00:00",
+      "ends": "2026-01-26T00:00:00+00:00",
+      "status": "Actual",
+      "messageType": "Alert",
+      "event": "Winter Weather Advisory",
+      "senderName": "NWS Kansas City/Pleasant Hill MO",
+      "headline": "Winter Weather Advisory issued January 22 at 12:21PM CST until January 25 at 6:00PM CST by NWS Kansas City/Pleasant Hill MO",
+      "description": "* WHAT...Snow expected. Total snow accumulations between 2 and 4 \n  inches.\n\n* WHERE...Portions of north central, northeast, and northwest \n  Missouri.\n\n* WHEN...From 6 PM Friday to 6 PM CST Sunday.\n\n* IMPACTS...Plan on slippery road conditions.",
+      "instruction": "Slow down and use caution while traveling. The latest road conditions in Kansas can be obtained by calling 5 1 1 and in Missouri by visiting traveler.modot.org.",
+      "parameters": {
+       "VTEC": [
+        "/O.NEW.KEAX.WW.Y.0001.260124T0000Z-260126T0000Z/"
+       ],
+       "NWSheadline": [
+        "WINTER WEATHER ADVISORY IN EFFECT FROM 6 PM FRIDAY TO 6 PM CST SUNDAY"
+       ]
+      }
+     }
+    }
+   ],
+   "ended": [
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:test.eax.0.0.WS.A",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:test.eax.0.0.WS.A",
+      "areaDesc": "KSZ025; KSZ103; KSZ104; MOZ028",
+      "geocode": {
+       "SAME": [
+        "020005",
+        "020103",
+        "020209",
+        "029165"
+       ],
+       "UGC": [
+        "KSZ025",
+        "KSZ103",
+        "KSZ104",
+        "MOZ028"
+       ]
+      },
+      "references": [],
+      "sent": "2026-01-22T12:21:00-06:00",
+      "effective": "2026-01-22T12:21:00-06:00",
+      "expires": "2026-01-23T02:30:00+00:00",
+      "ends": "2026-01-25T12:00:00+00:00",
+      "status": "Actual",
+      "messageType": "Cancel",
+      "event": "Winter Storm Watch",
+      "senderName": "NWS Kansas City/Pleasant Hill MO",
+      "headline": "Winter Storm Watch issued January 22 at 12:21PM CST by NWS Kansas City/Pleasant Hill MO",
+      "description": "* WHAT...Heavy snow expected. Total snow accumulations between 5 and \n  7 inches.\n\n* WHERE...Portions of east central and northeast Kansas and central, \n  north central, and west central Missouri.\n\n* WHEN...From 6 PM Friday to 6 PM CST Sunday.\n\n* IMPACTS...Travel could be very difficult.",
+      "instruction": "If you must travel, keep an extra flashlight, food, and water in your vehicle in case of an emergency. The latest road conditions in Kansas can be obtained by calling 5 1 1 and in Missouri by visiting traveler.modot.org.",
+      "parameters": {
+       "VTEC": [
+        "/O.UPG.KEAX.WS.A.0001.260124T0000Z-260125T1200Z/"
+       ],
+       "NWSheadline": [
+        "WINTER STORM WARNING IN EFFECT FROM 6 PM FRIDAY TO 6 PM CST SUNDAY"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "product": "139 PM CST Thu Jan 22 2026",
+   "sent": "2026-01-22T13:39:00-06:00",
+   "active": [
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:test.eax.1.0.WS.W",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:test.eax.1.0.WS.W",
+      "areaDesc": "KSZ025; KSZ102; KSZ103; KSZ104; MOZ020; MOZ028",
+      "geocode": {
+       "SAME": [
+        "020005",
+        "020043",
+        "020103",
+        "020209",
+        "029021",
+        "029165"
+       ],
+       "UGC": [
+        "KSZ025",
+        "KSZ102",
+        "KSZ103",
+        "KSZ104",
+        "MOZ020",
+        "MOZ028"
+       ]
+      },
+      "references": [
+       {
+        "identifier": "urn:oid:test.eax.0.0.WS.W",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-01-22T12:21:00-06:00"
+       },
+       {
+        "identifier": "urn:oid:test.eax.0.1.WS.W",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-01-22T12:21:00-06:00"
+       }
+      ],
+      "sent": "2026-01-22T13:39:00-06:00",
+      "effective": "2026-01-22T13:39:00-06:00",
+      "expires": "2026-01-23T03:45:00+00:00",
+      "ends": "2026-01-26T00:00:00+00:00",
+      "status": "Actual",
+      "messageType": "Update",
+      "event": "Winter Storm Warning",
+      "senderName": "NWS Kansas City/Pleasant Hill MO",
+      "headline": "Winter Storm Warning issued January 22 at 1:39PM CST until January 25 at 6:00PM CST by NWS Kansas City/Pleasant Hill MO",
+      "description": "* WHAT...Heavy snow expected. Total snow accumulations between 6 and \n  9 inches.\n\n* WHERE...Portions of east central and northeast Kansas and central, \n  north central, northwest, and west central Missouri.\n\n* WHEN...From 6 PM Friday to 6 PM CST Sunday.\n\n* IMPACTS...Travel could be very difficult.",
+      "instruction": "If you must travel, keep an extra flashlight, food, and water in your vehicle in case of an emergency. The latest road conditions in Kansas can be obtained by calling 5 1 1 and in Missouri by visiting traveler.modot.org.",
+      "parameters": {
+       "VTEC": [
+        "/O.CON.KEAX.WS.W.0001.260124T0000Z-260126T0000Z/"
+       ],
+       "NWSheadline": [
+        "WINTER STORM WARNING REMAINS IN EFFECT FROM 6 PM FRIDAY TO 6 PM CST SUNDAY"
+       ]
+      }
+     }
+    },
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:test.eax.1.1.WW.Y",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:test.eax.1.1.WW.Y",
+      "areaDesc": "MOZ011; MOZ012",
+      "geocode": {
+       "SAME": [
+        "029003",
+        "029087"
+       ],
+       "UGC": [
+        "MOZ011",
+        "MOZ012"
+       ]
+      },
+      "references": [
+       {
+        "identifier": "urn:oid:test.eax.0.2.WW.Y",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-01-22T12:21:00-06:00"
+       }
+      ],
+      "sent": "2026-01-22T13:39:00-06:00",
+      "effective": "2026-01-22T13:39:00-06:00",
+      "expires": "2026-01-23T03:45:00+00:00",
+      "ends": "2026-01-26T00:00:00+00:00",
+      "status": "Actual",
+      "messageType": "Update",
+      "event": "Winter Weather Advisory",
+      "senderName": "NWS Kansas City/Pleasant Hill MO",
+      "headline": "Winter Weather Advisory issued January 22 at 1:39PM CST until January 25 at 6:00PM CST by NWS Kansas City/Pleasant Hill MO",
+      "description": "* WHAT...Snow expected. Total snow accumulations between 4 and 6 \n  inches.\n\n* WHERE...Portions of north central, northeast, and northwest \n  Missouri.\n\n* WHEN...From 6 PM Friday to 6 PM CST Sunday.\n\n* IMPACTS...Travel could be very difficult.",
+      "instruction": "Slow down and use caution while traveling. The latest road conditions in Kansas can be obtained by calling 5 1 1 and in Missouri by visiting traveler.modot.org.",
+      "parameters": {
+       "VTEC": [
+        "/O.CON.KEAX.WW.Y.0001.260124T0000Z-260126T0000Z/"
+       ],
+       "NWSheadline": [
+        "WINTER WEATHER ADVISORY REMAINS IN EFFECT FROM 6 PM FRIDAY TO 6 PM CST SUNDAY"
+       ]
+      }
+     }
+    }
+   ],
+   "ended": []
+  },
+  {
+   "product": "136 PM CST Fri Jan 23 2026",
+   "sent": "2026-01-23T13:36:00-06:00",
+   "active": [
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:test.eax.8.0.WW.Y",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:test.eax.8.0.WW.Y",
+      "areaDesc": "KSZ102; MOZ020",
+      "geocode": {
+       "SAME": [
+        "020043",
+        "029021"
+       ],
+       "UGC": [
+        "KSZ102",
+        "MOZ020"
+       ]
+      },
+      "references": [],
+      "sent": "2026-01-23T13:36:00-06:00",
+      "effective": "2026-01-23T13:36:00-06:00",
+      "expires": "2026-01-24T03:45:00+00:00",
+      "ends": "2026-01-26T00:00:00+00:00",
+      "status": "Actual",
+      "messageType": "Update",
+      "event": "Winter Weather Advisory",
+      "senderName": "NWS Kansas City/Pleasant Hill MO",
+      "headline": "Winter Weather Advisory issued January 23 at 1:36PM CST until January 25 at 6:00PM CST by NWS Kansas City/Pleasant Hill MO",
+      "description": "* WHAT...Snow expected. Total snow accumulations between 3 and 5 \n  inches.\n\n* WHERE...Portions of northeast Kansas and north central and \n  northwest Missouri.\n\n* WHEN...From midnight tonight to 6 PM CST Sunday.\n\n* IMPACTS...Plan on slippery road conditions.",
+      "instruction": "Slow down and use caution while traveling. The latest road conditions in Kansas can be obtained by calling 5 1 1 and in Missouri by visiting traveler.modot.org.",
+      "parameters": {
+       "VTEC": [
+        "/O.EXA.KEAX.WW.Y.0001.260124T0600Z-260126T0000Z/"
+       ],
+       "NWSheadline": [
+        "WINTER WEATHER ADVISORY IN EFFECT FROM MIDNIGHT TONIGHT TO 6 PM CST SUNDAY"
+       ]
+      }
+     }
+    },
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:test.eax.8.1.WS.W",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:test.eax.8.1.WS.W",
+      "areaDesc": "KSZ025; KSZ103; KSZ104; MOZ028",
+      "geocode": {
+       "SAME": [
+        "020005",
+        "020103",
+        "020209",
+        "029165"
+       ],
+       "UGC": [
+        "KSZ025",
+        "KSZ103",
+        "KSZ104",
+        "MOZ028"
+       ]
+      },
+      "references": [
+       {
+        "identifier": "urn:oid:test.eax.0.0.WS.W",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-01-22T12:21:00-06:00"
+       },
+       {
+        "identifier": "urn:oid:test.eax.1.0.WS.W",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-01-22T13:39:00-06:00"
+       }
+      ],
+      "sent": "2026-01-23T13:36:00-06:00",
+      "effective": "2026-01-23T13:36:00-06:00",
+      "expires": "2026-01-24T03:45:00+00:00",
+      "ends": "2026-01-26T00:00:00+00:00",
+      "status": "Actual",
+      "messageType": "Update",
+      "event": "Winter Storm Warning",
+      "senderName": "NWS Kansas City/Pleasant Hill MO",
+      "headline": "Winter Storm Warning issued January 23 at 1:36PM CST until January 25 at 6:00PM CST by NWS Kansas City/Pleasant Hill MO",
+      "description": "* WHAT...Heavy snow expected. Total snow accumulations between 4 and \n  9 inches.\n\n* WHERE...Portions of east central and northeast Kansas and central, \n  north central, and west central Missouri.\n\n* WHEN...From midnight tonight to 6 PM CST Sunday.\n\n* IMPACTS...Travel could be very difficult.",
+      "instruction": "If you must travel, keep an extra flashlight, food, and water in your vehicle in case of an emergency. The latest road conditions in Kansas can be obtained by calling 5 1 1 and in Missouri by visiting traveler.modot.org.",
+      "parameters": {
+       "VTEC": [
+        "/O.CON.KEAX.WS.W.0001.260124T0600Z-260126T0000Z/"
+       ],
+       "NWSheadline": [
+        "WINTER STORM WARNING REMAINS IN EFFECT FROM MIDNIGHT TONIGHT TO 6 PM CST SUNDAY"
+       ]
+      }
+     }
+    },
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:test.eax.8.2.WW.Y",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:test.eax.8.2.WW.Y",
+      "areaDesc": "MOZ011; MOZ012",
+      "geocode": {
+       "SAME": [
+        "029003",
+        "029087"
+       ],
+       "UGC": [
+        "MOZ011",
+        "MOZ012"
+       ]
+      },
+      "references": [
+       {
+        "identifier": "urn:oid:test.eax.0.2.WW.Y",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-01-22T12:21:00-06:00"
+       },
+       {
+        "identifier": "urn:oid:test.eax.1.1.WW.Y",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-01-22T13:39:00-06:00"
+       }
+      ],
+      "sent": "2026-01-23T13:36:00-06:00",
+      "effective": "2026-01-23T13:36:00-06:00",
+      "expires": "2026-01-24T03:45:00+00:00",
+      "ends": "2026-01-26T00:00:00+00:00",
+      "status": "Actual",
+      "messageType": "Update",
+      "event": "Winter Weather Advisory",
+      "senderName": "NWS Kansas City/Pleasant Hill MO",
+      "headline": "Winter Weather Advisory issued January 23 at 1:36PM CST until January 25 at 6:00PM CST by NWS Kansas City/Pleasant Hill MO",
+      "description": "* WHAT...Snow expected. Total snow accumulations between 2 and 4 \n  inches.\n\n* WHERE...Portions of north central, northeast, and northwest \n  Missouri.\n\n* WHEN...From midnight tonight to 6 PM CST Sunday.\n\n* IMPACTS...Plan on slippery road conditions.",
+      "instruction": "Slow down and use caution while traveling. The latest road conditions in Kansas can be obtained by calling 5 1 1 and in Missouri by visiting traveler.modot.org.",
+      "parameters": {
+       "VTEC": [
+        "/O.CON.KEAX.WW.Y.0001.260124T0600Z-260126T0000Z/"
+       ],
+       "NWSheadline": [
+        "WINTER WEATHER ADVISORY REMAINS IN EFFECT FROM MIDNIGHT TONIGHT TO 6 PM CST SUNDAY"
+       ]
+      }
+     }
+    }
+   ],
+   "ended": [
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:test.eax.8.0.WS.W",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:test.eax.8.0.WS.W",
+      "areaDesc": "KSZ102; MOZ020",
+      "geocode": {
+       "SAME": [
+        "020043",
+        "029021"
+       ],
+       "UGC": [
+        "KSZ102",
+        "MOZ020"
+       ]
+      },
+      "references": [
+       {
+        "identifier": "urn:oid:test.eax.0.1.WS.W",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-01-22T12:21:00-06:00"
+       },
+       {
+        "identifier": "urn:oid:test.eax.1.0.WS.W",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-01-22T13:39:00-06:00"
+       }
+      ],
+      "sent": "2026-01-23T13:36:00-06:00",
+      "effective": "2026-01-23T13:36:00-06:00",
+      "expires": "2026-01-24T03:45:00+00:00",
+      "ends": "2026-01-26T00:00:00+00:00",
+      "status": "Actual",
+      "messageType": "Cancel",
+      "event": "Winter Storm Warning",
+      "senderName": "NWS Kansas City/Pleasant Hill MO",
+      "headline": "Winter Storm Warning issued January 23 at 1:36PM CST by NWS Kansas City/Pleasant Hill MO",
+      "description": "* WHAT...Snow expected. Total snow accumulations between 3 and 5 \n  inches.\n\n* WHERE...Portions of northeast Kansas and north central and \n  northwest Missouri.\n\n* WHEN...From midnight tonight to 6 PM CST Sunday.\n\n* IMPACTS...Plan on slippery road conditions.",
+      "instruction": "Slow down and use caution while traveling. The latest road conditions in Kansas can be obtained by calling 5 1 1 and in Missouri by visiting traveler.modot.org.",
+      "parameters": {
+       "VTEC": [
+        "/O.CAN.KEAX.WS.W.0001.260124T0600Z-260126T0000Z/"
+       ],
+       "NWSheadline": [
+        "WINTER WEATHER ADVISORY IN EFFECT FROM MIDNIGHT TONIGHT TO 6 PM CST SUNDAY"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "product": "157 AM CST Sun Jan 25 2026",
+   "sent": "2026-01-25T01:57:00-06:00",
+   "active": [
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:test.eax.13.2.WS.W",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:test.eax.13.2.WS.W",
+      "areaDesc": "KSZ103; KSZ104; MOZ028",
+      "geocode": {
+       "SAME": [
+        "020103",
+        "020209",
+        "029165"
+       ],
+       "UGC": [
+        "KSZ103",
+        "KSZ104",
+        "MOZ028"
+       ]
+      },
+      "references": [
+       {
+        "identifier": "urn:oid:test.eax.0.0.WS.W",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-01-22T12:21:00-06:00"
+       },
+       {
+        "identifier": "urn:oid:test.eax.1.0.WS.W",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-01-22T13:39:00-06:00"
+       },
+       {
+        "identifier": "urn:oid:test.eax.8.1.WS.W",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-01-23T13:36:00-06:00"
+       }
+      ],
+      "sent": "2026-01-25T01:57:00-06:00",
+      "effective": "2026-01-25T01:57:00-06:00",
+      "expires": "2026-01-25T15:00:00+00:00",
+      "ends": "2026-01-25T15:00:00+00:00",
+      "status": "Actual",
+      "messageType": "Update",
+      "event": "Winter Storm Warning",
+      "senderName": "NWS Kansas City/Pleasant Hill MO",
+      "headline": "Winter Storm Warning issued January 25 at 1:57AM CST until January 25 at 9:00AM CST by NWS Kansas City/Pleasant Hill MO",
+      "description": "* WHAT...Additional snowfall amounts up an inch are expected this \n  morning.\n\n* WHERE...Portions of east central and northeast Kansas and central, \n  north central, and west central Missouri.\n\n* WHEN...Until 9 AM CST this morning.\n\n* IMPACTS...Plan on slippery road conditions.",
+      "instruction": "If you must travel, keep an extra flashlight, food, and water in your vehicle in case of an emergency. The latest road conditions in Kansas can be obtained by calling 5 1 1 and in Missouri by visiting traveler.modot.org.",
+      "parameters": {
+       "VTEC": [
+        "/O.EXT.KEAX.WS.W.0001.000000T0000Z-260125T1500Z/"
+       ],
+       "NWSheadline": [
+        "WINTER STORM WARNING NOW IN EFFECT UNTIL 9 AM CST THIS MORNING"
+       ]
+      }
+     }
+    }
+   ],
+   "ended": [
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:test.eax.13.0.WS.W",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:test.eax.13.0.WS.W",
+      "areaDesc": "KSZ025",
+      "geocode": {
+       "SAME": [
+        "020005"
+       ],
+       "UGC": [
+        "KSZ025"
+       ]
+      },
+      "references": [
+       {
+        "identifier": "urn:oid:test.eax.0.0.WS.W",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-01-22T12:21:00-06:00"
+       },
+       {
+        "identifier": "urn:oid:test.eax.1.0.WS.W",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-01-22T13:39:00-06:00"
+       },
+       {
+        "identifier": "urn:oid:test.eax.8.1.WS.W",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-01-23T13:36:00-06:00"
+       }
+      ],
+      "sent": "2026-01-25T01:57:00-06:00",
+      "effective": "2026-01-25T01:57:00-06:00",
+      "expires": "2026-01-25T09:00:00+00:00",
+      "ends": "2026-01-25T18:00:00+00:00",
+      "status": "Actual",
+      "messageType": "Cancel",
+      "event": "Winter Storm Warning",
+      "senderName": "NWS Kansas City/Pleasant Hill MO",
+      "headline": "Winter Storm Warning issued January 25 at 1:57AM CST by NWS Kansas City/Pleasant Hill MO",
+      "description": "Snow has come to an end across the warned area, and therefore the warning has been canceled.",
+      "instruction": null,
+      "parameters": {
+       "VTEC": [
+        "/O.CAN.KEAX.WS.W.0001.000000T0000Z-260125T1800Z/"
+       ],
+       "NWSheadline": [
+        "WINTER STORM WARNING IS CANCELLED"
+       ]
+      }
+     }
+    },
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:test.eax.13.1.WW.Y",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:test.eax.13.1.WW.Y",
+      "areaDesc": "KSZ102; MOZ011; MOZ012; MOZ020",
+      "geocode": {
+       "SAME": [
+        "020043",
+        "029003",
+        "029021",
+        "029087"
+       ],
+       "UGC": [
+        "KSZ102",
+        "MOZ011",
+        "MOZ012",
+        "MOZ020"
+       ]
+      },
+      "references": [
+       {
+        "identifier": "urn:oid:test.eax.0.2.WW.Y",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-01-22T12:21:00-06:00"
+       },
+       {
+        "identifier": "urn:oid:test.eax.1.1.WW.Y",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-01-22T13:39:00-06:00"
+       },
+       {
+        "identifier": "urn:oid:test.eax.8.0.WW.Y",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-01-23T13:36:00-06:00"
+       },
+       {
+        "identifier": "urn:oid:test.eax.8.2.WW.Y",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-01-23T13:36:00-06:00"
+       }
+      ],
+      "sent": "2026-01-25T01:57:00-06:00",
+      "effective": "2026-01-25T01:57:00-06:00",
+      "expires": "2026-01-25T09:00:00+00:00",
+      "ends": "2026-01-25T18:00:00+00:00",
+      "status": "Actual",
+      "messageType": "Cancel",
+      "event": "Winter Weather Advisory",
+      "senderName": "NWS Kansas City/Pleasant Hill MO",
+      "headline": "Winter Weather Advisory issued January 25 at 1:57AM CST by NWS Kansas City/Pleasant Hill MO",
+      "description": "Snow has come to an end across the warned area, and therefore the advisory has been cancelled.",
+      "instruction": null,
+      "parameters": {
+       "VTEC": [
+        "/O.CAN.KEAX.WW.Y.0001.000000T0000Z-260125T1800Z/"
+       ],
+       "NWSheadline": [
+        "WINTER WEATHER ADVISORY IS CANCELLED"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "product": "616 AM CST Sun Jan 25 2026",
+   "sent": "2026-01-25T06:16:00-06:00",
+   "active": [],
+   "ended": [
+    {
+     "id": "https://api.weather.gov/alerts/urn:oid:test.eax.14.0.WS.W",
+     "type": "Feature",
+     "properties": {
+      "id": "urn:oid:test.eax.14.0.WS.W",
+      "areaDesc": "KSZ103; KSZ104; MOZ028",
+      "geocode": {
+       "SAME": [
+        "020103",
+        "020209",
+        "029165"
+       ],
+       "UGC": [
+        "KSZ103",
+        "KSZ104",
+        "MOZ028"
+       ]
+      },
+      "references": [
+       {
+        "identifier": "urn:oid:test.eax.0.0.WS.W",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-01-22T12:21:00-06:00"
+       },
+       {
+        "identifier": "urn:oid:test.eax.1.0.WS.W",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-01-22T13:39:00-06:00"
+       },
+       {
+        "identifier": "urn:oid:test.eax.8.1.WS.W",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-01-23T13:36:00-06:00"
+       },
+       {
+        "identifier": "urn:oid:test.eax.13.2.WS.W",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "sent": "2026-01-25T01:57:00-06:00"
+       }
+      ],
+      "sent": "2026-01-25T06:16:00-06:00",
+      "effective": "2026-01-25T06:16:00-06:00",
+      "expires": "2026-01-25T13:30:00+00:00",
+      "ends": "2026-01-25T15:00:00+00:00",
+      "status": "Actual",
+      "messageType": "Cancel",
+      "event": "Winter Storm Warning",
+      "senderName": "NWS Kansas City/Pleasant Hill MO",
+      "headline": "Winter Storm Warning issued January 25 at 6:16AM CST by NWS Kansas City/Pleasant Hill MO",
+      "description": "Snow is quickly coming to an end across the area, and therefore the winter storm warning is canceled for the KC Metro.",
+      "instruction": null,
+      "parameters": {
+       "VTEC": [
+        "/O.CAN.KEAX.WS.W.0001.000000T0000Z-260125T1500Z/"
+       ],
+       "NWSheadline": [
+        "WINTER STORM WARNING IS CANCELLED"
+       ]
+      }
+     }
+    }
+   ]
+  }
+ ]
+}
