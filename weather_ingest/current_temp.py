@@ -17,8 +17,8 @@
 # for the old urgent_mix-append trick that worked around NextKast not
 # noticing freshly dropped-in files. Severe watch/warning alerts get
 # their own dedicated, near-instant delivery via wx_alert.py's
-# insert_urgent instead -- this script's short blurb (drawn from
-# warn.txt) now mentions an active alert on every routine airing for as
+# insert_urgent instead -- this script's short blurb (the headlines in
+# effect now, see lib/nws_alerts.py) now mentions an active alert on every routine airing for as
 # long as it stays active, rather than being suppressed to avoid
 # duplicating a persistently-appended urgent clip (that concept doesn't
 # exist in this design; wx_alert.py's clip only plays once, at
@@ -49,10 +49,12 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from delivery import deliver
+import nws_alerts
 import speech_audio
 from notify import notify
 import voices
@@ -133,13 +135,11 @@ def load_smoothed_wind():
 
 
 def get_alert_summary():
-    """Comma-joined string of active alerts, drawn straight from
-    warn.txt. Collapses duplicate flood warnings (NWS often issues
-    several for different waterways in the same area)."""
-    if not os.path.exists(ALERT_DESCRIPTION_FILE):
-        return ""
-    with open(ALERT_DESCRIPTION_FILE, "r") as f:
-        content = f.read().strip()
+    """Comma-joined string of the alerts in effect right now (the same
+    headlines as warn.txt, which carries no expiry of its own).
+    Collapses duplicate flood warnings (NWS often issues several for
+    different waterways in the same area)."""
+    content = nws_alerts.active_headlines(DATA_DIR, ALERT_DESCRIPTION_FILE, datetime.now(timezone.utc))
     if not content:
         return ""
 

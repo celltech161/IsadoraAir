@@ -1,6 +1,7 @@
-"""NWS active alerts: retrieval, validation and reconciliation.
+"""NWS active alerts: retrieval, validation, reconciliation and expiry-aware derived outputs.
 
-Used by update_local_wx_data.py (the poller).  No Django, no module-level configuration and no side effects on import.  Rules and their reasons:
+Used by update_local_wx_data.py (the poller) and, for the derived outputs, by wx_alert_beep.py, wx_forecast.py and
+current_temp.py.  No Django, no module-level configuration and no side effects on import.  Rules and their reasons:
 docs/WEATHER_ALERT_COMBINED.md, "Multi-county NWS alerts".
 
 Vocabulary:
@@ -444,6 +445,16 @@ def _flatten(entries):
                     yield sibling
 
 
+def effective_entries(entries, now):
+    """Snapshot entries in effect at ``now``, in spoken order.  An ended entry is replaced by a sibling it absorbed
+    that is still in effect."""
+    result = []
+    for entry in entries or ():
+        if isinstance(entry, dict):
+            result.extend([e for e in _flatten([entry]) if in_effect(e, now)][:1])
+    return result
+
+
 def carried_messages(entries, outputs, now):
     """The previous unexpired alerts as messages, for an answer that cannot prove they are over.
 
@@ -493,6 +504,9 @@ def merge_carried(messages, carried):
 # ---------------- DERIVED OUTPUTS (beep, forecast and temperature wording) ----------------
 
 OUTPUTS_FILENAME = "nws_alert_outputs.json"
+#: The plain alert.txt/warn.txt markers carry no expiry.  They are used only until the first poll after an upgrade
+#: has written OUTPUTS_FILENAME, and only while this fresh, so they can never outlive an outage.
+LEGACY_MARKER_FRESH_SECONDS = 15 * 60
 
 
 def read_outputs(path):
@@ -505,6 +519,15 @@ def read_outputs(path):
     if not isinstance(alerts, list) or not all(isinstance(a, dict) for a in alerts):
         return None
     return alerts
+
+
+def legacy_marker_current(path, now):
+    """Is a pre-upgrade marker file present and recent enough to trust?"""
+    try:
+        modified = datetime.fromtimestamp(Path(path).stat().st_mtime, timezone.utc)
+    except OSError:
+        return False
+    return abs(now - modified) <= timedelta(seconds=LEGACY_MARKER_FRESH_SECONDS)
 
 
 def beep_active(alerts, now):
@@ -533,3 +556,22 @@ def current_headlines(alerts, now):
         elif newest[a.get("event")][1] is a:
             result.append(a["headline"])
     return result
+
+
+def active_headlines(data_dir, legacy_path, now):
+    """What the temperature announcement may mention now, as the comma-separated text it has always parsed."""
+    alerts = read_outputs(Path(data_dir) / OUTPUTS_FILENAME)
+    if alerts is not None:
+        return ", ".join(current_headlines(alerts, now))
+    if not legacy_marker_current(legacy_path, now):
+        return ""
+    try:
+        return Path(legacy_path).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def beep_due(data_dir, legacy_path, now):
+    """Is a configured beep event in effect now?"""
+    alerts = read_outputs(Path(data_dir) / OUTPUTS_FILENAME)
+    return beep_active(alerts, now) if alerts is not None else legacy_marker_current(legacy_path, now)

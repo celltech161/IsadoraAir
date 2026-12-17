@@ -1071,7 +1071,9 @@ def _refresh_wx_alerts():
 
     A failed retrieval keeps the previous snapshot (it is not a cancellation)
     and is recorded so Weather Health can explain it. Only a complete answer
-    can clear an alert by leaving it out; an incomplete one can add alerts."""
+    can clear an alert by leaving it out; an incomplete one can add alerts.
+    Known ends always apply: on a failure the beep and headline outputs are
+    refreshed from the stored records."""
     codes, _source, problems = ALERT_COVERAGE
     now = datetime.now(timezone.utc)
     try:
@@ -1087,11 +1089,11 @@ def _refresh_wx_alerts():
         else:
             log.error("NWS alerts not retrieved (%s: %s); keeping the previous watch/warning snapshot.", e.kind, e)
         _record_alert_fetch(False, e.kind, status_code=e.status_code, error=e)
-        return False
+        return _expire_derived_outputs(now)
     except Exception as e:
         log.error("Alert update error: %s", e)
         _record_alert_fetch(False, FETCH_FAILURE_UPSTREAM, error=f"{type(e).__name__}: {e}")
-        return False
+        return _expire_derived_outputs(now)
 
     outcome_recorded = False
     try:
@@ -1103,7 +1105,7 @@ def _refresh_wx_alerts():
         log.error("Alert update error: %s", e)
         if not outcome_recorded:
             _record_alert_fetch(False, FETCH_FAILURE_LOCAL, status_code=200, error=f"{type(e).__name__}: {e}")
-    return False
+    return _expire_derived_outputs(now)
 
 
 def _reconcile_alerts(features, incomplete, codes, now):
@@ -1191,6 +1193,20 @@ def _publish_alert_snapshot(entries, issues):
         else:
             _record_alert_fetch(True, status_code=200)
     return True
+
+
+def _expire_derived_outputs(now):
+    """Re-apply known alert ends to the beep and headline outputs when a cycle
+    has no new answer. Before the first poll after an upgrade there are no
+    records: the plain files stay, and their readers stop trusting them by age."""
+    try:
+        outputs = nws_alerts.read_outputs(NWS_ALERT_OUTPUTS_FILE)
+        if outputs is None:
+            return False
+        return _write_derived_outputs([r for r in outputs if nws_alerts.in_effect(r, now)], now)
+    except Exception as e:
+        log.error("Could not refresh the alert beep/headline outputs: %s", e)
+        return False
 
 
 def _write_derived_outputs(outputs, now):

@@ -43,11 +43,12 @@ import subprocess
 import sys
 import time
 import requests
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from delivery import deliver
+import nws_alerts
 import speech_audio
 from notify import notify
 import voices
@@ -580,7 +581,8 @@ def _build_alert_block():
     """Read active watches/warnings and format the description-only
     variant of each as a single string ready to append to the
     forecast body. Returns "" (no block, no transition phrase) if
-    there are no active alerts."""
+    there are no active alerts. The snapshot outlives an NWS outage, so
+    every entry's own end is applied here."""
     if not os.path.exists(WATCHWARN_FILE):
         return ""
     try:
@@ -591,12 +593,11 @@ def _build_alert_block():
         return ""
 
     cores = []
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        core = (entry.get("text_core") or "").strip()
-        if core:
-            cores.append(core)
+    if isinstance(entries, list):
+        for entry in nws_alerts.effective_entries(entries, datetime.now(timezone.utc)):
+            core = (entry.get("text_core") or "").strip()
+            if core:
+                cores.append(core)
 
     if not cores:
         return ""

@@ -8,9 +8,9 @@
 # for a separate box running "RDS magic" to poll over HTTP and, when
 # active, play a beep file via VLC into a second StereoTool input.
 # Consolidated onto one box, that middleman is gone -- this script reads
-# the same alert.txt (now local, no HTTP needed -- see ALERT_STATUS in
-# update_local_wx_data.py, unchanged) and, while an alert is active and
-# due, requests the operator-selected FX Cart from IsadoraAir itself
+# the poller's local alert records with their deadlines (alert.txt only
+# until the first poll after an upgrade; see lib/nws_alerts.py) and,
+# while an alert is active and due, requests the operator-selected FX Cart from IsadoraAir itself
 # (WeatherConfig.alert_sound_cart) via the new `fire_fx_cart` management
 # command bridge.
 #
@@ -49,6 +49,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import nws_alerts  # noqa: E402
 from wxconfig import load_weather_config, resolve_weather_data_dir  # noqa: E402
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -115,7 +116,9 @@ def main():
         _save_state({"last_played_iso": None})
         return
 
-    if not ALERT_STATUS.exists():
+    # Expiry-aware: the beep stops when the last qualifying alert ends, even
+    # while NWS is unreachable. ALERT_STATUS alone carries no expiry.
+    if not nws_alerts.beep_due(DATA_DIR, ALERT_STATUS, datetime.now(timezone.utc)):
         _save_state({"last_played_iso": None})
         return
 
