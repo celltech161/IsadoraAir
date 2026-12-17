@@ -16,7 +16,10 @@ canonical logical-voice TTS surface at
 - `wx_forecast.py` -- 1-day/3-day forecast announcements; persona
   selection is automatic from `WeatherConfig.voice_schedule`.
 - `update_local_wx_data.py` -- polls/refreshes the shared weather cache
-  at IsadoraAir's admin-editable `WEATHER_DATA_DIR`.
+  at IsadoraAir's admin-editable `WEATHER_DATA_DIR`, including the NWS
+  alerts of one or more counties (`lib/nws_alerts.py`; rules in
+  `docs/WEATHER_ALERT_COMBINED.md`, "Multi-county NWS alerts"). Alerts
+  do not depend on the local observations.
 - `wx_alert.py` / `wx_alert_beep.py` -- watch/warning detection and the
   on-air alert beep (fires an IsadoraAir FX Cart through the playback
   engine).

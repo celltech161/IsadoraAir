@@ -219,6 +219,88 @@ logic and no state:
 
 Not covered: `amber_poll.py` has its own failure handling and is unchanged.
 
+Since the multi-county work the record has two more kinds, `config` and `partial`, and the fields `counties` and
+`last_complete` (next section).
+
+## Multi-county NWS alerts
+
+### Setting
+
+`WeatherConfig.nws_alert_counties` is a list of 1 to 50 NWS county codes, in any states. NULL (the state after the
+upgrade) means: monitor the single `nws_alert_zone`, exactly as before. `isadoraair/nws_counties.py` holds the only
+validation rules; the admin form, the model's `save()` and the poller all use it, with the shipped catalogue
+(`docs/NWS_COUNTY_CATALOGUE.md`) and no network request.
+
+* A list is usable as a whole or not at all. An unusable one is a failed poll of kind `config`: the last snapshot is
+  kept, and there is no fallback to the single code and no empty success.
+* Forecast-zone codes (`KSZ034`) are refused in a list, because a zone query omits county-based alerts, among them
+  tornado and severe thunderstorm warnings and watches. An existing single forecast-zone code keeps working as
+  before; Weather Setup Status reports it as degraded.
+* `nws_alert_zone` is kept inside a saved list, so software that knows only the single code (a rollback) still
+  watches a selected county. Saving a list without it sets it to the first county, and the admin says so.
+* NWS discovery's Apply sets `nws_alert_zone` as before. If a list is saved and lacks the discovered county, Apply
+  **adds** it and leaves the other counties alone. If the list is unusable or full, nothing at all is applied. Without
+  a list, none is created.
+* The list does not affect AMBER alerts, which have their own six-digit SAME codes.
+* `dump_weather_config` returns the effective list (`nws_alert_counties`), the stored value
+  (`nws_alert_counties_configured`) and `nws_alert_zone`.
+* Weather Setup Status, "NWS Alert Counties", compares the saved counties with those of the last complete answer.
+
+### Request
+
+One request per cycle with one comma-separated `zone` parameter, sorted and without duplicates. (NWS honors only the
+last of several `zone` parameters.) A connection error, timeout, 429 or 5xx is retried after 5 s and 10 s. Each attempt
+may take 12 s and everything together, including name lookup, body and delays, 45 s of real time. HTTP 400 means the
+code list was refused (`config`) and is not retried.
+
+### What an answer may change
+
+| Answer | Adds alerts | Absent alert | Explicit update or cancellation |
+|---|---|---|---|
+| Complete | yes | over | applied |
+| Partial: a damaged record, a further page, contradictory messages (kind `partial`) | yes | kept until its own end | applied if that message is fully valid |
+| Failed: no answer, not a valid alert list, unusable setting | no | kept until its own end | none |
+
+* One event (VTEC office.phenomenon.significance.number, the entry's `key`) can consist of several live messages for
+  different areas with different details. Each stays; they are never reduced to the newest message of the event.
+* A message loses an area only to a fully valid, strictly newer message that names the same area code and belongs to
+  the same VTEC event, or, where one of the two has no VTEC, references it. Areas are compared as NWS issued them: if
+  one of a county's forecast zones is cancelled, the rest of the county stays under the warning.
+* What is left of a partly ended alert is dropped once it covers no monitored county. For county codes that is exact.
+  For forecast zones it can only be proven by the state, so such an alert stays until NWS drops it or it ends; NWS
+  normally removes the superseded message from the active list itself.
+* If two messages contradict each other (one id with different contents, or a cancellation exactly as old as the
+  warning), the warning is kept and the answer counts as partial.
+* An event without VTEC is identified by its CAP id. An update that references it keeps the key, also across the
+  upgrade. Equal sender, name and text never make two such messages one event.
+* Segments of one event with the same text are one entry that lasts until the last of them ends. Different events with
+  the same body (Extreme Heat Warning and Watch) are spoken once, as the more severe one, which keeps its own
+  deadline; the other is preserved in `absorbed`.
+
+The snapshot entries have the additional fields `ugc`, `counties`, `segments` and, where needed, `absorbed`. They are
+outside the spoken fingerprint: a different polling order or coverage alone never repeats an announcement. Removing a
+county that had an alert of its own does change the content, so the alerts still active are announced again.
+`counties` can name a county too many after a partial cancellation of forecast zones, never one too few.
+
+### Alerts without local observations
+
+Alerts are polled, reconciled and coordinated whether or not `latest_weather.json` exists. A damaged file still fails
+the unit, after the alerts were processed.
+
+### End of the beep and of alert wording
+
+`nws_alert_outputs.json` holds every alert in effect with its headline, beep flag and deadline. The beep, the
+temperature announcement and the forecast check the deadline when they run, so they stop on time during an NWS
+outage too. `alert.txt` and `warn.txt` are still written; they are read only until the first poll after an upgrade, and
+then only if at most 15 minutes old.
+
+The deadline is the existing one, the earlier of `expires` (when the message expires) and `ends` (when the event
+ends). For a long event, `expires` can come first: if NWS then cannot be reached, or still lists only the old message,
+the references stop before the event is over. Using the event's end instead is a separate change (E2).
+
+Audio that was already generated is not changed: a temperature or forecast recording made while the alert was in
+effect keeps its wording until the next one is generated. AMBER wording in the forecast is unchanged.
+
 ## Known limitations
 
 * An occurrence carried into `_forced_next_items` from a previous hour's log is not restored after an engine crash or

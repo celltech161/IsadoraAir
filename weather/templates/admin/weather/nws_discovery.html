@@ -34,6 +34,7 @@
 <ul>
   <li>Forecast office/grid: <strong>{{ current.office }} {{ current.grid_x }},{{ current.grid_y }}</strong></li>
   <li>Alert county UGC: <strong>{{ current.alert_zone }}</strong></li>
+  {% if current.alert_counties is not None %}<li>NWS alert counties: <strong>{{ current.alert_counties|join:", " }}</strong></li>{% endif %}
 </ul>
 
 {% if discovery_error %}
@@ -79,6 +80,10 @@
       forecast-zone-only filter would miss. Applying below never substitutes this
       value in.
     </p>
+  {% endif %}
+
+  {% if current.alert_counties is not None %}
+    <p>Your NWS alert counties stay as they are. If the discovered county is not one of them, Apply adds it.</p>
   {% endif %}
 
   <form method="post">

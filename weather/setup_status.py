@@ -74,6 +74,7 @@ _GROUP_TITLES = {
 _EXACT_KEY_GROUPS = {
     "station_location": "configuration",
     "nws_config": "configuration",
+    "nws_alert_coverage": "configuration",
     "announcer_schedule": "configuration",
     "alert_fx_cart": "configuration",
     "notifications": "configuration",
@@ -109,6 +110,7 @@ def group_for_key(key: str) -> str:
 _FRIENDLY_LABELS = {
     "station_location": "Station Location",
     "nws_config": "NWS Lookup",
+    "nws_alert_coverage": "NWS Alert Counties",
     "announcer_schedule": "Announcer Schedule",
     "alert_fx_cart": "Alert FX Cart",
     "notifications": "Failure Notifications",
@@ -217,7 +219,7 @@ def _safe_reverse(url_name, args=None):
 
 def links_for_fact(fact: DiagnosticFact) -> list[tuple[str, str]]:
     links = []
-    if fact.key in ("station_location", "nws_config"):
+    if fact.key in ("station_location", "nws_config", "nws_alert_coverage"):
         url = _safe_reverse("admin:weather_weatherconfig_change", [1])
         if url:
             links.append(("Edit", url))

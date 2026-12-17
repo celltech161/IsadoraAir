@@ -80,6 +80,7 @@ from typing import Any
 from django.conf import settings
 from django.utils import timezone as dj_timezone
 
+from isadoraair import nws_counties
 from library.models import Category, Track
 from . import provenance as provenance_mod
 from .freshness import (
@@ -221,6 +222,7 @@ def get_weather_diagnostics(now=None, data_dir=None, library_root=None) -> Weath
 
     facts.append(_check_station_location(cfg))
     facts.append(_check_nws_config(cfg))
+    facts.append(_check_nws_alert_coverage(cfg, data_dir / NWS_ALERT_FETCH_STATUS_FILENAME, now))
     facts.extend(_check_announcer_schedule(cfg))
     facts.append(_check_alert_fx_cart(cfg))
     facts.append(_check_notifications(cfg))
@@ -322,6 +324,57 @@ def _check_nws_config(cfg: WeatherConfig | None) -> DiagnosticFact:
         summary=f"NWS lookup configured ({cfg.nws_forecast_office} {cfg.nws_forecast_grid_x},{cfg.nws_forecast_grid_y}, zone {cfg.nws_alert_zone}).",
         evidence=evidence,
     )
+
+
+def _read_last_complete_poll(path: Path) -> tuple[list[str] | None, datetime | None]:
+    """``(counties, time)`` of the last complete NWS answer, or ``(None, None)`` when not recorded."""
+    data, error = _load_json_file(path)
+    last = data.get("last_complete") if not error and isinstance(data, dict) else None
+    counties = last.get("counties") if isinstance(last, dict) else None
+    checked_at = _parse_aware_timestamp(last.get("checked_at")) if isinstance(last, dict) else None
+    if checked_at is None or not isinstance(counties, list) or not all(isinstance(c, str) for c in counties):
+        return None, None
+    return sorted(counties), checked_at
+
+
+def _check_nws_alert_coverage(cfg: WeatherConfig | None, status_path: Path, now) -> DiagnosticFact:
+    """Which counties are saved, which were last polled successfully, and why they differ. No network call."""
+    key = "nws_alert_coverage"
+    if cfg is None:
+        return DiagnosticFact(key=key, state="needs_attention", summary=_NO_WEATHER_CONFIG_SUMMARY)
+    codes, source, problems = cfg.alert_coverage()
+    polled, polled_at = _read_last_complete_poll(status_path)
+    evidence = {"saved_counties": codes, "source": source, "legacy_nws_alert_zone": cfg.nws_alert_zone,
+                "last_polled_counties": polled, "last_polled_at": _iso(polled_at) if polled_at else None}
+    if problems:
+        return DiagnosticFact(key=key, state="needs_attention",
+                              summary="The NWS alert county setting is unusable, so alerts are not polled.",
+                              detail=" ".join(problems), evidence=evidence)
+    failure = _read_nws_alert_fetch_failure(status_path, now)
+    if failure is not None:
+        evidence["nws_alert_fetch"] = failure
+    summary = f"Monitoring {', '.join(nws_counties.describe(code) for code in codes)}."
+    state = "ready"
+    if failure is not None and failure["kind"] in ("config", "partial"):
+        state = "needs_attention" if failure["kind"] == "config" else "degraded"
+        summary += f" {_describe_nws_alert_fetch_failure(failure)}"
+    if polled is not None and polled != sorted(codes):
+        added, removed = sorted(set(codes) - set(polled)), sorted(set(polled) - set(codes))
+        changes = "; ".join(part for part in (added and f"not polled yet: {', '.join(added)}",
+                                              removed and f"still in the last snapshot: {', '.join(removed)}") if part)
+        summary += f" This setting is not in effect yet ({changes})."
+        # Normal until the next poll; a fault once a poll with it has failed or polling has stopped.
+        if state == "ready" and (failure is not None or is_stale(_age_seconds(now, polled_at),
+                                                                 CURRENT_DERIVED_FRESHNESS_SECONDS)):
+            state = "degraded"
+    if source == "legacy" and nws_counties.is_forecast_zone(codes[0]):
+        state = "degraded" if state == "ready" else state
+        summary += (" This is a forecast-zone code: tornado and severe thunderstorm warnings and watches are left "
+                    "out. Save the county under NWS Alert Counties.")
+    elif source == "legacy" and not nws_counties.is_known(codes[0]):
+        state = "needs_attention"
+        summary += " This code is not in the NWS county list, so NWS returns no alerts for it."
+    return DiagnosticFact(key=key, state=state, summary=summary, evidence=evidence)
 
 
 def _check_announcer_schedule(cfg: WeatherConfig | None) -> list[DiagnosticFact]:

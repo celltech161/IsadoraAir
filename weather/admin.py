@@ -26,7 +26,8 @@ _WEATHER_ENV_KEYS = ["WEATHER_DATA_DIR"]
 # The only fields nws-discovery/'s Apply action is ever allowed to
 # write -- also the exact set validated via WeatherConfig.full_clean()
 # before that write (see nws_discovery_view).
-_NWS_APPLY_FIELDS = ["nws_forecast_office", "nws_forecast_grid_x", "nws_forecast_grid_y", "nws_alert_zone"]
+_NWS_APPLY_FIELDS = ["nws_forecast_office", "nws_forecast_grid_x", "nws_forecast_grid_y", "nws_alert_zone",
+                     "nws_alert_counties"]
 _WEATHER_CONFIG_AUDIT_FIELDS = (
     "station_lat", "station_lon", "sun_alt_threshold_deg", "nws_alert_zone", "nws_alert_counties",
     "nws_forecast_office", "nws_forecast_grid_x", "nws_forecast_grid_y",
@@ -426,6 +427,10 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                             "only assists filling them in from your station's coordinates -- it "
                             "never runs automatically and never saves without an explicit Apply.",
         }),
+        ("NWS Alert Counties", {
+            "fields": ["alert_counties_summary", "nws_alert_counties_text"],
+            "description": "The counties whose NWS watches, warnings and advisories this station follows.",
+        }),
         ("Announcer Voices", {
             "fields": ["announcer_summary", "voice_schedule"],
             "description": "Click an hour to assign the announcer on duty for that hour, "
@@ -463,7 +468,8 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                             "selection stays entirely operator-controlled).",
         }),
     ]
-    readonly_fields = ["setup_status", "announcer_summary", "nws_summary", "weather_env_link"]
+    readonly_fields = ["setup_status", "announcer_summary", "nws_summary", "alert_counties_summary",
+                       "weather_env_link"]
     autocomplete_fields = ["alert_sound_cart"]
 
     def has_add_permission(self, request):
@@ -481,6 +487,15 @@ class WeatherConfigAdmin(admin.ModelAdmin):
     def save_model(self, request, obj, form, change):
         before = _persisted_weather_config_snapshot(obj) if change else None
         super().save_model(request, obj, form, change)
+        submitted_zone = getattr(form, "cleaned_data", {}).get("nws_alert_zone")
+        submitted_zone = submitted_zone.strip().upper() if submitted_zone is not None else obj.nws_alert_zone
+        if obj.nws_alert_counties and submitted_zone != obj.nws_alert_zone:
+            self.message_user(
+                request,
+                f"The single alert county was set to {nws_counties.describe(obj.nws_alert_zone)} because "
+                f"{submitted_zone or 'the previous value'} is not one of the NWS alert counties.",
+                level=messages.WARNING,
+            )
         _audit_weather_config_change(
             request=request,
             action="update" if change else "create",
@@ -536,14 +551,35 @@ class WeatherConfigAdmin(admin.ModelAdmin):
         discovery_url = reverse("admin:weather_weatherconfig_nws_discovery")
         return format_html(
             "<p>Forecast office/grid: <strong>{} {},{}</strong><br>"
-            "Alert county UGC: <strong>{}</strong></p>"
+            "Alert {}: <strong>{}</strong></p>"
             '<p><a class="button" href="{}">Discover / Validate from Station Location</a> '
             '<span style="color:#888;font-size:0.85em;">Calls api.weather.gov only when you '
             "click this -- never on an ordinary page load, and never saves without an "
             "explicit Apply.</span></p>",
             obj.nws_forecast_office, obj.nws_forecast_grid_x, obj.nws_forecast_grid_y,
-            obj.nws_alert_zone, discovery_url,
+            *(("county UGC", obj.nws_alert_zone) if obj.nws_alert_counties is None
+              else ("counties", ", ".join(obj.alert_coverage()[0]) or "not usable, see below")),
+            discovery_url,
         )
+
+    @admin.display(description="Monitored now")
+    def alert_counties_summary(self, obj):
+        """The saved setting with county names, from the shipped catalogue (no
+        network request). Weather Setup Status says what was last polled."""
+        if obj is None or obj.pk is None:
+            return "(save the configuration first)"
+        codes, source, problems = obj.alert_coverage()
+        if problems:
+            return format_html('<p class="errornote">Not usable, so NWS alerts are not polled: {}</p>',
+                               " ".join(problems))
+        listing = format_html("<ul>{}</ul>", format_html_join(
+            "", "<li>{}</li>", ((nws_counties.describe(code),) for code in codes)))
+        if source == "counties":
+            return listing
+        return format_html("{}<p>{}</p>", listing, (
+            "This is a forecast-zone code: tornado and severe thunderstorm warnings and watches are left out. "
+            "Enter the county code below." if nws_counties.is_forecast_zone(codes[0])
+            else "From the single alert county under Advanced Weather Settings, because no county list is saved."))
 
     def get_urls(self):
         return [
@@ -664,7 +700,7 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                     obj, fields=_NWS_APPLY_FIELDS
                 )
                 office = (request.POST.get("grid_id") or "").strip()
-                county_ugc = (request.POST.get("county_ugc") or "").strip()
+                county_ugc = (request.POST.get("county_ugc") or "").strip().upper()
                 try:
                     grid_x = int((request.POST.get("grid_x") or "").strip())
                 except (TypeError, ValueError):
@@ -680,6 +716,19 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                 obj.nws_alert_zone = county_ugc
 
                 problems = []
+                added_county = None
+                _code, problem = nws_counties.normalize_legacy_code(county_ugc)
+                if problem:
+                    problems.append(problem)
+                elif obj.nws_alert_counties is not None:
+                    # A saved county list is the operator's: the discovered
+                    # county is added when it is missing, never swapped in.
+                    codes, problems = nws_counties.validate_counties(obj.nws_alert_counties)
+                    if not problems and county_ugc not in codes:
+                        codes, problems = nws_counties.validate_counties([*codes, county_ugc])
+                        added_county = county_ugc
+                    if not problems:
+                        obj.nws_alert_counties = codes
                 exclude_fields = [f.name for f in WeatherConfig._meta.fields if f.name not in _NWS_APPLY_FIELDS]
                 try:
                     obj.full_clean(exclude=exclude_fields)
@@ -719,7 +768,10 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                 self.message_user(
                     request,
                     f"Applied discovered NWS values: office {office}, grid {grid_x},{grid_y}, "
-                    f"alert county UGC {county_ugc}.",
+                    f"alert county UGC {county_ugc}."
+                    + (f" {nws_counties.describe(added_county)} was added to the NWS alert counties; the others "
+                       "are unchanged." if added_county
+                       else " The NWS alert counties are unchanged." if obj.nws_alert_counties is not None else ""),
                 )
                 return HttpResponseRedirect(change_url)
 
@@ -736,6 +788,8 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                 "grid_x": obj.nws_forecast_grid_x,
                 "grid_y": obj.nws_forecast_grid_y,
                 "alert_zone": obj.nws_alert_zone,
+                "alert_counties": (None if obj.nws_alert_counties is None
+                                   else [nws_counties.describe(c) for c in obj.alert_coverage()[0]]),
             },
             "discovered": discovered,
             "discovery_error": discovery_error,
