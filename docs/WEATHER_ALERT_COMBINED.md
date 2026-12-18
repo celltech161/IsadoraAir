@@ -1,17 +1,19 @@
-# Combined Weather/AMBER spoken alert (r0137)
+# Combined Weather/AMBER spoken alert (r0137, iWeather)
 
-One spoken announcement, `WxAlert/wx_alert.flac` (one Library Track, title **Weather Alert**), contains every
-currently valid NWS watch/warning and AMBER-family alert. It is an ordinary track inserted at the next track boundary;
+One spoken announcement, `WxAlert/wx_alert.flac` (one Library Track, title **Weather Alert**), reads every new or
+materially changed NWS watch/warning and AMBER-family alert in full and mentions the other NWS alerts in effect by
+their reminders (iWeather; "Announcements, delivery and reminders" below). It is an ordinary track inserted at the next track boundary;
 nothing is mixed over, ducked or interrupted, and the Weather Alert Beep is unchanged.
 
 ## Pieces
 
 | Piece | Role |
 |---|---|
-| `weather_ingest/update_local_wx_data.py` | NWS poll (every 5 min). Writes `active_watches_warnings.json` on a successful fetch only: Watch/Warning entries in effect (not `status` Test/Exercise, not `messageType` Cancel, not VTEC CAN/EXP/UPG, not a non-operational product), with `key` (VTEC office.phen.sig.etn), `expires`, `ends`, and the unchanged `text`/`text_core`, sorted most severe first. Then runs the coordinator, then (only on a headline change, as before) `current_temp.py`. |
+| `weather_ingest/update_local_wx_data.py` | NWS poll (every 5 min) for the configured areas. Writes `active_watches_warnings.json` (iWeather: "The snapshot" below): entries in effect with `key`, spoken fields, `material`, validity and `segments`, in station order. Then runs the coordinator, then renders again routine audio whose alert words are no longer current, then (on a headline change) `current_temp.py`. |
 | `weather_ingest/amber_poll.py` | IPAWS poll (every 5 min). Writes `active_amber_alerts.json` only when the feed AND every candidate CAP message were retrieved AND interpreted (a transport failure, unparseable XML, a missing/empty/undefined mandatory root element -- identifier, sender, sent, status, msgType, scope --, malformed `<references>` (any entry that is not a well-formed `sender,identifier,sent` with a valid CAP dateTime; one bad entry rejects the whole message), an Actual Alert/Update without `<info>` or whose `<info>` lacks a valid category, event, urgency, severity or certainty, or an Actual Cancel referencing nothing keeps the previous snapshot; optional CAP elements are not required). Candidates are the feed entries classified with a configured event AND state, plus -- only while an Actual alert of interest is held -- entries whose summary LACKS an event and/or state classification (an info-less Cancel can look like that); at most `MAX_UNCLASSIFIED_CAP_FETCHES` (25) of those per cycle, above which the cycle keeps the previous snapshot. Entries classified with another event or state are never fetched. Root fields are parsed without `<info>` (a Cancel may have none). Only `status` Actual messages have authority: an Actual Cancel retires what it references, an Actual Update supersedes what it references (chains, any feed order). A reference names a message by its complete CAP 1.2 identity -- the referenced sender, identifier and sent time -- never by identifier alone: sender and identifier match exactly, `sent` is compared as the instant it denotes (16:00-06:00 equals 22:00+00:00), and the referencing message's own sender is irrelevant; another sender's alert sharing an identifier is left active; Test/Exercise/System/Draft messages never air and never cancel or supersede anything. Writes `[]` when AMBER is disabled. Then runs the coordinator. |
 | `weather_ingest/wx_alert.py` | **The coordinator** and the only producer of `wx_alert.flac`. `amber_alert.py` is a wrapper that runs it. |
-| `WEATHER_DATA_DIR/wx_alert_state.json` | The coordinator's record (`isadoraair/wx_alert_state.py`): `generation`, content `fingerprint`, `active`, `valid_until`, `published_at`, the published file's `audio` identity, `sources`, `excluded`, `last_error`. |
+| `WEATHER_DATA_DIR/wx_alert_state.json` | The coordinator's record (`isadoraair/wx_alert_state.py`, schema 2): `generation`, `items` (what it says: source, key, kind full/reminder, text) and their `fingerprint`, `active`, `valid_until`, `published_at`, the published file's `audio` identity, `announced`, `delivered_at`, `last_delivered_at`, `sources`, `excluded`, `last_error`. |
+| `manage.py wx_alert_delivery` | Read-only: when the generation published at a given time first aired (`played_at`), for the coordinator. |
 | `library/services/wx_alert_playout.py` + engine | Idempotent synchronization of `insert_urgent` WxAlert nudges, the final deck-open check, and carrying a pending occurrence across hour adoption. |
 
 ## Coordinator pass (under `WEATHER_DATA_DIR/.wx_alert_coordinator.lock`, bounded wait)
@@ -23,16 +25,17 @@ nothing is mixed over, ducked or interrupted, and the Weather Alert Beep is unch
    changes nothing: no first-run baseline is recorded (it waits for every source), and an existing announcement is
    neither withdrawn nor shrunk (`last_error` records a missing/unreadable snapshot). The engine refuses to start an
    occurrence it cannot verify against the current sources (below), so nothing obsolete is authorized meanwhile.
-2. Drop entries past their authoritative end (NWS: earliest of `expires`/`ends`; AMBER: `expires`) -- this keeps
-   working during a feed outage -- and entries with no authoritative end at all (conservatively excluded and listed
-   in `excluded`; there is no arbitrary validity extension).
-3. Fingerprint the spoken content: `[source, alert identity, exact spoken text]`, NWS first, then AMBER sorted by
-   event and identifier. Advisories, headlines and feed order never change it.
-4. * **First run** (no record): record the current content as an un-announced baseline (the existing "first run is
-     silent" rule). Every later genuine change is announced.
-   * **Unchanged**: no synthesis and no publication. While an announcement is active, refresh `valid_until` if the
-     sources extended it and send the idempotent engine nudge (this is the retry path).
-   * **Nothing in effect**: new generation, `active: false`. No pending occurrence may start.
+2. Apply validity (NWS: an entry's description while `detail_until`, its reminder while `valid_until`; AMBER and
+   older entries: `expires`/`ends`) -- this keeps working during a feed outage -- and exclude entries with no
+   authoritative end at all (listed in `excluded`).
+3. If the pending generation has aired (`wx_alert_delivery`), retire it and record its full readings as `announced`.
+4. Decide what to say: the full description of every alert that is new or materially changed, then the reminders of
+   the other NWS alerts; else, with timed reminders on and their interval passed, the reminders; else nothing.
+5. * **First run** (no record) and **upgrade** (an r0165 record): the alerts in effect are recorded as already
+     announced (the existing "first run is silent" rule). Every later genuine change is announced.
+   * **Unchanged and not yet aired**: no synthesis and no publication; refresh `valid_until` and send the idempotent
+     engine nudge (this is the retry path).
+   * **Nothing to say**: new generation, `active: false`. No pending occurrence may start.
    * **Changed**: synthesize every clip (all-or-nothing), concatenate one calibrated FLAC, re-check that the sources
      did not change meanwhile (else discard the candidate unpublished; the next pass publishes the latest), publish
      through the guarded `publish_weather_asset` command, record the new generation
@@ -40,7 +43,8 @@ nothing is mixed over, ducked or interrupted, and the Weather Alert Beep is unch
      unless the sources changed while publication ran, in which case no nudge is sent (the generation is already
      refused by the engine) and the pass the changing poller started replaces it.
 
-   The steps are separate, and each failure is retried differently:
+   The steps are separate, and each failure is retried differently (a delivery question that cannot be answered
+   leaves everything as it is, records `last_error` and is asked again next pass):
 
    | Step | On success | On failure |
    |---|---|---|
@@ -54,8 +58,9 @@ nothing is mixed over, ducked or interrupted, and the Weather Alert Beep is unch
 ## Engine
 
 * **Authorization** (both synchronization and deck open): the generation must be active and unexpired, its recorded
-  audio must be the file on disk, AND the current source snapshots must still produce exactly this generation's
-  content fingerprint (`isadoraair.wx_alert_state.playback_decision`, local file reads only). A cancellation, update
+  audio must be the file on disk, every item must still be exactly what the current source snapshots say for that
+  alert (description still current, or reminder still in effect), AND no current alert with new content may be
+  missing from it (`isadoraair.wx_alert_state.playback_decision`, local file reads only). A cancellation, update
   or expiry committed by a poller therefore takes effect immediately -- also while publication runs and in the
   interval before the coordinator has replaced the announcement -- without any lock shared between pollers and the
   coordinator (snapshots are replaced atomically and read whole). Unknown sources never authorize.
@@ -219,206 +224,168 @@ logic and no state:
 
 Not covered: `amber_poll.py` has its own failure handling and is unchanged.
 
-Since the multi-county work the record has two more kinds, `config` and `partial`, and the fields `counties` and
-`last_complete` (next section).
+Since iWeather the record has two more kinds, `config` and `partial`, and the fields `counties` (the areas polled)
+and `last_complete` (the last complete answer: time and areas), shown by Weather Diagnostics' NWS coverage fact.
 
-## Multi-county NWS alerts
+## iWeather NWS alerts
 
-### Setting
+iWeather (first release) is the native alert foundation: several areas in one request, one snapshot, spoken text that
+says where and until when, announcements of what is new only, delivery from the engine's own evidence, timed
+reminders for stations without Weather rotation slots, and routine audio that drops ended alerts within one poll.
+No personal weather station is needed for any of it.
 
-`WeatherConfig.nws_alert_counties` is a list of 1 to 50 NWS county codes, in any states. NULL (the state after the
-upgrade) means: monitor the single `nws_alert_zone`, exactly as before. `isadoraair/nws_counties.py` holds the only
-validation rules; the admin form, the model's `save()` and the poller all use it, with the shipped catalogue
-(`docs/NWS_COUNTY_CATALOGUE.md`) and no network request.
+### Coverage and the new-station gate
 
+`WeatherConfig.nws_alert_areas` is one home county followed by up to seven more NWS counties or public forecast zones,
+in any states (8 at most). NULL (the state after the upgrade) means the single `nws_alert_zone`, exactly as before.
+`isadoraair/nws_counties.py` holds the only validation rules (admin form, model and poller), with the shipped county and
+zone catalogues (`docs/NWS_COUNTY_CATALOGUE.md`) and no network request.
+
+* The home area must be a county: a forecast-zone query omits county-based alerts such as tornado and severe
+  thunderstorm warnings. Additional forecast zones are allowed.
 * A list is usable as a whole or not at all. An unusable one is a failed poll of kind `config`: the last snapshot is
-  kept, and there is no fallback to the single code and no empty success.
-* Forecast-zone codes (`KSZ034`) are refused in a list, because a zone query omits county-based alerts, among them
-  tornado and severe thunderstorm warnings and watches. An existing single forecast-zone code keeps working as
-  before; Weather Setup Status reports it as degraded.
-* `nws_alert_zone` is kept inside a saved list, so software that knows only the single code (a rollback) still
-  watches a selected county. Saving a list without it sets it to the first county, and the admin says so.
-* NWS discovery's Apply sets `nws_alert_zone` as before. If a list is saved and lacks the discovered county, Apply
-  **adds** it and leaves the other counties alone. If the list is unusable or full, nothing at all is applied. Without
-  a list, none is created.
-* The list does not affect AMBER alerts, which have their own six-digit SAME codes.
-* `dump_weather_config` returns the effective list (`nws_alert_counties`), the stored value
-  (`nws_alert_counties_configured`) and `nws_alert_zone`.
-* Weather Setup Status, "NWS Alert Counties", compares the saved counties with those of the last complete answer.
+  kept, with no fallback to the single code and no empty success.
+* Admin: the home county with a type-ahead list; additional areas in Django's searchable two-box selector (name, state
+  and code), duplicates and the limit refused. NWS discovery's Apply makes the discovered county home and keeps the old
+  home as an additional area.
+* **New station:** `WeatherConfig.load()` creates a new station's row with `alert_confirmation_required`. Until an
+  operator confirms the areas (`alerts_confirmed_at`), alerts are polled and recorded, but nothing is announced,
+  reminded, beeped or sent as alert text (`alerts_enabled` is False in `dump_weather_config`; every spoken field of the
+  snapshot is empty and `beep` is False). An upgraded station keeps alerts on, unchanged. Weather Diagnostics' NWS
+  coverage fact says when alerts are held.
+* **Alert types** (`WeatherAlertType`, drag-sortable): announce, reminder, beep and critical, each independent.
+  Filled in once from the earlier rules (Watch/Warning announced and reminded, the beep trigger list's substring
+  match -- an empty list stays empty -- and the WRJE priority order). Types not in the list: announced when a Watch or
+  Warning, reminded, and beeped by the trigger list.
+* **Order:** critical types first when `critical_override_enabled`, then alerts in the home county, then the type
+  order.
 
 ### Request
 
-One request per cycle with one comma-separated `zone` parameter, sorted and without duplicates. (NWS honors only the
-last of several `zone` parameters.) A connection error, timeout, 429 or 5xx is retried after 5 s and 10 s. Each attempt
-may take 12 s and everything together, including name lookup, body and delays, 45 s of real time. HTTP 400 means the
-code list was refused (`config`) and is not retried.
+One request per cycle with one comma-separated `zone` parameter, sorted and without duplicates (NWS honors only the
+last of several `zone` parameters). A connection error, timeout, 429 or 5xx is retried after 5 s and 10 s. Each attempt
+may take 12 s and everything together 45 s of real time. HTTP 400 means the code list was refused (`config`) and is not
+retried. Records whose `status` is not Actual are never used.
 
-### What an answer may change
+### The snapshot
+
+`active_watches_warnings.json` is the one NWS record every consumer reads: the coordinator, the engine, the beep, the
+temperature announcement and the forecasts. It is replaced atomically. There is no second state file and no history
+across polls.
 
 | Answer | Adds alerts | Absent alert | Explicit update or cancellation |
 |---|---|---|---|
 | Complete | yes | over | applied |
-| Partial: a damaged record, a further page, unusable pagination information, contradictory messages (kind `partial`) | yes | kept until its own end | applied as far as that message is valid evidence |
-| Failed: no answer, not a valid alert list, unusable setting | no | kept until its own end | none |
+| Partial: a damaged record, a further page, unusable pagination, contradictory messages (kind `partial`) | yes | kept until its own end | applied, per VTEC event and area, as far as that message is valid evidence |
+| Failed: no answer, not a valid alert list, unusable setting; or the snapshot cannot be written (`local`) | no | kept until its own end | none |
 
-* One event (VTEC office.phenomenon.significance.number, the entry's `key`, and its year: see "Identity") can consist of several live messages for
-  different areas with different details. Each stays; they are never reduced to the newest message of the event.
-* An answer is complete only if it has no `pagination` member, as every recorded complete NWS answer. A valid
-  `pagination.next` means further pages (they are not fetched). Anything else there, including `null`, `{}` and
-  `"next": false`, is invalid and makes the answer partial.
-* A message loses an area only to a strictly newer message whose CAP fields are all valid, which names the same area
-  code and ends or restates the same event, or, where one of the two has no VTEC, references it and is a CAP cancellation
-  or about the same kind of alert. Areas are compared as NWS issued them: if one of a county's forecast zones is
-  cancelled, the rest of the county stays under the warning.
-* A VTEC element counts only as a whole (NWSI 10-1703: class, action, office, phenomenon, significance, number and both
-  time groups). NWS omits the parameter when a message has no VTEC, so a supplied `null`, empty or otherwise unusable
-  value is damaged, not absent. A damaged one makes the answer partial and is never a reason to end, replace or extend anything. It
-  does not weaken the valid elements beside it, nor a CAP cancellation that references its message.
-* Every element applies to its own event, in the areas of its message, whatever the order. A message with `UPG` or
-  `CAN` for one event and `NEW`, `EXA`, `EXB`, `CON`, ... for another therefore ends the first and starts the second.
-  An `UPG` ends nothing while the event it upgrades to may be the unreadable element. If one message both ends and
-  continues an event, the event continues. A message about several events stays until all of them have ended.
-* What ended stays ended for older messages, also in later answers and after a restart: see "State".
-* What is left of a partly ended alert is dropped once it covers no monitored county. For county codes that is exact.
-  For forecast zones it can only be proven by the state, so such an alert stays until NWS drops it or it ends; NWS
-  normally removes the superseded message from the active list itself.
-* If two messages contradict each other (one id with different contents, or a cancellation exactly as old as the
-  warning), the warning is kept and the answer counts as partial.
-* An event without VTEC is identified by its CAP id. An update that references it keeps the key, also across the
-  upgrade. Equal sender, name and text never make two such messages one event.
-* Segments of one event with the same text are one entry that lasts until the last of them ends. Different events
-  whose whole text is identical, places and protective instructions included (Extreme Heat Warning and Watch), are
-  spoken once, as the more severe one; the others are preserved in `absorbed` with their own area and
-  deadline. Each is updated, cancelled and expired on its own. When the spoken one ends, the next poll gives the other
-  its own entry and it is announced, also when that poll fails. Only the generated opening "A <its own event> is in effect." is left out of
-  the comparison; any other difference, also in the first sentence, makes both be spoken. A text of one sentence is
-  never shared.
+* Within one answer, live messages are grouped per VTEC event (office.phenomenon.significance.number, the entry's
+  `key`; a message without VTEC is identified by its CAP id, and an update that references it keeps the key). One
+  event can consist of several live messages for different areas with different details; each stays.
+* An answer is complete only if it has no `pagination` member. A valid `pagination.next` means further pages (not
+  fetched); anything else there makes the answer partial.
+* A message ends or replaces an earlier one only for the VTEC events it names, in the areas it names, or by reference.
+  A VTEC element counts only as a whole; a damaged one makes the answer partial and ends nothing.
+* A partial answer carries the earlier segments still in effect, less the areas a message of this answer, at least as
+  new, ends or restates; it never merges different descriptions, areas or deadlines of one event.
+* Carried segments are dropped once provably outside the configured areas (a county removed by the operator ends its
+  alerts at once). The current answer is trusted as NWS selected it.
+* Segments of one event with the same description become one entry with a `segments` list (areas and validity each).
+  NWS siblings with one text (Extreme Heat Warning and Watch) are read once, by the first in order; the other keeps its
+  own validity and reminder and is read in full when the first has ended.
 
-The snapshot entries have the additional fields `ugc`, `counties`, `segments` and, where needed, `absorbed`. They are
-outside the spoken fingerprint: a different polling order or coverage alone never repeats an announcement. Removing a
-county that had an alert of its own does change the content, so the alerts still active are announced again.
-`counties` can name a county too many after a partial cancellation of forecast zones, never one too few.
+### Validity
 
-### Identity
+Every segment carries two deadlines, applied by each consumer at each use (the engine, the coordinator, the beep, the
+temperature announcement and the forecasts), so they hold between polls and during an outage:
 
-* **A CAP id is one message with one content.** If an id returns with other content, the version received first counts
-  for endings; the new one is no evidence and the answer is partial.
-* **An event is its VTEC key and the year (UTC) NWS issued it in.** The numbers start again at 0000 UTC on January 1,
-  and an event that began before keeps its old number until it is over (NWSI 10-1703). The year comes from, in this
-  order: the action `NEW` (year of `sent`); a message it references; the earliest of its begin time and the `sent` times
-  of its references; an end in an earlier year; the end time it shares with a known event of that key (only `EXT` and
-  `EXB` change an event's end). Otherwise it is the current year, except in January: there an ending that fits no known
-  event ends nothing, and a live message is an event of its own.
-* The entry's `key` in the snapshot stays without the year, as before.
+* `detail_until` -- the full description may be read: the earlier of the message's `expires` and `valid_until`.
+* `valid_until` -- the alert is in effect (its short reminder, the beep): the earlier of the event's end (`ends`, else
+  `expires`) and **24 hours after the newest NWS evidence** for it (`evidence_at`).
 
-### State
+`evidence_at` is the poll time for a complete answer. For a partial answer it is the newest message's `sent`, and an
+earlier identical segment keeps its own evidence only if that is newer: the same old information appearing again in
+another incomplete answer never extends it. A genuinely new message in a partial answer is valid on its own, also after
+a long incomplete period.
 
-`WEATHER_DATA_DIR/nws_alert_state.json` holds all that one answer led to: the snapshot entries, the beep and headline
-records, and the evidence (for each valid message its id, a digest of its content, times, areas, VTEC elements and
-references). `active_watches_warnings.json` is the part the coordinator, the engine and the forecast read, unchanged in
-place, name and format.
+After `detail_until` the description is not read again as though it were current; the reminder becomes "According to
+the last update from the National Weather Service, a ... remains in effect for ... until ...". Weather Diagnostics
+names such alerts ("only its short reminder airs").
 
-**Commit point.** A revision of the state names the SHA-256 of its snapshot and is valid only while exactly that
-snapshot is in place. The poller first replaces the state file, which then holds the new revision and the one still
-valid, and then the snapshot. The replacement of the snapshot is the one moment at which the announcement, the beep,
-the wording and the history change.
+### Spoken content
 
-| Interrupted | Readers until the next poll | Next poll, also without an answer from NWS |
-|---|---|---|
-| before the state was replaced | old revision | old revision; the answer is fetched again |
-| after that, before the snapshot was replaced | old revision | finishes the prepared revision first |
-| after the snapshot was replaced | new revision | new revision; `warn.txt` and `alert.txt` are rewritten |
+Each entry opens with the hazard, this station's affected areas and the end in the station's time zone, followed by
+what NWS says and its instructions:
 
-* A failed write of the snapshot changes nothing; it is recorded as `local` and the next poll finishes it.
-* If the state itself cannot be written, an ending could not be remembered, so none is applied. New warnings are still
-  added to the snapshot, which keeps its old time and therefore soon shows as stale in Weather Health.
-* Evidence is used on every answer, complete or partial. A message is refused only for an event and an area that a
-  **newer** message has ended, or whose newer validity (the earlier of `expires` and `ends`) has passed. Anything sent
-  later, other areas and other events are unaffected. It is not a list of blocked events.
-* A newer message that is still in effect does not refuse an older one from the history alone: if the newer alert were
-  lost, an older version is better than silence.
-* **Evidence is kept for 7 days after a message was sent, and a message older than 7 days is not used.** The two limits
-  are one constant, so no message can outlive the evidence against it, whatever end it states. There is no limit by
-  number. Messages expire about 30 hours after they are sent at the latest (recorded national answers).
-* A message dated more than an hour in the future can be announced but ends nothing and is not remembered.
+> A Severe Thunderstorm Warning is in effect for Kent and Sussex counties in Delaware and Caroline and Talbot counties
+> in Maryland until 10:15 PM. At 9:23 PM, a severe thunderstorm was located over Agner, ... For your protection move to
+> an interior room on the lowest floor of a building.
 
-### Cold start and recovery
+* Areas follow local usage: counties and parishes said together, independent cities, Alaska boroughs and territories
+  as named, "the ... area" for a forecast zone, the state when states mix; home area first.
+* The end is said without a day within 12 hours, else with the weekday (within 6 days) or the date.
+* Statements continuing a convective warning speak the storm's current position. NWS times ("923 PM") are spoken as
+  times; time zones are not read out.
+* `reminder` is the opening sentence; `reminder_stale` its "according to the last update" form.
+* `material` decides whether an alert is new: the event, what NWS says and advises (without the storm's latest
+  position), the advertised end and the NWS areas. Message ids, send times, headline wording, the order and the
+  station's own coverage are not material. An added area is material; a removed one is not.
 
-A missing, unusable or outdated state cannot say which alerts NWS has ended since. The poller then works with what it
-has, but marks it: `unverified_since` in `nws_alert_fetch_status.json`, and "NWS Alert Counties" in Weather Setup Status
-shows "Earlier NWS cancellations may be unknown here". **Only a complete answer from NWS clears this.** Until then
-warnings are announced and known ends apply, but an older message in a partial answer could announce an ended alert
-again, until that message's own end.
+### Announcements, delivery and reminders
 
-| Situation | What happens |
-|---|---|
-| Fresh installation, first poll after the upgrade | No state. Entries of the old snapshot are carried. Unverified until the first complete answer. |
-| Normal restart | Nothing is lost; an interrupted publication is finished. |
-| State missing, unreadable or not valid | Logged. The snapshot's alerts are carried to their ends. Unverified. |
-| Snapshot missing or damaged | Restored from the state. |
-| Files from a backup | Alerts past their end stay ended. Unverified if the last answer in them is more than an hour old or the two files do not belong together; a younger copy counts like a short outage. |
-| NWS unreachable | Known alerts run to their ends. Unverified once the last answer is more than an hour old. |
-| NWS reachable again | The next complete answer replaces everything and clears the mark. |
+The coordinator (`weather_ingest/wx_alert.py`, "Coordinator pass" above) reads an alert's full description when it is
+new or materially changed, and only until that reading has actually aired. Delivery is the engine's air-start
+evidence: the earliest `played_at` of an occurrence claimed for the generation, asked through the read-only
+`manage.py wx_alert_delivery --published-at` while a generation is pending. An aired generation is retired and its
+readings are recorded in the state's `announced` (pruned once each alert has ended), so a restart never replays them.
 
-**Procedure** after an installation, a restore or a long outage:
+* An announcement reads what is new first, then mentions the other NWS alerts in effect by their reminders.
+* A reading that has not aired is never dropped: if another alert ends first, the replacement still reads it.
+* The engine refuses a pending generation while a current alert with new content is missing from it; the poll that
+  committed it runs the coordinator, which replaces the generation.
+* **KOGR's rotation reminders** (the temperature announcement's alert reminders and the forecasts' descriptions) are
+  unchanged.
+* **Timed reminders** (`timed_reminders_enabled`, `timed_reminder_interval_minutes`, default 30, 10-240), for stations
+  without Weather rotation slots: a reminder of every NWS alert in effect once the interval since the last alert that
+  actually aired has passed. A pending reminder stays due; it never replaces an announcement that has not aired; an
+  initial or changed alert does not wait for the interval. AMBER alerts are never reminded. Off by default.
 
-1. Keep an independent source of emergency alerts monitored (the EAS receiver, a NWS weather radio).
-2. Start the NWS poller and wait for one complete answer. In Weather Setup Status, "NWS Alert Counties" must be ready,
-   name the right counties and show a current time.
-3. Compare the alerts on the station with the current list for these counties at weather.gov.
-4. Only then end the independent monitoring.
+### Routine audio with alert words
 
-**Backups.** Do not add these files to the station backup, and do not copy them from an older station directory. They
-describe minutes, not configuration; a restored copy is at best unverified, and one complete answer rebuilds everything.
-If a copy was restored anyway, nothing needs to be deleted: follow the procedure. Do not delete the files during active
-weather.
+The temperature announcement and the forecasts are rendered on their own schedules (a forecast only a few times a day)
+and air in rotation until the next render. Each records, after a successful delivery, the alert lines it spoke and its
+own command (`WEATHER_DATA_DIR/alert_words/<product>.json`; only `current_temp.py` and `wx_forecast.py` may be named).
+After every NWS poll, a product whose recorded lines are no longer what it would say now -- cancelled, ended, message
+expired, description changed -- is rendered again at once (synchronously, 300 s limit; retried after the next poll on
+failure). Bound: one poll (5 minutes) plus a render. A product that spoke no alert is never re-rendered by this; new
+alerts reach the forecasts at their next scheduled render, and the temperature keeps its headline-change trigger.
 
-### Invariants
+### Weather media analysis (D4-P)
 
-Permanent tests: `test_nws_alerts_state.py` and `test_nws_alerts_authority.py`. `InvariantTests` checks them together,
-with random deliveries, partial answers, outages and interruptions across a new year.
-
-* **A.** Distinct events keep independent identities, also with the same number in another year.
-* **B.** A message changes only the areas it names.
-* **C.** Older or contradictory information never reverses a newer valid update.
-* **D.** An incomplete answer never establishes an all-clear.
-* **E.** An expired message is never eligible again, and none is eligible longer than 7 days.
-* **F.** What is spoken once for several events is identical in every word about place and protection.
-* **G.** Announcement, beep, wording and history belong to one revision at every moment, also after an interruption.
-
-### Installation notes
-
-* Quiesce every program that reads or writes these files, and record each timer's state first. The set differs per
-  station, so take it from `systemctl list-timers --all` and `list-units --all`, not from this list. On KOGR: the NWS
-  and AMBER pollers, the temperature announcement, the four forecast timers and the WxAlert beep timer. Wait for running
-  one-shot services to finish. Afterwards restore exactly the recorded states; a timer that was off stays off.
-* Until polling has resumed and Weather Setup Status shows a current complete answer, follow "Cold start and recovery".
-* Restart Gunicorn first, then Monitoring. The engine needs no restart for this change: it reads the same snapshot and
-  state contracts as before. (It does load the Weather model and admin at its next start, like every Django process.)
-* The Update Center only moves forward. Recover an interrupted update by running the same target again or by installing
-  a corrective release; returning a whole station to an earlier state is a restore from backup. Putting back only the
-  old code on a station with several counties would silently monitor one of them.
-* A fetch whose time limit was reached can leave its worker thread waiting until the one-shot program exits; it cannot
-  change any file.
+`Category.analysis_backend` (nullable) overrides the global analysis backend for one category, through one resolver
+(`library/services/analysis_backend.py`) used by guarded preparation, Track synchronization and every reanalysis entry
+point. Weather categories (including WxAlert) are set to D4-P when blank; an operator's explicit choice is kept. D4-P is
+not activated globally and existing media is not reanalyzed.
 
 ### Alerts without local observations
 
-Alerts are polled, reconciled and coordinated whether or not `latest_weather.json` exists. A damaged file still fails
-the unit, after the alerts were processed.
+Alerts are polled, reconciled and coordinated whether or not `latest_weather.json` exists.
 
-### End of the beep and of alert wording
+### Installation notes
 
-The state holds every alert in effect with its headline, beep flag and deadline. The beep, the
-temperature announcement and the forecast check the deadline when they run, so they stop on time during an NWS
-outage too. `alert.txt` and `warn.txt` are still written; they are read only while no state belongs to the snapshot
-(first poll after an upgrade, lost state), and then only if at most 15 minutes old.
-
-The deadline is the existing one, the earlier of `expires` (when the message expires) and `ends` (when the event
-ends). For a long event, `expires` can come first: if NWS then cannot be reached, or still lists only the old message,
-the references stop before the event is over. Using the event's end instead is a separate change (E2).
-
-Audio that was already generated is not changed: a temperature or forecast recording made while the alert was in
-effect keeps its wording until the next one is generated. AMBER wording in the forecast is unchanged.
+* Migrations `library.0110` and `weather.0010` are additive (nullable or literal-default fields, one help-text-only
+  change, one new model).
+* Restart Gunicorn, Monitoring and the **engine**: the shared reader changed (state schema 2, per-item validity).
+  An engine still running older code refuses every schema 2 record (no alert can start) until it is restarted.
+* The first coordinator pass replaces an r0165 record silently: alerts in effect count as already announced, the
+  generation continues. Install when no spoken alert is pending.
+* Until the first NWS poll after installation, the beep and the alert wording of routine audio rely on the new
+  snapshot fields and stay off (`alert.txt`/`warn.txt` are no longer read); they return at that poll (5 minutes).
+* Quiesce, recording each timer's state first: the NWS and AMBER pollers, the temperature announcement, the four
+  forecast timers and the WxAlert beep timer, and wait for running one-shot services and coordinator children. Restore
+  exactly the recorded states afterwards.
+* The Update Center only moves forward. Putting back only the old code on a station with several areas would silently
+  monitor one of them.
 
 ## Known limitations
 
@@ -437,8 +404,17 @@ effect keeps its wording until the next one is generated. AMBER wording in the f
   seen. The live feed's typical count of unclassified entries has not been measured from this host.
 * Validity follows the upstream feeds with up to one poll interval of lag (5 minutes); within that, the engine applies
   each committed snapshot and every known expiration immediately.
-* Alerts present at the first run after installation are recorded as the baseline and are not announced until the
-  effective content changes.
+* Alerts present at the first run after installation, or at the upgrade from r0165, count as already announced and
+  are read in full only when they change materially.
+* There is no history across polls: an event that ended and is listed again in a later incomplete answer (an older
+  message still served) is in effect again until its own end, and read in full again if its material differs from
+  what aired.
+* While AMBER is enabled but its snapshot is missing or unreadable, no NWS alert can start either (the sources are
+  verified together). Weather Diagnostics names this; a station must either run the AMBER poller or turn AMBER off.
+* Routine audio is rendered again within one NWS poll plus a render after its alert words stop being current, not
+  instantly; a render that fails is retried after the next poll.
+* A material change is decided by the normalized text: an NWS rewording of the hazard or instructions is read in full
+  again, as is an extension of the end.
 
 ## Read-only preflight before release acceptance (each station)
 

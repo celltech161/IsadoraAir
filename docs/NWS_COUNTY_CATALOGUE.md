@@ -1,8 +1,10 @@
-# NWS county catalogue
+# NWS county and zone catalogues
 
-`isadoraair/data/nws_counties.json` lists the NWS county codes with county name, state and six-digit SAME code. It
-validates `WeatherConfig.nws_alert_counties`, shows names in the admin, and tells the poller which counties a
-zone-based alert covers. It is read from disk; nothing in IsadoraAir downloads it.
+`isadoraair/data/nws_counties.json` lists the NWS county codes with county name, state and six-digit SAME code.
+`isadoraair/data/nws_zones.json` lists the NWS public forecast zones with name and state. Together they validate
+`WeatherConfig.nws_alert_areas` (a home county and up to seven more counties or zones), show names in the admin and in
+spoken alerts, and tell the poller which configured areas an alert covers. Both are read from disk; nothing in
+IsadoraAir downloads them.
 
 ## Source
 
@@ -49,4 +51,29 @@ python3 weather_ingest/tools/build_nws_county_catalogue.py --zones PATH/zones-co
 
 The tool stops on incomplete or contradictory sources. The same sources always give the same file; `--check` compares
 without writing. Review the difference: a removed county makes every saved list that contains it unusable until the
-operator edits it. Then run `weather_ingest.tests.test_nws_counties`.
+operator edits it. Then run `weather_ingest.tests.test_nws_areas`.
+
+## Public forecast zones
+
+| | |
+|---|---|
+| Source | `https://api.weather.gov/zones?type=public&include_geometry=false` |
+| Acquired | 2026-12-17 |
+| Zones | 4,080 |
+| Integrity | SHA-256 of the source file and of the zone table in the file's `meta`, verified on every load like the county table |
+
+A zone may be an additional area, never the home area: a forecast-zone query omits county-based alerts, among them
+tornado and severe thunderstorm warnings and watches. A recorded combined request for a county and two zones
+(`weather_ingest/tests/fixtures/nws/combined_county_zone_lookup.json`) confirms that one request answers the union of
+its parts. To update, download the source the same way:
+
+```bash
+curl -sS -A "weather-zone-catalogue" -H "Accept: application/geo+json" -o zones-public.json "https://api.weather.gov/zones?type=public&include_geometry=false"
+```
+
+```bash
+python3 weather_ingest/tools/build_nws_zone_catalogue.py --zones PATH/zones-public.json --acquired YYYY-MM-DD
+```
+
+`--check` compares without writing. A removed zone makes every saved list that contains it unusable until the operator
+edits it. Then run `weather_ingest.tests.test_nws_areas`.
