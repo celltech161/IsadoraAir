@@ -45,6 +45,7 @@ import re
 import fcntl
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import nws_alerts
@@ -87,6 +88,10 @@ ALERTS_ENABLED = CFG.get("alerts_enabled", True) is not False
 # The station's alert types in priority order (see isadoraair/nws_alert_types.py for unlisted types).
 ALERT_TYPES = CFG.get("alert_types") if isinstance(CFG.get("alert_types"), list) else []
 CRITICAL_FIRST = CFG.get("critical_override_enabled") is True
+try:
+    STATION_TZ = ZoneInfo(CFG.get("station_timezone") or "")
+except (ZoneInfoNotFoundError, ValueError):
+    STATION_TZ = None                  # the system's local time
 # Weather Alert Beep activation state (the repeating sonar/ping FX Cart
 # fired via wx_alert_beep.py -> fire_fx_cart -- see ALERT_SOUND_TRIGGER_
 # EVENTS below). Deliberately NOT the spoken WxAlert statement pipeline
@@ -510,6 +515,8 @@ def normalize_times_for_tts(text):
             return f"{hour_str} {ampm}"
         return f"{hour_str}:{minute} {ampm}"
 
+    # NWS text writes "923 PM" and "1015 PM": hours and minutes without a colon.
+    text = re.sub(r"\b(1[0-2]|0?[1-9])([0-5]\d)\s*(AM|PM)\b", r"\1:\2 \3", text, flags=re.IGNORECASE)
     pattern = r"\b(\d{1,2})(?::(\d{2}))?\s*(AM|PM)\b"
     out = re.sub(pattern, _repl, text, flags=re.IGNORECASE)
     return " ".join(out.split())
@@ -612,17 +619,26 @@ def _extract_nws_headline(props):
         return _sentence_case(values[0].strip())
     return None
 
+# Where the storm is now: a bullet in a new warning ("* At 923 PM EST, ..."), the first paragraph of a statement that
+# continues it ("At 942 PM EST, ...", no bullet).
+_STORM_POSITION_RE = re.compile(
+    r"(?:\*\s*|(?:^|\n\s*\n)\s*)(At\s+\d{1,2}:?\d{2}\s*[AP]M\b.*?)(?=\n\s*\n|\n\s*HAZARD\.\.\.|\Z)",
+    re.IGNORECASE | re.DOTALL)
+
+
 def _extract_storm_location_sentence(description):
     if not description:
         return None
-    m = re.search(
-        r"\*\s*(At\s+\d{1,2}:?\d{2}\s*[AP]M.*?)(?=\n\s*\n|\n\s*HAZARD\.\.\.|\Z)",
-        description, re.IGNORECASE | re.DOTALL
-    )
+    m = _STORM_POSITION_RE.search(description)
     if not m:
         return None
     body = " ".join(m.group(1).split())
     return body if body else None
+
+
+def _without_storm_position(description):
+    """The description without where the storm is now (it changes with every statement, the warning does not)."""
+    return _STORM_POSITION_RE.sub("\n\n", description or "", count=1)
 
 def _extract_hazard_source_impact(description):
     if not description:
@@ -640,6 +656,10 @@ def _extract_hazard_source_impact(description):
         bullet_cut = re.search(r"\n\s*\*\s", body)
         if bullet_cut:
             body = body[:bullet_cut.start()]
+        # Each is one paragraph; in a statement that continues a warning the town lists that follow have no bullet.
+        paragraph_cut = re.search(r"\n\s*\n", body)
+        if paragraph_cut:
+            body = body[:paragraph_cut.start()]
         body = " ".join(body.split())
         if body:
             raw.setdefault(label, body)
@@ -803,6 +823,8 @@ def build_watch_warning_text(props):
         s = _strip_web_boilerplate(s)
         s = re.sub(r"(\d+)\.0\b", r"\1", s)
         s = re.sub(r"\bCDT\b|\bCST\b", "", s, flags=re.IGNORECASE)
+        # Every other US time zone as NWS abbreviates it (capitals only: these letters are no words then).
+        s = re.sub(r"\b(?:[EMP][SD]T|AK[SD]T|H[SD]T|AST|ChST|SST)\b", "", s)
         s = re.sub(r"\s+([,.;:])", r"\1", s)
         s = normalize_times_for_tts(s)
         s = " ".join(s.split())
@@ -1053,17 +1075,84 @@ def _alert_policy(event):
     return nws_alerts.nws_alert_types.policy(event, ALERT_TYPES, ALERT_SOUND_TRIGGER_EVENTS)
 
 
-def _compose(message):
-    """Spoken text for a message whose type is announced. False when it cannot speak for itself."""
+def _describe(message):
+    """What a message of an announced type says (hazard, source, NWS geography and timing, instructions), without
+    an opening sentence: _compose_entry adds the event, this station's areas and the end. False when it cannot
+    speak for itself."""
     try:
-        composed = build_watch_warning_text(message.props)
+        composed = build_watch_warning_text({**message.props, "event": ""})
     except Exception as e:
         log.warning("%s %s: text could not be read (%s)", message.event, message.id, type(e).__name__)
         composed = None
     if not composed or not composed["text"]:
         return False
-    message.text, message.text_core = composed["text"], composed["text_core"]
+    message.description, message.description_core = composed["text"], composed["text_core"]
+    try:
+        steady = build_watch_warning_text({**message.props, "event": "",
+                                           "description": _without_storm_position(message.props.get("description"))})
+    except Exception:
+        steady = None
+    body = " ".join(((steady or composed)["text"]).split()).lower()
+    message.material_body = hashlib.sha256(body.encode("utf-8")).hexdigest()
     return True
+
+
+def _spoken_end(value, now):
+    """"6:45 PM" when the end is within 12 hours (right whenever it is heard before then), else "6 AM Thursday" or
+    "6 AM December 20"; "" without a usable time. In the station's time zone."""
+    end = nws_alerts.wx_alert_state.parse_ts(value)
+    if end is None:
+        return ""
+    local, current = end.astimezone(STATION_TZ), now.astimezone(STATION_TZ)
+    if local.hour == 12 and local.minute == 0:
+        clock = "noon"
+    elif local.hour == 0 and local.minute == 0:
+        clock = "midnight"
+    else:
+        clock = f"{local.hour % 12 or 12}{local.strftime(':%M') if local.minute else ''} {local.strftime('%p')}"
+    if end - now <= timedelta(hours=12):
+        return clock
+    if local.date() - current.date() <= timedelta(days=6):
+        return f"{clock} {local.strftime('%A')}"
+    return f"{clock} {local.strftime('%B')} {local.day}"
+
+
+def _opening(entry, now, verb="is in effect"):
+    event = entry.get("event") or "Weather alert"
+    areas = nws_alerts.nws_counties.spoken_areas(sorted(entry.get("areas") or (), key=lambda c: (
+        not ALERT_COVERAGE[0] or c != ALERT_COVERAGE[0][0], c)))
+    end = _spoken_end(entry.get("ends") or entry.get("expires"), now)
+    return (f"{_indefinite_article(event)} {event} {verb}" + (f" for {areas}" if areas else "")
+            + (f" until {end}" if end else "") + ".")
+
+
+def _material(entry):
+    """What makes a new full announcement worthwhile (the coordinator compares it): the hazard and its escalation,
+    what NWS says and advises (``description``: the text without where the storm is now), the advertised end and the
+    NWS areas. Message ids, send times, the storm's latest position and the station's own wording are not part of
+    it."""
+    return {"event": entry.get("event") or "", "description": entry.get("material_body") or "",
+            "ends": entry.get("ends") or entry.get("expires"), "ugc": list(entry.get("ugc") or ())}
+
+
+def _compose_entry(entry, now=None):
+    """The spoken fields of one entry, from its areas and end; empty while the station's alerts are not enabled."""
+    now = now or datetime.now(timezone.utc)
+    enabled = ALERTS_ENABLED
+    opening, again = _opening(entry, now), _opening(entry, now, verb="remains in effect")
+    # After its message expired without a newer one: only what still holds, and where it comes from.
+    stale = "According to the last update from the National Weather Service, " + again[0].lower() + again[1:]
+    spoken = enabled and entry.get("announce") and entry.get("description")
+    return {
+        "home": bool(ALERT_COVERAGE[0]) and ALERT_COVERAGE[0][0] in (entry.get("areas") or ()),
+        "text": f"{opening} {entry['description']}" if spoken else "",
+        "text_core": f"{opening} {entry.get('description_core') or entry['description']}" if spoken else "",
+        "headline": opening if enabled else "",
+        "reminder": opening if enabled and entry.get("remind") else "",
+        "reminder_stale": stale if enabled and entry.get("remind") else "",
+        "beep": bool(enabled and entry.get("beeps")),
+        "material": _material(entry),
+    }
 
 
 def _reconcile_alerts(features, incomplete, codes, now, previous):
@@ -1074,7 +1163,7 @@ def _reconcile_alerts(features, incomplete, codes, now, previous):
     for feature in features:
         message, problems = nws_alerts.parse_message(feature)
         if message is not None:
-            if not message.ended and _alert_policy(message.event)[1] and not _compose(message):
+            if not message.ended and _alert_policy(message.event)[1] and not _describe(message):
                 # Unable to speak for itself, it must not silence another.
                 problems.append(f"{message.event} {message.id}: no usable text")
                 message.evidence = False
@@ -1102,7 +1191,7 @@ def _reconcile_alerts(features, incomplete, codes, now, previous):
                      message.key or message.id, nws_alerts.STALE_CEILING)
     if issues:
         current = nws_alerts.within(nws_alerts.merge_incomplete(previous, evidence, codes, now), codes, now) + current
-    return _ordered(nws_alerts.entries(current, codes)), issues
+    return _ordered(nws_alerts.entries(current, codes, lambda entry: _compose_entry(entry, now))), issues
 
 
 def _evidence_time(members, now, previous, known, complete):
@@ -1124,19 +1213,15 @@ def _evidence_time(members, now, previous, known, complete):
 
 
 def _alert_segment(members, codes, now, previous, known, complete):
+    """One segment with the station's policy for its type; the spoken fields are composed per entry."""
     message = members[0][0]
-    rank, announce, reminder, beep, critical = _alert_policy(message.event)
-    headline = clean_alert_text(message.headline or f"{message.event} is in effect")
-    enabled = ALERTS_ENABLED
+    rank, announce, remind, beeps, critical = _alert_policy(message.event)
     return nws_alerts.segment(
         members, codes, _evidence_time(members, now, previous, known, complete), known,
-        rank=rank, critical=critical,
-        text=(message.text or "") if announce and enabled else "",
-        text_core=(message.text_core or "") if announce and enabled else "",
-        headline=headline if enabled else "",
-        reminder=headline if reminder and enabled else "",
-        reminder_stale=headline if reminder and enabled else "",
-        beep=beep and enabled,
+        rank=rank, critical=critical, announce=announce, remind=remind, beeps=beeps,
+        description=(message.description or "") if announce else "",
+        description_core=(message.description_core or "") if announce else "",
+        material_body=(message.material_body or "") if announce else "",
     )
 
 
@@ -1160,7 +1245,7 @@ def _keep_alerts(previous, codes, now):
         segments = [part for item in previous for part in nws_alerts.segments_of(item)
                     if nws_alerts.in_effect(part, now)]
         left = nws_alerts.within(segments, codes, now)
-        kept = _ordered(nws_alerts.entries(left, codes))
+        kept = _ordered(nws_alerts.entries(left, codes, lambda entry: _compose_entry(entry, now)))
         dropped = len(segments) - len(left)
         if dropped and os.path.exists(WX_WATCHWARN_FILE):
             times = os.stat(WX_WATCHWARN_FILE)

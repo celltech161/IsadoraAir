@@ -1,6 +1,7 @@
 """Segment-aware reconciliation: which alerts an NWS answer leaves in effect, and for which areas."""
 import itertools
 import json
+import re
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -27,6 +28,30 @@ def by_key(entries):
     return sorted(legacy_view(spoken(entries)), key=lambda e: (e["key"], e["text"]))
 
 
+def bodies(entries):
+    """``[(key, what is said after the opening)]``: r0165 opened with "A <event> is in effect."; iWeather opens with
+    the event, this station's areas and the end, and keeps the rest as ``description``."""
+    result = []
+    for e in spoken(entries):
+        if "description" in e:
+            assert e["text"].endswith(" " + e["description"]), e["text"]
+            assert e["text"].startswith(f"{'An' if e['event'][0] in 'AEIOU' else 'A'} {e['event']} is in effect"), e
+            result.append((e["key"], e["description"]))
+        else:
+            declaration = f"{'An' if e['event'][0] in 'AEIOU' else 'A'} {e['event']} is in effect. "
+            assert e["text"].startswith(declaration), e["text"]
+            result.append((e["key"], r0165_times(e["text"][len(declaration):])))
+    return sorted(result)
+
+
+def r0165_times(text):
+    """The two intentional differences of iWeather's wording in r0165 text: NWS times like "100 PM" are spoken as
+    times, and time zones other than Central are not read out."""
+    text = update_local_wx_data.normalize_times_for_tts(text)
+    text = re.sub(r"\b(?:[EMP][SD]T|AK[SD]T|H[SD]T|AST|ChST|SST)\b", "", text)
+    return re.sub(r"\s+([,.;:])", r"\1", " ".join(text.split()))
+
+
 def fingerprint(entries, at):
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "active_watches_warnings.json").write_text(json.dumps(entries))
@@ -51,7 +76,7 @@ class R0165EquivalenceTests(PollerHarness):
             with self.subTest(county=case["county"]):
                 self.counties(case["county"], source="legacy")
                 entries = self.cycle(*case["features"])
-                self.assertEqual(by_key(entries), by_key(case["r0165_entries"]))
+                self.assertEqual(bodies(entries), bodies(case["r0165_entries"]))
                 self.assertIs(self.status()["ok"], True)
                 self.assertTrue(all(case["county"] in e["areas"] for e in entries))
 
@@ -61,7 +86,7 @@ class R0165EquivalenceTests(PollerHarness):
             (self.tmp / "active_watches_warnings.json").write_text(json.dumps(case["r0165_entries"]))
             self.at(recorded["at"])
             self.counties(case["county"], source="legacy")
-            self.assertEqual(by_key(self.cycle(*case["features"])), by_key(case["r0165_entries"]))
+            self.assertEqual(bodies(self.cycle(*case["features"])), bodies(case["r0165_entries"]))
 
 
 class SegmentTests(PollerHarness):
@@ -87,7 +112,9 @@ class SegmentTests(PollerHarness):
                          [(["A"], ["KSC169"], iso(early)), (["B"], ["KSC143"], iso(late))])
         self.at(NOW + timedelta(hours=2))
         after, = self.cycle(a, b)                                   # the first part has ended
-        self.assertEqual((after["areas"], after["key"], after["text"]), (["KSC143"], entry["key"], entry["text"]))
+        self.assertEqual((after["areas"], after["key"], after["description"], after["material"]["description"]),
+                         (["KSC143"], entry["key"], entry["description"], entry["material"]["description"]))
+        self.assertIn("for Ottawa County until", after["text"])
 
     def test_different_instructions_are_different_spoken_text(self):
         a = feature(ident="A", ugc=["KSC169"], instruction="Take shelter now.")
@@ -267,7 +294,7 @@ class WithoutVtecTests(PollerHarness):
         a, b = self.fire("A", ugc=["KSC143"]), self.fire("B", ugc=["KSC169"])
         entries = self.cycle(a, b)
         self.assertEqual([e["key"] for e in entries], ["A", "B"])
-        self.assertEqual(entries[0]["text"], entries[1]["text"])
+        self.assertEqual(entries[0]["description"], entries[1]["description"])
 
     def test_the_key_of_an_active_r0165_alert_is_kept_through_the_upgrade_and_its_updates(self):
         first = self.fire("A", sent=ago(30))
@@ -455,13 +482,13 @@ class KansasCityStormTests(PollerHarness):
                                     expires=datetime(2026, 1, 22, 23, 0, tzinfo=timezone.utc)))
         self.assertEqual(entry["areas"], sorted(WRJE_COUNTIES))
 
-    def test_adding_or_removing_a_county_of_the_same_alert_changes_no_spoken_content(self):
-        at = datetime.fromisoformat(self.polls[0]["sent"]) + timedelta(minutes=2)
-        before = fingerprint(list(self.show(0).values()), at)
-        home = WRJE_COUNTIES[:1]
-        for counties in (home + WRJE_COUNTIES[1:][::-1], WRJE_COUNTIES[:-1], WRJE_COUNTIES + ["MOC049"]):
+    def test_adding_or_removing_a_county_of_the_same_alert_changes_nothing_material(self):
+        def materials(entries):
+            return sorted(json.dumps(e["material"], sort_keys=True) for e in spoken(entries))
+        before = materials(self.show(0).values())
+        for counties in (WRJE_COUNTIES[::-1], WRJE_COUNTIES[:-1], WRJE_COUNTIES + ["MOC049"]):
             self.counties(*counties)
-            self.assertEqual(fingerprint(self.cycle(*self.polls[0]["active"]), at), before)
+            self.assertEqual(materials(self.cycle(*self.polls[0]["active"])), before)
 
 
 class HeadlineTests(PollerHarness):
@@ -469,7 +496,8 @@ class HeadlineTests(PollerHarness):
         tornado = feature()
         tornado["properties"]["headline"] = None
         self.assertEqual(len(self.cycle(tornado)), 1)
-        self.assertEqual((self.tmp / "warn.txt").read_text(), "A Tornado Warning is in effect.\n")
+        self.assertRegex((self.tmp / "warn.txt").read_text(),
+                         r"^A Tornado Warning is in effect for Saline County until [0-9:]+ [AP]M\.\n$")
         self.assertTrue((self.tmp / "alert.txt").exists())
         self.assertIs(self.status()["ok"], True)
 

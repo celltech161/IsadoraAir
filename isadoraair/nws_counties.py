@@ -98,6 +98,79 @@ def describe(code):
     return f"{code} ({name})" if name else str(code)
 
 
+STATE_NAMES = {
+    "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas", "CA": "California", "CO": "Colorado",
+    "CT": "Connecticut", "DE": "Delaware", "DC": "the District of Columbia", "FL": "Florida", "GA": "Georgia",
+    "HI": "Hawaii", "ID": "Idaho", "IL": "Illinois", "IN": "Indiana", "IA": "Iowa", "KS": "Kansas", "KY": "Kentucky",
+    "LA": "Louisiana", "ME": "Maine", "MD": "Maryland", "MA": "Massachusetts", "MI": "Michigan", "MN": "Minnesota",
+    "MS": "Mississippi", "MO": "Missouri", "MT": "Montana", "NE": "Nebraska", "NV": "Nevada", "NH": "New Hampshire",
+    "NJ": "New Jersey", "NM": "New Mexico", "NY": "New York", "NC": "North Carolina", "ND": "North Dakota",
+    "OH": "Ohio", "OK": "Oklahoma", "OR": "Oregon", "PA": "Pennsylvania", "RI": "Rhode Island",
+    "SC": "South Carolina", "SD": "South Dakota", "TN": "Tennessee", "TX": "Texas", "UT": "Utah", "VT": "Vermont",
+    "VA": "Virginia", "WA": "Washington", "WV": "West Virginia", "WI": "Wisconsin", "WY": "Wyoming",
+    "PR": "Puerto Rico", "GU": "Guam", "AS": "American Samoa", "VI": "the U.S. Virgin Islands",
+    "MP": "the Northern Mariana Islands",
+}
+_OWN_KIND = re.compile(r"\b(City|Borough|Census Area|Municipality|District|Island|Islands)\b")
+
+
+def _county_kind(name, state):
+    """``(name, kind)`` for speech: "County", "Parish" (Louisiana) or None when the name says what it is (an
+    independent city, an Alaska borough, a territory or a Puerto Rico municipio)."""
+    if state in ("AK", "PR", "GU", "AS", "VI", "MP") or _OWN_KIND.search(name):
+        return name, None
+    return name, "Parish" if state == "LA" else "County"
+
+
+def spoken_areas(codes):
+    """How the areas are named on the air, in the given order: "Ottawa and Saline counties", "Buchanan County in
+    Missouri and Doniphan County in Kansas", "the Coastal Volusia area".  Uncatalogued codes are left out; "" when
+    nothing is left."""
+    groups = {}                                       # state -> [(name, kind)], in order of first appearance
+    for code in codes:
+        entry = _counties().get(code)
+        if entry:
+            groups.setdefault(entry[1], []).append(_county_kind(entry[0], entry[1]))
+            continue
+        try:
+            zone = _zones().get(code) if is_forecast_zone(code) else None
+        except CatalogueError:
+            zone = None
+        if zone:
+            groups.setdefault(zone[1], []).append((zone[0], "area"))
+    phrases = []
+    for state, items in groups.items():
+        parts, pending = [], []                       # pending: consecutive names of one kind, said together
+
+        def flush():
+            if pending:
+                kind = pending[0][1]
+                names = [name for name, _kind in pending]
+                plural = {"County": "counties", "Parish": "parishes"}[kind]
+                parts.append(_join(names) + " " + (plural if len(names) > 1 else kind))
+                pending.clear()
+        for name, kind in items:
+            if kind in ("County", "Parish"):
+                if pending and pending[0][1] != kind:
+                    flush()
+                pending.append((name, kind))
+            else:
+                flush()
+                parts.append(f"the {name} area" if kind == "area" else name)
+        flush()
+        phrases.append((state, _join(parts)))
+    if len(phrases) == 1:
+        return phrases[0][1]
+    return _join([f"{text} in {STATE_NAMES.get(state, state)}" for state, text in phrases])
+
+
+def _join(items):
+    items = list(items)
+    if len(items) <= 1:
+        return "".join(items)
+    return ", ".join(items[:-1]) + (", and " if len(items) > 2 else " and ") + items[-1]
+
+
 def same_code(code):
     """The six-digit SAME code of a county, or None when unknown."""
     entry = _counties().get(code)

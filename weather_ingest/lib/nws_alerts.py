@@ -208,8 +208,9 @@ class Message:
     evidence: bool = False
     issues: list = field(default_factory=list)
     headline: str | None = None
-    text: str | None = None
-    text_core: str | None = None
+    description: str | None = None    # what it says, without an opening sentence (the poller composes that)
+    description_core: str | None = None   # the same without the instructions
+    material_body: str | None = None  # digest of what it says that makes a new announcement worthwhile
     props: dict | None = None
     content: str | None = None        # digest of its content, for telling versions of one id apart
     event_areas: dict = field(default_factory=dict)   # reconcile(): the areas left of each event it keeps in effect
@@ -378,7 +379,7 @@ def _content(message):
 
 
 def _order(message):
-    return (message.key or "", message.id or "", message.sent_raw or "", message.event, message.text or "",
+    return (message.key or "", message.id or "", message.sent_raw or "", message.event, message.description or "",
             _content(message))
 
 
@@ -569,7 +570,7 @@ def group(live, known=None):
     Different text, different deadlines or different events are never merged."""
     groups = {}
     for message, areas in live:
-        groups.setdefault((spoken_key(message, known), message.text or message.headline or "", message.expires,
+        groups.setdefault((spoken_key(message, known), message.description or message.headline or "", message.expires,
                            message.ends), []).append((message, areas))
     return [sorted(members, key=lambda m: (m[0].id or "", m[0].sent_raw or "")) for members in groups.values()]
 
@@ -585,9 +586,11 @@ def validity(expires, ends, evidence_at):
     return wx_alert_state.format_ts(detail), wx_alert_state.format_ts(valid)
 
 
-#: What belongs to one segment of an entry (see ``segment``); everything else is the entry's wording and policy.
+#: What belongs to one segment of an entry (see ``segment``).
 SEGMENT_FIELDS = ("ids", "sent", "expires", "ends", "evidence_at", "detail_until", "valid_until", "ugc", "same",
                   "areas", "events")
+#: What is composed for a whole entry (``entries(..., compose)``): never part of what joins segments.
+COMPOSED_FIELDS = ("home", "text", "text_core", "headline", "reminder", "reminder_stale", "beep", "material")
 
 
 def segment(members, codes, evidence_at, known=None, **fields):
@@ -609,15 +612,17 @@ def segment(members, codes, evidence_at, known=None, **fields):
             "events": {event: sorted(areas) for event, areas in sorted(event_areas.items())}}
 
 
-def entries(segments, codes):
-    """Snapshot entries: the segments of one event with the same wording become one entry, valid until the last of
-    them ends; each keeps its own areas and validity in ``segments``.  An r0165 entry stays as it is."""
+def entries(segments, codes, compose=None):
+    """Snapshot entries: the segments of one event with the same description become one entry, valid until the last
+    of them ends; each keeps its own areas and validity in ``segments``.  ``compose(entry)`` returns the entry's
+    spoken fields (COMPOSED_FIELDS), from its areas and end.  An r0165 entry stays as it is."""
     groups, legacy = {}, []
     for part in segments:
         if not is_record(part):
             legacy.append(part)
             continue
-        wording = {k: v for k, v in part.items() if k not in SEGMENT_FIELDS and k not in ("segments", "home")}
+        wording = {k: v for k, v in part.items()
+                   if k not in SEGMENT_FIELDS and k not in COMPOSED_FIELDS and k != "segments"}
         groups.setdefault(json.dumps(wording, sort_keys=True, default=str), (wording, []))[1].append(part)
     result = []
     for wording, parts in groups.values():
@@ -637,6 +642,8 @@ def entries(segments, codes):
             "areas": areas, "home": bool(codes) and codes[0] in areas,
             "segments": [{k: p[k] for k in SEGMENT_FIELDS} for p in parts],
         })
+        if compose is not None:
+            result[-1].update(compose(result[-1]))
     return result + legacy
 
 
@@ -648,7 +655,8 @@ def segments_of(entry):
     """The flat segments of a snapshot entry (an r0165 entry, or a record without readable segments: itself)."""
     if not is_record(entry) or not isinstance(entry.get("segments"), list):
         return [entry] if isinstance(entry, dict) else []
-    wording = {k: v for k, v in entry.items() if k not in SEGMENT_FIELDS and k not in ("segments", "home")}
+    wording = {k: v for k, v in entry.items()
+               if k not in SEGMENT_FIELDS and k not in COMPOSED_FIELDS and k != "segments"}
     parts = []
     for part in entry["segments"]:
         if not isinstance(part, dict):

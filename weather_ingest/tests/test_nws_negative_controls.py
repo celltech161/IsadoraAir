@@ -20,6 +20,7 @@ from weather_ingest.tests import (
 from weather_ingest.tests.nws_support import nws_alerts, update_local_wx_data
 
 REAL = {name: getattr(nws_alerts, name) for name in ("entries", "group", "reconcile", "parse_envelope")}
+REAL_MATERIAL = update_local_wx_data._material
 
 
 def newest_message_per_event(live, known=None):
@@ -36,8 +37,8 @@ def first_text_per_event(segments, codes):
     return list(entries.values())
 
 
-def counties_in_the_text(segments, codes):
-    return [dict(e, text=e["text"] + " " + ",".join(e["areas"])) for e in REAL["entries"](segments, codes)]
+def areas_in_the_material(entry):
+    return dict(REAL_MATERIAL(entry), areas=list(entry.get("areas") or ()))
 
 
 def ended_for_the_whole_event(messages, now):
@@ -99,10 +100,9 @@ CONTROLS = {
         {"spoken_key": lambda message, known: message.key or message.id},
         [(reconcile.WithoutVtecTests,
           "test_the_key_of_an_active_r0165_alert_is_kept_through_the_upgrade_and_its_updates")]),
-    "coverage is part of the spoken text": (
-        {"entries": counties_in_the_text},
-        [(reconcile.KansasCityStormTests, "test_adding_or_removing_a_county_of_the_same_alert_changes_no_spoken_content"),
-         (reconcile.R0165EquivalenceTests, "test_snapshot_key_and_text_are_identical")]),
+    "the station's coverage is material": (
+        {"_material": areas_in_the_material},
+        [(reconcile.KansasCityStormTests, "test_adding_or_removing_a_county_of_the_same_alert_changes_nothing_material")]),
     "alerts wait for local observations": (
         {"_main_body": alerts_after_local_observations},
         [(local.LocalObservationTests, "test_alerts_are_processed_without_any_local_observation_file"),

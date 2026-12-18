@@ -216,11 +216,15 @@ def effective_alerts(data_dir, now, *, disabled=()):
 
 
 def nws_body_key(entry):
-    """The spoken text without its own opening declaration ("A Tornado Warning is in effect."), whitespace and case
-    normalized: two NWS events with the same key are siblings whose one text says everything.  Any other difference
-    -- a location, also in a first sentence that is not that declaration, or a protective instruction -- is
-    information of its own.  Empty (never shared) for a text of one sentence: it holds nothing that shows the two
-    belong together."""
+    """What an NWS entry says beyond its own opening ("A Tornado Warning is in effect for ... until ..."),
+    whitespace and case normalized: two events with the same are siblings whose one text says everything (e.g. an
+    Extreme Heat Warning and Watch).  Any other difference -- a location, or a protective instruction -- is
+    information of its own.  iWeather entries keep it as ``description``; for an earlier entry it is the text without
+    its declaration.  Empty (never shared) for a single sentence: that holds nothing that shows the two belong
+    together."""
+    if "description" in entry:
+        body = " ".join(str(entry.get("description") or "").split()).lower()
+        return body if re.sub(r"^[^.]*\.?\s*", "", body) else ""
     text = " ".join(str(entry.get("text") or "").split()).lower()
     if not re.sub(r"^[^.]*\.?\s*", "", text):
         return ""

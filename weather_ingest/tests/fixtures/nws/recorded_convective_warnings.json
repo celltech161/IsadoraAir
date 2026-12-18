@@ -1,0 +1,1247 @@
+{
+ "meta": {
+  "source": "https://api.weather.gov/alerts?event=<event>&status=actual&limit=50",
+  "note": "Real NWS messages, copied unchanged (features as delivered); selected by VTEC event."
+ },
+ "severe_thunderstorm": {
+  "vtec_event": "KPHI.SV.W.0389",
+  "fetched_at": "2026-12-18T05:34:07Z",
+  "file": "history-Severe-Thunderstorm-Warning.json",
+  "features": [
+   {
+    "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.3beca999c6947a68431fcf979a0452f0c219c2df.001.1",
+    "type": "Feature",
+    "geometry": {
+     "type": "Polygon",
+     "coordinates": [
+      [
+       [
+        -75.77,
+        38.69
+       ],
+       [
+        -75.8,
+        38.68
+       ],
+       [
+        -75.8,
+        38.7
+       ],
+       [
+        -75.84,
+        38.71
+       ],
+       [
+        -75.9,
+        38.7
+       ],
+       [
+        -75.97,
+        38.92
+       ],
+       [
+        -75.37,
+        39.19
+       ],
+       [
+        -75.36,
+        39.06
+       ],
+       [
+        -75.15,
+        38.83
+       ],
+       [
+        -75.08,
+        38.83
+       ],
+       [
+        -75.06,
+        38.79
+       ],
+       [
+        -75.7,
+        38.63
+       ],
+       [
+        -75.77,
+        38.69
+       ]
+      ]
+     ]
+    },
+    "properties": {
+     "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.3beca999c6947a68431fcf979a0452f0c219c2df.001.1",
+     "@type": "wx:Alert",
+     "id": "urn:oid:2.49.0.1.840.0.3beca999c6947a68431fcf979a0452f0c219c2df.001.1",
+     "areaDesc": "Kent, DE; Sussex, DE; Caroline, MD; Talbot, MD",
+     "geocode": {
+      "SAME": [
+       "010001",
+       "010005",
+       "024011",
+       "024041"
+      ],
+      "UGC": [
+       "DEC001",
+       "DEC005",
+       "MDC011",
+       "MDC041"
+      ]
+     },
+     "affectedZones": [
+      "https://api.weather.gov/zones/county/DEC001",
+      "https://api.weather.gov/zones/county/DEC005",
+      "https://api.weather.gov/zones/county/MDC011",
+      "https://api.weather.gov/zones/county/MDC041"
+     ],
+     "references": [],
+     "sent": "2026-12-15T21:23:00-05:00",
+     "effective": "2026-12-15T21:23:00-05:00",
+     "onset": "2026-12-15T21:23:00-05:00",
+     "expires": "2026-12-15T22:15:00-05:00",
+     "ends": "2026-12-15T22:15:00-05:00",
+     "status": "Actual",
+     "messageType": "Alert",
+     "category": "Met",
+     "severity": "Severe",
+     "certainty": "Observed",
+     "urgency": "Immediate",
+     "event": "Severe Thunderstorm Warning",
+     "sender": "w-nws.webmaster@noaa.gov",
+     "senderName": "NWS Mount Holly NJ",
+     "headline": "Severe Thunderstorm Warning issued December 15 at 9:23PM EST until December 15 at 10:15PM EST by NWS Mount Holly NJ",
+     "description": "SVRPHI\n\nThe National Weather Service in Mount Holly NJ has issued a\n\n* Severe Thunderstorm Warning for...\nNorthern Sussex County in southern Delaware...\nSouthern Kent County in central Delaware...\nNortheastern Talbot County in eastern Maryland...\nCaroline County in eastern Maryland...\n\n* Until 1015 PM EST.\n\n* At 923 PM EST, a severe thunderstorm was located over Agner, or 11\nmiles north of Hurlock, moving northeast at 50 mph.\n\nHAZARD...60 mph wind gusts.\n\nSOURCE...Radar indicated.\n\nIMPACT...Damage to roofs, siding, trees, and power lines is\npossible.\n\n* Locations impacted include...\nDover, Georgetown, Milford, Seaford, Denton, Harrington, Camden,\nLewes, Federalsburg, Milton, Bridgeville, Greensboro, Ridgely,\nPreston, Ellendale, Bowers, Queen Anne, Woodside, Viola, and\nSmithville.",
+     "instruction": "For your protection move to an interior room on the lowest floor of a\nbuilding.\n\nTorrential rainfall is occurring with this storm, and may lead to\nflash flooding. Do not drive your vehicle through flooded roadways.",
+     "response": "Shelter",
+     "note": null,
+     "parameters": {
+      "AWIPSidentifier": [
+       "SVRPHI"
+      ],
+      "WMOidentifier": [
+       "WUUS51 KPHI 160223"
+      ],
+      "eventMotionDescription": [
+       "2026-12-16T02:23:00-00:00...storm...244DEG...44KT...38.78,-75.78"
+      ],
+      "windThreat": [
+       "RADAR INDICATED"
+      ],
+      "maxWindGust": [
+       "60 MPH"
+      ],
+      "hailThreat": [
+       "RADAR INDICATED"
+      ],
+      "maxHailSize": [
+       "Up to .75"
+      ],
+      "BLOCKCHANNEL": [
+       "EAS",
+       "NWEM",
+       "CMAS"
+      ],
+      "EAS-ORG": [
+       "WXR"
+      ],
+      "VTEC": [
+       "/O.NEW.KPHI.SV.W.0389.261216T0223Z-261216T0315Z/"
+      ],
+      "eventEndingTime": [
+       "2026-12-15T22:15:00-05:00"
+      ]
+     },
+     "scope": "Public",
+     "code": "IPAWSv1.0",
+     "language": "en-US",
+     "web": "http://www.weather.gov",
+     "eventCode": {
+      "SAME": [
+       "SVR"
+      ],
+      "NationalWeatherService": [
+       "SVW"
+      ]
+     },
+     "replacedBy": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.b0ef6955d4464626cadaacab26f01919b12fa0de.001.1",
+     "replacedAt": "2026-12-15T21:57:00-05:00"
+    }
+   },
+   {
+    "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.6f9c6f7a77f054fa25f721f1b52b769b6304c702.001.1",
+    "type": "Feature",
+    "geometry": {
+     "type": "Polygon",
+     "coordinates": [
+      [
+       [
+        -75.65,
+        38.72
+       ],
+       [
+        -75.73,
+        39.02
+       ],
+       [
+        -75.37,
+        39.19
+       ],
+       [
+        -75.36,
+        39.06
+       ],
+       [
+        -75.15,
+        38.83
+       ],
+       [
+        -75.65,
+        38.72
+       ]
+      ]
+     ]
+    },
+    "properties": {
+     "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.6f9c6f7a77f054fa25f721f1b52b769b6304c702.001.1",
+     "@type": "wx:Alert",
+     "id": "urn:oid:2.49.0.1.840.0.6f9c6f7a77f054fa25f721f1b52b769b6304c702.001.1",
+     "areaDesc": "Caroline, MD; Talbot, MD",
+     "geocode": {
+      "SAME": [
+       "024011",
+       "024041"
+      ],
+      "UGC": [
+       "MDC011",
+       "MDC041"
+      ]
+     },
+     "affectedZones": [
+      "https://api.weather.gov/zones/county/MDC011",
+      "https://api.weather.gov/zones/county/MDC041"
+     ],
+     "references": [
+      {
+       "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.3beca999c6947a68431fcf979a0452f0c219c2df.001.1",
+       "identifier": "urn:oid:2.49.0.1.840.0.3beca999c6947a68431fcf979a0452f0c219c2df.001.1",
+       "sender": "w-nws.webmaster@noaa.gov",
+       "sent": "2026-12-15T21:23:00-05:00"
+      }
+     ],
+     "sent": "2026-12-15T21:42:00-05:00",
+     "effective": "2026-12-15T21:42:00-05:00",
+     "onset": "2026-12-15T21:42:00-05:00",
+     "expires": "2026-12-15T21:57:54-05:00",
+     "ends": "2026-12-15T22:15:00-05:00",
+     "status": "Actual",
+     "messageType": "Cancel",
+     "category": "Met",
+     "severity": "Minor",
+     "certainty": "Observed",
+     "urgency": "Past",
+     "event": "Severe Thunderstorm Warning",
+     "sender": "w-nws.webmaster@noaa.gov",
+     "senderName": "NWS Mount Holly NJ",
+     "headline": "The Severe Thunderstorm Warning has been cancelled.",
+     "description": "The Severe Thunderstorm Warning has been cancelled and is no longer in effect.",
+     "instruction": null,
+     "response": "AllClear",
+     "note": null,
+     "parameters": {
+      "AWIPSidentifier": [
+       "SVSPHI"
+      ],
+      "WMOidentifier": [
+       "WWUS51 KPHI 160242"
+      ],
+      "NWSheadline": [
+       "THE SEVERE THUNDERSTORM WARNING FOR NORTHEASTERN TALBOT AND CAROLINE COUNTIES IS CANCELLED"
+      ],
+      "eventMotionDescription": [
+       "2026-12-16T02:42:00-00:00...storm...239DEG...49KT...38.95,-75.47"
+      ],
+      "BLOCKCHANNEL": [
+       "EAS",
+       "NWEM",
+       "CMAS"
+      ],
+      "EAS-ORG": [
+       "WXR"
+      ],
+      "VTEC": [
+       "/O.CAN.KPHI.SV.W.0389.000000T0000Z-261216T0315Z/"
+      ],
+      "eventEndingTime": [
+       "2026-12-15T22:15:00-05:00"
+      ]
+     },
+     "scope": "Public",
+     "code": "IPAWSv1.0",
+     "language": "en-US",
+     "web": "http://www.weather.gov",
+     "eventCode": {
+      "SAME": [
+       "SVS"
+      ],
+      "NationalWeatherService": [
+       "SVW"
+      ]
+     }
+    }
+   },
+   {
+    "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.6f9c6f7a77f054fa25f721f1b52b769b6304c702.002.1",
+    "type": "Feature",
+    "geometry": {
+     "type": "Polygon",
+     "coordinates": [
+      [
+       [
+        -75.65,
+        38.72
+       ],
+       [
+        -75.73,
+        39.02
+       ],
+       [
+        -75.37,
+        39.19
+       ],
+       [
+        -75.36,
+        39.06
+       ],
+       [
+        -75.15,
+        38.83
+       ],
+       [
+        -75.65,
+        38.72
+       ]
+      ]
+     ]
+    },
+    "properties": {
+     "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.6f9c6f7a77f054fa25f721f1b52b769b6304c702.002.1",
+     "@type": "wx:Alert",
+     "id": "urn:oid:2.49.0.1.840.0.6f9c6f7a77f054fa25f721f1b52b769b6304c702.002.1",
+     "areaDesc": "Kent, DE; Sussex, DE",
+     "geocode": {
+      "SAME": [
+       "010001",
+       "010005"
+      ],
+      "UGC": [
+       "DEC001",
+       "DEC005"
+      ]
+     },
+     "affectedZones": [
+      "https://api.weather.gov/zones/county/DEC001",
+      "https://api.weather.gov/zones/county/DEC005"
+     ],
+     "references": [
+      {
+       "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.3beca999c6947a68431fcf979a0452f0c219c2df.001.1",
+       "identifier": "urn:oid:2.49.0.1.840.0.3beca999c6947a68431fcf979a0452f0c219c2df.001.1",
+       "sender": "w-nws.webmaster@noaa.gov",
+       "sent": "2026-12-15T21:23:00-05:00"
+      }
+     ],
+     "sent": "2026-12-15T21:42:00-05:00",
+     "effective": "2026-12-15T21:42:00-05:00",
+     "onset": "2026-12-15T21:42:00-05:00",
+     "expires": "2026-12-15T22:15:00-05:00",
+     "ends": "2026-12-15T22:15:00-05:00",
+     "status": "Actual",
+     "messageType": "Update",
+     "category": "Met",
+     "severity": "Severe",
+     "certainty": "Observed",
+     "urgency": "Immediate",
+     "event": "Severe Thunderstorm Warning",
+     "sender": "w-nws.webmaster@noaa.gov",
+     "senderName": "NWS Mount Holly NJ",
+     "headline": "Severe Thunderstorm Warning issued December 15 at 9:42PM EST until December 15 at 10:15PM EST by NWS Mount Holly NJ",
+     "description": "At 942 PM EST, a severe thunderstorm was located near Milford, or 14\nmiles south of Dover, moving northeast at 55 mph.\n\nHAZARD...60 mph wind gusts.\n\nSOURCE...Radar indicated.\n\nIMPACT...Damage to roofs, siding, trees, and power lines is\npossible.\n\nLocations impacted include...\nDover, Milford, Harrington, Camden, Bridgeville, Ellendale, Bowers,\nWoodside, Viola, Rising Sun-Lebanon, Rising Sun, Dover Base Housing,\nBig Stone Beach, Andrewsville, Felton, Greenwood, Frederica, Houston,\nMagnolia, and Farmington.",
+     "instruction": "For your protection move to an interior room on the lowest floor of a\nbuilding.\n\nTorrential rainfall is occurring with this storm, and may lead to\nflash flooding. Do not drive your vehicle through flooded roadways.",
+     "response": "Shelter",
+     "note": null,
+     "parameters": {
+      "AWIPSidentifier": [
+       "SVSPHI"
+      ],
+      "WMOidentifier": [
+       "WWUS51 KPHI 160242"
+      ],
+      "NWSheadline": [
+       "A SEVERE THUNDERSTORM WARNING REMAINS IN EFFECT UNTIL 1015 PM EST FOR NORTHERN SUSSEX AND SOUTHERN KENT COUNTIES"
+      ],
+      "eventMotionDescription": [
+       "2026-12-16T02:42:00-00:00...storm...239DEG...49KT...38.95,-75.47"
+      ],
+      "windThreat": [
+       "RADAR INDICATED"
+      ],
+      "maxWindGust": [
+       "60 MPH"
+      ],
+      "hailThreat": [
+       "RADAR INDICATED"
+      ],
+      "maxHailSize": [
+       "Up to .75"
+      ],
+      "BLOCKCHANNEL": [
+       "EAS",
+       "NWEM",
+       "CMAS"
+      ],
+      "EAS-ORG": [
+       "WXR"
+      ],
+      "VTEC": [
+       "/O.CON.KPHI.SV.W.0389.000000T0000Z-261216T0315Z/"
+      ],
+      "eventEndingTime": [
+       "2026-12-15T22:15:00-05:00"
+      ]
+     },
+     "scope": "Public",
+     "code": "IPAWSv1.0",
+     "language": "en-US",
+     "web": "http://www.weather.gov",
+     "eventCode": {
+      "SAME": [
+       "SVS"
+      ],
+      "NationalWeatherService": [
+       "SVW"
+      ]
+     },
+     "replacedBy": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.b0ef6955d4464626cadaacab26f01919b12fa0de.001.1",
+     "replacedAt": "2026-12-15T21:57:00-05:00"
+    }
+   },
+   {
+    "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.b0ef6955d4464626cadaacab26f01919b12fa0de.001.1",
+    "type": "Feature",
+    "geometry": {
+     "type": "Polygon",
+     "coordinates": [
+      [
+       [
+        -75.65,
+        38.72
+       ],
+       [
+        -75.73,
+        39.02
+       ],
+       [
+        -75.37,
+        39.19
+       ],
+       [
+        -75.36,
+        39.06
+       ],
+       [
+        -75.15,
+        38.83
+       ],
+       [
+        -75.65,
+        38.72
+       ]
+      ]
+     ]
+    },
+    "properties": {
+     "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.b0ef6955d4464626cadaacab26f01919b12fa0de.001.1",
+     "@type": "wx:Alert",
+     "id": "urn:oid:2.49.0.1.840.0.b0ef6955d4464626cadaacab26f01919b12fa0de.001.1",
+     "areaDesc": "Kent, DE; Sussex, DE",
+     "geocode": {
+      "SAME": [
+       "010001",
+       "010005"
+      ],
+      "UGC": [
+       "DEC001",
+       "DEC005"
+      ]
+     },
+     "affectedZones": [
+      "https://api.weather.gov/zones/county/DEC001",
+      "https://api.weather.gov/zones/county/DEC005"
+     ],
+     "references": [
+      {
+       "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.6f9c6f7a77f054fa25f721f1b52b769b6304c702.002.1",
+       "identifier": "urn:oid:2.49.0.1.840.0.6f9c6f7a77f054fa25f721f1b52b769b6304c702.002.1",
+       "sender": "w-nws.webmaster@noaa.gov",
+       "sent": "2026-12-15T21:42:00-05:00"
+      },
+      {
+       "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.3beca999c6947a68431fcf979a0452f0c219c2df.001.1",
+       "identifier": "urn:oid:2.49.0.1.840.0.3beca999c6947a68431fcf979a0452f0c219c2df.001.1",
+       "sender": "w-nws.webmaster@noaa.gov",
+       "sent": "2026-12-15T21:23:00-05:00"
+      }
+     ],
+     "sent": "2026-12-15T21:57:00-05:00",
+     "effective": "2026-12-15T21:57:00-05:00",
+     "onset": "2026-12-15T21:57:00-05:00",
+     "expires": "2026-12-15T22:12:41-05:00",
+     "ends": "2026-12-15T22:15:00-05:00",
+     "status": "Actual",
+     "messageType": "Cancel",
+     "category": "Met",
+     "severity": "Minor",
+     "certainty": "Observed",
+     "urgency": "Past",
+     "event": "Severe Thunderstorm Warning",
+     "sender": "w-nws.webmaster@noaa.gov",
+     "senderName": "NWS Mount Holly NJ",
+     "headline": "The Severe Thunderstorm Warning has been cancelled.",
+     "description": "The Severe Thunderstorm Warning has been cancelled and is no longer in effect.",
+     "instruction": null,
+     "response": "AllClear",
+     "note": null,
+     "parameters": {
+      "AWIPSidentifier": [
+       "SVSPHI"
+      ],
+      "WMOidentifier": [
+       "WWUS51 KPHI 160257"
+      ],
+      "NWSheadline": [
+       "THE SEVERE THUNDERSTORM WARNING FOR NORTHERN SUSSEX AND SOUTHERN KENT COUNTIES IS CANCELLED"
+      ],
+      "eventMotionDescription": [
+       "2026-12-16T02:56:00-00:00...storm...244DEG...44KT...39.03,-75.26"
+      ],
+      "BLOCKCHANNEL": [
+       "EAS",
+       "NWEM",
+       "CMAS"
+      ],
+      "EAS-ORG": [
+       "WXR"
+      ],
+      "VTEC": [
+       "/O.CAN.KPHI.SV.W.0389.000000T0000Z-261216T0315Z/"
+      ],
+      "eventEndingTime": [
+       "2026-12-15T22:15:00-05:00"
+      ]
+     },
+     "scope": "Public",
+     "code": "IPAWSv1.0",
+     "language": "en-US",
+     "web": "http://www.weather.gov",
+     "eventCode": {
+      "SAME": [
+       "SVS"
+      ],
+      "NationalWeatherService": [
+       "SVW"
+      ]
+     }
+    }
+   }
+  ]
+ },
+ "tornado": {
+  "vtec_event": "KMRX.TO.W.0012",
+  "fetched_at": "2026-12-18T05:34:06Z",
+  "file": "history-Tornado-Warning.json",
+  "features": [
+   {
+    "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.eff9aba3460587fd6e76c8cadbcb41ea9f8a9d4f.001.1",
+    "type": "Feature",
+    "geometry": {
+     "type": "Polygon",
+     "coordinates": [
+      [
+       [
+        -85.86,
+        35.02
+       ],
+       [
+        -85.53,
+        35.24
+       ],
+       [
+        -85.38,
+        35.05
+       ],
+       [
+        -85.59,
+        34.98
+       ],
+       [
+        -85.61,
+        34.99
+       ],
+       [
+        -85.85,
+        34.99
+       ],
+       [
+        -85.87,
+        35.01
+       ],
+       [
+        -85.86,
+        35.02
+       ]
+      ]
+     ]
+    },
+    "properties": {
+     "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.eff9aba3460587fd6e76c8cadbcb41ea9f8a9d4f.001.1",
+     "@type": "wx:Alert",
+     "id": "urn:oid:2.49.0.1.840.0.eff9aba3460587fd6e76c8cadbcb41ea9f8a9d4f.001.1",
+     "areaDesc": "Marion, TN",
+     "geocode": {
+      "SAME": [
+       "047115"
+      ],
+      "UGC": [
+       "TNC115"
+      ]
+     },
+     "affectedZones": [
+      "https://api.weather.gov/zones/county/TNC115"
+     ],
+     "references": [],
+     "sent": "2026-12-14T19:01:00-06:00",
+     "effective": "2026-12-14T19:01:00-06:00",
+     "onset": "2026-12-14T19:01:00-06:00",
+     "expires": "2026-12-14T19:45:00-06:00",
+     "ends": "2026-12-14T19:45:00-06:00",
+     "status": "Actual",
+     "messageType": "Alert",
+     "category": "Met",
+     "severity": "Extreme",
+     "certainty": "Observed",
+     "urgency": "Immediate",
+     "event": "Tornado Warning",
+     "sender": "w-nws.webmaster@noaa.gov",
+     "senderName": "NWS Morristown TN",
+     "headline": "Tornado Warning issued December 14 at 7:01PM CST until December 14 at 7:45PM CST by NWS Morristown TN",
+     "description": "TORMRX\n\nThe National Weather Service in Morristown has issued a\n\n* Tornado Warning for...\nSouthern Marion County in east Tennessee...\n\n* Until 745 PM CST.\n\n* At 701 PM CST, a confirmed tornado was located near South\nPittsburg, or near Bridgeport, moving northeast at 30 mph.\n\nHAZARD...Damaging tornado.\n\nSOURCE...Law enforcement confirmed tornado.\n\nIMPACT...Flying debris will be dangerous to those caught without\nshelter. Mobile homes will be damaged or destroyed.\nDamage to roofs, windows, and vehicles will occur.  Tree\ndamage is likely.\n\n* The tornado will be near...\nSouth Pittsburg and Kimball around 705 PM CST.\nJasper around 710 PM CST.\nWhitwell around 730 PM CST.\n\nOther locations impacted by this tornadic thunderstorm include Martin\nSprings, Sequatchie Cave, Haletown (guild), New Hope, Hicks Gap State\nPark, Orme, and Powells Crossroads.",
+     "instruction": "To repeat, a tornado is on the ground. TAKE COVER NOW! Move to a\nbasement or an interior room on the lowest floor of a sturdy\nbuilding. Avoid windows. If you are outdoors, in a mobile home, or in\na vehicle, move to the closest substantial shelter and protect\nyourself from flying debris.",
+     "response": "Shelter",
+     "note": null,
+     "parameters": {
+      "AWIPSidentifier": [
+       "TORMRX"
+      ],
+      "WMOidentifier": [
+       "WFUS54 KMRX 150101"
+      ],
+      "eventMotionDescription": [
+       "2026-12-15T01:01:00-00:00...storm...236DEG...28KT...34.99,-85.79"
+      ],
+      "maxHailSize": [
+       "Up to .75"
+      ],
+      "tornadoDetection": [
+       "OBSERVED"
+      ],
+      "BLOCKCHANNEL": [
+       "EAS",
+       "NWEM"
+      ],
+      "EAS-ORG": [
+       "WXR"
+      ],
+      "VTEC": [
+       "/O.NEW.KMRX.TO.W.0012.261215T0101Z-261215T0145Z/"
+      ],
+      "eventEndingTime": [
+       "2026-12-14T19:45:00-06:00"
+      ],
+      "WEAHandling": [
+       "Imminent Threat"
+      ],
+      "CMAMtext": [
+       "NWS: TORNADO WARNING in this area til 7:45 PM CST. Take shelter now. Check media."
+      ],
+      "CMAMlongtext": [
+       "National Weather Service: TORNADO WARNING in this area until 7:45 PM CST. Take shelter now in a basement or an interior room on the lowest floor of a sturdy building. If you are outdoors, in a mobile home, or in a vehicle, move to the closest substantial shelter and protect yourself from flying debris. Check media."
+      ]
+     },
+     "scope": "Public",
+     "code": "IPAWSv1.0",
+     "language": "en-US",
+     "web": "http://www.weather.gov",
+     "eventCode": {
+      "SAME": [
+       "TOR"
+      ],
+      "NationalWeatherService": [
+       "TOW"
+      ]
+     },
+     "replacedBy": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.03ebee2fa06850bb45a2c414e932a3eed04705ba.001.1",
+     "replacedAt": "2026-12-14T19:39:00-06:00"
+    }
+   },
+   {
+    "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.89a0b3ca11af32a5f9c2f36c4031dc286cca69ef.001.1",
+    "type": "Feature",
+    "geometry": {
+     "type": "Polygon",
+     "coordinates": [
+      [
+       [
+        -85.8,
+        35.05
+       ],
+       [
+        -85.53,
+        35.24
+       ],
+       [
+        -85.38,
+        35.05
+       ],
+       [
+        -85.59,
+        34.98
+       ],
+       [
+        -85.61,
+        34.99
+       ],
+       [
+        -85.79,
+        34.99
+       ],
+       [
+        -85.79,
+        35
+       ],
+       [
+        -85.8,
+        35.05
+       ]
+      ]
+     ]
+    },
+    "properties": {
+     "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.89a0b3ca11af32a5f9c2f36c4031dc286cca69ef.001.1",
+     "@type": "wx:Alert",
+     "id": "urn:oid:2.49.0.1.840.0.89a0b3ca11af32a5f9c2f36c4031dc286cca69ef.001.1",
+     "areaDesc": "Marion, TN",
+     "geocode": {
+      "SAME": [
+       "047115"
+      ],
+      "UGC": [
+       "TNC115"
+      ]
+     },
+     "affectedZones": [
+      "https://api.weather.gov/zones/county/TNC115"
+     ],
+     "references": [
+      {
+       "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.eff9aba3460587fd6e76c8cadbcb41ea9f8a9d4f.001.1",
+       "identifier": "urn:oid:2.49.0.1.840.0.eff9aba3460587fd6e76c8cadbcb41ea9f8a9d4f.001.1",
+       "sender": "w-nws.webmaster@noaa.gov",
+       "sent": "2026-12-14T19:01:00-06:00"
+      }
+     ],
+     "sent": "2026-12-14T19:06:00-06:00",
+     "effective": "2026-12-14T19:06:00-06:00",
+     "onset": "2026-12-14T19:06:00-06:00",
+     "expires": "2026-12-14T19:45:00-06:00",
+     "ends": "2026-12-14T19:45:00-06:00",
+     "status": "Actual",
+     "messageType": "Update",
+     "category": "Met",
+     "severity": "Extreme",
+     "certainty": "Observed",
+     "urgency": "Immediate",
+     "event": "Tornado Warning",
+     "sender": "w-nws.webmaster@noaa.gov",
+     "senderName": "NWS Morristown TN",
+     "headline": "Tornado Warning issued December 14 at 7:06PM CST until December 14 at 7:45PM CST by NWS Morristown TN",
+     "description": "At 706 PM CST, a severe thunderstorm capable of producing a tornado\nwas located over South Pittsburg, or near Bridgeport, moving\nnortheast at 30 mph.\n\nHAZARD...Tornado.\n\nSOURCE...Radar indicated rotation.\n\nIMPACT...Flying debris will be dangerous to those caught without\nshelter. Mobile homes will be damaged or destroyed. Damage\nto roofs, windows, and vehicles will occur.  Tree damage is\nlikely.\n\nThis dangerous storm will be near...\nJasper, South Pittsburg, and Kimball around 710 PM CST.\nWhitwell around 730 PM CST.\n\nOther locations impacted by this tornadic thunderstorm include Martin\nSprings, Sequatchie Cave, Haletown (guild), New Hope, Hicks Gap State\nPark, Powells Crossroads, and Orme.",
+     "instruction": "TAKE COVER NOW! Move to a basement or an interior room on the lowest\nfloor of a sturdy building. Avoid windows. If you are outdoors, in a\nmobile home, or in a vehicle, move to the closest substantial shelter\nand protect yourself from flying debris.",
+     "response": "Shelter",
+     "note": null,
+     "parameters": {
+      "AWIPSidentifier": [
+       "SVSMRX"
+      ],
+      "WMOidentifier": [
+       "WWUS54 KMRX 150106"
+      ],
+      "NWSheadline": [
+       "A TORNADO WARNING REMAINS IN EFFECT UNTIL 745 PM CST FOR SOUTHERN MARION COUNTY"
+      ],
+      "eventMotionDescription": [
+       "2026-12-15T01:06:00-00:00...storm...236DEG...28KT...35.0,-85.76"
+      ],
+      "maxHailSize": [
+       "Up to .75"
+      ],
+      "tornadoDetection": [
+       "RADAR INDICATED"
+      ],
+      "BLOCKCHANNEL": [
+       "EAS",
+       "NWEM",
+       "CMAS"
+      ],
+      "EAS-ORG": [
+       "WXR"
+      ],
+      "VTEC": [
+       "/O.CON.KMRX.TO.W.0012.000000T0000Z-261215T0145Z/"
+      ],
+      "eventEndingTime": [
+       "2026-12-14T19:45:00-06:00"
+      ]
+     },
+     "scope": "Public",
+     "code": "IPAWSv1.0",
+     "language": "en-US",
+     "web": "http://www.weather.gov",
+     "eventCode": {
+      "SAME": [
+       "SVS"
+      ],
+      "NationalWeatherService": [
+       "TOW"
+      ]
+     },
+     "replacedBy": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.03ebee2fa06850bb45a2c414e932a3eed04705ba.001.1",
+     "replacedAt": "2026-12-14T19:39:00-06:00"
+    }
+   },
+   {
+    "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.1bf94de948a1cf8c1908d4980bffa5ee52bd0e90.001.1",
+    "type": "Feature",
+    "geometry": {
+     "type": "Polygon",
+     "coordinates": [
+      [
+       [
+        -85.68,
+        35.08
+       ],
+       [
+        -85.51,
+        35.22
+       ],
+       [
+        -85.43,
+        35.11
+       ],
+       [
+        -85.39,
+        35.06
+       ],
+       [
+        -85.61,
+        35.02
+       ],
+       [
+        -85.65,
+        35.01
+       ],
+       [
+        -85.68,
+        35.08
+       ]
+      ]
+     ]
+    },
+    "properties": {
+     "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.1bf94de948a1cf8c1908d4980bffa5ee52bd0e90.001.1",
+     "@type": "wx:Alert",
+     "id": "urn:oid:2.49.0.1.840.0.1bf94de948a1cf8c1908d4980bffa5ee52bd0e90.001.1",
+     "areaDesc": "Marion, TN",
+     "geocode": {
+      "SAME": [
+       "047115"
+      ],
+      "UGC": [
+       "TNC115"
+      ]
+     },
+     "affectedZones": [
+      "https://api.weather.gov/zones/county/TNC115"
+     ],
+     "references": [
+      {
+       "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.eff9aba3460587fd6e76c8cadbcb41ea9f8a9d4f.001.1",
+       "identifier": "urn:oid:2.49.0.1.840.0.eff9aba3460587fd6e76c8cadbcb41ea9f8a9d4f.001.1",
+       "sender": "w-nws.webmaster@noaa.gov",
+       "sent": "2026-12-14T19:01:00-06:00"
+      },
+      {
+       "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.89a0b3ca11af32a5f9c2f36c4031dc286cca69ef.001.1",
+       "identifier": "urn:oid:2.49.0.1.840.0.89a0b3ca11af32a5f9c2f36c4031dc286cca69ef.001.1",
+       "sender": "w-nws.webmaster@noaa.gov",
+       "sent": "2026-12-14T19:06:00-06:00"
+      }
+     ],
+     "sent": "2026-12-14T19:20:00-06:00",
+     "effective": "2026-12-14T19:20:00-06:00",
+     "onset": "2026-12-14T19:20:00-06:00",
+     "expires": "2026-12-14T19:45:00-06:00",
+     "ends": "2026-12-14T19:45:00-06:00",
+     "status": "Actual",
+     "messageType": "Update",
+     "category": "Met",
+     "severity": "Extreme",
+     "certainty": "Observed",
+     "urgency": "Immediate",
+     "event": "Tornado Warning",
+     "sender": "w-nws.webmaster@noaa.gov",
+     "senderName": "NWS Morristown TN",
+     "headline": "Tornado Warning issued December 14 at 7:20PM CST until December 14 at 7:45PM CST by NWS Morristown TN",
+     "description": "At 719 PM CST, a severe thunderstorm capable of producing a tornado\nwas located over Jasper, moving northeast at 30 mph.\n\nHAZARD...Tornado.\n\nSOURCE...Radar indicated rotation.\n\nIMPACT...Flying debris will be dangerous to those caught without\nshelter. Mobile homes will be damaged or destroyed. Damage\nto roofs, windows, and vehicles will occur.  Tree damage is\nlikely.\n\nThis dangerous storm will be near...\nJasper around 725 PM CST.\nWhitwell around 730 PM CST.\n\nOther locations impacted by this tornadic thunderstorm include Martin\nSprings, Powells Crossroads, Sequatchie Cave, Hicks Gap State Park,\nand New Hope.",
+     "instruction": "TAKE COVER NOW! Move to a basement or an interior room on the lowest\nfloor of a sturdy building. Avoid windows. If you are outdoors, in a\nmobile home, or in a vehicle, move to the closest substantial shelter\nand protect yourself from flying debris.",
+     "response": "Shelter",
+     "note": null,
+     "parameters": {
+      "AWIPSidentifier": [
+       "SVSMRX"
+      ],
+      "WMOidentifier": [
+       "WWUS54 KMRX 150120"
+      ],
+      "NWSheadline": [
+       "A TORNADO WARNING REMAINS IN EFFECT UNTIL 745 PM CST FOR SOUTHEASTERN MARION COUNTY"
+      ],
+      "eventMotionDescription": [
+       "2026-12-15T01:19:00-00:00...storm...236DEG...26KT...35.06,-85.64"
+      ],
+      "maxHailSize": [
+       "Up to .75"
+      ],
+      "tornadoDetection": [
+       "RADAR INDICATED"
+      ],
+      "BLOCKCHANNEL": [
+       "EAS",
+       "NWEM",
+       "CMAS"
+      ],
+      "EAS-ORG": [
+       "WXR"
+      ],
+      "VTEC": [
+       "/O.CON.KMRX.TO.W.0012.000000T0000Z-261215T0145Z/"
+      ],
+      "eventEndingTime": [
+       "2026-12-14T19:45:00-06:00"
+      ]
+     },
+     "scope": "Public",
+     "code": "IPAWSv1.0",
+     "language": "en-US",
+     "web": "http://www.weather.gov",
+     "eventCode": {
+      "SAME": [
+       "SVS"
+      ],
+      "NationalWeatherService": [
+       "TOW"
+      ]
+     },
+     "replacedBy": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.03ebee2fa06850bb45a2c414e932a3eed04705ba.001.1",
+     "replacedAt": "2026-12-14T19:39:00-06:00"
+    }
+   },
+   {
+    "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.62491bfcfe430d123e357a3b656b57e1e62a93e7.001.1",
+    "type": "Feature",
+    "geometry": {
+     "type": "Polygon",
+     "coordinates": [
+      [
+       [
+        -85.58,
+        35.12
+       ],
+       [
+        -85.49,
+        35.2
+       ],
+       [
+        -85.43,
+        35.11
+       ],
+       [
+        -85.46,
+        35.1
+       ],
+       [
+        -85.55,
+        35.08
+       ],
+       [
+        -85.58,
+        35.12
+       ]
+      ]
+     ]
+    },
+    "properties": {
+     "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.62491bfcfe430d123e357a3b656b57e1e62a93e7.001.1",
+     "@type": "wx:Alert",
+     "id": "urn:oid:2.49.0.1.840.0.62491bfcfe430d123e357a3b656b57e1e62a93e7.001.1",
+     "areaDesc": "Marion, TN",
+     "geocode": {
+      "SAME": [
+       "047115"
+      ],
+      "UGC": [
+       "TNC115"
+      ]
+     },
+     "affectedZones": [
+      "https://api.weather.gov/zones/county/TNC115"
+     ],
+     "references": [
+      {
+       "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.eff9aba3460587fd6e76c8cadbcb41ea9f8a9d4f.001.1",
+       "identifier": "urn:oid:2.49.0.1.840.0.eff9aba3460587fd6e76c8cadbcb41ea9f8a9d4f.001.1",
+       "sender": "w-nws.webmaster@noaa.gov",
+       "sent": "2026-12-14T19:01:00-06:00"
+      },
+      {
+       "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.89a0b3ca11af32a5f9c2f36c4031dc286cca69ef.001.1",
+       "identifier": "urn:oid:2.49.0.1.840.0.89a0b3ca11af32a5f9c2f36c4031dc286cca69ef.001.1",
+       "sender": "w-nws.webmaster@noaa.gov",
+       "sent": "2026-12-14T19:06:00-06:00"
+      },
+      {
+       "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.1bf94de948a1cf8c1908d4980bffa5ee52bd0e90.001.1",
+       "identifier": "urn:oid:2.49.0.1.840.0.1bf94de948a1cf8c1908d4980bffa5ee52bd0e90.001.1",
+       "sender": "w-nws.webmaster@noaa.gov",
+       "sent": "2026-12-14T19:20:00-06:00"
+      }
+     ],
+     "sent": "2026-12-14T19:31:00-06:00",
+     "effective": "2026-12-14T19:31:00-06:00",
+     "onset": "2026-12-14T19:31:00-06:00",
+     "expires": "2026-12-14T19:45:00-06:00",
+     "ends": "2026-12-14T19:45:00-06:00",
+     "status": "Actual",
+     "messageType": "Update",
+     "category": "Met",
+     "severity": "Extreme",
+     "certainty": "Observed",
+     "urgency": "Immediate",
+     "event": "Tornado Warning",
+     "sender": "w-nws.webmaster@noaa.gov",
+     "senderName": "NWS Morristown TN",
+     "headline": "Tornado Warning issued December 14 at 7:31PM CST until December 14 at 7:45PM CST by NWS Morristown TN",
+     "description": "At 731 PM CST, a severe thunderstorm capable of producing a tornado\nwas located near Whitwell, or near Jasper, moving northeast at 25\nmph.\n\nHAZARD...Tornado.\n\nSOURCE...Radar indicated rotation.\n\nIMPACT...Flying debris will be dangerous to those caught without\nshelter. Mobile homes will be damaged or destroyed. Damage\nto roofs, windows, and vehicles will occur.  Tree damage is\nlikely.\n\nThis dangerous storm will be near...\nWhitwell around 735 PM CST.\n\nOther locations impacted by this tornadic thunderstorm include\nPowells Crossroads.",
+     "instruction": "TAKE COVER NOW! Move to a basement or an interior room on the lowest\nfloor of a sturdy building. Avoid windows. If you are outdoors, in a\nmobile home, or in a vehicle, move to the closest substantial shelter\nand protect yourself from flying debris.",
+     "response": "Shelter",
+     "note": null,
+     "parameters": {
+      "AWIPSidentifier": [
+       "SVSMRX"
+      ],
+      "WMOidentifier": [
+       "WWUS54 KMRX 150131"
+      ],
+      "NWSheadline": [
+       "A TORNADO WARNING REMAINS IN EFFECT UNTIL 745 PM CST FOR EAST CENTRAL MARION COUNTY"
+      ],
+      "eventMotionDescription": [
+       "2026-12-15T01:31:00-00:00...storm...235DEG...23KT...35.12,-85.54"
+      ],
+      "maxHailSize": [
+       "Up to .75"
+      ],
+      "tornadoDetection": [
+       "RADAR INDICATED"
+      ],
+      "BLOCKCHANNEL": [
+       "EAS",
+       "NWEM",
+       "CMAS"
+      ],
+      "EAS-ORG": [
+       "WXR"
+      ],
+      "VTEC": [
+       "/O.CON.KMRX.TO.W.0012.000000T0000Z-261215T0145Z/"
+      ],
+      "eventEndingTime": [
+       "2026-12-14T19:45:00-06:00"
+      ]
+     },
+     "scope": "Public",
+     "code": "IPAWSv1.0",
+     "language": "en-US",
+     "web": "http://www.weather.gov",
+     "eventCode": {
+      "SAME": [
+       "SVS"
+      ],
+      "NationalWeatherService": [
+       "TOW"
+      ]
+     },
+     "replacedBy": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.03ebee2fa06850bb45a2c414e932a3eed04705ba.001.1",
+     "replacedAt": "2026-12-14T19:39:00-06:00"
+    }
+   },
+   {
+    "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.03ebee2fa06850bb45a2c414e932a3eed04705ba.001.1",
+    "type": "Feature",
+    "geometry": {
+     "type": "Polygon",
+     "coordinates": [
+      [
+       [
+        -85.58,
+        35.12
+       ],
+       [
+        -85.49,
+        35.2
+       ],
+       [
+        -85.43,
+        35.11
+       ],
+       [
+        -85.46,
+        35.1
+       ],
+       [
+        -85.55,
+        35.08
+       ],
+       [
+        -85.58,
+        35.12
+       ]
+      ]
+     ]
+    },
+    "properties": {
+     "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.03ebee2fa06850bb45a2c414e932a3eed04705ba.001.1",
+     "@type": "wx:Alert",
+     "id": "urn:oid:2.49.0.1.840.0.03ebee2fa06850bb45a2c414e932a3eed04705ba.001.1",
+     "areaDesc": "Marion, TN",
+     "geocode": {
+      "SAME": [
+       "047115"
+      ],
+      "UGC": [
+       "TNC115"
+      ]
+     },
+     "affectedZones": [
+      "https://api.weather.gov/zones/county/TNC115"
+     ],
+     "references": [
+      {
+       "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.eff9aba3460587fd6e76c8cadbcb41ea9f8a9d4f.001.1",
+       "identifier": "urn:oid:2.49.0.1.840.0.eff9aba3460587fd6e76c8cadbcb41ea9f8a9d4f.001.1",
+       "sender": "w-nws.webmaster@noaa.gov",
+       "sent": "2026-12-14T19:01:00-06:00"
+      },
+      {
+       "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.62491bfcfe430d123e357a3b656b57e1e62a93e7.001.1",
+       "identifier": "urn:oid:2.49.0.1.840.0.62491bfcfe430d123e357a3b656b57e1e62a93e7.001.1",
+       "sender": "w-nws.webmaster@noaa.gov",
+       "sent": "2026-12-14T19:31:00-06:00"
+      },
+      {
+       "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.89a0b3ca11af32a5f9c2f36c4031dc286cca69ef.001.1",
+       "identifier": "urn:oid:2.49.0.1.840.0.89a0b3ca11af32a5f9c2f36c4031dc286cca69ef.001.1",
+       "sender": "w-nws.webmaster@noaa.gov",
+       "sent": "2026-12-14T19:06:00-06:00"
+      },
+      {
+       "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.1bf94de948a1cf8c1908d4980bffa5ee52bd0e90.001.1",
+       "identifier": "urn:oid:2.49.0.1.840.0.1bf94de948a1cf8c1908d4980bffa5ee52bd0e90.001.1",
+       "sender": "w-nws.webmaster@noaa.gov",
+       "sent": "2026-12-14T19:20:00-06:00"
+      }
+     ],
+     "sent": "2026-12-14T19:39:00-06:00",
+     "effective": "2026-12-14T19:39:00-06:00",
+     "onset": "2026-12-14T19:39:00-06:00",
+     "expires": "2026-12-14T19:49:00-06:00",
+     "ends": "2026-12-14T19:45:00-06:00",
+     "status": "Actual",
+     "messageType": "Update",
+     "category": "Met",
+     "severity": "Extreme",
+     "certainty": "Observed",
+     "urgency": "Immediate",
+     "event": "Tornado Warning",
+     "sender": "w-nws.webmaster@noaa.gov",
+     "senderName": "NWS Morristown TN",
+     "headline": "Tornado Warning issued December 14 at 7:39PM CST until December 14 at 7:45PM CST by NWS Morristown TN",
+     "description": "The storm which prompted the warning has weakened below severe\nlimits, and no longer appears capable of producing a tornado.\nTherefore, the warning will be allowed to expire.",
+     "instruction": null,
+     "response": "Shelter",
+     "note": null,
+     "parameters": {
+      "AWIPSidentifier": [
+       "SVSMRX"
+      ],
+      "WMOidentifier": [
+       "WWUS54 KMRX 150139"
+      ],
+      "NWSheadline": [
+       "THE TORNADO WARNING FOR EAST CENTRAL MARION COUNTY WILL EXPIRE AT 745 PM CST"
+      ],
+      "eventMotionDescription": [
+       "2026-12-15T01:39:00-00:00...storm...236DEG...28KT...35.15,-85.48"
+      ],
+      "BLOCKCHANNEL": [
+       "EAS",
+       "NWEM",
+       "CMAS"
+      ],
+      "EAS-ORG": [
+       "WXR"
+      ],
+      "VTEC": [
+       "/O.EXP.KMRX.TO.W.0012.000000T0000Z-261215T0145Z/"
+      ],
+      "eventEndingTime": [
+       "2026-12-14T19:45:00-06:00"
+      ]
+     },
+     "scope": "Public",
+     "code": "IPAWSv1.0",
+     "language": "en-US",
+     "web": "http://www.weather.gov",
+     "eventCode": {
+      "SAME": [
+       "SVS"
+      ],
+      "NationalWeatherService": [
+       "TOW"
+      ]
+     }
+    }
+   }
+  ]
+ }
+}
