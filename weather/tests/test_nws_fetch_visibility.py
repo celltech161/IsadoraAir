@@ -274,7 +274,7 @@ class LocalPublicationFailureWordingTests(FetchVisibilityBase):
         self.write_status(kind="local", status_code=200,
                           error="snapshot publication failed: OSError: [Errno 28] No space left on device")
         fact = self.watch_fact()
-        self.assertEqual(fact.state, "degraded")
+        self.assertEqual(fact.state, "needs_attention")
         self.assertIn("could not be processed or published on this station for 14 min", fact.summary)
         self.assertIn("No space left on device", fact.summary)
         self.assertNotIn("NWS alerts fetch has been failing", fact.summary)

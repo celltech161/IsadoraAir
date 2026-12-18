@@ -61,6 +61,23 @@ class WatchWarningTests(Harness):
         self.assertEqual(fact.state, "degraded")
         self.assertIn("No current NWS message for Winter Storm Warning (only its short reminder airs", fact.summary)
 
+    def test_local_publication_failure_is_visible_with_fresh_previous_snapshot_and_recovers(self):
+        WeatherConfig.objects.update(alert_confirmation_required=False)
+        self.write()
+        status = self.dir / "nws_alert_fetch_status.json"
+        status.write_text(json.dumps({"ok": False, "kind": "local", "status_code": 200,
+                                      "checked_at": self.iso(), "failing_since": self.iso(),
+                                      "error": "snapshot publication failed: disk error"}))
+        for key in ("watch_warnings", "nws_alert_coverage"):
+            fact = self.fact(key)
+            self.assertEqual(fact.state, "needs_attention")
+            self.assertIn("could not be processed or published", fact.summary)
+        self.assertIn("Last committed snapshot", self.fact("watch_warnings").summary)
+        self.assertEqual((self.dir / "active_watches_warnings.json").read_text(), "[]")
+        status.write_text(json.dumps({"ok": True, "checked_at": self.iso()}))
+        self.assertEqual(self.fact("watch_warnings").state, "ready")
+        self.assertEqual(self.fact("nws_alert_coverage").state, "ready")
+
 
 class CoordinatorRecordTests(Harness):
     def write(self, **state):
@@ -92,3 +109,13 @@ class CoordinatorRecordTests(Harness):
         self.assertEqual(fact.state, "needs_attention")
         self.assertIn("no NWS or AMBER alert can start", fact.summary)
         self.assertIn("turn AMBER alerts off", fact.summary)
+
+    def test_pending_nudge_failure_is_attention_and_successful_retry_clears_it(self):
+        fields = dict(generation=1, active=True, valid_until=self.iso(hours=1), published_at=self.iso(),
+                      alerts=[{"kind": "full", "source": "nws", "key": "K", "event": "Tornado Warning"}])
+        self.write(**fields, last_error="Engine synchronization nudge failed (queue full); retried next cycle.")
+        fact = self.fact("wx_alert_state")
+        self.assertEqual(fact.state, "needs_attention")
+        self.assertIn("queue full", fact.summary)
+        self.write(**fields, last_error=None)
+        self.assertEqual(self.fact("wx_alert_state").state, "ready")

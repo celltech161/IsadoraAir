@@ -15,6 +15,10 @@ ISADORAAIR_PYTHON = ISADORAAIR_DIR / "venv" / "bin" / "python"
 
 
 def notify(subject, body):
+    if os.environ.get("ISADORAAIR_ROUTINE_REFRESH_MONITORED") == "1":
+        # These automatic retries report through Weather Health and its
+        # existing notification transition/cooldown handling.
+        return
     try:
         subprocess.run(
             [str(ISADORAAIR_PYTHON), "manage.py", "send_weather_notification", subject, body],

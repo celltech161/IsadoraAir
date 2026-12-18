@@ -2,6 +2,7 @@
 is rendered again after the NWS poll that finds those lines no longer current -- bounded invalidation of rotation
 audio.  Audio that spoke no alert is left to its own schedule."""
 import json
+import os
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -99,3 +100,35 @@ class PollerTests(Harness):
         self.cycle()
         self.cycle()
         self.assertEqual(len(self.renders), 2)                         # the double never records new lines
+
+    def test_failed_refresh_retains_last_good_words_and_only_recovers_after_recorded_delivery(self):
+        self.cycle(feature(expires=NOW + timedelta(minutes=1), ends=NOW + timedelta(minutes=1)))
+        argv = ["current_temp.py"]
+        lines = self.record("current_temp", nws_alerts.HEADLINES, argv)
+        media = self.tmp / "current_temp.flac"
+        media.write_text(lines[0])
+        status_path = self.tmp / nws_alerts.wx_alert_state.ROUTINE_REFRESH_STATUS_FILENAME
+        self.at(NOW + timedelta(minutes=5))
+        with patch.object(update_local_wx_data.subprocess, "run",
+                          return_value=type("Failed", (), {"returncode": 1})()) as failed:
+            self.cycle()
+            self.at(NOW + timedelta(hours=24))
+            self.cycle()
+        self.assertEqual(failed.call_count, 2)
+        self.assertEqual(media.read_text(), lines[0])
+        self.assertEqual(json.loads(status_path.read_text())["failures"],
+                         {"current_temp": "regeneration exited 1"})
+        # A zero exit without a new record (e.g. a busy renderer) is not recovery.
+        self.cycle()
+        self.assertIn("current_temp", json.loads(status_path.read_text())["failures"])
+        self.record("current_temp", nws_alerts.HEADLINES, argv)
+        self.cycle()
+        self.assertEqual(json.loads(status_path.read_text())["failures"], {})
+        self.assertEqual(self.products(), [])
+
+    def test_retry_child_uses_monitoring_instead_of_direct_failure_email(self):
+        from weather_ingest.lib import notify
+        with patch.dict(os.environ, {"ISADORAAIR_ROUTINE_REFRESH_MONITORED": "1"}), \
+             patch.object(notify.subprocess, "run") as send:
+            notify.notify("Current temperature failed", "Regeneration refused")
+            send.assert_not_called()

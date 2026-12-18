@@ -354,11 +354,28 @@ def _write(state, **changes):
 def _note_error(state, message):
     """Record a failure for diagnostics WITHOUT advancing the generation."""
     if state is None:
-        return
+        return state
     try:
-        _write(state, last_error=message)
+        return _write(state, last_error=message)
     except Exception as e:
         log.error("Could not record coordinator error in %s: %s", STATE_FILE, e)
+        return state
+
+
+def _nudge(state, delivery_known=True):
+    """Record a genuine command failure without advancing or republishing its pending generation."""
+    try:
+        fire_insert_urgent()
+    except Exception as e:
+        message = f"Engine synchronization nudge failed ({e}); retried next cycle."
+        log.error("%s", message)
+        if not delivery_known:
+            message += " Announcement delivery unknown (asked again next pass)."
+        _note_error(state, message)
+        return False
+    if delivery_known and state.get("last_error"):
+        _write(state, last_error=None)
+    return delivery_known
 
 
 def _refresh_observations(state, base):
@@ -443,7 +460,7 @@ def coordinate(now=None):
 
     state, delivery_known = _record_delivery(state, alerts, now)
     if not delivery_known:
-        _note_error(state, "announcement delivery unknown (asked again next pass)")
+        state = _note_error(state, "announcement delivery unknown (asked again next pass)")
     generation = int(state.get("generation") or 0)
     items = desired_items(state, alerts, now)
     fingerprint = content_fingerprint(items)
@@ -470,16 +487,9 @@ def coordinate(now=None):
         ):
             summary = _alert_summary(items)
             valid_until = _valid_until(items)
-            if summary != state.get("alerts") or valid_until != state.get("valid_until") or (
-                    delivery_known and state.get("last_error")):
-                state = _write(state, alerts=summary, valid_until=valid_until, items=items,
-                               **({"last_error": None} if delivery_known else {}), **base)
-            try:
-                fire_insert_urgent()
-            except Exception as e:
-                log.error("Engine synchronization nudge failed (%s); retried next cycle.", e)
-                return False
-            return delivery_known
+            if summary != state.get("alerts") or valid_until != state.get("valid_until"):
+                state = _write(state, alerts=summary, valid_until=valid_until, items=items, **base)
+            return _nudge(state, delivery_known)
         log.warning("Published wx_alert.flac no longer matches generation %d; republishing.", generation)
 
     return _publish(state, generation, items, fingerprint, base, fixed_now) and delivery_known
@@ -527,7 +537,7 @@ def _publish(state, generation, items, fingerprint, base, now=None):
 
     new_generation = generation + 1
     try:
-        _write(state, generation=new_generation, fingerprint=fingerprint, items=items, active=True,
+        published_state = _write(state, generation=new_generation, fingerprint=fingerprint, items=items, active=True,
                baseline=False, alerts=_alert_summary(items), valid_until=_valid_until(items),
                published_at=wx_alert_state.format_ts(wx_alert_state.now_utc()), delivered_at=None,
                audio=identity, last_error=None, **base)
@@ -543,12 +553,7 @@ def _publish(state, generation, items, fingerprint, base, now=None):
         log.info("Alert sources changed during publication of generation %d; it is not authorized for "
                  "playback and will be replaced by the next coordinator pass.", new_generation)
         return True
-    try:
-        fire_insert_urgent()
-    except Exception as e:
-        log.error("Engine synchronization nudge failed (%s); retried next cycle.", e)
-        return False
-    return True
+    return _nudge(published_state)
 
 
 def _disabled(base):

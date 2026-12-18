@@ -55,6 +55,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 SCHEMA_VERSION = 2
+ROUTINE_REFRESH_STATUS_FILENAME = "routine_alert_refresh.json"
 LEGACY_SCHEMA_VERSION = 1
 STATE_FILENAME = "wx_alert_state.json"
 CATEGORY_CODE = "WxAlert"

@@ -253,6 +253,7 @@ def get_weather_diagnostics(now=None, data_dir=None, library_root=None) -> Weath
         ))
 
     facts.append(_check_wx_alert_state(data_dir, now))
+    facts.append(_check_routine_alert_refresh(data_dir))
     facts.append(_check_rbds_weather_provenance(data_dir))
 
     return WeatherDiagnosticsSnapshot(generated_at=_iso(now), facts=tuple(facts))
@@ -355,8 +356,8 @@ def _check_nws_alert_coverage(cfg: WeatherConfig | None, status_path: Path, now)
         evidence["nws_alert_fetch"] = failure
     summary = f"Monitoring {', '.join(nws_counties.describe(code) for code in codes)}."
     state = "ready"
-    if failure is not None and failure["kind"] in ("config", "partial"):
-        state = "needs_attention" if failure["kind"] == "config" else "degraded"
+    if failure is not None and failure["kind"] in ("config", "partial", "local"):
+        state = "needs_attention" if failure["kind"] in ("config", "local") else "degraded"
         summary += f" {_describe_nws_alert_fetch_failure(failure)}"
     if polled is not None and polled != sorted(codes):
         added, removed = sorted(set(codes) - set(polled)), sorted(set(polled) - set(codes))
@@ -853,12 +854,20 @@ def _describe_nws_alert_fetch_failure(failure: dict[str, Any]) -> str:
 
 def _check_watch_warnings(path: Path, now, fetch_status_path: Path | None = None) -> DiagnosticFact:
     fact = _check_watch_warnings_snapshot(path, now)
-    if fact.state != "degraded" or fetch_status_path is None:
+    if fetch_status_path is None:
         return fact
     # The snapshot is missing or stale: if the updater is also recording failed NWS fetches, name that as the
     # likely cause. The state itself is unchanged.
     failure = _read_nws_alert_fetch_failure(fetch_status_path, now)
     if failure is None:
+        return fact
+    if failure["kind"] == "local":
+        return dataclasses.replace(
+            fact, state="needs_attention",
+            summary=f"Last committed snapshot: {fact.summary} {_describe_nws_alert_fetch_failure(failure)}",
+            evidence={**(fact.evidence or {}), "nws_alert_fetch": failure},
+        )
+    if fact.state != "degraded":
         return fact
     return dataclasses.replace(
         fact, summary=f"{fact.summary} {_describe_nws_alert_fetch_failure(failure)}",
@@ -1225,6 +1234,27 @@ def _check_wx_alert_artifact(key, expected_path, file_exists, track, timestamp, 
         summary="An alert is active but wx_alert.flac's Track is not marked Ready to Air.",
         path=str(expected_path), timestamp=timestamp, age_seconds=age, evidence=evidence,
     )
+
+
+def _check_routine_alert_refresh(data_dir: Path) -> DiagnosticFact:
+    from isadoraair import wx_alert_state
+
+    key = "routine_alert_refresh"
+    path = data_dir / wx_alert_state.ROUTINE_REFRESH_STATUS_FILENAME
+    status, error = wx_alert_state.read_state(path)
+    if error == "missing":
+        return DiagnosticFact(key=key, state="not_applicable", summary="No routine alert refresh has been recorded.")
+    failures = status.get("failures") if status else None
+    if not isinstance(failures, dict):
+        return DiagnosticFact(key=key, state="degraded", summary="Routine alert refresh status cannot be read.",
+                              path=str(path), detail=error or "Invalid refresh status")
+    if failures:
+        details = ", ".join(f"{product}: {reason}" for product, reason in sorted(failures.items()))
+        return DiagnosticFact(key=key, state="degraded", path=str(path),
+                              summary="Routine weather alert refresh is incomplete. Last-good audio may contain "
+                                      f"outdated warning wording. Retried every poll ({details}).",
+                              evidence={"failures": failures, "checked_at": status.get("checked_at")})
+    return DiagnosticFact(key=key, state="ready", path=str(path), summary="Routine alert refresh has no failures.")
 
 
 def _check_wx_alert_state(data_dir: Path, now) -> DiagnosticFact:

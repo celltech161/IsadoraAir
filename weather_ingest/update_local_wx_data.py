@@ -918,29 +918,66 @@ def _run_alert_coordinator():
 ROUTINE_RENDER_TIMEOUT_SECONDS = 300
 
 
+def _record_routine_refresh(failures):
+    try:
+        nws_alerts.wx_alert_state.write_state(
+            Path(DATA_DIR) / nws_alerts.wx_alert_state.ROUTINE_REFRESH_STATUS_FILENAME,
+            {"failures": failures, "checked_at": datetime.now(timezone.utc).isoformat()},
+        )
+    except OSError as e:
+        log.error("Could not record routine alert refresh status: %s", e)
+
+
 def _refresh_routine_products(now=None):
     """Render again, at once, every routine product whose airing audio speaks alert lines that are no longer
     current (nws_alerts.stale_routine_products): bounded invalidation of rotation audio with alert words.  Each
-    product takes its own lock (a running one is left alone) and records its new lines itself; a failure is
-    logged and retried after the next poll.  Returns the products rendered."""
+    product takes its own lock and records its new lines after publication. A failed or still-stale product
+    retains last-good media, is reported via Weather Health and is retried after the next poll.
+    Returns the products for which a render was attempted."""
+    status, _error = nws_alerts.wx_alert_state.read_state(
+        Path(DATA_DIR) / nws_alerts.wx_alert_state.ROUTINE_REFRESH_STATUS_FILENAME)
+    previous = (status or {}).get("failures")
+    previous = previous if isinstance(previous, dict) else {}
     try:
         stale = nws_alerts.stale_routine_products(DATA_DIR, now or datetime.now(timezone.utc))
     except Exception as e:
         log.error("Could not check routine audio for outdated alert words: %s", e)
+        _record_routine_refresh({"check": str(e)})
         return set()
+    attempted = dict(stale)
+    failures = {}
     for product, argv in stale:
         log.info("Routine audio %s speaks alert lines that are no longer current; rendering it again.", product)
         try:
             result = subprocess.run([sys.executable, str(BASE_DIR / argv[0]), *argv[1:]], cwd=str(BASE_DIR),
-                                    check=False, timeout=ROUTINE_RENDER_TIMEOUT_SECONDS)
+                                    check=False, timeout=ROUTINE_RENDER_TIMEOUT_SECONDS,
+                                    env={**os.environ, "ISADORAAIR_ROUTINE_REFRESH_MONITORED": "1"})
             if result.returncode != 0:
                 log.error("Rendering %s again failed (exit %d); retried after the next poll.", product,
                           result.returncode)
+                failures[product] = f"regeneration exited {result.returncode}"
         except subprocess.TimeoutExpired:
             log.error("Rendering %s again timed out after %ss.", product, ROUTINE_RENDER_TIMEOUT_SECONDS)
+            failures[product] = "regeneration timed out"
         except Exception as e:
             log.error("Could not render %s again: %s", product, e)
-    return {product for product, _argv in stale}
+            failures[product] = f"could not run regeneration: {e}"
+    try:
+        remaining = dict(nws_alerts.stale_routine_products(DATA_DIR, now or datetime.now(timezone.utc)))
+        # Zero exit can mean a producer was already running or publication's
+        # alert-word record failed. Only current delivered words prove recovery.
+        failures = {product: failures.get(product, "current alert wording has not yet been published")
+                    for product in remaining if product in attempted}
+        for product in (previous.keys() | attempted.keys()) - remaining.keys() - {"check"}:
+            # A missing or unreadable delivery record cannot establish recovery.
+            record_path = Path(DATA_DIR) / nws_alerts.ALERT_WORDS_DIRNAME / f"{product}.json"
+            record, _error = nws_alerts.wx_alert_state.read_state(record_path)
+            if not record or not isinstance(record.get("lines"), list):
+                failures[product] = "no readable delivered alert-word record to confirm recovery"
+    except Exception as e:
+        failures["check"] = str(e)
+    _record_routine_refresh(failures)
+    return set(attempted)
 
 
 def update_wx_alerts():

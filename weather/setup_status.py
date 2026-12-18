@@ -87,6 +87,7 @@ _EXACT_KEY_GROUPS = {
     "generated_artifact:wx_temp": "generated_audio",
     "generated_artifact:wx_obs": "generated_audio",
     "generated_artifact:wx_forecast": "generated_audio",
+    "routine_alert_refresh": "generated_audio",
 }
 
 
@@ -123,6 +124,7 @@ _FRIENDLY_LABELS = {
     "generated_artifact:wx_temp": "Current Temperature Audio",
     "generated_artifact:wx_obs": "Current Conditions Audio",
     "generated_artifact:wx_forecast": "Forecast Audio",
+    "routine_alert_refresh": "Routine Alert Audio Refresh",
 }
 
 # Every diagnostics.py persona summary starts with a quoted display

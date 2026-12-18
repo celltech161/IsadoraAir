@@ -2,6 +2,7 @@
 
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -75,6 +76,73 @@ class D4PAdoptionTests(PublicationTestCase):
         self.category.refresh_from_db()
         self.assertEqual(self.category.analysis_backend, "legacy")
         self.assertEqual(self.assert_trusted(result)["schema_version"], 2)
+
+
+class RoutineRefreshRecoveryTests(PublicationTestCase):
+    def test_guarded_failure_retains_audio_reports_once_and_retry_recovers(self):
+        from datetime import datetime, timezone
+        from monitoring.models import MonitorCheck, NotificationConfig
+        from monitoring.services import notify, probes
+        from weather.diagnostics import WeatherDiagnosticsSnapshot, _check_routine_alert_refresh
+        from weather_ingest.tests.nws_support import nws_alerts, update_local_wx_data
+
+        initial = publish_weather_asset(self.make_candidate("initial.flac"), "WxTemp", "current_temp.flac")
+        path = Path(initial.track.filepath)
+        old = path.read_bytes()
+        argv = ["current_temp.py"]
+        lines = ["A Tornado Warning is in effect for Saline County."]
+        nws_alerts.record_alert_words(self.data_dir, "current_temp", nws_alerts.HEADLINES, lines, argv)
+        (self.data_dir / "active_watches_warnings.json").write_text("[]")
+        broken = self.root / "broken.flac"
+        broken.write_bytes(b"invalid FLAC")
+        updated = self.make_candidate("updated.flac", tone=600)
+
+        def fail(*args, **kwargs):
+            with self.assertRaises(PublicationError):
+                publish_weather_asset(broken, "WxTemp", "current_temp.flac")
+            return SimpleNamespace(returncode=1)
+
+        def recover(*args, **kwargs):
+            result = publish_weather_asset(updated, "WxTemp", "current_temp.flac")
+            self.assertEqual(result.track_id, initial.track_id)
+            nws_alerts.record_alert_words(self.data_dir, "current_temp", nws_alerts.HEADLINES, [], argv)
+            return SimpleNamespace(returncode=0)
+
+        def monitor():
+            fact = _check_routine_alert_refresh(self.data_dir)
+            snapshot = WeatherDiagnosticsSnapshot(generated_at="test", facts=(fact,))
+            with patch("weather.diagnostics.get_weather_diagnostics", return_value=snapshot):
+                return probes.probe_weather(check)
+
+        check = MonitorCheck(pk=123, name="Weather Health", kind="weather", notify_on_warning=True)
+        config = NotificationConfig(enabled=True, cooldown_minutes=60)
+        cooldowns, incidents = {}, {}
+        now = datetime.now(timezone.utc)
+        with patch.object(update_local_wx_data, "DATA_DIR", self.data_dir), \
+             patch.object(notify, "_send", return_value="sent") as sender:
+            for previous in ("ok", "warning"):
+                with patch.object(update_local_wx_data, "subprocess", SimpleNamespace(run=fail)):
+                    self.assertEqual(update_local_wx_data._refresh_routine_products(now), {"current_temp"})
+                self.assertEqual(path.read_bytes(), old)
+                initial.track.refresh_from_db()
+                self.assertTrue(initial.track.ready2air)
+                self.assert_trusted(initial)
+                status, detail = monitor()
+                self.assertEqual(status, "warning")
+                self.assertIn("outdated warning wording", detail["degraded_details"]["routine_alert_refresh"])
+                notify.maybe_notify(check, status, detail, previous, cooldowns, incidents, config=config)
+            self.assertEqual(sender.call_count, 1)
+            with patch.object(update_local_wx_data, "subprocess", SimpleNamespace(run=recover)):
+                update_local_wx_data._refresh_routine_products(now)
+            self.assertNotEqual(path.read_bytes(), old)
+            initial.track.refresh_from_db()
+            self.assert_trusted(initial)
+            status, detail = monitor()
+            self.assertEqual(status, "ok")
+            notify.maybe_notify(check, status, detail, "warning", cooldowns, incidents, config=config)
+            self.assertEqual(sender.call_count, 2)
+            self.assertIn("RECOVERED", sender.call_args.args[1])
+            self.assertEqual(incidents, {})
 
 
 class ValidationTests(PublicationTestCase):

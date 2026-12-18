@@ -319,8 +319,14 @@ class FailureAndConcurrencyTests(CoordinatorHarness):
         self.sources([nws("TOP.TO.W.1", "Tornado text.")], [])
         with patch.object(wx_alert, "fire_insert_urgent", side_effect=RuntimeError("queue full")):
             self.assertFalse(self.run_pass())
+            self.assertIn("nudge failed", self.state()["last_error"])
+            self.assertFalse(self.run_pass())             # unchanged pending generation fails again
+            self.assertIn("queue full", self.state()["last_error"])
         self.assertEqual(self.state()["generation"], 1)
+        self.assertTrue(self.state()["active"])
+        self.assertIsNone(self.state()["delivered_at"])
         self.assertTrue(self.run_pass())
+        self.assertIsNone(self.state()["last_error"])
         self.assertEqual((len(self.published), self.nudges), (1, 1))
 
     def test_a_source_update_during_synthesis_discards_the_obsolete_candidate(self):
