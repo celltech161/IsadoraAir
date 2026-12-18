@@ -49,6 +49,26 @@ class WeatherDeliveryFailed(subprocess.CalledProcessError):
         return (self.stderr or "").strip() or f"Publication not confirmed ({super().__str__()})"
 
 
+def alert_aired_at(published_at):
+    """When the WxAlert generation published at ``published_at`` (ISO 8601) first aired -- an aware datetime -- or
+    None while it has not; from the main app's ``wx_alert_delivery`` command (actual air start).  Raises when the
+    answer is unknown (the command failed or said something else)."""
+    from datetime import datetime
+
+    cmd = [str(ISADORAAIR_PYTHON), "manage.py", "wx_alert_delivery", "--published-at", str(published_at)]
+    result = subprocess.run(cmd, cwd=str(ISADORAAIR_DIR), check=True, capture_output=True, text=True, timeout=120)
+    try:
+        value = json.loads(result.stdout.splitlines()[-1])["aired_at"]
+        if value is None:
+            return None
+        aired = datetime.fromisoformat(value)
+        if aired.tzinfo is None:
+            raise ValueError("no time zone")
+        return aired
+    except (IndexError, KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError(f"wx_alert_delivery returned no valid answer: {result.stdout.strip()[-200:]}") from exc
+
+
 def deliver(
     local_path, category_code, filename, *,
     producer=None, voice=None, source_kind=None, source_age_seconds=None,

@@ -13,6 +13,11 @@ The record is the authority for WHAT should air:
 
 * ``generation`` -- a monotonic logical identity, bumped on every published content change and on deactivation.
   It is never a filename.
+* ``items`` -- what the generation says, in spoken order: ``{"source", "key", "kind", "text"}``, ``kind`` "full"
+  (an alert's description, read when new or materially changed) or "reminder" (its short reminder line).
+  Playback is authorized only while every item is still exactly what the current source snapshots say for that
+  alert (``items_current``): a cancellation, a material update, an expired message or an event past its end takes
+  effect at once.
 * ``active`` -- an announcement for this generation is current and may begin playback.
 * ``valid_until`` -- the earliest authoritative source expiration of the included alerts.  Nothing begins
   playback at or after it, even when both pollers have stopped.
@@ -25,14 +30,17 @@ The record is the authority for WHAT should air:
   The staged inode keeps its identity when renamed. Abort recovery restores the last-good hard link
   with its original size and mtime. Both deck-open locks cover recovery as well as publication.
 
-* ``fingerprint`` / ``sources`` -- the effective spoken content the generation was rendered from.  Playback is
-  authorized only while the CURRENT source snapshots still produce that fingerprint (``playback_decision`` with
-  ``data_dir``), so a cancellation, update or expiry a poller commits takes effect at once -- during publication
-  and before the replacement exists -- with no lock shared between the pollers and the coordinator (snapshots are
-  replaced atomically and read whole).  A missing or unreadable source is unknown and never authorizes.
+* ``fingerprint`` / ``sources`` -- the identity of ``items`` and the source states it was built from.  The check
+  against the CURRENT source snapshots (``playback_decision`` with ``data_dir``) needs no lock shared between the
+  pollers and the coordinator (snapshots are replaced atomically and read whole).  A missing or unreadable source
+  is unknown and never authorizes.
+* ``announced`` / ``delivered_at`` / ``last_delivered_at`` -- the coordinator's delivery record (iWeather): which
+  alert contents have actually aired, from the engine's persisted playback claims and ``played_at`` (actual air
+  start).  The engine derives delivery itself (which survives a restart); it reads ``announced`` only to refuse a
+  generation while a current alert with new content is missing from it (``awaiting_announcement``).
 
-Delivery (whether a generation aired) is deliberately NOT recorded here: the engine derives it from its own
-persisted playback claims (generation attribution) and ``played_at`` (actual air start), which survive a restart.
+Schema 2 (iWeather).  A schema 1 record (r0137-r0165) is never authority for playback; the coordinator replaces it
+on its first pass (``read_state(..., accept_legacy=True)``).
 """
 from __future__ import annotations
 
@@ -46,7 +54,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+LEGACY_SCHEMA_VERSION = 1
 STATE_FILENAME = "wx_alert_state.json"
 CATEGORY_CODE = "WxAlert"
 AUDIO_FILENAME = "wx_alert.flac"
@@ -87,9 +96,9 @@ def now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def read_state(path):
-    """``(state_dict, None)`` or ``(None, "missing" | "malformed: ...")``.  Never raises for ordinary
-    missing/corrupt data."""
+def read_state(path, *, accept_legacy=False):
+    """``(state_dict, None)`` or ``(None, "missing" | "legacy" | "malformed: ...")``.  Never raises for ordinary
+    missing/corrupt data.  With ``accept_legacy`` a schema 1 record is returned as ``(state_dict, "legacy")``."""
     path = Path(path)
     try:
         raw = path.read_text(encoding="utf-8")
@@ -101,6 +110,8 @@ def read_state(path):
         data = json.loads(raw)
     except ValueError as exc:
         return None, f"malformed: {exc}"
+    if isinstance(data, dict) and data.get("schema") == LEGACY_SCHEMA_VERSION:
+        return (data, "legacy") if accept_legacy else (None, "legacy")
     if not isinstance(data, dict) or data.get("schema") != SCHEMA_VERSION:
         return None, "malformed: unexpected schema"
     return data, None
@@ -155,11 +166,28 @@ def read_snapshot(path, source=None):
 
 
 def _entry_deadline(source, entry):
-    """The authoritative end of validity, or None when the source gave none."""
+    """The authoritative end of validity of an r0165-style entry, or None when the source gave none."""
     names = ("expires", "ends") if source == "nws" else ("expires",)
     candidates = [parse_ts(entry.get(name)) for name in names]
     candidates = [c for c in candidates if c is not None]
     return min(candidates) if candidates else None
+
+
+def _validity(source, entry):
+    """``(detail_until, valid_until)``: until when an entry's full description may be read, and until when the alert
+    is in effect (its short reminder).  iWeather NWS records carry both (the 24-hour stale ceiling included, see
+    weather_ingest/lib/nws_alerts.py); any other entry is valid for both until its authoritative end."""
+    if source == "nws" and "detail_until" in entry and "valid_until" in entry:
+        return parse_ts(entry.get("detail_until")), parse_ts(entry.get("valid_until"))
+    deadline = _entry_deadline(source, entry)
+    return deadline, deadline
+
+
+def _material(source, entry, text):
+    material = entry.get("material") if source == "nws" else None
+    if isinstance(material, dict) and material:
+        return material
+    return {"text": hashlib.sha256(text.encode("utf-8")).hexdigest()} if text else {}
 
 
 def _entry_key(source, entry):
@@ -173,7 +201,12 @@ def effective_alerts(data_dir, now, *, disabled=()):
 
     ``alerts`` is None unless every source is known: a readable snapshot, or a source listed in ``disabled``
     whose snapshot is absent (an explicitly disabled source is authoritatively empty).  Entries past their
-    authoritative end, or with none, are excluded (listed in ``excluded``)."""
+    authoritative end, or with none, are excluded (listed in ``excluded``).
+
+    Each alert: ``source``, ``key``, ``event``; ``text`` -- its full description while that is current, else "",
+    with ``deadline`` (None without text); ``reminder`` -- its current short reminder line (NWS only; "" when its
+    type has none), with ``until``, the end of the alert; ``material`` -- what decides whether it is new or
+    materially changed (NWS: the poller's ``material``; AMBER and older entries: the text)."""
     sources, raw = {}, {}
     for source in SOURCE_ORDER:
         entries, status = read_snapshot(Path(data_dir) / SOURCE_FILES[source], source)
@@ -189,25 +222,34 @@ def effective_alerts(data_dir, now, *, disabled=()):
             if not isinstance(entry, dict):
                 continue
             text = (entry.get("text") or "").strip()
-            if not text:
+            detail_until, until = _validity(source, entry)
+            current = (entry.get("reminder") if detail_until is not None and detail_until > now
+                       else entry.get("reminder_stale")) if source == "nws" else ""
+            reminder = " ".join(str(current or "").split())
+            if not text and not reminder:
                 continue
             key = _entry_key(source, entry)
-            deadline = _entry_deadline(source, entry)
-            if deadline is None:
+            if until is None:
                 excluded.append((source, key, "no authoritative expiration"))
                 continue
-            if deadline <= now:
-                excluded.append((source, key, f"expired {format_ts(deadline)}"))
+            if until <= now:
+                excluded.append((source, key, f"expired {format_ts(until)}"))
                 continue
-            body = nws_body_key(entry) if source == "nws" else ""
+            if text and (detail_until is None or detail_until <= now):
+                text = ""                       # the description is no longer current; a reminder may still be
+            body = nws_body_key(entry) if source == "nws" and text else ""
             if body and body in words:
-                # NWS siblings (e.g. an Extreme Heat Warning and Watch with one text) are spoken once, by the first
-                # in snapshot order; the other speaks once that has ended.
+                # NWS siblings (e.g. an Extreme Heat Warning and Watch with one text) are read once, by the first
+                # in snapshot order; the other reads once that has ended (each keeps its reminder).
                 excluded.append((source, key, "same text as an earlier alert"))
+                text = ""
+            if not text and not reminder:
                 continue
             words.add(body)
             picked.append({"source": source, "key": key, "event": entry.get("event") or "",
-                           "text": text, "deadline": deadline})
+                           "text": text, "deadline": detail_until if text else None,
+                           "reminder": reminder, "until": until,
+                           "material": _material(source, entry, (entry.get("text") or "").strip())})
         if source == "amber":
             # Feed order is not meaningful; NWS order is the poller's deterministic severity order.
             picked.sort(key=lambda a: (a["event"], a["key"]))
@@ -232,12 +274,73 @@ def nws_body_key(entry):
     return re.sub(rf"^an? {event} is in effect\.\s*", "", text)
 
 
-def content_fingerprint(alerts):
-    """Identity of the spoken content: [source, alert identity, exact text] in spoken order ("" = nothing)."""
-    if not alerts:
+FULL, REMINDER = "full", "reminder"
+
+
+def item(alert, kind):
+    return {"source": alert["source"], "key": alert["key"], "kind": kind,
+            "text": alert["text"] if kind == FULL else alert["reminder"]}
+
+
+def full_items(alerts):
+    """The items reading the full description of every alert that has one (an announcement of all of them)."""
+    return [item(a, FULL) for a in alerts or () if a.get("text")]
+
+
+def item_deadline(alert, kind):
+    return alert["deadline"] if kind == FULL else alert["until"]
+
+
+def content_fingerprint(items):
+    """Identity of what a generation says: [source, alert identity, kind, exact text] in spoken order ("" =
+    nothing)."""
+    if not items:
         return ""
-    canonical = json.dumps([[a["source"], a["key"], a["text"]] for a in alerts], separators=(",", ":"))
+    canonical = json.dumps([[i["source"], i["key"], i.get("kind", FULL), i["text"]] for i in items],
+                           separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def same_material(recorded, material):
+    """Is ``material`` what ``recorded`` already said?  Every part equal, except that fewer areas say nothing new
+    (an added area is new)."""
+    if not isinstance(recorded, dict) or not isinstance(material, dict) or not material:
+        return False
+    if any(recorded.get(k) != material.get(k) for k in set(recorded) | set(material) if k != "ugc"):
+        return False
+    return set(material.get("ugc") or ()) <= set(recorded.get("ugc") or ())
+
+
+def alert_id(alert):
+    return f"{alert['source']}|{alert['key']}"
+
+
+def covered(alert, announced):
+    """Has this alert's full description, as it is now, already aired (``announced``: the state's record)?"""
+    records = announced.get(alert_id(alert), ()) if isinstance(announced, dict) else ()
+    return isinstance(records, list) and any(
+        isinstance(r, dict) and same_material(r.get("material"), alert["material"]) for r in records)
+
+
+def awaiting_announcement(state, alerts):
+    """The current alerts whose full description has not aired and that the generation does not read: a new or
+    materially changed alert waiting for the coordinator's replacement."""
+    items = state.get("items") if isinstance(state.get("items"), list) else []
+    read = {(i.get("source"), i.get("key"), i.get("text")) for i in items
+            if isinstance(i, dict) and i.get("kind") == FULL}
+    return [a for a in alerts if a["text"] and (a["source"], a["key"], a["text"]) not in read
+            and not covered(a, state.get("announced"))]
+
+
+def items_current(items, alerts):
+    """Is every item still exactly what the current alerts say -- the same alert, with the same description (still
+    current) or the same reminder (the alert still in effect)?"""
+    if not isinstance(items, list) or not items:
+        return False
+    said = {(a["source"], a["key"], FULL, a["text"]) for a in alerts if a["text"]}
+    said |= {(a["source"], a["key"], REMINDER, a["reminder"]) for a in alerts if a.get("reminder")}
+    return all(isinstance(i, dict) and (i.get("source"), i.get("key"), i.get("kind"), i.get("text")) in said
+               for i in items)
 
 
 def disabled_sources(state):
@@ -285,9 +388,15 @@ def playback_decision(state, identity, now: datetime, data_dir=None) -> Playback
         alerts, sources, _excluded = effective_alerts(data_dir, now, disabled=disabled_sources(state))
         if alerts is None:
             return PlaybackDecision(False, f"alert sources cannot be verified ({sources})")
-        if content_fingerprint(alerts) != state.get("fingerprint"):
+        if not items_current(state.get("items"), alerts):
             return PlaybackDecision(
                 False, f"alert sources changed since generation {generation} was published (replacement pending)"
+            )
+        waiting = awaiting_announcement(state, alerts)
+        if waiting:
+            return PlaybackDecision(
+                False, f"alert sources changed since generation {generation} was published: "
+                       f"{waiting[0]['event'] or waiting[0]['key']} is not in it yet (replacement pending)"
             )
     return PlaybackDecision(True, None, published_at, generation)
 

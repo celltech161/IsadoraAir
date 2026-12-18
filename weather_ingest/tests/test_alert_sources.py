@@ -600,7 +600,7 @@ class AtomToSnapshotTests(unittest.TestCase):
         alerts, _sources, _ = wx_alert_state.effective_alerts(self.tmp, now)
         audio = self.tmp / "wx_alert.flac"
         audio.write_bytes(b"announcement containing CAP-1")
-        state = {"schema": 1, "generation": 1, "active": True, "fingerprint": wx_alert_state.content_fingerprint(alerts),
+        state = {"schema": 2, "generation": 1, "active": True, "items": wx_alert_state.full_items(alerts),
                  "valid_until": wx_alert_state.format_ts(now + timedelta(hours=1)),
                  "published_at": wx_alert_state.format_ts(now), "audio": wx_alert_state.audio_identity(audio),
                  "sources": {"nws": "ok", "amber": "ok"}}
@@ -913,7 +913,7 @@ class ReferenceIdentityEndToEndTests(unittest.TestCase):
         alerts, _sources, _excluded = wx_alert_state.effective_alerts(self.tmp, now)
         audio = self.tmp / "wx_alert.flac"
         audio.write_bytes(b"combined announcement")
-        state = {"schema": 1, "generation": 1, "active": True, "fingerprint": wx_alert_state.content_fingerprint(alerts),
+        state = {"schema": 2, "generation": 1, "active": True, "items": wx_alert_state.full_items(alerts),
                  "valid_until": wx_alert_state.format_ts(now + timedelta(hours=1)),
                  "published_at": wx_alert_state.format_ts(now), "audio": wx_alert_state.audio_identity(audio),
                  "sources": {"nws": "ok", "amber": "ok"}}

@@ -56,7 +56,7 @@ def fingerprint(entries, at):
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "active_watches_warnings.json").write_text(json.dumps(entries))
         (Path(d) / "active_amber_alerts.json").write_text("[]")
-        return wx_alert_state.content_fingerprint(wx_alert_state.effective_alerts(Path(d), at)[0])
+        return wx_alert_state.content_fingerprint(wx_alert_state.full_items(wx_alert_state.effective_alerts(Path(d), at)[0]))
 
 
 def ago(minutes):

@@ -28,7 +28,8 @@ class MultiSegmentPlayoutTests(WxAlertPlayoutFixture):
         state, _error = wx_alert_state.read_state(path)
         alerts, _sources, _excluded = wx_alert_state.effective_alerts(self.data_dir, timezone.now())
         self.assertEqual(len(alerts), 2)
-        state["fingerprint"] = wx_alert_state.content_fingerprint(alerts)
+        state["items"] = wx_alert_state.full_items(alerts)
+        state["fingerprint"] = wx_alert_state.content_fingerprint(state["items"])
         wx_alert_state.write_state(path, state)
 
     def test_two_segments_of_one_event_are_queued_once_and_open(self):

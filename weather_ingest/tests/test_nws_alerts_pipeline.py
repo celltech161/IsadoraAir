@@ -105,8 +105,9 @@ class PipelineTests(CoordinatorHarness, PollerHarness):
         self.poll(feature("Extreme Heat Warning", ident="W", etn="0001", expires=self.now + timedelta(hours=1), **body),
                   feature("Extreme Heat Watch", ident="A", etn="0002", sig="A",
                           expires=self.now + timedelta(hours=9), **body))
-        (text,), = self.published
+        (text, reminder), = self.published          # the Watch, with the Warning's text, is mentioned by its reminder
         self.assertIn("Extreme Heat Warning", text)
+        self.assertTrue(reminder.startswith("An Extreme Heat Watch is in effect for"), reminder)
         later = self.now + timedelta(hours=1, minutes=1)
         self.at(later)
         self.feed(status_code=503)

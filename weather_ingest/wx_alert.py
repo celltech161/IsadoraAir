@@ -10,22 +10,26 @@
 # lock:
 #
 #   1. reads BOTH source snapshots (active_watches_warnings.json,
-#      active_amber_alerts.json) and drops every entry whose authoritative
-#      expiration has passed (so known expirations apply during a feed
-#      outage) or that carries no expiration at all (validity cannot be
-#      established -> conservative exclusion, logged);
-#   2. fingerprints the EFFECTIVE spoken content -- source, alert identity
-#      and the exact text that would be spoken, in a deterministic order
-#      (NWS first, most severe first; then AMBER) -- never headlines,
-#      advisories or feed timestamps;
-#   3. compares it with WEATHER_DATA_DIR/wx_alert_state.json
+#      active_amber_alerts.json): an alert's full description while it is
+#      current, its short reminder while the alert is in effect (iWeather
+#      NWS records: message expiry, event end, 24-hour stale ceiling); an
+#      entry without any expiration is conservatively excluded (logged);
+#   2. records whether the pending generation has aired (the engine's
+#      actual air-start evidence, via manage.py wx_alert_delivery): its full
+#      readings are then "announced" and never read again unless the alert
+#      changes materially;
+#   3. decides what to say (desired_items): the full description of every
+#      alert that is new or materially changed, with the reminders of the
+#      others; else, with timed reminders on, the reminders once the
+#      interval since the last aired alert has passed; else nothing;
+#   4. compares it with WEATHER_DATA_DIR/wx_alert_state.json
 #      (isadoraair/wx_alert_state.py) and:
-#        * unchanged  -> no synthesis, no publication; while an
-#          announcement is active, re-send the idempotent engine nudge (the
-#          engine queues nothing for an already-queued/claimed generation);
-#        * empty      -> mark the announcement inactive (a new generation):
-#          the engine refuses to start any pending occurrence;
-#        * changed    -> synthesize every clip, concatenate one calibrated
+#        * unchanged and not yet aired -> no synthesis, no publication;
+#          re-send the idempotent engine nudge (the engine queues nothing
+#          for an already-queued/claimed generation);
+#        * nothing to say -> mark the announcement inactive (a new
+#          generation): the engine refuses to start any pending occurrence;
+#        * changed -> synthesize every clip, concatenate one calibrated
 #          FLAC, re-check that the sources did not change meanwhile,
 #          publish through publish_weather_asset (atomic, last-known-good),
 #          record the new generation, then nudge the engine.
@@ -33,9 +37,9 @@
 #   next poll cycle retries; a failed nudge is retried by the next cycle's
 #   unchanged-state nudge.
 #
-# First run (no state file): the current effective content is recorded as
-# an un-announced baseline -- the pre-existing "first run is silent" rule --
-# and every later genuine change is announced.
+# First run (no state file) and the upgrade from an r0165 record: the
+# alerts in effect are recorded as already announced -- the pre-existing
+# "first run is silent" rule -- and every later genuine change is announced.
 #
 # Author: Justin Reed
 
@@ -47,6 +51,7 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -143,16 +148,109 @@ def effective_alerts(now, disabled=None):
     return alerts, sources, excluded
 
 
-def content_fingerprint(alerts):
-    return wx_alert_state.content_fingerprint(alerts)
+def content_fingerprint(items):
+    return wx_alert_state.content_fingerprint(items)
 
 
-def _alert_summary(alerts):
+def _alert_summary(items):
     return [
-        {"source": a["source"], "key": a["key"], "event": a["event"],
-         "deadline": wx_alert_state.format_ts(a["deadline"])}
-        for a in alerts
+        {"source": i["source"], "key": i["key"], "event": i.get("event") or "", "kind": i["kind"],
+         "deadline": i.get("deadline")}
+        for i in items
     ]
+
+# ---------------- WHAT TO SAY ----------------
+#
+# iWeather: an alert's full description is read when it is new or materially
+# changed (its ``material``: the hazard, what NWS says and advises, the
+# advertised end, the areas -- an added area is new, a removed one is not), and
+# only until that reading has actually aired (``announced``, recorded from
+# the engine's air-start evidence).  An announcement mentions the other alerts
+# in effect by their short reminder.  A routine refresh, a reorder, a change
+# of the station's areas or wording is never material.  With timed reminders
+# on (stations without Weather rotation slots) a reminder of every NWS alert in
+# effect airs once the interval has passed since the last alert that aired;
+# it never replaces an announcement that has not aired.  AMBER alerts are
+# read in full when new or changed and are never reminded.
+
+
+_alert_id = wx_alert_state.alert_id
+_covered = wx_alert_state.covered
+
+
+def _announced(state):
+    value = (state or {}).get("announced")
+    return {k: [r for r in v if isinstance(r, dict)] for k, v in value.items()
+            if isinstance(k, str) and isinstance(v, list)} if isinstance(value, dict) else {}
+
+
+def _prune(announced, alerts, now):
+    """Forget what was read of an alert once it has ended: kept while the alert is in effect (its end refreshed),
+    and after that until the end it had."""
+    ends = {}
+    for alert in alerts:
+        ends[_alert_id(alert)] = max(ends.get(_alert_id(alert), alert["until"]), alert["until"])
+    kept = {}
+    for key, records in announced.items():
+        result = []
+        for record in records:
+            until = wx_alert_state.parse_ts(record.get("until"))
+            if key in ends:
+                until = max(until, ends[key]) if until else ends[key]
+            if until is not None and until > now:
+                result.append({**record, "until": wx_alert_state.format_ts(until)})
+        if result:
+            kept[key] = result
+    return kept
+
+
+def _item(alert, kind):
+    deadline = wx_alert_state.item_deadline(alert, kind)
+    return {**wx_alert_state.item(alert, kind), "event": alert["event"],
+            "material": alert["material"] if kind == wx_alert_state.FULL else None,
+            "until": wx_alert_state.format_ts(alert["until"]),
+            "deadline": wx_alert_state.format_ts(deadline)}
+
+
+def _timed_interval():
+    """The timed reminder interval, or None while timed reminders are off."""
+    try:
+        cfg = load_weather_config()
+    except Exception as e:
+        log.error("Could not read the Weather settings (%s); no timed reminder this pass.", e)
+        return None
+    if not cfg.get("timed_reminders_enabled"):
+        return None
+    minutes = cfg.get("timed_reminder_interval_minutes")
+    return timedelta(minutes=minutes if type(minutes) is int and minutes > 0 else 30)
+
+
+def desired_items(state, alerts, now):
+    """What the announcement should say now ([] = nothing to air)."""
+    announced = _announced(state)
+    new = [i for i, a in enumerate(alerts) if a["text"] and not _covered(a, announced)]
+    if new:
+        # What is new first (in priority order), then the alerts already read, by their reminders.
+        return ([_item(alerts[i], wx_alert_state.FULL) for i in new]
+                + [_item(a, wx_alert_state.REMINDER) for i, a in enumerate(alerts)
+                   if i not in new and a["source"] == "nws" and a["reminder"]])
+    reminders = [_item(a, wx_alert_state.REMINDER) for a in alerts if a["source"] == "nws" and a["reminder"]]
+    if not reminders:
+        return []
+    interval = _timed_interval()
+    if interval is None:
+        return []
+    pending = _pending(state)
+    if pending and all(i.get("kind") == wx_alert_state.REMINDER for i in state.get("items") or ()):
+        return reminders                       # a reminder that has not aired yet stays due
+    last = wx_alert_state.parse_ts((state or {}).get("last_delivered_at"))
+    if pending or (last is not None and now < last + interval):
+        return []
+    return reminders
+
+
+def _pending(state):
+    return bool(state and state.get("active") and not state.get("delivered_at"))
 
 # ---------------- RENDERING ----------------
 
@@ -209,7 +307,8 @@ def fire_insert_urgent():
 
 def render(alerts):
     """All-or-nothing: every clip must synthesize, or nothing is
-    concatenated/published. Returns (output_path, voice) or (None, None)."""
+    concatenated/published. ``alerts`` are the items to say (each with its
+    ``text``). Returns (output_path, voice) or (None, None)."""
     try:
         cfg = load_weather_config()
         slot, voice = resolve_voice(cfg, "auto")
@@ -227,11 +326,11 @@ def render(alerts):
             log.error(
                 "Synthesis failed for %s %s (%s) -- aborting the whole announcement; "
                 "the previous wx_alert.flac (if any) is left untouched.",
-                alert["source"], alert["event"] or alert["key"], result.reason,
+                alert["source"], alert.get("event") or alert["key"], result.reason,
             )
             return None, None
         clip_paths.append(wav_path)
-        log.info("Synthesized: %s %s -> %s", alert["source"], alert["event"] or alert["key"], wav_path)
+        log.info("Synthesized: %s %s -> %s", alert["source"], alert.get("event") or alert["key"], wav_path)
 
     if not concat_clips(clip_paths, COMBINED_OUTPUT, voice):
         log.error("Concat failed; nothing published. Previous wx_alert.flac (if any) is untouched.")
@@ -259,96 +358,150 @@ def _note_error(state, message):
 
 
 def _refresh_observations(state, base):
-    """Keep the diagnostic source/exclusion observations current without
-    touching the generation."""
+    """Keep the diagnostic source/exclusion observations and the delivery record current without touching the
+    generation."""
     if any(state.get(k) != v for k, v in base.items()) or state.get("last_error"):
         _write(state, last_error=None, **base)
+
+
+def _record_delivery(state, alerts, now):
+    """``(state, known)``: when the pending generation has aired, its full readings become ``announced`` and it is
+    retired (an aired generation never opens again).  ``known`` is False when delivery could not be asked."""
+    if not _pending(state) or not state.get("published_at"):
+        return state, True
+    try:
+        aired = delivery.alert_aired_at(state["published_at"])
+    except Exception as e:
+        log.error("Could not ask whether announcement generation %s aired (%s); asked again next pass.",
+                  state.get("generation"), e)
+        return state, False
+    if aired is None:
+        return state, True
+    announced = _announced(state)
+    for item in state.get("items") or ():
+        if isinstance(item, dict) and item.get("kind") == wx_alert_state.FULL and item.get("material"):
+            records = announced.setdefault(f"{item.get('source')}|{item.get('key')}", [])
+            if not any(r.get("material") == item["material"] for r in records):
+                records.append({"material": item["material"], "until": item.get("until")})
+    stamp = wx_alert_state.format_ts(aired)
+    log.info("Announcement generation %s aired at %s.", state.get("generation"), stamp)
+    return _write(state, active=False, delivered_at=stamp, last_delivered_at=stamp,
+                  announced=_prune(announced, alerts, now)), True
+
+
+def _silent_baseline(state, alerts, now, base, *, generation, why):
+    """Take every alert in effect as already read (first run, or the upgrade from an r0165 record)."""
+    announced = {}
+    for alert in alerts:
+        if alert["text"]:
+            announced.setdefault(_alert_id(alert), []).append(
+                {"material": alert["material"], "until": wx_alert_state.format_ts(alert["until"])})
+    _write(None, generation=generation, fingerprint="", items=[], active=False, baseline=True,
+           alerts=[], valid_until=None, published_at=None, audio=None, last_error=None,
+           announced=announced, delivered_at=None, last_delivered_at=wx_alert_state.format_ts(now), **base)
+    log.info("%s: the %d alert(s) in effect are recorded as already announced.", why, len(alerts))
 
 
 def coordinate(now=None):
     """One coordinator pass (caller holds the lock). Returns True on success
     (including every benign no-op), False on a failure the next cycle retries."""
     fixed_now, now = now, now or wx_alert_state.now_utc()
-    state, state_error = wx_alert_state.read_state(STATE_FILE)
+    state, state_error = wx_alert_state.read_state(STATE_FILE, accept_legacy=True)
     alerts, sources, excluded = effective_alerts(now)
     if alerts is None:
         unreadable = {k: v for k, v in sources.items() if v.startswith("malformed")}
         if unreadable:
             message = f"source snapshot unreadable: {unreadable}"
             log.error("%s -- the announcement state is left unchanged.", message)
-            _note_error(state, message)
+            _note_error(state if state_error is None else None, message)
             return False
         # Missing (never produced, or lost) or pre-r0137: unknown, never empty.
         # A first-run baseline waits for every source; an existing state is
         # left unchanged (an upgrade-window LEGACY snapshot is rewritten by the
         # next NWS poll; a lost snapshot is reported).
         log.info("Alert source state not yet known (%s); announcement state unchanged.", sources)
-        if state is not None and wx_alert_state.MISSING in sources.values():
+        if state is not None and state_error is None and wx_alert_state.MISSING in sources.values():
             _note_error(state, f"source snapshot missing: {sources}")
         return True
 
-    fingerprint = content_fingerprint(alerts)
     base = {"sources": sources, "excluded": [list(x) for x in excluded]}
 
     if state is None and state_error == "missing":
-        _write(None, generation=0, fingerprint=fingerprint, active=False, baseline=True,
-               alerts=_alert_summary(alerts), valid_until=None, published_at=None, audio=None,
-               last_error=None, **base)
-        log.info("First run: recorded the current alert content (%d alert(s)) as an un-announced baseline.",
-                 len(alerts))
+        _silent_baseline(None, alerts, now, base, generation=0, why="First run")
+        return True
+    if state_error == "legacy":
+        _silent_baseline(state, alerts, now, base, generation=int(state.get("generation") or 0) + 1,
+                         why="Upgraded the r0165 announcement record")
         return True
     if state is None:
         log.error("Alert state %s is %s; rebuilding it from the current sources.", STATE_FILE, state_error)
         state = {"generation": 0, "fingerprint": None, "active": False, "baseline": False}
 
+    state, delivery_known = _record_delivery(state, alerts, now)
+    if not delivery_known:
+        _note_error(state, "announcement delivery unknown (asked again next pass)")
     generation = int(state.get("generation") or 0)
+    items = desired_items(state, alerts, now)
+    fingerprint = content_fingerprint(items)
+    announced = _prune(_announced(state), alerts, now)
+    if announced != _announced(state):
+        state = _write(state, announced=announced)
 
-    if not alerts:
-        if state.get("active") or state.get("fingerprint") != "":
-            _write(state, generation=generation + 1, fingerprint="", active=False, baseline=False,
-                   alerts=[], valid_until=None, published_at=None, audio=None, last_error=None, **base)
-            log.info("No qualifying alert is in effect: announcement generation %d is inactive; "
+    if not items:
+        if state.get("active"):
+            _write(state, generation=generation + 1, fingerprint="", items=[], active=False, baseline=False,
+                   alerts=[], valid_until=None, published_at=None, audio=None, delivered_at=None,
+                   last_error=None, **base)
+            log.info("Nothing to announce: announcement generation %d is inactive; "
                      "no pending occurrence may start.", generation + 1)
-        else:
+        elif delivery_known:
             _refresh_observations(state, base)
-        return True
+        return delivery_known
 
-    if fingerprint == state.get("fingerprint") and (state.get("active") or state.get("baseline")):
-        if not state.get("active"):
-            _refresh_observations(state, base)
-            return True  # first-run baseline content, never announced
+    if _pending(state) and fingerprint == state.get("fingerprint"):
         published = wx_alert_state.audio_identity(delivery.LIBRARY_ROOT / CATEGORY_CODE / DEST_FILENAME)
         expected = state.get("audio") or {}
         if published is not None and (published["size"], published["mtime_ns"]) == (
             expected.get("size"), expected.get("mtime_ns")
         ):
-            summary = _alert_summary(alerts)
-            valid_until = wx_alert_state.format_ts(min(a["deadline"] for a in alerts))
-            if summary != state.get("alerts") or valid_until != state.get("valid_until") or state.get("last_error"):
-                state = _write(state, alerts=summary, valid_until=valid_until, last_error=None, **base)
+            summary = _alert_summary(items)
+            valid_until = _valid_until(items)
+            if summary != state.get("alerts") or valid_until != state.get("valid_until") or (
+                    delivery_known and state.get("last_error")):
+                state = _write(state, alerts=summary, valid_until=valid_until, items=items,
+                               **({"last_error": None} if delivery_known else {}), **base)
             try:
                 fire_insert_urgent()
             except Exception as e:
                 log.error("Engine synchronization nudge failed (%s); retried next cycle.", e)
                 return False
-            return True
+            return delivery_known
         log.warning("Published wx_alert.flac no longer matches generation %d; republishing.", generation)
 
-    return _publish(state, generation, alerts, fingerprint, base, fixed_now)
+    return _publish(state, generation, items, fingerprint, base, fixed_now) and delivery_known
 
 
-def _publish(state, generation, alerts, fingerprint, base, now=None):
-    output, voice = render(alerts)
+def _valid_until(items):
+    return wx_alert_state.format_ts(min(wx_alert_state.parse_ts(i["deadline"]) for i in items))
+
+
+def _still(state, fingerprint, base, now):
+    """Do the current sources still ask for the content ``fingerprint``?"""
+    latest, _sources, _excluded = effective_alerts(now, disabled=_disabled(base))
+    return latest is not None and content_fingerprint(desired_items(state, latest, now)) == fingerprint
+
+
+def _publish(state, generation, items, fingerprint, base, now=None):
+    output, voice = render(items)
     if output is None:
         _note_error(state, "synthesis failed")
         return False
 
     # Stale-render guard: the sources may have changed while we synthesized.
     # (A change DURING publication below is caught by the engine, which
-    # authorizes playback only while the current sources still produce this
-    # generation's fingerprint; the next pass then republishes.)
-    latest, _sources, _excluded = effective_alerts(now or wx_alert_state.now_utc(), disabled=_disabled(base))
-    if latest is None or content_fingerprint(latest) != fingerprint:
+    # authorizes playback only while the current sources still say every item
+    # of this generation; the next pass then republishes.)
+    if not _still(state, fingerprint, base, now or wx_alert_state.now_utc()):
         log.info("Alert sources changed during synthesis; this candidate is discarded unpublished -- "
                  "the next coordinator pass publishes the latest content.")
         return True
@@ -357,7 +510,7 @@ def _publish(state, generation, alerts, fingerprint, base, now=None):
         dest, identity = deliver(
             output, CATEGORY_CODE, DEST_FILENAME,
             producer="wx_alert.py", voice=voice["name"],
-            source_kind="event", alert_family=_alert_family(alerts), with_audio_identity=True,
+            source_kind="event", alert_family=_alert_family(items), with_audio_identity=True,
         )
     except Exception as e:
         log.error("Could not confirm announcement delivery (%s); generation unchanged, retrying next cycle.", e)
@@ -370,21 +523,19 @@ def _publish(state, generation, alerts, fingerprint, base, now=None):
 
     new_generation = generation + 1
     try:
-        _write(state, generation=new_generation, fingerprint=fingerprint, active=True, baseline=False,
-               alerts=_alert_summary(alerts),
-               valid_until=wx_alert_state.format_ts(min(a["deadline"] for a in alerts)),
-               published_at=wx_alert_state.format_ts(wx_alert_state.now_utc()),
+        _write(state, generation=new_generation, fingerprint=fingerprint, items=items, active=True,
+               baseline=False, alerts=_alert_summary(items), valid_until=_valid_until(items),
+               published_at=wx_alert_state.format_ts(wx_alert_state.now_utc()), delivered_at=None,
                audio=identity, last_error=None, **base)
     except OSError:
         log.exception("Announcement audio was published, but its state write failed; the next cycle will recheck it.")
         return False
-    log.info("Published announcement generation %d (%d alert(s): %s) to %s", new_generation, len(alerts),
-             ", ".join(f"{a['source']}:{a['event'] or a['key']}" for a in alerts), dest)
-    after, _sources, _excluded = effective_alerts(wx_alert_state.now_utc(), disabled=_disabled(base))
-    if after is None or content_fingerprint(after) != fingerprint:
+    log.info("Published announcement generation %d (%s) to %s", new_generation,
+             ", ".join(f"{i['source']}:{i.get('event') or i['key']} ({i['kind']})" for i in items), dest)
+    if not _still(state, fingerprint, base, wx_alert_state.now_utc()):
         # A poller committed newer source content while publication ran. The
-        # engine already refuses this generation (its fingerprint no longer
-        # matches the sources); the pass that poller started replaces it.
+        # engine already refuses this generation (its items no longer match the
+        # sources); the pass that poller started replaces it.
         log.info("Alert sources changed during publication of generation %d; it is not authorized for "
                  "playback and will be replaced by the next coordinator pass.", new_generation)
         return True

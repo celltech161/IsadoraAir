@@ -94,6 +94,17 @@ def generation_delivery(track_id, published_at, *, exclude_pk=None):
     return any(played is not None for _pk, played in rows), {pk for pk, played in rows if played is None}
 
 
+def generation_aired_at(published_at):
+    """When the generation published at ``published_at`` first went to air (the earliest ``played_at`` of an
+    occurrence claimed for it, see ``generation_delivery``), or None while it has not.  For the coordinator's
+    delivery record (``manage.py wx_alert_delivery``)."""
+    return (
+        LogItem.objects.filter(track__filepath=str(audio_path()), playback_claimed_at__gte=published_at,
+                               played_at__isnull=False)
+        .order_by("played_at").values_list("played_at", flat=True).first()
+    )
+
+
 def authorize_open(log_item, scope, live_occurrence_ids=()):
     """The final WxAlert deck-open authority.  Returns None when the occurrence may open (``log_item.track`` is
     then the freshly read Track), else the refusal reason.  ``scope`` (an ExitStack) receives both shared

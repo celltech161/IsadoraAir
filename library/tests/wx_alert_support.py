@@ -64,7 +64,8 @@ def write_state(data_dir, library_root, *, generation=1, active=True, valid_for=
     )
     state = {
         "generation": generation,
-        "fingerprint": wx_alert_state.content_fingerprint(alerts or []) if active else "",
+        "fingerprint": wx_alert_state.content_fingerprint(wx_alert_state.full_items(alerts)) if active else "",
+        "items": wx_alert_state.full_items(alerts) if active else [],
         "active": active,
         "baseline": False,
         "alerts": [],
@@ -75,8 +76,8 @@ def write_state(data_dir, library_root, *, generation=1, active=True, valid_for=
         "last_error": None,
     }
     if active and not alerts:            # an already-expired generation: keep the recorded content identity
-        state["fingerprint"] = wx_alert_state.content_fingerprint(
-            [{"source": "nws", "key": entries[0]["key"], "text": entries[0]["text"]}])
+        state["items"] = [{"source": "nws", "key": entries[0]["key"], "kind": "full", "text": entries[0]["text"]}]
+        state["fingerprint"] = wx_alert_state.content_fingerprint(state["items"])
     state.update(extra)
     wx_alert_state.write_state(wx_alert_state.state_path(data_dir), state)
     return state

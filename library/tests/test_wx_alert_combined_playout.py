@@ -6,6 +6,8 @@ test_wx_alert_gstreamer_single_file for the real filesrc behavior).  LIBRARY_ROO
 private temporary directories.
 """
 import fcntl
+import io
+import json
 import os
 import time
 from datetime import timedelta
@@ -13,10 +15,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from django.core.management import CommandError, call_command
 from django.test import override_settings
 from django.utils import timezone
 
 import library.services.engine as eng_module
+from isadoraair import wx_alert_state
 from library.models import Category, LogItem, Track
 from library.services import media_publication, wx_alert_playout
 from library.tests import wx_alert_support
@@ -284,6 +288,34 @@ class DeliverySemanticsTests(WxAlertPlayoutFixture):
         track, reason = self.open_row(engine._next_queue_item()[0])
         self.assertIsNone(reason)
         self.assertEqual(Path(track.filepath).read_bytes(), b"newer")
+
+
+class CoordinatorDeliveryTests(WxAlertPlayoutFixture):
+    """iWeather: ``manage.py wx_alert_delivery`` tells the coordinator when a generation first aired -- the earliest
+    air start of an occurrence claimed for it; a claim alone, or an earlier generation's late air start, is not."""
+
+    def ask(self, published_at):
+        out = io.StringIO()
+        call_command("wx_alert_delivery", "--published-at", wx_alert_state.format_ts(published_at), stdout=out)
+        return json.loads(out.getvalue().splitlines()[-1])["aired_at"]
+
+    def test_only_an_air_start_of_this_generation_is_delivery(self):
+        engine = self.live_engine()
+        state = self.announce(1)
+        published = wx_alert_state.parse_ts(state["published_at"])
+        self.nudge(engine)
+        row = engine._next_queue_item()[0]
+        self.claim(engine, row)
+        self.assertIsNone(self.ask(published))                   # claimed, no first buffer yet
+        played = timezone.now()
+        LogItem.objects.filter(pk=row.pk).update(played_at=played)
+        self.assertEqual(wx_alert_state.parse_ts(self.ask(published)), played)
+        newer = wx_alert_state.parse_ts(self.announce(2, b"newer")["published_at"])
+        self.assertIsNone(self.ask(newer))
+
+    def test_a_time_without_a_zone_is_refused(self):
+        with self.assertRaises(CommandError):
+            call_command("wx_alert_delivery", "--published-at", "2026-12-18T10:00:00", stdout=io.StringIO())
 
 
 class SourceAuthorityTests(WxAlertPlayoutFixture):

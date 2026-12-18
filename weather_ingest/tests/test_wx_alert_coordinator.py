@@ -57,6 +57,8 @@ class CoordinatorHarness(unittest.TestCase):
         self.during_deliver = None
         self.after_deliver = None
         self.amber_cfg = {"enabled": True}
+        self.weather_cfg = {}
+        self.aired = {}             # published_at -> air start (the engine's played_at)
         patches = [
             patch.object(wx_alert, "SOURCE_DIR", self.tmp),
             patch.object(wx_alert, "load_amber_alert_config", side_effect=lambda: self.amber_cfg),
@@ -67,6 +69,8 @@ class CoordinatorHarness(unittest.TestCase):
             patch.object(wx_alert, "render", side_effect=self._render),
             patch.object(wx_alert, "deliver", side_effect=self._deliver),
             patch.object(wx_alert, "fire_insert_urgent", side_effect=self._nudge),
+            patch.object(wx_alert, "load_weather_config", side_effect=lambda: self.weather_cfg),
+            patch.object(wx_alert.delivery, "alert_aired_at", side_effect=lambda at: self.aired.get(at)),
         ]
         for p in patches:
             p.start()
@@ -364,7 +368,7 @@ class FirstRunTests(CoordinatorHarness):
         self.assertEqual((self.published, self.nudges), ([], 0))
         self.sources([nws("TOP.TO.W.1", "Already active at install."), nws("TOP.SV.W.2", "New storm.")], None)
         self.run_pass()
-        self.assertEqual(self.published, [["Already active at install.", "New storm."]])
+        self.assertEqual(self.published, [["New storm."]])         # iWeather: what aired before is not read again
         self.assertEqual((self.state()["active"], self.state()["generation"]), (True, 1))
 
     def test_a_pre_upgrade_nws_snapshot_holds_the_first_run_until_the_nws_poll_rewrites_it(self):
@@ -528,7 +532,7 @@ class SourceStateInitializationTests(CoordinatorHarness):
         self.assertEqual(self.state()["sources"], {"nws": "ok", "amber": "disabled"})
         self.sources([nws("TOP.TO.W.1", "At install."), nws("TOP.SV.W.2", "New storm.")], None)
         self.run_pass()
-        self.assertEqual(self.published, [["At install.", "New storm."]])
+        self.assertEqual(self.published, [["New storm."]])
         self.assertTrue(self.engine_may_play().allowed)            # the engine honours the recorded "disabled"
 
     def test_a_late_second_source_never_replays_preexisting_alerts(self):
@@ -553,9 +557,214 @@ class SourceStateInitializationTests(CoordinatorHarness):
         self.sources(None, [amber("CAP-1", "Amber at install."), amber("CAP-2", "Second child.")])
         self.run_pass()
         self.run_pass()
-        self.assertEqual(self.published, [["At install.", "Amber at install.", "Second child."]])
+        self.assertEqual(self.published, [["Second child."]])
         self.assertEqual(self.nudges, 2)                           # publication + one idempotent re-nudge
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def record(key, description, *, event="Tornado Warning", ugc=("KSC169",), ends=None, detail=None, valid=None):
+    """An iWeather NWS snapshot entry: full text, reminder lines, material and validity as the poller writes them."""
+    ends = ends or LATER
+    detail, valid = detail or ends, valid or ends
+    article = "An" if event[0] in "AEIOU" else "A"
+    opening = f"{article} {event} is in effect for Saline County."
+    return {"event": event, "key": key, "text": f"{opening} {description}", "description": description,
+            "expires": iso(detail), "ends": iso(ends), "detail_until": iso(detail), "valid_until": iso(valid),
+            "reminder": opening,
+            "reminder_stale": f"According to the last update from the National Weather Service, {opening}",
+            "material": {"event": event, "description": description, "ends": iso(ends), "ugc": list(ugc)}}
+
+
+class DeliveryTests(CoordinatorHarness):
+    """iWeather: what has actually aired is never read in full again unless it changes materially."""
+
+    def setUp(self):
+        super().setUp()
+        self.baseline()
+
+    def air(self, at=None):
+        """The engine aired the pending generation (its first real buffer) at ``at``."""
+        state = self.state()
+        self.assertTrue(state["active"])
+        self.aired[state["published_at"]] = at or datetime.now(timezone.utc)
+
+    def test_an_aired_announcement_is_retired_and_not_read_again(self):
+        self.sources([record("TOP.TO.W.1", "Take cover.")], None)
+        self.run_pass()
+        self.air()
+        self.assertTrue(self.run_pass())
+        state = self.state()
+        self.assertFalse(state["active"])
+        self.assertIsNotNone(state["delivered_at"])
+        self.assertIn("nws|TOP.TO.W.1", state["announced"])
+        self.run_pass()
+        self.assertEqual(len(self.published), 1)
+        self.assertFalse(self.engine_may_play().allowed)
+
+    def test_not_yet_aired_stays_pending_and_is_only_re_nudged(self):
+        self.sources([record("TOP.TO.W.1", "Take cover.")], None)
+        self.run_pass()
+        self.run_pass()
+        self.assertEqual((len(self.published), self.nudges), (1, 2))
+        self.assertTrue(self.engine_may_play().allowed)
+
+    def test_a_routine_update_after_it_aired_is_not_announced_but_a_material_one_is(self):
+        self.sources([record("TOP.TO.W.1", "Take cover.")], None)
+        self.run_pass()
+        self.air()
+        self.run_pass()
+        routine = record("TOP.TO.W.1", "Take cover.")
+        routine["text"] = routine["text"].replace("Saline County.", "Saline County until 6:45 PM.")
+        smaller = dict(record("TOP.TO.W.1", "Take cover.", ugc=()), text=routine["text"])
+        for entry in (routine, smaller):
+            self.sources([entry], None)
+            self.run_pass()
+        self.assertEqual(len(self.published), 1)
+        for name, entry in {"advice": record("TOP.TO.W.1", "Get to a basement now."),
+                            "end": record("TOP.TO.W.1", "Take cover.", ends=LATER + timedelta(hours=1)),
+                            "areas": record("TOP.TO.W.1", "Take cover.", ugc=("KSC169", "KSC143"))}.items():
+            with self.subTest(name):
+                count = len(self.published)
+                self.sources([entry], None)
+                self.run_pass()
+                self.assertEqual(len(self.published), count + 1)
+                self.air()
+                self.run_pass()
+
+    def test_a_new_alert_is_read_with_the_reminders_of_those_that_aired(self):
+        self.sources([record("TOP.TO.W.1", "Take cover.")], None)
+        self.run_pass()
+        self.air()
+        self.run_pass()
+        self.sources([record("TOP.TO.W.1", "Take cover."),
+                      record("TOP.SV.W.2", "Hail.", event="Severe Thunderstorm Warning")], None)
+        self.run_pass()
+        self.assertEqual(self.published[-1], ["A Severe Thunderstorm Warning is in effect for Saline County. Hail.",
+                                              "A Tornado Warning is in effect for Saline County."])
+        self.assertEqual([i["kind"] for i in self.state()["items"]], ["full", "reminder"])
+        self.assertTrue(self.engine_may_play().allowed)
+
+    def test_an_unaired_announcement_survives_another_alert_ending_before_it_airs(self):
+        first, second = record("TOP.TO.W.1", "Take cover."), record("TOP.TO.W.2", "Also here.", ugc=("KSC143",))
+        self.sources([first, second], None)
+        self.run_pass()
+        self.sources([first], None)
+        self.assertFalse(self.engine_may_play().allowed)
+        self.run_pass()
+        self.assertEqual(self.published[-1], [first["text"]])
+        self.assertEqual(self.state()["items"][0]["kind"], "full")
+        self.assertTrue(self.engine_may_play().allowed)
+
+    def test_a_new_alert_withholds_the_pending_generation_until_it_is_in_it(self):
+        self.sources([record("TOP.TO.W.1", "Take cover.")], None)
+        self.run_pass()
+        self.air()
+        self.run_pass()
+        self.sources([record("TOP.TO.W.1", "Take cover.")], None)
+        self.weather_cfg = {"timed_reminders_enabled": True, "timed_reminder_interval_minutes": 30}
+        self.run_pass(now=datetime.now(timezone.utc) + timedelta(minutes=31))
+        self.sources([record("TOP.TO.W.1", "Take cover."), record("TOP.SV.W.2", "Hail.", event="Severe Thunderstorm Warning")],
+                     None)
+        decision = self.engine_may_play()
+        self.assertFalse(decision.allowed)
+        self.assertIn("Severe Thunderstorm Warning is not in it yet", decision.reason)
+
+    def test_delivery_that_cannot_be_asked_changes_nothing_and_is_retried(self):
+        self.sources([record("TOP.TO.W.1", "Take cover.")], None)
+        self.run_pass()
+        with patch.object(wx_alert.delivery, "alert_aired_at", side_effect=RuntimeError("database down")):
+            self.assertFalse(self.run_pass())
+        state = self.state()
+        self.assertTrue(state["active"])
+        self.assertIn("delivery unknown", state["last_error"])
+        self.assertEqual(state.get("announced"), {})
+        self.air()
+        self.assertTrue(self.run_pass())
+        self.assertIsNone(self.state()["last_error"])
+
+    def test_a_restart_never_replays_what_aired(self):
+        self.sources([record("TOP.TO.W.1", "Take cover.")], None)
+        self.run_pass()
+        self.air()
+        self.run_pass()
+        self.aired.clear()                       # a new process: only the state record and the snapshots remain
+        self.run_pass()
+        self.assertEqual(len(self.published), 1)
+
+    def test_after_its_message_expires_the_description_is_not_read(self):
+        soon = datetime.now(timezone.utc) + timedelta(minutes=5)
+        entry = record("TOP.WS.W.1", "Heavy snow.", event="Winter Storm Warning", detail=soon)
+        self.sources([entry], None)
+        later = soon + timedelta(minutes=1)
+        self.assertTrue(self.run_pass(now=later))
+        self.assertEqual(self.published, [])
+        alerts, _sources, _excluded = wx_alert_state.effective_alerts(self.tmp, later)
+        self.assertEqual((alerts[0]["text"], alerts[0]["reminder"]), ("", entry["reminder_stale"]))
+
+
+class TimedReminders(CoordinatorHarness):
+    def setUp(self):
+        super().setUp()
+        self.baseline()
+        self.weather_cfg = {"timed_reminders_enabled": True, "timed_reminder_interval_minutes": 30}
+        self.start = datetime.now(timezone.utc)
+        self.sources([record("TOP.TO.W.1", "Take cover.", ends=self.start + timedelta(hours=4))], None)
+        self.run_pass(now=self.start)
+        self.air_at(self.start)
+        self.run_pass(now=self.start)
+
+    def air_at(self, at):
+        self.aired[self.state()["published_at"]] = at
+
+    def test_a_reminder_airs_once_the_interval_since_the_last_aired_alert_has_passed(self):
+        self.run_pass(now=self.start + timedelta(minutes=29))
+        self.assertEqual(len(self.published), 1)
+        self.run_pass(now=self.start + timedelta(minutes=31))
+        self.assertEqual(self.published[-1], ["A Tornado Warning is in effect for Saline County."])
+        self.assertEqual(self.state()["items"][0]["kind"], "reminder")
+        self.run_pass(now=self.start + timedelta(minutes=45))       # not aired yet: it stays, unchanged
+        self.assertEqual(len(self.published), 2)
+        self.air_at(self.start + timedelta(minutes=50))
+        self.run_pass(now=self.start + timedelta(minutes=51))
+        self.run_pass(now=self.start + timedelta(minutes=79))
+        self.assertEqual(len(self.published), 2)
+        self.run_pass(now=self.start + timedelta(minutes=81))
+        self.assertEqual(len(self.published), 3)
+
+    def test_an_initial_announcement_bypasses_the_interval_and_a_reminder_never_replaces_it(self):
+        both = [record("TOP.TO.W.1", "Take cover.", ends=self.start + timedelta(hours=4)),
+                record("TOP.SV.W.2", "Hail.", event="Severe Thunderstorm Warning", ugc=("KSC143",))]
+        self.sources(both, None)
+        self.run_pass(now=self.start + timedelta(minutes=5))
+        self.assertEqual([i["kind"] for i in self.state()["items"]], ["full", "reminder"])
+        self.run_pass(now=self.start + timedelta(minutes=40))       # reminders due, initial not aired
+        self.assertEqual([i["kind"] for i in self.state()["items"]], ["full", "reminder"])
+        self.assertEqual(len(self.published), 2)
+
+    def test_off_means_no_timed_reminder(self):
+        self.weather_cfg = {"timed_reminders_enabled": False, "timed_reminder_interval_minutes": 30}
+        self.run_pass(now=self.start + timedelta(hours=2))
+        self.assertEqual(len(self.published), 1)
+
+    def test_amber_is_never_reminded(self):
+        self.sources([], [amber("CAP-1", "Child taken.")])
+        self.run_pass(now=self.start + timedelta(minutes=1))
+        self.air_at(self.start + timedelta(minutes=1))
+        self.run_pass(now=self.start + timedelta(minutes=2))
+        self.run_pass(now=self.start + timedelta(minutes=90))
+        self.assertEqual(self.published[-1], ["Child taken."])
+
+
+class UpgradeTests(CoordinatorHarness):
+    def test_an_r0165_record_is_replaced_silently(self):
+        self.sources([record("TOP.TO.W.1", "Take cover.")], [])
+        (self.tmp / "wx_alert_state.json").write_text(json.dumps(
+            {"schema": 1, "generation": 7, "active": True, "fingerprint": "abc", "valid_until": iso(LATER)}))
+        self.assertTrue(self.run_pass())
+        self.run_pass()
+        state = self.state()
+        self.assertEqual((state["generation"], state["active"], self.published), (8, False, []))
+        self.assertIn("nws|TOP.TO.W.1", state["announced"])
