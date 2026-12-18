@@ -45,6 +45,38 @@ class PublicationTestCase(TransactionTestCase):
         return verdict.payload
 
 
+class D4PAdoptionTests(PublicationTestCase):
+    """Weather media is analyzed with D4-P even on a station whose process-wide setting is legacy."""
+
+    def test_each_weather_category_is_given_d4p_and_gets_a_trusted_stereo_waveform(self):
+        from isadoraair import wx_alert_state
+        from monitoring.models import SystemEvent
+
+        forecast = Category.objects.create(code="WxFcst", name="Forecast", kind=self.kind)
+        alert = Category.objects.create(code=wx_alert_state.CATEGORY_CODE, name="Weather Alert", kind=self.kind)
+        for category, filename in ((self.category, "current.flac"), (forecast, "forecast.mp3"),
+                                   (alert, wx_alert_state.AUDIO_FILENAME)):
+            with self.subTest(category=category.code):
+                result = publish_weather_asset(self.make_candidate(f"{category.code}-{filename}"), category.code,
+                                               filename)
+                category.refresh_from_db()
+                self.assertEqual(category.analysis_backend, "d4p")
+                payload = self.assert_trusted(result)
+                self.assertEqual(payload["schema_version"], 3)
+                self.assertEqual(payload["analysis"]["envelope_method"], "stereo_m2_v1")
+        events = SystemEvent.objects.filter(category="weather", title__endswith="analysis backend set to D4-P")
+        self.assertEqual(events.count(), 3)
+        publish_weather_asset(self.make_candidate("again.flac", tone=550), "WxTemp", "current.flac")
+        self.assertEqual(events.count(), 3)                         # only a blank override is ever filled in
+
+    def test_an_explicit_operator_choice_is_kept(self):
+        Category.objects.filter(pk=self.category.pk).update(analysis_backend="legacy")
+        result = publish_weather_asset(self.make_candidate("kept.flac"), "WxTemp", "current.flac")
+        self.category.refresh_from_db()
+        self.assertEqual(self.category.analysis_backend, "legacy")
+        self.assertEqual(self.assert_trusted(result)["schema_version"], 2)
+
+
 class ValidationTests(PublicationTestCase):
     def test_candidate_and_category_validation(self):
         missing = self.root / "missing.mp3"
@@ -110,7 +142,8 @@ class RoutinePublicationTests(PublicationTestCase):
         from library.management.commands import sync_track_file
 
         for backend in ("legacy", "d4p"):
-            with self.subTest(backend=backend), override_settings(TRACK_ANALYSIS_BACKEND=backend), patch.object(
+            Category.objects.filter(pk=self.category.pk).update(analysis_backend=backend)
+            with self.subTest(backend=backend), patch.object(
                 sync_track_file, "analyze_one_track", wraps=sync_track_file.analyze_one_track,
             ) as analyze:
                 result = publish_weather_asset(candidate, "WxTemp", "current.flac")

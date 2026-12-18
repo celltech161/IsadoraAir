@@ -7,13 +7,13 @@ import sys
 import time
 from pathlib import Path
 
-from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.db.models import Q
 
 from library.models import AnalysisConfig, Track
-from library.services import audio_identity, cue_markers, media_publication, stereo_analysis, waveform_cache
+from library.services import (analysis_backend, audio_identity, cue_markers, media_publication, stereo_analysis,
+                              waveform_cache)
 from library.services.related_artists import extract_credited_artists, merge_related_artists
 from monitoring.models import emit_event
 # Aliased on import: this file uses `existing_artist_names_casefolded`
@@ -476,7 +476,7 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     if basis is None:
         return AnalysisOutcome(False, reason="Track not found")
 
-    backend = prepared.backend if prepared is not None else getattr(settings, "TRACK_ANALYSIS_BACKEND", "legacy")
+    backend = prepared.backend if prepared is not None else analysis_backend.for_track(track_id)
     if backend not in ("legacy", "d4p"):
         return AnalysisOutcome(False, reason=f"Unsupported TRACK_ANALYSIS_BACKEND {backend!r}")
     fenced = None if prepared is not None else media_publication.blocked(filepath)

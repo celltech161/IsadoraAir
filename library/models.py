@@ -180,6 +180,10 @@ class CategoryKind(models.Model):
         return self.name
 
 
+#: Values of Category.analysis_backend; library.services.analysis_backend resolves them.
+ANALYSIS_BACKEND_CHOICES = [("legacy", "Legacy"), ("d4p", "D4-P")]
+
+
 class Category(models.Model):
     """Rotation category - e.g. HOT_CURR, DEEP_80S. Distinct from Genre,
     which is descriptive only; Category is what actually drives rotation
@@ -227,6 +231,17 @@ class Category(models.Model):
                    "global. Same reasoning as Next Start Threshold above -- "
                    "quiet material needs a quieter threshold, otherwise the "
                    "cue-in lands too far into the intro.",
+    )
+    analysis_backend = models.CharField(
+        max_length=8, null=True, blank=True, default=None,
+        choices=ANALYSIS_BACKEND_CHOICES,
+        verbose_name="Analysis backend",
+        help_text="Override: the audio analysis used for tracks in this category -- guarded "
+                   "publication, library synchronization, periodic analysis and Re-analyze. "
+                   "Blank = the station-wide TRACK_ANALYSIS_BACKEND setting of the process doing "
+                   "the analysis. Changing it re-analyzes nothing by itself; it applies to the "
+                   "next analysis of each track. Weather categories are set to D4-P by their "
+                   "first native Weather publication.",
     )
     rbds_pty_override = models.PositiveSmallIntegerField(
         null=True, blank=True, default=None,

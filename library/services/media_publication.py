@@ -403,6 +403,7 @@ def _decode(staged: Path, dest: Path, parameters, backend) -> Prepared:
 
 def _prepare(source, dest: Path, folder: Path, *, mtime_after_ns=None) -> Prepared:
     from library.models import AnalysisConfig
+    from library.services import analysis_backend
 
     prior, prior_track_id = audio_identity.stat_source(dest), _track_at(dest)
     if private(source):
@@ -425,7 +426,8 @@ def _prepare(source, dest: Path, folder: Path, *, mtime_after_ns=None) -> Prepar
         _fsync_dir(folder)
         config = AnalysisConfig.load()
         prepared = _decode(staged, dest, (config.analysis_sample_rate, config.analysis_window_seconds,
-                                          config.waveform_points), settings.TRACK_ANALYSIS_BACKEND)
+                                          config.waveform_points),
+                           analysis_backend.for_category_code(dest.relative_to(_root()).parts[0]))
     except PublicationFailed as exc:
         exc.path, exc.fingerprint = dest, fingerprint
         raise

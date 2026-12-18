@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
 
 from isadoraair import wx_alert_state
@@ -68,6 +69,28 @@ def _alert_mtime_floor(data_dir: Path) -> int:
     return stamp if type(stamp) is int else 0
 
 
+def adopt_d4p_analysis(category_code: str) -> bool:
+    """Weather media is analyzed with D4-P: give a Weather category with no analysis override the D4-P one.
+
+    Only a blank override is filled in (an operator's explicit choice is kept), it applies to the category's
+    next analysis of each track and re-analyzes nothing now.  Returns True when it changed the category."""
+    from monitoring.services.config_audit import emit_config_change_event
+
+    with transaction.atomic():
+        category = Category.objects.select_for_update().filter(code=category_code).first()
+        if category is None or category.analysis_backend is not None:
+            return False
+        category.analysis_backend = "d4p"
+        category.save(update_fields=["analysis_backend"])
+        emit_config_change_event(
+            category="weather", title=f"Category {category_code}: analysis backend set to D4-P",
+            action="update", object_type="library.category", object_id=category.pk, object_name=category_code,
+            changed_fields=["analysis_backend"], changes={"analysis_backend": {"old": None, "new": "d4p"}},
+            change_source="weather_publication", apply_modes={"analysis_backend": "next_analysis"},
+        )
+    return True
+
+
 def publish_weather_asset(
     candidate_path,
     category_code: str,
@@ -109,6 +132,7 @@ def publish_weather_asset(
         if dest_dir.resolve() != dest_dir:
             raise PublicationError(f"weather destination category is a symbolic link: {dest_dir}")
         dest_dir.mkdir(parents=True, exist_ok=True)
+        adopt_d4p_analysis(category_code)
         with _destination_lock(dest_path):
             floor = _alert_mtime_floor(data_dir) if dest_path == wx_alert_state.audio_path(library_root) else None
             program = producer or f"Weather {category_code}"

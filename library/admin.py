@@ -415,7 +415,7 @@ class CategoryAdmin(admin.ModelAdmin):
             "description": "Leave separation fields blank to use global defaults from Recency Configuration.",
         }),
         ("Cue-point Analysis Overrides", {
-            "fields": ["next_start_threshold_db_override", "cue_in_threshold_db_override"],
+            "fields": ["next_start_threshold_db_override", "cue_in_threshold_db_override", "analysis_backend"],
             "description": (
                 "Per-category dBFS thresholds for the automatic cue-point "
                 "analyzer (analyze_tracks). Leave blank to use the global "
