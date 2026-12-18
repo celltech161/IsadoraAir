@@ -158,7 +158,7 @@ class AlertTypeTests(TestCase):
         rank, announce, reminder, beep, critical = nws_alert_types.policy("Tornado Warning", listed, ["tornado"])
         self.assertEqual((announce, reminder, beep, critical), (True, True, True, False))
         self.assertGreater(rank, 0)
-        self.assertEqual(nws_alert_types.policy("Air Quality Alert", listed)[1:], (False, False, False, False))
+        self.assertEqual(nws_alert_types.policy("Air Quality Alert", listed)[1:], (False, True, False, False))
 
 
 @override_settings(SECURE_SSL_REDIRECT=False)
@@ -387,16 +387,11 @@ class DiagnosticsTests(TestCase):
                 self.assertEqual(fact.state, state, fact.summary)
                 self.assertIn(text, fact.summary)
 
-    def test_unknown_earlier_cancellations_are_shown_until_a_complete_answer(self):
-        since = "2026-01-01T00:00:00Z"
-        for kind in ("upstream", "partial", "local"):
-            with self.subTest(kind=kind):
-                fact = self.fact(polled=["KSC143"], kind=kind, unverified_since=since)
-                self.assertEqual((fact.state, fact.evidence["unverified_since"]), ("degraded", since))
-                self.assertIn("cancellations may be unknown", fact.summary)
-        self.assertEqual(self.fact(counties=["KSC998"], kind="config", unverified_since=since).state, "needs_attention")
-        for arguments in (dict(), dict(kind="upstream", unverified_since="soon"), dict(kind="upstream")):
-            self.assertNotIn("unverified_since", self.fact(polled=["KSC143"], **arguments).evidence)
+    def test_a_field_of_the_held_candidate_is_ignored(self):
+        """e728230 recorded ``unverified_since`` from its cross-poll history, which iWeather does not keep."""
+        fact = self.fact(polled=["KSC143"], unverified_since="2026-01-01T00:00:00Z")
+        self.assertEqual(fact.state, "ready")
+        self.assertNotIn("unverified_since", fact.evidence)
 
     def test_evidence_has_both_coverages_and_the_legacy_setting(self):
         fact = self.fact(counties=["KSC143", "MOC021"], polled=["KSC143"])

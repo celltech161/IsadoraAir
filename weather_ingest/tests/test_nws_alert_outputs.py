@@ -22,7 +22,7 @@ class ExpiryHarness(PollerHarness):
         super().setUp()
         self.fired = []
         for target, name, value in (
-            (current_temp, "DATA_DIR", self.tmp), (current_temp, "ALERT_DESCRIPTION_FILE", str(self.tmp / "warn.txt")),
+            (current_temp, "DATA_DIR", self.tmp),
             (current_temp, "datetime", Clock), (wx_forecast, "datetime", Clock),
             (wx_forecast, "WATCHWARN_FILE", str(self.tmp / "active_watches_warnings.json")),
         ):
@@ -32,7 +32,7 @@ class ExpiryHarness(PollerHarness):
         self.at(NOW)
 
     def beeps(self):
-        return nws_alerts.beep_due(self.tmp, self.tmp / "alert.txt", Clock.at)
+        return nws_alerts.beep_due(self.tmp, Clock.at)
 
     def outputs(self):
         return self.beeps(), current_temp.get_alert_summary(), wx_forecast._build_alert_block()
@@ -83,12 +83,17 @@ class ExpiryDuringOutageTests(ExpiryHarness):
             self.outage()
             self.assertTrue(self.beeps(), minutes)
 
-    def test_the_same_deadline_rule_as_the_spoken_announcement(self):
-        """The earlier of the message's expiry and the event's end: the E2 limitation, unchanged."""
+    def test_the_full_description_ends_with_the_message_and_the_reminder_and_beep_with_the_event(self):
+        """iWeather: the description is repeated only while its message is current; the short reminder and the beep
+        continue until the event's end (never longer than 24 hours after the last evidence)."""
         self.cycle(feature(expires=NOW + timedelta(hours=1), ends=NOW + timedelta(hours=9)))
         entry, = self.snapshot()
-        self.at(NOW + timedelta(hours=1))
         self.assertEqual(nws_alerts.wx_alert_state._entry_deadline("nws", entry), NOW + timedelta(hours=1))
+        self.at(NOW + timedelta(hours=1))
+        beep, temperature, forecast = self.outputs()
+        self.assertEqual((beep, forecast), (True, ""))
+        self.assertIn("Tornado Warning", temperature)
+        self.at(NOW + timedelta(hours=9))
         self.assertEqual(self.outputs(), (False, "", ""))
 
 
@@ -98,7 +103,6 @@ class BeepProgramTests(ExpiryHarness):
     def run_beep(self):
         fire = Mock()
         with patch.object(wx_alert_beep, "DATA_DIR", self.tmp), \
-                patch.object(wx_alert_beep, "ALERT_STATUS", self.tmp / "alert.txt"), \
                 patch.object(wx_alert_beep, "datetime", Clock), \
                 patch.object(wx_alert_beep, "_load_state", return_value={"last_played_iso": None}), \
                 patch.object(wx_alert_beep, "_save_state") as save, \
@@ -118,29 +122,34 @@ class BeepProgramTests(ExpiryHarness):
 
 
 class UpgradeTests(ExpiryHarness):
-    """Between the upgrade and the first poll only r0165's plain files exist."""
+    """Between the upgrade and the first poll there is r0165's snapshot and its plain files.  Neither carries the
+    beep or a reminder: they need the alert types of the first poll (a few minutes at most)."""
 
     def legacy(self, age):
-        (self.tmp / "nws_alert_state.json").unlink(missing_ok=True)
+        (self.tmp / "active_watches_warnings.json").write_text(json.dumps(
+            [{"event": "Tornado Warning", "text": "T", "text_core": "T", "key": "K",
+              "expires": (NOW + timedelta(hours=1)).isoformat(), "ends": None}]))
         for name, text in (("alert.txt", "Alert Active\n"), ("warn.txt", "A Tornado Warning is in effect\n")):
             (self.tmp / name).write_text(text)
             stamp = (NOW - age).timestamp()
             os.utime(self.tmp / name, (stamp, stamp))
 
-    def test_recent_plain_files_are_still_used(self):
-        self.legacy(timedelta(minutes=6))
-        self.assertTrue(self.beeps())
-        self.assertIn("Tornado Warning", current_temp.get_alert_summary())
-
-    def test_old_plain_files_are_not_trusted(self):
-        self.legacy(timedelta(minutes=16))
+    def test_plain_files_are_never_trusted(self):
+        self.legacy(timedelta(minutes=1))
         self.assertFalse(self.beeps())
         self.assertEqual(current_temp.get_alert_summary(), "")
 
-    def test_a_damaged_record_file_is_not_an_error(self):
+    def test_the_first_poll_after_the_upgrade_restores_beep_and_wording(self):
         self.legacy(timedelta(minutes=1))
-        (self.tmp / "nws_alert_state.json").write_text("{")
+        self.cycle(feature(expires=NOW + timedelta(minutes=30)))
         self.assertTrue(self.beeps())
+        self.assertIn("Tornado Warning", current_temp.get_alert_summary())
+
+    def test_a_damaged_snapshot_is_not_an_error(self):
+        self.legacy(timedelta(minutes=1))
+        (self.tmp / "active_watches_warnings.json").write_text("{")
+        self.assertFalse(self.beeps())
+        self.assertEqual(current_temp.get_alert_summary(), "")
         self.outage()
 
 

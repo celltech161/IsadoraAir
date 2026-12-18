@@ -18,7 +18,7 @@ class PipelineTests(CoordinatorHarness, PollerHarness):
         CoordinatorHarness.setUp(self)
         # Both harnesses made a directory; the poller writes into the coordinator's.
         for name in ("WX_WATCHWARN_FILE", "ALERT_STATUS", "ALERT_DESCRIPTION", "ALERT_FINGERPRINT_FILE",
-                     "NWS_ALERT_FETCH_STATUS_FILE", "NWS_ALERT_STATE_FILE"):
+                     "NWS_ALERT_FETCH_STATUS_FILE"):
             p = patch.object(update_local_wx_data, name, self.tmp / getattr(update_local_wx_data, name).name)
             p.start()
             self.addCleanup(p.stop)
@@ -48,7 +48,7 @@ class PipelineTests(CoordinatorHarness, PollerHarness):
         self.poll(a, b)
         generation = self.state()["generation"]
         self.poll(b, a)
-        self.counties("MOC021", "KSC169", "KSC143", "KSC043")
+        self.counties("KSC143", "MOC021", "KSC169", "KSC043")        # the same home county
         self.poll(b, a)
         self.cycle(a, b)
         self.assertEqual((self.state()["generation"], len(self.published)), (generation, 1))

@@ -31,7 +31,6 @@ class PollerHarness(NwsHarness):
     def setUp(self):
         super().setUp()
         self.status_path = self.tmp / "nws_alert_fetch_status.json"
-        self.state_path = self.tmp / "nws_alert_state.json"
 
     def counties(self, *codes, source="counties", problems=()):
         p = patch.object(update_local_wx_data, "ALERT_COVERAGE", (list(codes), source, list(problems)))
@@ -56,10 +55,6 @@ class PollerHarness(NwsHarness):
 
     def status(self):
         return json.loads(self.status_path.read_text())
-
-    def stored(self):
-        """The newest revision of the state."""
-        return json.loads(self.state_path.read_text())["revisions"][0]
 
     def spoken(self):
         return [(e["key"], e["text"]) for e in self.snapshot()]

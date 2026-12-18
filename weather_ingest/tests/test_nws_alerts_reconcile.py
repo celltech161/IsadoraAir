@@ -18,6 +18,15 @@ def legacy_view(entries):
     return [{k: e[k] for k in LEGACY_FIELDS} for e in entries]
 
 
+def spoken(entries):
+    """The entries with spoken text (the snapshot also lists the types that are only mentioned or beep)."""
+    return [e for e in entries if e.get("text")]
+
+
+def by_key(entries):
+    return sorted(legacy_view(spoken(entries)), key=lambda e: (e["key"], e["text"]))
+
+
 def fingerprint(entries, at):
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "active_watches_warnings.json").write_text(json.dumps(entries))
@@ -30,30 +39,29 @@ def ago(minutes):
 
 
 class R0165EquivalenceTests(PollerHarness):
-    """Recorded answers whose events have one message each: exactly what r0165 made of them."""
+    """Recorded answers whose events have one message each: what r0165 made of them.  The order is now the station's
+    alert type order with the home county first (iWeather), so only the spoken content is compared here; that a new
+    order alone is not announced again is the coordinator's part."""
 
-    def test_snapshot_key_text_and_fingerprint_are_identical(self):
+    def test_snapshot_key_and_text_are_identical(self):
         recorded = fixture("recorded_answers.json")
         self.at(recorded["at"])
-        at = datetime.fromisoformat(recorded["at"])
         self.assertGreaterEqual(len(recorded["cases"]), 10)
         for case in recorded["cases"]:
             with self.subTest(county=case["county"]):
                 self.counties(case["county"], source="legacy")
                 entries = self.cycle(*case["features"])
-                self.assertEqual(legacy_view(entries), case["r0165_entries"])
-                self.assertEqual(fingerprint(entries, at), case["r0165_fingerprint"])
+                self.assertEqual(by_key(entries), by_key(case["r0165_entries"]))
                 self.assertIs(self.status()["ok"], True)
-                self.assertTrue(all(case["county"] in e["counties"] for e in entries))
+                self.assertTrue(all(case["county"] in e["areas"] for e in entries))
 
-    def test_an_r0165_snapshot_of_an_active_alert_is_not_announced_again(self):
+    def test_an_r0165_snapshot_is_replaced_by_the_same_spoken_content(self):
         recorded = fixture("recorded_answers.json")
-        at = datetime.fromisoformat(recorded["at"])
         for case in recorded["cases"]:
             (self.tmp / "active_watches_warnings.json").write_text(json.dumps(case["r0165_entries"]))
             self.at(recorded["at"])
             self.counties(case["county"], source="legacy")
-            self.assertEqual(fingerprint(self.cycle(*case["features"]), at), case["r0165_fingerprint"])
+            self.assertEqual(by_key(self.cycle(*case["features"])), by_key(case["r0165_entries"]))
 
 
 class SegmentTests(PollerHarness):
@@ -64,7 +72,7 @@ class SegmentTests(PollerHarness):
         entries = self.cycle(*features)
         self.assertEqual([e["key"] for e in entries], ["KOTX.WS.W.0009"] * 2)
         self.assertEqual(len({e["text"] for e in entries}), 2)
-        self.assertEqual(sorted(c for e in entries for c in e["counties"]), ["IDC017", "WAC007"])
+        self.assertEqual(sorted(c for e in entries for c in e["areas"]), ["IDC017", "WAC007"])
         self.assertEqual(self.cycle(*features[::-1]), entries)
 
     def test_segments_with_the_same_text_are_one_entry_with_each_area_and_end_kept(self):
@@ -73,13 +81,13 @@ class SegmentTests(PollerHarness):
         b = feature(ident="B", ugc=["KSC143"], same=["020143"], expires=late, ends=late)
         self.counties("KSC143", "KSC169")
         entry, = self.cycle(a, b)
-        self.assertEqual(entry["counties"], ["KSC143", "KSC169"])
+        self.assertEqual(entry["areas"], ["KSC143", "KSC169"])
         self.assertEqual((entry["expires"], entry["ends"]), (iso(late), iso(late)))
-        self.assertEqual([(s["id"], s["counties"], s["expires"]) for s in entry["segments"]],
-                         [("A", ["KSC169"], iso(early)), ("B", ["KSC143"], iso(late))])
+        self.assertEqual([(s["ids"], s["areas"], s["expires"]) for s in entry["segments"]],
+                         [(["A"], ["KSC169"], iso(early)), (["B"], ["KSC143"], iso(late))])
         self.at(NOW + timedelta(hours=2))
         after, = self.cycle(a, b)                                   # the first part has ended
-        self.assertEqual((after["counties"], after["key"], after["text"]), (["KSC143"], entry["key"], entry["text"]))
+        self.assertEqual((after["areas"], after["key"], after["text"]), (["KSC143"], entry["key"], entry["text"]))
 
     def test_different_instructions_are_different_spoken_text(self):
         a = feature(ident="A", ugc=["KSC169"], instruction="Take shelter now.")
@@ -89,7 +97,7 @@ class SegmentTests(PollerHarness):
     def test_one_alert_for_several_counties_is_one_entry(self):
         self.counties("KSC169", "KSC143", "MOC021")
         entry, = self.cycle(feature(ugc=["KSC143", "KSC169"], same=["020143", "020169"]))
-        self.assertEqual((entry["counties"], entry["ugc"]), (["KSC143", "KSC169"], ["KSC143", "KSC169"]))
+        self.assertEqual((entry["areas"], entry["ugc"]), (["KSC143", "KSC169"], ["KSC143", "KSC169"]))
 
     def test_the_same_type_for_different_storms_stays_separate(self):
         entries = self.cycle(feature(etn="0041", what="Tornado near Minneapolis."),
@@ -99,7 +107,7 @@ class SegmentTests(PollerHarness):
     def test_a_zone_based_alert_finds_its_counties_through_same_codes(self):
         self.counties("KSC143", "KSC169")
         entry, = self.cycle(feature("Winter Storm Warning", phen="WS", ugc=["KSZ034"], same=["020143"]))
-        self.assertEqual((entry["ugc"], entry["counties"]), (["KSZ034"], ["KSC143"]))
+        self.assertEqual((entry["ugc"], entry["areas"]), (["KSZ034"], ["KSC143"]))
 
     def test_every_order_of_feed_and_counties_gives_the_same_bytes(self):
         features = [
@@ -109,8 +117,9 @@ class SegmentTests(PollerHarness):
             feature(ident="D", etn="0050", ugc=["MOC021"], where="St. Joseph.", sent=ago(3), references=["C"]),
         ]
         results = set()
+        self.at(NOW)
         for order in itertools.permutations(features):
-            for counties in (["KSC143", "KSC169", "MOC021"], ["MOC021", "KSC169", "KSC143"]):
+            for counties in (["KSC143", "KSC169", "MOC021"], ["KSC143", "MOC021", "KSC169"]):   # the same home
                 self.counties(*counties)
                 self.cycle(*order)
                 results.add((self.tmp / "active_watches_warnings.json").read_bytes() +
@@ -135,6 +144,7 @@ class ReplacementTests(PollerHarness):
         self.assertIn("New.", entry["text"])
 
     def test_an_update_for_fewer_counties_leaves_the_rest_under_the_original(self):
+        self.counties("KSC143", "KSC169")
         old = feature(ident="A", sent=ago(20), what="Old.", ugc=["KSC143", "KSC169"])
         new = feature(ident="B", sent=ago(2), what="New.", ugc=["KSC169"], references=["A"])
         self.assertEqual({("Old." in e["text"], tuple(e["ugc"])) for e in self.cycle(old, new)},
@@ -155,7 +165,7 @@ class ReplacementTests(PollerHarness):
                          references=["A"], **zones)
         self.counties("WAC033")
         entry, = self.cycle(warning, cancel)
-        self.assertEqual((entry["ugc"], entry["counties"]), (["WAZ316"], ["WAC033"]))
+        self.assertEqual((entry["ugc"], entry["areas"]), (["WAZ316"], ["WAC033"]))
 
     def test_what_is_left_of_an_alert_outside_the_monitored_counties_is_not_announced(self):
         """As r0165 did for one county: the cancelled county's station stops, its neighbour's does not."""
@@ -230,11 +240,14 @@ class SiblingTests(PollerHarness):
 
     def test_the_more_severe_event_speaks_and_the_other_is_preserved(self):
         for order in (self.siblings(), self.siblings()[::-1]):
-            entry, = self.cycle(*order)
-            self.assertEqual((entry["event"], entry["expires"]), ("Extreme Heat Warning", iso(NOW + timedelta(hours=1))))
-            other, = entry["absorbed"]
-            self.assertEqual((other["event"], other["key"], other["expires"]),
-                             ("Extreme Heat Watch", "KTOP.XH.A.0002", iso(NOW + timedelta(hours=9))))
+            entries = self.cycle(*order)
+            self.assertEqual([(e["event"], e["key"], e["expires"]) for e in entries],
+                             [("Extreme Heat Warning", "KTOP.XH.W.0001", iso(NOW + timedelta(hours=1))),
+                              ("Extreme Heat Watch", "KTOP.XH.A.0002", iso(NOW + timedelta(hours=9)))])
+            entry, = nws_alerts.effective_entries(entries, NOW)              # the words are spoken once
+            self.assertEqual(entry["event"], "Extreme Heat Warning")
+            entry, = nws_alerts.effective_entries(entries, NOW + timedelta(hours=2))
+            self.assertEqual(entry["event"], "Extreme Heat Watch")
 
     def test_the_preserved_event_returns_when_the_first_ends_in_a_partial_answer(self):
         self.cycle(*self.siblings())
@@ -250,6 +263,7 @@ class WithoutVtecTests(PollerHarness):
         return feature("Fire Warning", vtec=False, ident=ident, **kwargs)
 
     def test_equal_sender_name_and_text_do_not_make_one_event(self):
+        self.counties("KSC143", "KSC169")
         a, b = self.fire("A", ugc=["KSC143"]), self.fire("B", ugc=["KSC169"])
         entries = self.cycle(a, b)
         self.assertEqual([e["key"] for e in entries], ["A", "B"])
@@ -324,15 +338,17 @@ class PartialAnswerTests(PollerHarness):
         self.assertEqual(len(self.cycle(cancel)), 1)
 
     def test_valid_replacement_and_cancellation_still_work_inside_a_partial_answer(self):
+        self.counties("KSC169", "KSC143")
         self.cycle(feature(ident="A", etn="0001", sent=ago(30), what="One."),
                    feature(ident="B", etn="0002", sent=ago(30), what="Two.", ugc=["KSC143", "KSC169"]),
                    feature(ident="C", etn="0003", sent=ago(30), what="Three."))
         entries = self.partial(
             feature(ident="A2", etn="0001", sent=ago(1), what="One, updated."),
             feature(ident="B2", etn="0002", sent=ago(1), action="CAN", message_type="Cancel", ugc=["KSC169"]))
-        self.assertEqual([(e["key"][-4:], e["ugc"]) for e in entries],
+        self.assertEqual(sorted((e["key"][-4:], e["ugc"]) for e in entries),
                          [("0001", ["KSC169"]), ("0002", ["KSC143"]), ("0003", ["KSC169"])])
         self.assertIn("One, updated.", entries[0]["text"])
+        self.assertEqual(entries[-1]["key"][-4:], "0002")                 # outside the home county: last
 
     def test_carried_alerts_end_at_their_own_deadline_and_never_later(self):
         self.cycle(feature(ident="A", expires=NOW + timedelta(hours=1)))
@@ -345,7 +361,7 @@ class PartialAnswerTests(PollerHarness):
         self.cycle(feature(ident="A", ugc=["MOC021"]), feature(ident="B", etn="0002", ugc=["KSC143"], what="B."))
         self.counties("KSC143")
         entry, = self.partial()
-        self.assertEqual(entry["counties"], ["KSC143"])
+        self.assertEqual(entry["areas"], ["KSC143"])
 
     def test_repeated_partial_answers_do_not_change_content(self):
         before = fingerprint(self.cycle(feature(ident="A"), feature(ident="B", etn="0007", what="B.")), NOW)
@@ -371,7 +387,6 @@ class PartialAnswerTests(PollerHarness):
         for damaged in (None, "{not json"):
             with self.subTest(previous=damaged):
                 path.unlink(missing_ok=True)
-                self.state_path.unlink(missing_ok=True)
                 if damaged:
                     path.write_text(damaged)
                 self.body(json.dumps({"type": "FeatureCollection", "features": ["x"]}).encode())
@@ -394,9 +409,9 @@ class KansasCityStormTests(PollerHarness):
 
     def show(self, index, *extra):
         self.at(datetime.fromisoformat(self.polls[index]["sent"]) + timedelta(minutes=2))
-        entries = self.cycle(*self.polls[index]["active"], *extra)
+        entries = spoken(self.cycle(*self.polls[index]["active"], *extra))
         self.assertIs(self.status()["ok"], True)
-        return {tuple(e["counties"]): e for e in entries}
+        return {tuple(e["areas"]): e for e in entries}
 
     KS_PLATTE, NORTH = ("KSC005", "KSC103", "KSC209", "MOC165"), ("KSC043", "MOC021")
 
@@ -428,9 +443,9 @@ class KansasCityStormTests(PollerHarness):
             f["properties"]["expires"] = (sent + timedelta(hours=3)).isoformat()
         self.assertTrue(self.cycle(*active))
         self.at(sent + timedelta(minutes=1))
-        entry, = self.partial(*self.polls[2]["ended"])
+        entry, = spoken(self.partial(*self.polls[2]["ended"]))
         self.assertEqual(entry["ugc"], ["KSZ025", "KSZ103", "KSZ104", "MOZ028"])
-        self.assertLessEqual(set(self.KS_PLATTE), set(entry["counties"]))     # never a county too few
+        self.assertLessEqual(set(self.KS_PLATTE), set(entry["areas"]))     # never a county too few
 
     def test_all_eight_counties_in_two_states_are_matched(self):
         self.at("2026-01-22T18:30:00+00:00")
@@ -438,12 +453,13 @@ class KansasCityStormTests(PollerHarness):
         entry, = self.cycle(feature("Severe Thunderstorm Watch", phen="SV", sig="A", ugc=WRJE_COUNTIES, same=same,
                                     sent=datetime(2026, 1, 22, 18, 0, tzinfo=timezone.utc),
                                     expires=datetime(2026, 1, 22, 23, 0, tzinfo=timezone.utc)))
-        self.assertEqual(entry["counties"], sorted(WRJE_COUNTIES))
+        self.assertEqual(entry["areas"], sorted(WRJE_COUNTIES))
 
     def test_adding_or_removing_a_county_of_the_same_alert_changes_no_spoken_content(self):
         at = datetime.fromisoformat(self.polls[0]["sent"]) + timedelta(minutes=2)
         before = fingerprint(list(self.show(0).values()), at)
-        for counties in (WRJE_COUNTIES[::-1], WRJE_COUNTIES[:-1], WRJE_COUNTIES + ["MOC049"]):
+        home = WRJE_COUNTIES[:1]
+        for counties in (home + WRJE_COUNTIES[1:][::-1], WRJE_COUNTIES[:-1], WRJE_COUNTIES + ["MOC049"]):
             self.counties(*counties)
             self.assertEqual(fingerprint(self.cycle(*self.polls[0]["active"]), at), before)
 

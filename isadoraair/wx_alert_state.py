@@ -40,6 +40,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -183,7 +184,7 @@ def effective_alerts(data_dir, now, *, disabled=()):
         return None, sources, []
     alerts, excluded = [], []
     for source in SOURCE_ORDER:
-        picked = []
+        picked, words = [], set()
         for entry in raw[source]:
             if not isinstance(entry, dict):
                 continue
@@ -198,6 +199,13 @@ def effective_alerts(data_dir, now, *, disabled=()):
             if deadline <= now:
                 excluded.append((source, key, f"expired {format_ts(deadline)}"))
                 continue
+            body = nws_body_key(entry) if source == "nws" else ""
+            if body and body in words:
+                # NWS siblings (e.g. an Extreme Heat Warning and Watch with one text) are spoken once, by the first
+                # in snapshot order; the other speaks once that has ended.
+                excluded.append((source, key, "same text as an earlier alert"))
+                continue
+            words.add(body)
             picked.append({"source": source, "key": key, "event": entry.get("event") or "",
                            "text": text, "deadline": deadline})
         if source == "amber":
@@ -205,6 +213,19 @@ def effective_alerts(data_dir, now, *, disabled=()):
             picked.sort(key=lambda a: (a["event"], a["key"]))
         alerts.extend(picked)
     return alerts, sources, excluded
+
+
+def nws_body_key(entry):
+    """The spoken text without its own opening declaration ("A Tornado Warning is in effect."), whitespace and case
+    normalized: two NWS events with the same key are siblings whose one text says everything.  Any other difference
+    -- a location, also in a first sentence that is not that declaration, or a protective instruction -- is
+    information of its own.  Empty (never shared) for a text of one sentence: it holds nothing that shows the two
+    belong together."""
+    text = " ".join(str(entry.get("text") or "").split()).lower()
+    if not re.sub(r"^[^.]*\.?\s*", "", text):
+        return ""
+    event = re.escape(" ".join(str(entry.get("event") or "").split()).lower())
+    return re.sub(rf"^an? {event} is in effect\.\s*", "", text)
 
 
 def content_fingerprint(alerts):

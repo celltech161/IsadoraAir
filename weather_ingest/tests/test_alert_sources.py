@@ -91,7 +91,6 @@ class NwsHarness(unittest.TestCase):
             "ALERT_DESCRIPTION": self.tmp / "warn.txt",
             "ALERT_FINGERPRINT_FILE": self.tmp / "alert_fingerprint.txt",
             "NWS_ALERT_FETCH_STATUS_FILE": self.tmp / "nws_alert_fetch_status.json",
-            "NWS_ALERT_STATE_FILE": self.tmp / "nws_alert_state.json",
         }
         self.sleeps = []
         patches = [patch.object(update_local_wx_data, name, value) for name, value in targets.items()]
@@ -101,6 +100,8 @@ class NwsHarness(unittest.TestCase):
                          dict(nws_alerts.fetch_alerts.__kwdefaults__, sleep=self.sleeps.append)),
             patch.object(update_local_wx_data, "_run_alert_coordinator", side_effect=self._coordinator),
             patch.object(update_local_wx_data, "_trigger_current_temp", side_effect=self._current_temp),
+            # The county of feature()'s alerts: records of earlier answers end where provably outside it.
+            patch.object(update_local_wx_data, "ALERT_COVERAGE", (["KSC169"], "areas", [])),
         ]
         for p in patches:
             p.start()
@@ -124,6 +125,12 @@ class NwsHarness(unittest.TestCase):
         return json.loads((self.tmp / "active_watches_warnings.json").read_text())
 
 
+class FrozenClock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return NOW.astimezone(tz) if tz else NOW.astimezone().replace(tzinfo=None)
+
+
 class NwsSnapshotTests(NwsHarness):
     def test_entries_carry_identity_and_authoritative_validity_additively(self):
         ends = NOW + timedelta(hours=3)
@@ -142,13 +149,13 @@ class NwsSnapshotTests(NwsHarness):
         self.assertNotEqual(first["text"], second["text"])
         self.assertEqual(self.current_temp_runs, 0)                   # headline fingerprint unchanged
 
-    def test_an_advisory_only_change_leaves_the_spoken_snapshot_byte_identical(self):
+    def test_an_advisory_only_change_leaves_the_spoken_content_identical(self):
         warning = feature()
-        self.cycle(warning)
-        before = (self.tmp / "active_watches_warnings.json").read_bytes()
+        before = [(e["key"], e["text"]) for e in self.cycle(warning) if e["text"]]
         advisory = feature("Wind Advisory", phen="WI", sig="Y", etn="0007")
-        self.cycle(warning, advisory)
-        self.assertEqual((self.tmp / "active_watches_warnings.json").read_bytes(), before)
+        entries = self.cycle(warning, advisory)
+        self.assertEqual([(e["key"], e["text"]) for e in entries if e["text"]], before)
+        self.assertEqual([e["event"] for e in entries if not e["text"]], ["Wind Advisory"])   # mentioned only
         self.assertEqual(self.current_temp_runs, 1)                   # current_temp behavior is preserved
 
     def test_a_cancel_message_supersedes_the_earlier_issuance(self):
@@ -178,10 +185,12 @@ class NwsSnapshotTests(NwsHarness):
         tornado = feature("Tornado Warning", etn="0042")
         blizzard = feature("Blizzard Warning", phen="BZ", etn="0003", what="Heavy snow.")
         watch = feature("Tornado Watch", phen="TO", sig="A", etn="0101", what="Conditions favorable.")
-        first = self.cycle(tornado, watch, blizzard)
-        second = self.cycle(watch, blizzard, tornado)
+        with patch.object(update_local_wx_data, "datetime", FrozenClock):
+            first = self.cycle(tornado, watch, blizzard)
+            second = self.cycle(watch, blizzard, tornado)
         self.assertEqual(first, second)
-        self.assertEqual([e["event"] for e in first], ["Blizzard Warning", "Tornado Warning", "Tornado Watch"])
+        # The seeded alert type order (no station list here): see isadoraair/nws_alert_types.py.
+        self.assertEqual([e["event"] for e in first], ["Tornado Warning", "Blizzard Warning", "Tornado Watch"])
 
     def test_a_failed_fetch_preserves_the_snapshot_and_still_runs_the_coordinator(self):
         self.cycle(feature())

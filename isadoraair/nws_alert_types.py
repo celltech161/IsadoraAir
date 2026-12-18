@@ -64,9 +64,13 @@ def is_watch_or_warning(name):
 
 
 def beeps(name, triggers):
-    """The earlier beep rule: a case-insensitive substring match against the trigger list."""
+    """The earlier beep rule: a case-insensitive substring match against the trigger list.  Malformed stored data
+    matches nothing: a value that is not a list, an entry that is not text, and a blank entry (never "matches
+    every event")."""
+    if not isinstance(triggers, (list, tuple)):
+        return False
     event = (name or "").lower()
-    return any(isinstance(t, str) and t.strip() and t.strip().lower() in event for t in triggers or ())
+    return any(isinstance(t, str) and t.strip() and t.strip().lower() in event for t in triggers)
 
 
 def _seed_rank(name):
@@ -80,8 +84,9 @@ def _seed_rank(name):
 def seed_rows(beep_triggers):
     """``[{"name", "position", "announce", "reminder", "beep", "critical"}, ...]`` in priority order."""
     names = sorted((n for n in NWS_EVENT_TYPES if n not in EXCLUDED), key=_seed_rank)
+    # Every type keeps its short reminder, as r0165's temperature announcement mentioned every alert in effect.
     return [{"name": name, "position": position, "announce": is_watch_or_warning(name),
-             "reminder": is_watch_or_warning(name), "beep": beeps(name, beep_triggers),
+             "reminder": True, "beep": beeps(name, beep_triggers),
              "critical": name in SEED_CRITICAL}
             for position, name in enumerate(names, start=1)]
 
@@ -90,10 +95,12 @@ def policy(name, types, beep_triggers=()):
     """``(rank, announce, reminder, beep, critical)`` for an event name.
 
     ``types`` is the station's list in order (dicts as ``dump_weather_config`` gives them).  A type the list does not
-    contain (a new NWS type) ranks after every listed type and is handled by the earlier rules."""
+    contain (a new NWS type) ranks after every listed type and is handled by the earlier rules: announced when it is
+    a Watch or Warning, always mentioned in reminders, beeping by the trigger list."""
     for rank, row in enumerate(types or ()):
         if row.get("name") == name:
             return rank, bool(row.get("announce")), bool(row.get("reminder")), bool(row.get("beep")), bool(
                 row.get("critical"))
-    unlisted = is_watch_or_warning(name)
-    return len(types or ()) + _seed_rank(name or "")[0], unlisted, unlisted, beeps(name, beep_triggers), False
+    kind, position, _name = _seed_rank(name or "")
+    return (len(types or ()) + kind * 1000 + position, is_watch_or_warning(name), True,
+            beeps(name, beep_triggers), False)

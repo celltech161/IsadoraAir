@@ -54,7 +54,6 @@ from wxconfig import load_weather_config, resolve_weather_data_dir  # noqa: E402
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = resolve_weather_data_dir()
-ALERT_STATUS = DATA_DIR / "alert.txt"
 STATE_FILE = DATA_DIR / "alert_beep_state.json"
 
 # Same cross-venv-via-subprocess pattern as lib/wxconfig.py's own
@@ -116,9 +115,9 @@ def main():
         _save_state({"last_played_iso": None})
         return
 
-    # Expiry-aware: the beep stops when the last qualifying alert ends, even
-    # while NWS is unreachable. ALERT_STATUS alone carries no expiry.
-    if not nws_alerts.beep_due(DATA_DIR, ALERT_STATUS, datetime.now(timezone.utc)):
+    # From the alert snapshot, expiry-aware: the beep stops when the last
+    # alert whose type fires it ends, even while NWS is unreachable.
+    if not nws_alerts.beep_due(DATA_DIR, datetime.now(timezone.utc)):
         _save_state({"last_played_iso": None})
         return
 

@@ -109,7 +109,7 @@ class FetchStatusTests(FetchStatusHarness):
 
     def test_a_processing_error_after_a_good_answer_is_local_not_upstream(self):
         self.feed(feature())
-        with patch.object(update_local_wx_data, "_dedup_similar_bodies", side_effect=RuntimeError("bug")):
+        with patch.object(update_local_wx_data, "_ordered", side_effect=RuntimeError("bug")):
             update_local_wx_data.update_wx_alerts()
         record = self.status()
         self.assertEqual((record["ok"], record["kind"], record["status_code"]), (False, "local", 200))
@@ -194,7 +194,7 @@ class PublicationFailureTests(FetchStatusHarness):
         self.assertTrue(self.snapshot_path.exists())
         self.assertIs(self.status()["ok"], False)
 
-    def test_a_publication_failure_changes_no_output_and_the_next_poll_finishes_it(self):
+    def test_a_publication_failure_changes_no_output_until_the_next_answer(self):
         self.cycle(feature("Tornado Warning", etn="0001"))               # baseline fingerprint, coordinator run 1
         self.feed(feature("Blizzard Warning", phen="BZ", etn="0003", what="Heavy snow."))
         with patch("os.replace", side_effect=self.failing_replace(self.snapshot_path)):
@@ -203,7 +203,11 @@ class PublicationFailureTests(FetchStatusHarness):
         self.assertEqual(self.current_temp_runs, 0)                       # snapshot, beep and wording stay together
         self.assertNotIn("Blizzard Warning", (self.tmp / "warn.txt").read_text())
         self.feed(status_code=503)
-        update_local_wx_data.update_wx_alerts()                           # even without NWS
+        update_local_wx_data.update_wx_alerts()                           # the last committed snapshot stays
+        self.assertEqual([e["event"] for e in json.loads(self.snapshot_path.read_text())], ["Tornado Warning"])
+        self.assertEqual(self.current_temp_runs, 0)
+        self.feed(feature("Blizzard Warning", phen="BZ", etn="0003", what="Heavy snow."))
+        update_local_wx_data.update_wx_alerts()
         self.assertEqual([e["event"] for e in json.loads(self.snapshot_path.read_text())], ["Blizzard Warning"])
         self.assertIn("Blizzard Warning", (self.tmp / "warn.txt").read_text())
         self.assertEqual(self.current_temp_runs, 1)

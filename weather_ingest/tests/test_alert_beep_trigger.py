@@ -181,24 +181,30 @@ class SpokenAlertIndependenceTests(unittest.TestCase):
     """Required regression coverage (r0053 amendment section 6): the
     Weather Alert Beep trigger configuration must have zero effect on
     which NWS Watches/Warnings qualify for the spoken WxAlert
-    statement. _is_watch_or_warning() is untouched by this amendment
-    (a plain suffix check, no dependency on beep configuration at
-    all) -- this proves the two decisions can genuinely disagree for
-    the same event, which is exactly the scenario the brief describes:
-    an operator configuring only "Tornado Warning" for the beep must
-    not silence a real, different, active Watch/Warning from the
-    generated spoken statement."""
+    statement. Which types are announced comes from the station's
+    Weather Alert Type list (iWeather), and for a type that is not in
+    it from the plain Watch/Warning suffix rule -- never from the beep
+    trigger list. This proves the two decisions can genuinely disagree
+    for the same event, which is exactly the scenario the brief
+    describes: an operator configuring only "Tornado Warning" for the
+    beep must not silence a real, different, active Watch/Warning from
+    the generated spoken statement."""
 
-    def test_watch_or_warning_selection_has_no_beep_config_parameter(self):
-        import inspect
-        sig = inspect.signature(update_local_wx_data._is_watch_or_warning)
-        self.assertEqual(list(sig.parameters), ["event"])  # no trigger-list parameter exists
+    @staticmethod
+    def announced(event, triggers):
+        return update_local_wx_data.nws_alerts.nws_alert_types.policy(event, [], triggers)[1]
+
+    def test_watch_or_warning_selection_ignores_the_beep_triggers(self):
+        for triggers in ([], ["Tornado Warning"], ["Special Weather Statement"], ["Warning"]):
+            with self.subTest(triggers=triggers):
+                self.assertTrue(self.announced("Severe Thunderstorm Warning", triggers))
+                self.assertFalse(self.announced("Special Weather Statement", triggers))
 
     def test_event_can_qualify_for_spoken_statement_but_not_the_beep(self):
         beep_triggers_configured = ["Tornado Warning"]  # operator narrowed this down
         event = "Severe Thunderstorm Warning"  # a different, real, active NWS event
         self.assertFalse(update_local_wx_data.event_triggers_alert_beep(event, beep_triggers_configured))
-        self.assertTrue(update_local_wx_data._is_watch_or_warning(event))  # still eligible to be spoken
+        self.assertTrue(self.announced(event, beep_triggers_configured))  # still eligible to be spoken
 
     def test_event_can_qualify_for_the_beep_but_not_be_a_watch_or_warning_suffix(self):
         # The inverse also holds -- an operator could (unusually) add a
@@ -207,12 +213,12 @@ class SpokenAlertIndependenceTests(unittest.TestCase):
         beep_triggers_configured = ["Special Weather Statement"]
         event = "Special Weather Statement"
         self.assertTrue(update_local_wx_data.event_triggers_alert_beep(event, beep_triggers_configured))
-        self.assertFalse(update_local_wx_data._is_watch_or_warning(event))
+        self.assertFalse(self.announced(event, beep_triggers_configured))
 
     def test_alert_status_write_branch_only_reads_severe_active_never_watch_or_warning(self):
         """Static source check on _write_plain_outputs(): the branch that
         writes/removes ALERT_STATUS (alert.txt) must key off
-        `severe_active` only -- never off _is_watch_or_warning() or the
+        `severe_active` only -- never off the announcement policy or the
         watchwarn_entries list -- so the two paths cannot become
         coupled by a future edit without this test catching it."""
         import inspect
@@ -223,7 +229,7 @@ class SpokenAlertIndependenceTests(unittest.TestCase):
         self.assertIn("severe_active", branch_region)
         self.assertIn("ALERT_STATUS", branch_region)
         self.assertNotIn("watchwarn_entries", branch_region)
-        self.assertNotIn("_is_watch_or_warning", branch_region)
+        self.assertNotIn("_alert_policy", branch_region)
 
 
 class AmberFamilyIndependenceTests(unittest.TestCase):

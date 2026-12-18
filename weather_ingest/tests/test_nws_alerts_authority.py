@@ -1,5 +1,6 @@
-"""What may end a warning: whole VTEC elements only (NWSI 10-1703), each for its own event and area, remembered across
-polls, and never at the cost of another event that is still in effect."""
+"""What may end a warning: whole VTEC elements only (NWSI 10-1703), each for its own event and area, within an answer
+and, in an incomplete answer, for the records of earlier answers -- never at the cost of another event that is still
+in effect."""
 import importlib.util
 import itertools
 import json
@@ -25,6 +26,15 @@ def message(ident, *elements, event="Tornado Warning", raw=None, **fields):
     f = feature(event, ident=ident, **fields)
     f["properties"]["parameters"] = {"VTEC": list(elements) if raw is None else raw}
     return f
+
+
+def timeless(value):
+    """``value`` without the times a complete answer takes from the wall clock."""
+    if isinstance(value, list):
+        return [timeless(v) for v in value]
+    if isinstance(value, dict):
+        return {k: timeless(v) for k, v in value.items() if k not in ("evidence_at", "valid_until", "detail_until")}
+    return value
 
 
 class AuthorityHarness(PollerHarness):
@@ -54,7 +64,7 @@ class AuthorityHarness(PollerHarness):
         return {e["key"]: e["ugc"] for e in entries}
 
     def beeping(self, at=None):
-        return nws_alerts.beep_due(self.tmp, self.tmp / "alert.txt", at or NOW)
+        return nws_alerts.beep_due(self.tmp, at or NOW)
 
 
 class VtecElementTests(AuthorityHarness):
@@ -154,7 +164,7 @@ class VtecElementTests(AuthorityHarness):
         self.cycle(*(message(i, routine, event="Flood Statement", headline=f"Gauge {i}.", sent=ago(n))
                      for n, i in enumerate("AB", 1)))
         self.assertIs(self.status()["ok"], True)
-        self.assertEqual(len(self.stored()["alerts"]), 2)
+        self.assertEqual(len(self.snapshot()), 2)
 
 
 class SeveralEventsTests(AuthorityHarness):
@@ -197,7 +207,8 @@ class SeveralEventsTests(AuthorityHarness):
             self.before()
             entries = self.partial(self.upgrade(*elements))
             self.assertEqual(sorted(self.areas(entries)), [self.HURRICANE, "KTOP.TO.W.0001"])
-            results.add(json.dumps(entries))
+            # Each before() is a complete answer at its own wall-clock time: only that time may differ.
+            results.add(json.dumps(timeless(entries)))
         self.assertEqual(len(results), 1)
 
     def test_every_documented_pair(self):
@@ -215,12 +226,11 @@ class SeveralEventsTests(AuthorityHarness):
             self.HURRICANE: ["KSC169"], self.TROPICAL: ["KSC143"], self.WATCH: ["KSC143", "KSC169"],
             "KTOP.TO.W.0001": ["KSC143", "KSC169"]})
 
-    def test_the_upgraded_event_does_not_come_back(self):
-        first = self.storm()
+    def test_the_upgraded_event_stays_ended_in_later_incomplete_answers(self):
         self.before()
         self.partial(self.upgrade(element("UPG", self.TROPICAL), element("NEW", self.HURRICANE)))
-        for poll in (self.partial, self.partial, self.cycle, self.partial):
-            self.assertNotIn(self.TROPICAL, self.areas(poll(first)))
+        for poll in (self.partial, self.partial):
+            self.assertNotIn(self.TROPICAL, self.areas(poll()))
 
     def test_an_unreadable_replacement_does_not_end_the_old_event(self):
         damaged = "/O.NEW.KLIX.HU.W.0001.trunc"
@@ -254,299 +264,56 @@ class SeveralEventsTests(AuthorityHarness):
                                                   message_type="Update", **self.AREAS)), [])
 
 
-class HistoryTests(AuthorityHarness):
-    """B4: what NWS ended stays ended for every older message, in every later answer."""
+BOTH = ["KSC143", "KSC169"]
+KEY = "KTOP.TO.W.0001"
 
-    def original(self, **fields):
-        return message("A", element("NEW"), sent=ago(30), **{"ugc": ["KSC143", "KSC169"], **fields})
 
-    def cancel(self, *ugc, ident="C", minutes=10, **fields):
-        return message(ident, element("CAN"), sent=ago(minutes), message_type="Cancel", ugc=list(ugc), **fields)
+def original(**fields):
+    return message("A", element("NEW"), **{"sent": ago(30), "ugc": BOTH, "expires": NOW + timedelta(hours=3), **fields})
 
-    def records(self):
-        return self.stored()["messages"]
 
-    def test_the_reviewed_reproducer(self):
-        self.cycle(self.original())
-        self.partial(self.cancel("KSC143"))
-        for poll in (self.partial, self.partial, self.cycle, self.partial):
-            self.assertEqual(self.areas(poll(self.original())), {"KTOP.TO.W.0001": ["KSC169"]})
-            self.assertEqual([r["ugc"] for r in self.stored()["alerts"]], [["KSC169"]])
-            self.assertTrue(self.beeping())
+def cancel(*ugc, **fields):
+    return message("C", element("CAN"), **{"sent": ago(10), "message_type": "Cancel", "ugc": list(ugc), **fields})
 
-    def test_it_survives_a_restart(self):
-        self.cycle(self.original())
-        self.partial(self.cancel("KSC143"))
-        spec = importlib.util.spec_from_file_location("nws_alerts_restarted", nws_alerts.__file__)
-        fresh = importlib.util.module_from_spec(spec)
-        with patch.dict("sys.modules", nws_alerts_restarted=fresh):
-            spec.loader.exec_module(fresh)
-            with patch.object(update_local_wx_data, "nws_alerts", fresh):
-                self.assertEqual(self.areas(self.partial(self.original())), {"KTOP.TO.W.0001": ["KSC169"]})
 
-    def test_a_full_cancellation_and_its_neighbours(self):
-        other = message("O", element("NEW", "KTOP.TO.W.0002"), sent=ago(30), what="Second.", ugc=["KSC143"])
-        self.cycle(self.original(), other)
-        self.partial(self.cancel("KSC143", "KSC169"))
-        for poll in (self.partial, self.cycle):
-            self.assertEqual(self.areas(poll(self.original(), other)), {"KTOP.TO.W.0002": ["KSC143"]})
+class SuppliedVtecTests(AuthorityHarness):
+    """C (R2): absent, valid and invalid VTEC are three different things."""
 
-    def test_any_order_and_repetition_of_delivery_gives_the_same_result(self):
-        messages = [self.original(), self.cancel("KSC143"),
-                    message("E", element("CON"), sent=ago(5), ugc=["KSC169"], what="Continues.", message_type="Update")]
-        results = set()
-        for order in itertools.permutations(messages):
-            for repeated in (order, order + order[:1]):
+    def test_supplied_but_empty_vtec_is_invalid(self):
+        for raw, event, message_type in itertools.product(
+                (None, [], [None], "", [[]]), ("Tornado Warning", "Special Weather Statement"), ("Update", "Alert")):
+            with self.subTest(vtec=raw, event=event, message_type=message_type):
                 self.forget()
-                for m in repeated:
-                    self.partial(m)
-                results.add(json.dumps([(e["key"], e["ugc"], e["text"]) for e in self.partial()]))
-        self.assertEqual(len(results), 1, results)
+                self.cycle(original())
+                f = message("B", event=event, sent=ago(1), message_type=message_type, references=["A"], ugc=BOTH)
+                f["properties"]["parameters"]["VTEC"] = raw
+                self.assertIn(KEY, self.areas(self.partial(f)))
+                self.assertTrue(self.beeping())
+                self.assertIs(self.status()["ok"], False)
 
-    def test_a_newer_message_restores_coverage(self):
-        for action, event in (("EXA", "KTOP.TO.W.0001"), ("EXB", "KTOP.TO.W.0001"), ("NEW", "KTOP.TO.W.0003")):
-            with self.subTest(action=action):
+    def test_invalid_parameters_are_not_absent_parameters(self):
+        for parameters in (None, [], "x"):
+            with self.subTest(parameters=parameters):
                 self.forget()
-                self.cycle(self.original())
-                self.partial(self.cancel("KSC143"))
-                again = message("R", element(action, event), sent=ago(2), ugc=["KSC143"], what="Again.")
-                covered = {u for e in self.partial(again, self.original()) for u in e["ugc"]}
-                self.assertEqual(covered, {"KSC143", "KSC169"})
+                self.cycle(original())
+                f = message("B", sent=ago(1), message_type="Update", references=["A"], ugc=BOTH)
+                f["properties"]["parameters"] = parameters
+                self.cycle(f)
+                self.assertIs(self.status()["ok"], False)
+                self.assertIn(KEY, self.areas(self.snapshot()))
 
-    def test_a_newer_extension_replaces_and_keeps_replacing_the_original(self):
-        longer = message("L", element("EXT"), sent=ago(5), ugc=["KSC143", "KSC169"], what="Longer.",
-                         message_type="Update", expires=NOW + timedelta(hours=3))
-        self.cycle(self.original())
-        for poll in (self.cycle, self.partial):
-            entry, = poll(longer, self.original())
-            self.assertIn("Longer.", entry["text"])
-        entry, = self.partial(self.original())
-        self.assertEqual(entry["expires"], iso(NOW + timedelta(hours=3)))
-
-    def test_an_older_message_cannot_outlive_a_shortened_warning(self):
-        self.at(NOW)
-        original = self.original(expires=NOW + timedelta(hours=3))
-        shorter = message("S", element("EXT"), sent=ago(5), ugc=["KSC143", "KSC169"], what="Shorter.",
-                          message_type="Update", expires=NOW + timedelta(minutes=20))
-        self.cycle(original)
-        self.assertEqual(len(self.cycle(shorter)), 1)
-        self.at(NOW + timedelta(minutes=21))
-        self.assertEqual(self.partial(original), [])
-        self.assertFalse(self.beeping(NOW + timedelta(minutes=21)))
-
-    def test_an_active_update_that_was_lost_locally_does_not_silence_the_original(self):
-        update = message("S", element("CON"), sent=ago(5), ugc=["KSC143", "KSC169"], what="Updated.",
-                         message_type="Update")
-        self.cycle(update)
-        self.snapshot_path.unlink()
-        self.assertEqual(len(self.partial(self.original())), 1)
-
-    def test_references_without_vtec(self):
-        def fire(ident, minutes, **fields):
-            return feature("Fire Warning", ident=ident, vtec=False, sent=ago(minutes),
-                           **{"ugc": ["KSC143", "KSC169"], **fields})
-
-        self.cycle(fire("A", 30), fire("Z", 30, what="Another fire."))
-        self.partial(fire("B", 10, message_type="Cancel", references=["A"], ugc=["KSC143"]))
-        for poll in (self.partial, self.cycle):
-            self.assertEqual(self.areas(poll(fire("A", 30), fire("Z", 30, what="Another fire."))),
-                             {"A": ["KSC169"], "Z": ["KSC143", "KSC169"]})
-
-    def test_an_ending_is_known_for_as_long_as_the_older_message_can_be_used(self):
-        """R4: both limits are the same age, whatever the messages state as their ends."""
-        replay = self.original(expires=NOW + timedelta(days=40))
-        for ends in (None, NOW + timedelta(days=12), NOW + timedelta(days=900)):
-            self.at(NOW)
-            self.forget()
-            self.partial(self.cancel("KSC143", "KSC169", ends=ends))
-            for days in (1, 6.9, 6.97, 7.1, 12.1, 39):
-                with self.subTest(ends=ends, days=days):
-                    self.at(NOW + timedelta(days=days))
-                    self.assertEqual(self.partial(replay), [])
-                    self.assertFalse(self.beeping(NOW + timedelta(days=days)))
-            self.assertEqual(self.records(), [])                              # and not forever
-            self.assertEqual(self.cycle(replay), [])
-            self.assertIn("not used", self.status()["error"])
-
-    def test_the_earlier_of_expires_and_ends_is_the_end(self):
-        """R4: a shortened warning with a later event end."""
-        original = self.original(expires=NOW + timedelta(hours=3))
-        for expires, ends in ((20, None), (20, 20), (20, 120), (120, 20)):
-            with self.subTest(expires=expires, ends=ends):
-                self.at(NOW)
+    def test_an_update_without_vtec_replaces_only_the_same_kind_of_alert(self):
+        for event, message_type, kept in (("Special Weather Statement", "Update", True), ("Tornado Warning", "Update",
+                                          False), ("Special Weather Statement", "Cancel", False)):
+            with self.subTest(event=event, message_type=message_type):
                 self.forget()
-                self.cycle(original)
-                self.assertEqual(len(self.partial(message(
-                    "S", element("CON"), sent=ago(5), ugc=["KSC143", "KSC169"], what="Shorter.", message_type="Update",
-                    expires=NOW + timedelta(minutes=expires), ends=ends and NOW + timedelta(minutes=ends)))), 1)
-                for minutes in (21, 119, 121, 179):
-                    self.at(NOW + timedelta(minutes=minutes))
-                    self.assertEqual(self.partial(original), [], minutes)
+                self.cycle(original())
+                entries = self.partial(feature(event, ident="B", vtec=False, sent=ago(1), message_type=message_type,
+                                               references=["A"], ugc=BOTH, what="Other."))
+                self.assertEqual(KEY in self.areas(entries), kept)
 
-    def test_no_number_of_later_messages_displaces_an_ending(self):
-        self.partial(self.cancel("KSC143", "KSC169", minutes=20))
-        self.partial(*(message(f"N{n}", element("CAN", f"KTOP.SV.W.{n:04d}"), sent=ago(5), message_type="Cancel",
-                               ugc=["KSC161"]) for n in range(1, 6001)))
-        self.assertEqual(len(self.records()), 6001)
-        self.assertEqual(self.partial(self.original()), [])
-
-    def test_a_message_from_the_future_ends_nothing_and_is_not_remembered(self):
-        self.cycle(self.original())
-        self.partial(self.cancel("KSC143", minutes=-300 * 24 * 60))
-        self.assertEqual([r["id"] for r in self.records()], ["A"])
-        self.assertEqual(self.areas(self.partial()), {"KTOP.TO.W.0001": ["KSC143", "KSC169"]})
-
-    def test_damaged_records_are_ignored_and_the_good_ones_count(self):
-        self.cycle(self.original())
-        self.partial(self.cancel("KSC143"))
-        stored = json.loads(self.state_path.read_text())
-        good = self.records()
-        stored["revisions"][0]["messages"] = [
-            None, 3, "x", [], {}, dict(good[0], sent="soon"), dict(good[0], ugc="KSC143"), dict(good[0], vtec=[1]),
-            dict(good[0], vtec=[["CAN", "x", "", ""]]), dict(good[0], id=None), dict(good[0], ended="no"),
-            dict(good[0], ugc=[]), dict(good[0], first_reference=5)] + good
-        self.state_path.write_text(json.dumps(stored))
-        self.assertEqual(self.areas(self.partial(self.original())), {"KTOP.TO.W.0001": ["KSC169"]})
-        self.assertEqual(self.records(), good)
-
-    def test_the_first_polls_after_the_upgrade_from_r0165(self):
-        entry, = self.cycle(self.original())
-        legacy = [{k: entry[k] for k in ("event", "text", "text_core", "key", "expires", "ends")}]
-        self.forget()
-        self.snapshot_path.write_text(json.dumps(legacy))
-        entries = self.partial(self.cancel("KSC143"), self.original())
-        self.assertIn(["KSC169"], [e.get("ugc") for e in entries])
-        self.assertEqual({(e["key"], e["text"]) for e in entries}, {(entry["key"], entry["text"])})
-        self.assertEqual(self.areas(self.cycle(self.original())), {"KTOP.TO.W.0001": ["KSC169"]})
-
-
-class ConsolidationTests(AuthorityHarness):
-    """B1 (operator decision): identical wording may be spoken once; each event keeps its own authority."""
-
-    def siblings(self, **watch):
-        body = dict(phen="XH", what="Heat index up to 110.", instruction="Drink water.", sent=ago(5))
-        return (feature("Extreme Heat Warning", ident="W", etn="0001", expires=NOW + timedelta(hours=1), **body),
-                feature("Extreme Heat Watch", etn="0002", sig="A",
-                        **{**body, "ident": "A", "expires": NOW + timedelta(hours=9), "ugc": ["KSC143"], **watch}))
-
-    def events(self, entries):
-        return [e["event"] for e in entries]
-
-    def test_identical_wording_is_spoken_once_and_every_event_is_preserved(self):
-        entry, = self.cycle(*self.siblings())
-        other, = entry["absorbed"]
-        self.assertEqual((entry["key"], entry["ugc"], entry["expires"]),
-                         ("KTOP.XH.W.0001", ["KSC169"], iso(NOW + timedelta(hours=1))))
-        self.assertEqual((other["key"], other["event"], other["ugc"], other["expires"]),
-                         ("KTOP.XH.A.0002", "Extreme Heat Watch", ["KSC143"], iso(NOW + timedelta(hours=9))))
-        self.assertEqual(entry["text"].count("Drink water"), 1)
-
-    def test_different_instructions_are_both_spoken(self):
-        entries = self.cycle(*self.siblings(instruction="Check on neighbors."))
-        self.assertEqual(self.events(entries), ["Extreme Heat Warning", "Extreme Heat Watch"])
-        self.assertIn("Drink water.", entries[0]["text"])
-        self.assertIn("Check on neighbors.", entries[1]["text"])
-
-    def test_each_event_is_cancelled_on_its_own(self):
-        for cancelled, left in (("KTOP.XH.W.0001", "Extreme Heat Watch"), ("KTOP.XH.A.0002", "Extreme Heat Warning")):
-            with self.subTest(cancelled=cancelled):
-                self.forget()
-                self.cycle(*self.siblings())
-                entry, = self.partial(message("C", element("CAN", cancelled), message_type="Cancel", sent=ago(1),
-                                              ugc=["KSC143", "KSC169"]))
-                self.assertEqual((entry["event"], entry.get("absorbed")), (left, None))
-
-    def test_each_event_is_extended_on_its_own(self):
-        self.cycle(*self.siblings())
-        entry, = self.partial(*self.siblings(ident="A2", action="EXT", message_type="Update", sent=ago(1),
-                                             expires=NOW + timedelta(hours=20))[1:])
-        self.assertEqual((entry["expires"], entry["absorbed"][0]["expires"]),
-                         (iso(NOW + timedelta(hours=1)), iso(NOW + timedelta(hours=20))))
-
-    def test_an_outage_does_not_silence_the_event_that_is_still_in_effect(self):
-        self.at(NOW)
-        self.cycle(*self.siblings(), message("O", element("NEW"), expires=NOW + timedelta(hours=5)))
-        path = self.snapshot_path
-        before = path.read_bytes()
-        self.at(NOW + timedelta(minutes=59))
-        self.body(b"", 503)
-        self.assertEqual(path.read_bytes(), before)                           # nothing has ended yet
-        self.at(NOW + timedelta(minutes=61))
-        for body, status in ((b"", 503), (b"{}", 200)):
-            self.body(body, status)
-            self.assertEqual(self.events(self.snapshot()), ["Tornado Warning", "Extreme Heat Watch"])
-        self.assertEqual(path.stat().st_mtime, NOW.timestamp())                # still the time of the last answer
-        self.at(NOW + timedelta(hours=10))
-        self.body(b"", 503)
-        effective, _sources, _ = nws_alerts.wx_alert_state.effective_alerts(self.tmp, NOW + timedelta(hours=10),
-                                                                            disabled=("amber",))
-        self.assertEqual(effective, [])
-
-    def test_three_events_hand_over_one_after_another(self):
-        warning, watch = self.siblings()
-        advisory = feature("Heat Warning", ident="B", etn="0003", phen="HT", what="Heat index up to 110.",
-                           instruction="Drink water.", expires=NOW + timedelta(hours=4))
-        self.at(NOW)
-        self.assertEqual(len(self.cycle(warning, watch, advisory)), 1)
-        seen = []
-        for hours in (0.5, 2, 5, 10):
-            self.at(NOW + timedelta(hours=hours))
-            self.body(b"", 503)
-            entry = nws_alerts.effective_entries(self.snapshot(), NOW + timedelta(hours=hours))
-            seen.append([e["event"] for e in entry])
-        self.assertEqual(seen[2:], [["Extreme Heat Watch"], []])
-        self.assertTrue(seen[0] and seen[1])
-
-
-class GeographicWordingTests(AuthorityHarness):
-    """F (R1): only the generated opening sentence is left out of the comparison."""
-
-    def plain(self, ident, event, description, **fields):
-        f = message(ident, element("NEW", event), **{"sent": ago(5), "instruction": "Shelter now.", **fields})
-        f["properties"]["description"] = description
-        return f
-
-    def test_a_different_first_sentence_is_spoken(self):
-        entries = self.cycle(
-            self.plain("W", "KTOP.TO.W.0001", "Confirmed tornado west of the river.", ugc=["KSC143"]),
-            self.plain("E", "KTOP.TO.W.0002", "Confirmed tornado east of town.", ugc=["KSC169"]))
-        self.assertEqual(len(entries), 2)
-        spoken = " ".join(e["text"] for e in entries)
-        self.assertIn("west of the river", spoken)
-        self.assertIn("east of town", spoken)
-
-    def test_a_different_place_after_the_opening_sentence_is_spoken(self):
-        for field in ("what", "where"):
-            with self.subTest(field=field):
-                self.forget()
-                self.assertEqual(len(self.cycle(
-                    message("W", element("NEW"), sent=ago(5), ugc=["KSC143"], **{field: "West of the river."}),
-                    message("E", element("NEW", "KTOP.TO.W.0002"), sent=ago(5), **{field: "East of town."}))), 2)
-
-    def test_the_same_text_is_spoken_once(self):
-        entry, = self.cycle(self.plain("W", "KTOP.TO.W.0001", "Confirmed tornado near Salina.", ugc=["KSC143"]),
-                            self.plain("E", "KTOP.TO.W.0002", "Confirmed tornado near Salina.", ugc=["KSC169"]))
-        self.assertEqual([e["key"] for e in nws_alerts.all_entries([entry])], ["KTOP.TO.W.0001", "KTOP.TO.W.0002"])
-
-    def test_a_text_of_one_sentence_is_never_shared(self):
-        marine = dict(event="Gale Warning", sent=ago(5))
-        entries = []
-        for ident, event in (("G1", "PAFC.GL.W.0001"), ("G2", "PAFC.GL.W.0002")):
-            f = message(ident, element("NEW", event), **marine)
-            f["properties"].update(description="", instruction="", headline="Gale Warning")
-            entries.append(f)
-        self.assertEqual(len(self.cycle(*entries)), 2)
-        for text in ("Gale warning today.", "A Gale Warning is in effect.", "Gale warning"):
-            self.assertEqual(update_local_wx_data._normalized_body_key({"event": "Gale Warning", "text": text}), "")
-
-    def test_only_the_own_event_name_is_an_opening_sentence(self):
-        key = update_local_wx_data._normalized_body_key
-        self.assertEqual(key({"event": "Flood Watch", "text": "A Flood  Watch is in effect. Rain."}), "rain.")
-        self.assertEqual(key({"event": "Ice Storm Warning", "text": "An Ice Storm Warning is in effect. Ice."}), "ice.")
-        for text in ("A Flood Watch is in effect. Rain.", "The river is rising. Rain.", "A Tornado Watch is in effect."
-                     " Rain."):
-            self.assertEqual(key({"event": "Flood Warning", "text": text}), text.lower())
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_a_reference_does_not_carry_over_to_another_event(self):
+        self.cycle(original())
+        other = message("B", element("NEW", "KTOP.SV.W.0007"), event="Severe Thunderstorm Warning", sent=ago(1),
+                        message_type="Update", references=["A"], ugc=BOTH, what="Hail.")
+        self.assertEqual(set(self.areas(self.partial(other))), {KEY, "KTOP.SV.W.0007"})

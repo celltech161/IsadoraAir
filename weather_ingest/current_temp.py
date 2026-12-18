@@ -74,7 +74,6 @@ DATA_DIR = resolve_weather_data_dir()
 
 DATA_FILE = DATA_DIR / "latest_weather.json"
 SMOOTHED_WIND_FILE = DATA_DIR / "smoothed_wind.json"
-ALERT_DESCRIPTION_FILE = DATA_DIR / "warn.txt"
 
 TMP_DIR = "/tmp/syndicated-current-temp"
 OUTPUT_WAV = os.path.join(TMP_DIR, "current_temp.wav")
@@ -135,11 +134,12 @@ def load_smoothed_wind():
 
 
 def get_alert_summary():
-    """Comma-joined string of the alerts in effect right now (the same
-    headlines as warn.txt, which carries no expiry of its own).
+    """Comma-joined string of the alert reminders in effect right now, from
+    the alert snapshot (warn.txt holds the same lines for older readers but
+    carries no expiry of its own).
     Collapses duplicate flood warnings (NWS often issues several for
     different waterways in the same area)."""
-    content = nws_alerts.active_headlines(DATA_DIR, ALERT_DESCRIPTION_FILE, datetime.now(timezone.utc))
+    content = nws_alerts.active_headlines(DATA_DIR, datetime.now(timezone.utc))
     if not content:
         return ""
 
