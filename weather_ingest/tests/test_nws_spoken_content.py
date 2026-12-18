@@ -46,7 +46,7 @@ class SevereThunderstormTests(Harness):
         self.assertTrue(entry["text"].startswith(
             "A Severe Thunderstorm Warning is in effect for Kent and Sussex counties in Delaware and Caroline and "
             "Talbot counties in Maryland until 10:15 PM. "), entry["text"])
-        for words in ("At 9:23 PM, a severe thunderstorm was located over Agner", "60 mph wind gusts",
+        for words in ("At 9:23 PM Eastern Standard Time, a severe thunderstorm was located over Agner", "60 mph wind gusts",
                       "radar indicated", "Damage to roofs", "move to an interior room on the lowest floor"):
             self.assertIn(words, entry["text"])
         for absent in ("EST", "923", "SVRPHI"):
@@ -62,7 +62,8 @@ class SevereThunderstormTests(Harness):
         after, = self.cycle(self.cancel_md, self.update_de)
         self.assertEqual(after["areas"], ["DEC001", "DEC005"])
         self.assertTrue(after["text"].startswith(
-            "A Severe Thunderstorm Warning is in effect for Kent and Sussex counties until 10:15 PM. At 9:42 PM, a "
+            "A Severe Thunderstorm Warning is in effect for Kent and Sussex counties until 10:15 PM. "
+            "At 9:42 PM Eastern Standard Time, a "
             "severe thunderstorm was located near Milford"), after["text"])
         # Smaller area, newer position, the same hazard, advice and end: nothing new to announce.
         self.assertEqual({k: after["material"][k] for k in ("event", "description", "ends")},
@@ -97,7 +98,8 @@ class TornadoTests(Harness):
     def test_the_confirmed_tornado(self):
         entry, = self.poll(0)
         self.assertTrue(entry["text"].startswith(
-            "A Tornado Warning is in effect for Marion County until 7:45 PM. At 7:01 PM, a confirmed tornado was "
+            "A Tornado Warning is in effect for Marion County until 7:45 PM. "
+            "At 7:01 PM Central Standard Time, a confirmed tornado was "
             "located near South Pittsburg"), entry["text"])
         for words in ("damaging tornado", "law enforcement confirmed tornado", "Flying debris",
                       "To repeat, a tornado is on the ground. TAKE COVER NOW!"):
@@ -109,7 +111,7 @@ class TornadoTests(Harness):
             entry, = self.poll(index)
             materials.append(json.dumps(entry["material"], sort_keys=True))
             texts.append(entry["text"])
-        self.assertIn("At 7:06 PM, a severe thunderstorm capable of producing a tornado was located over South "
+        self.assertIn("At 7:06 PM Central Standard Time, a severe thunderstorm capable of producing a tornado was located over South "
                       "Pittsburg", texts[1])
         self.assertIn("located over Jasper", texts[2])
         self.assertIn("located near Whitwell", texts[3])
@@ -120,6 +122,23 @@ class TornadoTests(Harness):
     def test_the_expiring_statement_ends_it(self):
         self.poll(3)
         self.assertEqual(self.poll(4), [])
+
+    def test_recorded_tornado_keeps_source_time_zone_with_eastern_station_end(self):
+        with patch.object(update_local_wx_data, "STATION_TZ", ZoneInfo("America/New_York")):
+            entry, = self.poll(0)
+        self.assertIn("for Marion County until 8:45 PM.", entry["text"])
+        self.assertIn("At 7:01 PM Central Standard Time", entry["text"])
+
+    def test_narrative_time_zones_are_spoken_with_the_original_times(self):
+        for zone, spoken in (("EDT", "Eastern Daylight Time"), ("MST", "Mountain Standard Time"),
+                             ("PDT", "Pacific Daylight Time"), ("AKST", "Alaska Standard Time"),
+                             ("ChST", "Chamorro Standard Time")):
+            with self.subTest(zone=zone):
+                message = feature(what=f"At 512 AM {zone} the storm was moving north.",
+                                  instruction=f"Remain sheltered until 615 AM {zone}.")
+                description = update_local_wx_data.build_watch_warning_text(message["properties"])
+                self.assertIn(f"At 5:12 AM {spoken}", description["text"])
+                self.assertIn(f"until 6:15 AM {spoken}", description["text"])
 
 
 class MaterialTests(Harness):

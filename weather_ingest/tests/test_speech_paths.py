@@ -302,6 +302,21 @@ class WxAlertAtomicityTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in mock_synth.call_args_list], ["Alert text 0", "Alert text 1", "Alert text 2"])
         mock_concat.assert_called_once()
 
+    def test_same_event_distinct_deadlines_keep_both_openings_share_identical_body(self):
+        body = "Sixty mile per hour winds. Take shelter."
+        openings = ["A Severe Thunderstorm Warning is in effect for Area A until 3:30 PM.",
+                    "A Severe Thunderstorm Warning is in effect for Area B until 4 PM."]
+        alerts = [{"source": "nws", "key": "same-event", "kind": "full",
+                   "text": opening + " " + body} for opening in openings]
+        with patch.object(wx_alert, "load_weather_config", return_value=FAKE_CFG), \
+             patch.object(wx_alert, "synthesize_clip", return_value=voices_ok()) as synth, \
+             patch.object(wx_alert, "concat_clips", return_value=True), \
+             patch.object(wx_alert.os, "makedirs"):
+            output, _voice = wx_alert.render(alerts)
+        self.assertEqual(output, wx_alert.COMBINED_OUTPUT)
+        self.assertEqual([call.args[0] for call in synth.call_args_list],
+                         [openings[0] + " " + body, openings[1]])
+
     def test_voice_resolution_failure_aborts_before_any_synthesis(self):
         with patch.object(wx_alert, "load_weather_config", return_value={"voice_schedule": [], "voice_personas": {}}), \
              patch.object(wx_alert, "synthesize_clip") as mock_synth:

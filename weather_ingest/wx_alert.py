@@ -319,9 +319,13 @@ def render(alerts):
 
     os.makedirs(TMP_DIR, exist_ok=True)
     clip_paths = []
+    seen = set()
     for i, alert in enumerate(alerts):
         wav_path = os.path.join(TMP_DIR, "clip_%02d.wav" % i)
-        result = synthesize_clip(alert["text"], voice, wav_path)
+        text = alert["text"]
+        if alert["source"] == "nws" and alert.get("kind", wx_alert_state.FULL) == wx_alert_state.FULL:
+            text = wx_alert_state.nws_segment_text(text, alert["key"], seen)
+        result = synthesize_clip(text, voice, wav_path)
         if not result:
             log.error(
                 "Synthesis failed for %s %s (%s) -- aborting the whole announcement; "

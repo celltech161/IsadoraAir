@@ -36,7 +36,7 @@ def bodies(entries):
         if "description" in e:
             assert e["text"].endswith(" " + e["description"]), e["text"]
             assert e["text"].startswith(f"{'An' if e['event'][0] in 'AEIOU' else 'A'} {e['event']} is in effect"), e
-            result.append((e["key"], e["description"]))
+            result.append((e["key"], r0165_times(e["description"])))
         else:
             declaration = f"{'An' if e['event'][0] in 'AEIOU' else 'A'} {e['event']} is in effect. "
             assert e["text"].startswith(declaration), e["text"]
@@ -45,10 +45,10 @@ def bodies(entries):
 
 
 def r0165_times(text):
-    """The two intentional differences of iWeather's wording in r0165 text: NWS times like "100 PM" are spoken as
-    times, and time zones other than Central are not read out."""
+    """Compare the legacy wording independently of the intentional spoken time-zone improvement."""
     text = update_local_wx_data.normalize_times_for_tts(text)
-    text = re.sub(r"\b(?:[EMP][SD]T|AK[SD]T|H[SD]T|AST|ChST|SST)\b", "", text)
+    zones = update_local_wx_data._SPOKEN_TIME_ZONES
+    text = re.sub(r"\b(?:" + "|".join(zones) + "|" + "|".join(zones.values()) + r")\b", "", text)
     return re.sub(r"\s+([,.;:])", r"\1", " ".join(text.split()))
 
 
@@ -100,21 +100,48 @@ class SegmentTests(PollerHarness):
         self.assertEqual(sorted(c for e in entries for c in e["areas"]), ["IDC017", "WAC007"])
         self.assertEqual(self.cycle(*features[::-1]), entries)
 
-    def test_segments_with_the_same_text_are_one_entry_with_each_area_and_end_kept(self):
+    def test_segments_with_same_text_and_different_ends_keep_independent_deadlines(self):
+        self.at(NOW)
         early, late = NOW + timedelta(hours=1), NOW + timedelta(hours=5)
         a = feature(ident="A", ugc=["KSC169"], same=["020169"], expires=early, ends=early)
         b = feature(ident="B", ugc=["KSC143"], same=["020143"], expires=late, ends=late)
         self.counties("KSC143", "KSC169")
-        entry, = self.cycle(a, b)
-        self.assertEqual(entry["areas"], ["KSC143", "KSC169"])
-        self.assertEqual((entry["expires"], entry["ends"]), (iso(late), iso(late)))
-        self.assertEqual([(s["ids"], s["areas"], s["expires"]) for s in entry["segments"]],
-                         [(["A"], ["KSC169"], iso(early)), (["B"], ["KSC143"], iso(late))])
+        entries = self.cycle(a, b)
+        self.assertEqual([(e["areas"], e["ends"]) for e in entries],
+                         [(["KSC143"], iso(late)), (["KSC169"], iso(early))])
+        self.assertEqual(entries, self.cycle(b, a))
+        for e, deadline, county in zip(entries, (late, early), ("Ottawa", "Saline")):
+            opening = f"for {county} County until {update_local_wx_data._spoken_end(iso(deadline), NOW)}."
+            self.assertIn(opening, e["text"])
+            self.assertIn(opening, e["reminder"])
+        (self.tmp / "active_amber_alerts.json").write_text("[]")
+        active, _, _ = wx_alert_state.effective_alerts(self.tmp, NOW)
+        self.assertEqual(len([e for e in active if e["text"]]), 2)
+        lines = nws_alerts.routine_lines(nws_alerts.DESCRIPTIONS, entries, NOW)
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(sum("Tornado." in line for line in lines), 1)
+        self.assertIn("Saline County until", lines[1])
+        later = NOW + timedelta(hours=2)
+        active, _, _ = wx_alert_state.effective_alerts(self.tmp, later)
+        self.assertEqual(len(active), 1)
+        self.assertIn("Ottawa County until", active[0]["text"])
+        self.assertNotIn("for Saline", active[0]["reminder"])
+        self.assertEqual(nws_alerts.current_headlines(entries, later), [entries[0]["reminder"]])
         self.at(NOW + timedelta(hours=2))
         after, = self.cycle(a, b)                                   # the first part has ended
-        self.assertEqual((after["areas"], after["key"], after["description"], after["material"]["description"]),
-                         (["KSC143"], entry["key"], entry["description"], entry["material"]["description"]))
+        self.assertEqual(after["areas"], ["KSC143"])
         self.assertIn("for Ottawa County until", after["text"])
+
+    def test_segments_with_same_text_and_same_deadlines_consolidate(self):
+        self.at(NOW)
+        end = NOW + timedelta(hours=2)
+        self.counties("KSC143", "KSC169")
+        a = feature(ident="A", ugc=["KSC169"], same=["020169"], expires=end, ends=end)
+        b = feature(ident="B", ugc=["KSC143"], same=["020143"], expires=end, ends=end)
+        entry, = self.cycle(a, b)
+        self.assertEqual(entry["areas"], ["KSC143", "KSC169"])
+        self.assertEqual(entry["ids"], ["A", "B"])
+        self.assertEqual(entry["valid_until"], wx_alert_state.format_ts(end))
 
     def test_different_instructions_are_different_spoken_text(self):
         a = feature(ident="A", ugc=["KSC169"], instruction="Take shelter now.")

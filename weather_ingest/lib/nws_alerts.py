@@ -613,9 +613,10 @@ def segment(members, codes, evidence_at, known=None, **fields):
 
 
 def entries(segments, codes, compose=None):
-    """Snapshot entries: the segments of one event with the same description become one entry, valid until the last
-    of them ends; each keeps its own areas and validity in ``segments``.  ``compose(entry)`` returns the entry's
-    spoken fields (COMPOSED_FIELDS), from its areas and end.  An r0165 entry stays as it is."""
+    """Combine segments only when their wording, advertised end and reader deadlines agree.
+
+    Every resulting entry can be expired independently by all consumers, even between polls.
+    Each retains its segments for reconciliation. An r0165 entry stays as it is."""
     groups, legacy = {}, []
     for part in segments:
         if not is_record(part):
@@ -623,7 +624,10 @@ def entries(segments, codes, compose=None):
             continue
         wording = {k: v for k, v in part.items()
                    if k not in SEGMENT_FIELDS and k not in COMPOSED_FIELDS and k != "segments"}
-        groups.setdefault(json.dumps(wording, sort_keys=True, default=str), (wording, []))[1].append(part)
+        timing = (wx_alert_state.parse_ts(part.get("ends") or part.get("expires")),
+                  wx_alert_state.parse_ts(part.get("detail_until")), wx_alert_state.parse_ts(part.get("valid_until")))
+        group_key = (json.dumps(wording, sort_keys=True, default=str), timing)
+        groups.setdefault(group_key, (wording, []))[1].append(part)
     result = []
     for wording, parts in groups.values():
         parts.sort(key=lambda p: (p["ids"], p.get("sent") or "", p["ugc"], p.get("expires") or ""))
@@ -810,16 +814,14 @@ def effective_entries(entries, now):
     """Entries whose full description is current, in snapshot order; of NWS siblings with one text only the first (as
     the shared reader, wx_alert_state.effective_alerts).  The other stays in the snapshot with its own validity and
     speaks when the first has ended."""
-    seen, result = set(), []
+    seen, result = {}, []
     for entry in entries or ():
         if not isinstance(entry, dict) or not _text(entry.get("text")):
             continue                                  # a type that is only mentioned or beeps has no description
         if not in_effect(entry, now) or not detail_current(entry, now):
             continue
-        body = wx_alert_state.nws_body_key(entry)
-        if body and body in seen:
+        if wx_alert_state.nws_repeated_body(entry, seen):
             continue
-        seen.add(body)
         result.append(entry)
     return result
 
@@ -857,7 +859,9 @@ def routine_lines(kind, entries, now):
     every current description (forecast)."""
     if kind == HEADLINES:
         return current_headlines(entries, now)
-    return [_text(e.get("text_core")) for e in effective_entries(entries, now) if _text(e.get("text_core"))]
+    seen = set()
+    return [wx_alert_state.nws_segment_text(e["text_core"], e.get("key"), seen)
+            for e in effective_entries(entries, now) if _text(e.get("text_core"))]
 
 
 def record_alert_words(data_dir, product, kind, lines, argv):

@@ -560,7 +560,7 @@ def _localize_until_phrase(text):
 
 
 def clean_alert_text(text):
-    text = text.replace("by NWS Topeka KS", "").replace("CDT", "").replace("CST", "")
+    text = text.replace("by NWS Topeka KS", "")
     text = _localize_until_phrase(text)
     text = re.sub(r"\bissued\b.*?\buntil\b", r"is in effect until", text, flags=re.IGNORECASE)
     text = normalize_times_for_tts(text)
@@ -570,6 +570,20 @@ def clean_alert_text(text):
     if not text.endswith("."):
         text += "."
     return text
+
+
+_SPOKEN_TIME_ZONES = {
+    "EST": "Eastern Standard Time", "EDT": "Eastern Daylight Time",
+    "CST": "Central Standard Time", "CDT": "Central Daylight Time",
+    "MST": "Mountain Standard Time", "MDT": "Mountain Daylight Time",
+    "PST": "Pacific Standard Time", "PDT": "Pacific Daylight Time",
+    "AKST": "Alaska Standard Time", "AKDT": "Alaska Daylight Time",
+    "HST": "Hawaii Standard Time", "HDT": "Hawaii Daylight Time",
+    "AST": "Atlantic Standard Time", "ChST": "Chamorro Standard Time",
+    "SST": "Samoa Standard Time",
+}
+_TIME_ZONE_RE = re.compile(r"\b(?:" + "|".join(_SPOKEN_TIME_ZONES) + r")\b")
+
 
 def _alert_fingerprint(alert_strings):
     if not alert_strings:
@@ -822,9 +836,9 @@ def build_watch_warning_text(props):
     def _tidy(s):
         s = _strip_web_boilerplate(s)
         s = re.sub(r"(\d+)\.0\b", r"\1", s)
-        s = re.sub(r"\bCDT\b|\bCST\b", "", s, flags=re.IGNORECASE)
-        # Every other US time zone as NWS abbreviates it (capitals only: these letters are no words then).
-        s = re.sub(r"\b(?:[EMP][SD]T|AK[SD]T|H[SD]T|AST|ChST|SST)\b", "", s)
+        # NWS narrative times describe events in the source time zone.
+        # Keep their meaning and pronounce the zone intelligibly for listeners.
+        s = _TIME_ZONE_RE.sub(lambda match: _SPOKEN_TIME_ZONES[match.group()], s)
         s = re.sub(r"\s+([,.;:])", r"\1", s)
         s = normalize_times_for_tts(s)
         s = " ".join(s.split())

@@ -217,7 +217,7 @@ def effective_alerts(data_dir, now, *, disabled=()):
         return None, sources, []
     alerts, excluded = [], []
     for source in SOURCE_ORDER:
-        picked, words = [], set()
+        picked, words = [], {}
         for entry in raw[source]:
             if not isinstance(entry, dict):
                 continue
@@ -237,15 +237,13 @@ def effective_alerts(data_dir, now, *, disabled=()):
                 continue
             if text and (detail_until is None or detail_until <= now):
                 text = ""                       # the description is no longer current; a reminder may still be
-            body = nws_body_key(entry) if source == "nws" and text else ""
-            if body and body in words:
+            if source == "nws" and text and nws_repeated_body(entry, words):
                 # NWS siblings (e.g. an Extreme Heat Warning and Watch with one text) are read once, by the first
                 # in snapshot order; the other reads once that has ended (each keeps its reminder).
                 excluded.append((source, key, "same text as an earlier alert"))
                 text = ""
             if not text and not reminder:
                 continue
-            words.add(body)
             picked.append({"source": source, "key": key, "event": entry.get("event") or "",
                            "text": text, "deadline": detail_until if text else None,
                            "reminder": reminder, "until": until,
@@ -266,12 +264,40 @@ def nws_body_key(entry):
     together."""
     if "description" in entry:
         body = " ".join(str(entry.get("description") or "").split()).lower()
-        return body if re.sub(r"^[^.]*\.?\s*", "", body) else ""
+        # The same description in different areas still has an independent
+        # opening and deadline. Only consolidate siblings covering the same areas.
+        return (body, tuple(sorted(entry.get("areas") or ()))) if re.sub(r"^[^.]*\.?\s*", "", body) else ""
     text = " ".join(str(entry.get("text") or "").split()).lower()
     if not re.sub(r"^[^.]*\.?\s*", "", text):
         return ""
     event = re.escape(" ".join(str(entry.get("event") or "").split()).lower())
     return re.sub(rf"^an? {event} is in effect\.\s*", "", text)
+
+
+def nws_segment_text(text, key, seen):
+    """Speak each segment's opening but give an identical body once per event in this recording."""
+    opening, separator, body = text.partition(". ")
+    if not key or not separator or not body:
+        return text
+    identity = (key, body)
+    if identity in seen:
+        return opening + "."
+    seen.add(identity)
+    return text
+
+
+def nws_repeated_body(entry, seen):
+    """Suppress redundant sibling descriptions, retaining distinct deadlines of one event."""
+    body = nws_body_key(entry)
+    if not body:
+        return False
+    identity = (entry.get("key"), entry.get("ends") or entry.get("expires"),
+                entry.get("detail_until"), entry.get("valid_until"))
+    previous = seen.setdefault(body, [])
+    if any(other[0] != identity[0] or other == identity for other in previous):
+        return True
+    previous.append(identity)
+    return False
 
 
 FULL, REMINDER = "full", "reminder"
