@@ -11,13 +11,26 @@ from __future__ import annotations
 from decimal import ROUND_HALF_UP, Decimal
 
 from django import forms
+from django.contrib.admin.widgets import FilteredSelectMultiple
 from django.utils import timezone
+from django.utils.html import format_html, format_html_join
 
 from isadoraair import nws_counties
 
 from .models import WeatherConfig, WeatherVoicePersona, normalize_alert_sound_trigger_events
 from .persona_readiness import check_persona_slots
 from .voice_schedule import ScheduleError, compress_from_hours, expand_to_hours
+
+
+class CountyInput(forms.TextInput):
+    """A code box with the browser's own type-ahead list of every county ("Saline, KS"), keyboard accessible."""
+
+    def render(self, name, value, attrs=None, renderer=None):
+        list_id = f"{(attrs or {}).get('id') or name}-counties"
+        html = super().render(name, value, {**(attrs or {}), "list": list_id, "autocomplete": "off", "size": 14},
+                              renderer)
+        options = format_html_join("", '<option value="{}">{}</option>', nws_counties.choices(zones=False))
+        return format_html('{}<datalist id="{}">{}</datalist>', html, list_id, options)
 
 
 def hour_label(hour: int) -> str:
@@ -250,31 +263,45 @@ class WeatherConfigForm(forms.ModelForm):
         label="Alert types that trigger the repeating beep",
         required=False,
         widget=forms.Textarea(attrs={"rows": 4, "cols": 40}),
-        help_text="One NWS event name per line, e.g. \"Tornado Warning\" -- select/configure "
+        help_text="For NWS alert types that are not in the Weather Alert Type list (whose Beep "
+                   "column decides for every listed type); also the starting Beep setting when that "
+                   "list was first filled in. One NWS event name per line, e.g. \"Tornado Warning\" -- "
                    "the NWS event names that activate the repeating Alert Beep FX Cart. This "
                    "setting does not control generated spoken Weather or AMBER alert "
                    "statements. Matching is case-insensitive substring, same as before this "
                    "was configurable. Leave blank so no NWS event triggers the beep.",
     )
 
-    nws_alert_counties_text = forms.CharField(
-        label="NWS alert counties",
+    nws_alert_zone = forms.CharField(
+        label="Home county",
+        max_length=16,
+        widget=CountyInput(),
+        help_text="Type a county name or code and choose it, e.g. Saline, KS (KSC169). Alerts for the home "
+                   "county come first. It must be a county, not a forecast zone: a zone lookup leaves out "
+                   "tornado and severe thunderstorm warnings and watches.",
+    )
+    additional_alert_areas = forms.MultipleChoiceField(
+        label="Additional alert areas",
         required=False,
-        widget=forms.Textarea(attrs={"rows": 8, "cols": 40}),
-        help_text="NWS county codes, one per line or separated by commas, e.g. KSC143 or MOC021 "
-                   "(state, C, three digits). Counties may be in different states; at most 50. "
-                   "Use county codes, not forecast-zone codes (with a Z): a zone lookup leaves out "
-                   "tornado and severe thunderstorm warnings. This does not change AMBER alerts, "
-                   "which have their own six-digit SAME area codes. A change takes effect at the "
-                   "next alert poll, within about 5 minutes. Removing a county ends alerts that "
-                   "covered only that county; any alerts still active are then announced again. "
-                   "Never filled in: only the single alert county under Advanced Weather Settings "
-                   "is monitored.",
+        choices=(),
+        widget=FilteredSelectMultiple("alert areas", is_stacked=False),
+        help_text="Up to seven more counties or public forecast zones, in any state. A zone adds zone-based "
+                   "alerts (winter, heat, wind, fog) for that place; tornado and severe thunderstorm warnings "
+                   "are issued by county, so choose the county for those. Removing an area ends alerts that "
+                   "covered only that area.",
+    )
+    confirm_alert_areas = forms.BooleanField(
+        label="Turn on automatic alerts for these areas",
+        required=False,
+        help_text="This station was newly installed with starter alert settings. Check the home county and "
+                   "additional areas above, then tick this to start announcing, reminding, beeping and sending "
+                   "alert text for them.",
     )
 
     class Meta:
         model = WeatherConfig
-        exclude = ["alert_sound_interval_seconds", "alert_sound_trigger_events", "nws_alert_counties"]
+        exclude = ["alert_sound_interval_seconds", "alert_sound_trigger_events", "nws_alert_areas",
+                   "alert_confirmation_required", "alerts_confirmed_at", "alert_types_seeded"]
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -288,29 +315,45 @@ class WeatherConfigForm(forms.ModelForm):
             # four legacy defaults; a stored [] stays an empty textarea.
             events = normalize_alert_sound_trigger_events(self.instance.alert_sound_trigger_events)
             self.fields["alert_sound_trigger_events_text"].initial = "\n".join(events)
-            counties = self.instance.nws_alert_counties
-            if counties is not None:
-                # An unusable stored value is shown as it is, so it can be repaired.
-                self.fields["nws_alert_counties_text"].initial = "\n".join(
-                    str(c) for c in (counties if isinstance(counties, list) else [counties]))
+        self.fields["additional_alert_areas"].choices = nws_counties.choices()
+        # A form posted without it (scripts, older pages) keeps the stored interval.
+        self.fields["timed_reminder_interval_minutes"].required = False
+        if not (self.instance.alert_confirmation_required and self.instance.alerts_confirmed_at is None):
+            del self.fields["confirm_alert_areas"]
+        if not self.is_bound and self.instance is not None and self.instance.pk:
+            areas = self.instance.nws_alert_areas
+            if isinstance(areas, list):
+                self.fields["additional_alert_areas"].initial = [str(code) for code in areas[1:]]
 
-    def clean_nws_alert_counties_text(self):
-        codes = nws_counties.split_codes(self.cleaned_data.get("nws_alert_counties_text", ""))
-        if not codes:
-            if self.instance.nws_alert_counties is None:
-                return None
-            raise forms.ValidationError(
-                "At least one county is required. To monitor a single county, list only that one.")
-        codes, problems = nws_counties.validate_counties(codes)
-        if problems:
-            raise forms.ValidationError(problems)
-        return codes
+    def clean_timed_reminder_interval_minutes(self):
+        value = self.cleaned_data.get("timed_reminder_interval_minutes")
+        return self.instance.timed_reminder_interval_minutes if value is None else value
+
+    def clean_nws_alert_zone(self):
+        return (self.cleaned_data.get("nws_alert_zone") or "").strip().upper()
 
     def clean(self):
         cleaned = super().clean()
-        # Before the instance is built and validated by the model form machinery.
-        if "nws_alert_counties_text" in cleaned:
-            self.instance.nws_alert_counties = cleaned["nws_alert_counties_text"]
+        if "nws_alert_zone" not in cleaned:
+            return cleaned
+        home = cleaned["nws_alert_zone"]
+        extra = [code for code in cleaned.get("additional_alert_areas") or [] if code != home]
+        if self.instance.nws_alert_areas is None and not extra:
+            # Only the home county, as before alert areas existed: the earlier, tolerant single-code rule.
+            _code, problem = nws_counties.normalize_legacy_code(home)
+            if problem:
+                self.add_error("nws_alert_zone", problem)
+            return cleaned
+        _home, problems = nws_counties.validate_areas([home])
+        if problems:
+            for problem in problems:
+                self.add_error("nws_alert_zone", problem)
+            return cleaned
+        codes, problems = nws_counties.validate_areas([home, *extra])
+        for problem in problems:
+            self.add_error("additional_alert_areas", problem)
+        if not problems:
+            self.instance.nws_alert_areas = codes        # before the model form machinery validates the instance
         return cleaned
 
     def clean_alert_sound_trigger_events_text(self):
@@ -328,6 +371,9 @@ class WeatherConfigForm(forms.ModelForm):
         seconds = int((minutes * 60).to_integral_value(rounding=ROUND_HALF_UP))
         instance.alert_sound_interval_seconds = seconds
         instance.alert_sound_trigger_events = self.cleaned_data["alert_sound_trigger_events_text"]
+        if (self.cleaned_data.get("confirm_alert_areas") and instance.alert_confirmation_required
+                and instance.alerts_confirmed_at is None):
+            instance.alerts_confirmed_at = timezone.now()
         if commit:
             instance.save()
             self.save_m2m()

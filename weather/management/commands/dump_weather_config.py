@@ -3,6 +3,8 @@ import json
 from django.conf import settings
 from django.core.management.base import BaseCommand
 
+from library.models import StationTimeConfig
+from weather import alert_types
 from weather.models import WeatherConfig, WeatherVoicePersona, normalize_alert_sound_trigger_events
 
 
@@ -32,11 +34,20 @@ class Command(BaseCommand):
             "station_lon": cfg.station_lon,
             "sun_alt_threshold_deg": cfg.sun_alt_threshold_deg,
             "nws_alert_zone": cfg.nws_alert_zone,
-            # What is monitored (a list; empty only when the setting is unusable), and the stored
-            # setting itself (null = the single nws_alert_zone). The poller validates the stored
-            # setting again, so an unusable one is reported as such.
-            "nws_alert_counties": cfg.alert_coverage()[0],
-            "nws_alert_counties_configured": cfg.nws_alert_counties,
+            # What is monitored, the home county first (a list; empty only when the setting is
+            # unusable), and the stored setting itself (null = the home county alone). The poller
+            # validates the stored setting again, so an unusable one is reported as such.
+            "nws_alert_areas": cfg.alert_coverage()[0],
+            "nws_alert_areas_configured": cfg.nws_alert_areas,
+            # iWeather: False only on a new station whose alert areas are not yet confirmed --
+            # alerts are then polled and recorded, but nothing is announced, reminded, beeped or
+            # sent as alert text.
+            "alerts_enabled": cfg.alerts_enabled,
+            "alert_types": alert_types.as_list(),
+            "critical_override_enabled": cfg.critical_override_enabled,
+            "timed_reminders_enabled": cfg.timed_reminders_enabled,
+            "timed_reminder_interval_minutes": cfg.timed_reminder_interval_minutes,
+            "station_timezone": StationTimeConfig.load().timezone,
             "nws_forecast_office": cfg.nws_forecast_office,
             "nws_forecast_grid_x": cfg.nws_forecast_grid_x,
             "nws_forecast_grid_y": cfg.nws_forecast_grid_y,

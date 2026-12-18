@@ -80,7 +80,7 @@ RDS_FILE_2 = DATA_DIR / "rds_wind.txt"
 # configuration with problems is a configuration FAILURE of the poll
 # (recorded, previous snapshot kept) -- never an empty, successful answer.
 ALERT_COVERAGE = nws_alerts.nws_counties.resolve_coverage(
-    CFG.get("nws_alert_counties_configured"), CFG.get("nws_alert_zone"))
+    CFG.get("nws_alert_areas_configured"), CFG.get("nws_alert_zone"))
 # Weather Alert Beep activation state (the repeating sonar/ping FX Cart
 # fired via wx_alert_beep.py -> fire_fx_cart -- see ALERT_SOUND_TRIGGER_
 # EVENTS below). Deliberately NOT the spoken WxAlert statement pipeline

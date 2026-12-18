@@ -110,7 +110,7 @@ def group_for_key(key: str) -> str:
 _FRIENDLY_LABELS = {
     "station_location": "Station Location",
     "nws_config": "NWS Lookup",
-    "nws_alert_coverage": "NWS Alert Counties",
+    "nws_alert_coverage": "NWS Alert Areas",
     "announcer_schedule": "Announcer Schedule",
     "alert_fx_cart": "Alert FX Cart",
     "notifications": "Failure Notifications",

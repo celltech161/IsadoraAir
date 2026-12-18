@@ -1,4 +1,4 @@
-"""The shipped NWS county catalogue and the one set of validation rules.  Offline."""
+"""The shipped NWS county and public-zone catalogues and the one set of area validation rules.  Offline."""
 import json
 import tempfile
 import unittest
@@ -68,36 +68,83 @@ class CatalogueTests(unittest.TestCase):
                 nws_counties.catalogue.cache_clear()
                 with self.subTest(content=str(content)[:10]), patch.object(nws_counties, "CATALOGUE_PATH", path):
                     codes, source, problems = nws_counties.resolve_coverage(["KSC143"], "KSC143")
-                    self.assertEqual((codes, source), ([], "counties"))
+                    self.assertEqual((codes, source), ([], "areas"))
                     self.assertIn("catalogue", problems[0])
                     # A station without a county list does not depend on the catalogue for its request.
                     self.assertEqual(nws_counties.resolve_coverage(None, "KSC143"), (["KSC143"], "legacy", []))
 
 
+class ZoneCatalogueTests(unittest.TestCase):
+    def test_provenance_and_integrity_are_recorded_and_match(self):
+        data = nws_counties.zone_catalogue()
+        self.assertEqual(nws_counties.catalogue_checksum(data["zones"]), data["meta"]["zones_sha256"])
+        self.assertIn("type=public", json.dumps(data["meta"]))
+        self.assertGreater(len(data["zones"]), 4000)
+        for code, (name, state) in data["zones"].items():
+            self.assertRegex(code, r"^[A-Z]{2}Z\d{3}$")
+            self.assertTrue(name.strip())
+            self.assertEqual(code[:2], state)
+
+    def test_labels_tell_a_zone_from_a_county(self):
+        self.assertEqual(nws_counties.label("KSC169"), "Saline, KS")
+        self.assertEqual(nws_counties.label("KSZ049"), "Saline, KS forecast zone")
+        self.assertEqual(nws_counties.describe("KSZ049"), "KSZ049 (Saline, KS forecast zone)")
+        self.assertIsNone(nws_counties.label("KSZ999"))
+        self.assertIsNone(nws_counties.same_code("KSZ049"))                   # zones have no SAME code
+        labels = dict(nws_counties.choices())
+        self.assertEqual(labels["KSZ049"], "Saline, KS -- forecast zone KSZ049")
+        self.assertNotIn("KSZ049", dict(nws_counties.choices(zones=False)))
+
+    def test_a_damaged_zone_catalogue_is_a_problem_never_an_empty_list(self):
+        self.addCleanup(nws_counties.zone_catalogue.cache_clear)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "z.json"
+            path.write_text("{")
+            nws_counties.zone_catalogue.cache_clear()
+            with patch.object(nws_counties, "ZONE_CATALOGUE_PATH", path):
+                codes, source, problems = nws_counties.resolve_coverage(["KSC143"], "KSC143")
+                self.assertEqual((codes, source), ([], "areas"))
+                self.assertIn("zone catalogue", problems[0])
+
+    def test_recorded_combined_county_and_zone_lookup_is_the_union_of_its_parts(self):
+        recorded = json.loads((RECORDED.parent / "combined_county_zone_lookup.json").read_text(encoding="utf-8"))
+        combined = {f["properties"]["id"] for f in recorded["combined"]["features"]}
+        parts = set().union(*({f["properties"]["id"] for f in answer["features"]}
+                              for answer in recorded["single"].values()))
+        self.assertEqual(combined, parts)
+        self.assertEqual(sorted(recorded["single"]), sorted(recorded["areas"]))
+        for code in recorded["areas"]:
+            self.assertTrue(nws_counties.is_known(code), code)
+
+
 class ValidationTests(unittest.TestCase):
     def test_order_is_kept_and_case_space_and_duplicates_are_normalized(self):
-        self.assertEqual(nws_counties.validate_counties([" moc021", "KSC043 ", "MOC021", ""]), (["MOC021", "KSC043"], []))
+        self.assertEqual(nws_counties.validate_areas([" moc021", "KSC043 ", "MOC021", "", "ksz049"]),
+                         (["MOC021", "KSC043", "KSZ049"], []))
 
     def test_lines_and_commas(self):
         self.assertEqual(nws_counties.split_codes("MOC021, KSC043\r\nKSC005\n\n,"), ["MOC021", "KSC043", "KSC005"])
 
     def test_unusable_values_are_rejected_with_the_reason(self):
-        for raw, expected in ((["KSC998"], "not in the NWS county list"), (["KSZ034"], "forecast-zone"),
-                              (["020143"], "not an NWS county code"), (["KS143"], "not an NWS county code"),
+        for raw, expected in ((["KSC998"], "not in the NWS county list"), (["KSZ034"], "cannot be the home area"),
+                              (["KSC143", "KSZ999"], "not in the NWS zone list"),
+                              (["020143"], "not an NWS county or zone code"), (["KS143"], "not an NWS county"),
                               ([143], "not text"), ([None], "not text"), ("KSC143", "must be a list"),
-                              ({"a": 1}, "must be a list"), ([], "At least one"), (["", " "], "At least one")):
+                              ({"a": 1}, "must be a list"), ([], "At least the home"), (["", " "], "At least the home")):
             with self.subTest(raw=raw):
-                _codes, problems = nws_counties.validate_counties(raw)
+                _codes, problems = nws_counties.validate_areas(raw)
                 self.assertIn(expected, " ".join(problems))
-                self.assertEqual(nws_counties.resolve_coverage(raw, "KSC143")[:2], ([], "counties"))
+                self.assertEqual(nws_counties.resolve_coverage(raw, "KSC143")[:2], ([], "areas"))
 
     def test_one_bad_code_makes_the_whole_list_unusable(self):
         self.assertEqual(nws_counties.resolve_coverage(["KSC143", "KSC998"], "KSC143")[0], [])
 
-    def test_one_to_fifty_counties(self):
-        codes = sorted(nws_counties.catalogue()["counties"])[:51]
-        self.assertEqual(nws_counties.validate_counties(codes[:50]), (codes[:50], []))
-        self.assertIn("At most 50", " ".join(nws_counties.validate_counties(codes)[1]))
+    def test_a_home_county_and_up_to_seven_more_areas_in_any_state(self):
+        eight = list(EXPECTED)
+        self.assertEqual(nws_counties.validate_areas(eight), (eight, []))
+        mixed = ["KSC169", "KSZ049", "NEZ066", "MOC021"]
+        self.assertEqual(nws_counties.validate_areas(mixed), (mixed, []))
+        self.assertIn("At most 8", " ".join(nws_counties.validate_areas(eight + ["KSC169"])[1]))
 
     def test_the_legacy_code_stays_tolerant(self):
         for code in ("KSC143", "KSZ034", "KSC999"):

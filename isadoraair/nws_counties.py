@@ -1,17 +1,19 @@
-"""NWS county codes: the shipped catalogue, validation and county -> SAME mapping.
+"""NWS alert areas: the shipped county and public-zone catalogues, validation and county -> SAME mapping.
 
 Pure Python and offline on purpose, like ``isadoraair.wx_alert_state``: Django (admin, model, diagnostics) and
 ``weather_ingest`` (its own virtualenv, no Django) share this one implementation, and the admin never depends on a
-live NWS request.  The data file ``isadoraair/data/nws_counties.json`` is built by
-``weather_ingest/tools/build_nws_county_catalogue.py``; see ``docs/NWS_COUNTY_CATALOGUE.md``.
+live NWS request.  The data files ``isadoraair/data/nws_counties.json`` and ``nws_zones.json`` are built by
+``weather_ingest/tools/build_nws_county_catalogue.py`` and ``build_nws_zone_catalogue.py``; see
+``docs/NWS_COUNTY_CATALOGUE.md``.
 
 An NWS county code (UGC) is a two-letter state, ``C`` and three digits, e.g. ``KSC143``.  A ``Z`` code names a public
-forecast zone.  Only county codes may be configured for a county list: NWS answers a county query with both
-county-based and zone-based alerts, but a zone query omits the county-based ones -- tornado and severe thunderstorm
-warnings and watches among them.
+forecast zone.  A station's alert areas are one home county followed by up to seven more counties or public zones,
+in any states.  The home area must be a county: NWS answers a county query with both county-based and zone-based
+alerts, but a zone query omits the county-based ones -- tornado and severe thunderstorm warnings and watches among
+them.  An additional zone is for zone-based hazards (winter, heat, wind, fog) in a place the station serves.
 
 NWS rejects a whole request that contains one malformed code, and answers a well-formed code that does not exist with
-an ordinary empty result.  Validation against the catalogue is what prevents both.
+an ordinary empty result.  Validation against the catalogues is what prevents both.
 """
 from __future__ import annotations
 
@@ -22,7 +24,8 @@ from functools import lru_cache
 from pathlib import Path
 
 CATALOGUE_PATH = Path(__file__).resolve().parent / "data" / "nws_counties.json"
-MAX_COUNTIES = 50
+ZONE_CATALOGUE_PATH = Path(__file__).resolve().parent / "data" / "nws_zones.json"
+MAX_AREAS = 8                     # the home county and up to seven more counties or zones
 
 _UGC_RE = re.compile(r"^[A-Z]{2}[CZ][0-9]{3}$")
 _SEPARATORS = re.compile(r"[,\s]+")
@@ -33,7 +36,7 @@ class CatalogueError(RuntimeError):
 
 
 def catalogue_checksum(counties):
-    """SHA-256 of the canonical JSON form of the ``counties`` mapping."""
+    """SHA-256 of the canonical JSON form of a ``{code: [...]}`` mapping."""
     canonical = json.dumps(counties, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -51,18 +54,42 @@ def catalogue():
     return data
 
 
+@lru_cache(maxsize=1)
+def zone_catalogue():
+    """The verified public-zone catalogue: ``{"meta": ..., "zones": {code: [name, state]}}``."""
+    try:
+        data = json.loads(ZONE_CATALOGUE_PATH.read_text(encoding="utf-8"))
+        zones, expected = data["zones"], data["meta"]["zones_sha256"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise CatalogueError(f"NWS zone catalogue is unusable: {exc}") from exc
+    if not isinstance(zones, dict) or not zones or catalogue_checksum(zones) != expected:
+        raise CatalogueError("NWS zone catalogue does not match its recorded checksum")
+    return data
+
+
 def _counties():
     return catalogue()["counties"]
 
 
+def _zones():
+    return zone_catalogue()["zones"]
+
+
 def is_known(code):
-    return code in _counties()
+    """A catalogued county, or a catalogued public zone."""
+    return code in _counties() or (is_forecast_zone(code) and code in _zones())
 
 
 def label(code):
-    """``"Buchanan, MO"``, or None for a code that is not in the catalogue."""
+    """``"Buchanan, MO"`` (a county), ``"Buchanan, MO forecast zone"``, or None for an uncatalogued code."""
     entry = _counties().get(code)
-    return f"{entry[0]}, {entry[1]}" if entry else None
+    if entry:
+        return f"{entry[0]}, {entry[1]}"
+    try:
+        entry = _zones().get(code) if is_forecast_zone(code) else None
+    except CatalogueError:
+        return None
+    return f"{entry[0]}, {entry[1]} forecast zone" if entry else None
 
 
 def describe(code):
@@ -86,16 +113,27 @@ def split_codes(text):
     return [part for part in _SEPARATORS.split(text or "") if part]
 
 
-def validate_counties(raw):
-    """``(codes, problems)`` for an explicit county list.
+def choices(zones=True):
+    """``[(code, label), ...]`` for the admin selectors: every county, then every public zone, by state and name."""
+    counties = sorted(((code, f"{name}, {state} -- county {code}") for code, (name, state, _same)
+                       in _counties().items()), key=lambda item: (item[0][:2], item[1]))
+    if not zones:
+        return counties
+    return counties + sorted(((code, f"{name}, {state} -- forecast zone {code}") for code, (name, state)
+                              in _zones().items()), key=lambda item: (item[0][:2], item[1]))
+
+
+def validate_areas(raw):
+    """``(codes, problems)`` for an explicit area list: the home county first, then up to seven more areas.
 
     ``codes`` is trimmed, upper-case and without duplicates, in the given order.  The list is usable only when
     ``problems`` is empty; every caller (admin form, model, ingestion) applies the same rules."""
     if not isinstance(raw, (list, tuple)):
-        return [], ["The county list must be a list of NWS county codes."]
+        return [], ["The alert areas must be a list of NWS county or zone codes."]
     codes, problems = [], []
     try:
         catalogue()
+        zone_catalogue()
     except CatalogueError as exc:                  # nothing can be confirmed: unusable, never an empty list
         return [], [f"{exc}."]
     for item in raw:
@@ -106,20 +144,22 @@ def validate_counties(raw):
         if not code or code in codes:
             continue
         if not _UGC_RE.match(code):
-            problems.append(f"{code[:40]!r} is not an NWS county code (two-letter state, C, three digits, "
-                            "e.g. KSC143).")
-        elif code[2] == "Z":
-            problems.append(f"{code} is a forecast-zone code. Zone lookups leave out tornado and severe "
-                            "thunderstorm warnings and watches, so use the county code (with a C) instead.")
+            problems.append(f"{code[:40]!r} is not an NWS county or zone code (two-letter state, C or Z, three "
+                            "digits, e.g. KSC143).")
         elif not is_known(code):
-            problems.append(f"{code} is not in the NWS county list. NWS would accept it without an error and "
-                            "return no alerts.")
+            problems.append(f"{code} is not in the NWS {'zone' if code[2] == 'Z' else 'county'} list. NWS would "
+                            "accept it without an error and return no alerts.")
+        elif not codes and not problems and code[2] == "Z":
+            problems.append(f"{code} is a forecast-zone code, so it cannot be the home area: zone lookups leave out "
+                            "tornado and severe thunderstorm warnings and watches. Choose the home county; the zone "
+                            "can be an additional area.")
         else:
             codes.append(code)
     if not codes and not problems:
-        problems.append("At least one county is required.")
-    if len(codes) > MAX_COUNTIES:
-        problems.append(f"At most {MAX_COUNTIES} counties are allowed ({len(codes)} given).")
+        problems.append("At least the home county is required.")
+    if len(codes) > MAX_AREAS:
+        problems.append(f"At most {MAX_AREAS} areas are allowed: the home county and {MAX_AREAS - 1} more "
+                        f"({len(codes)} given).")
     return codes, problems
 
 
@@ -134,13 +174,14 @@ def normalize_legacy_code(raw):
     return code, None
 
 
-def resolve_coverage(counties, legacy_zone):
-    """``(codes, source, problems)``: what is monitored.  ``counties`` None means the legacy single code.
+def resolve_coverage(areas, legacy_zone):
+    """``(codes, source, problems)``: what is monitored, the home area first.  ``areas`` None means the legacy single
+    code.
 
-    ``source`` is "counties" or "legacy".  An unusable explicit list is a problem, never a fallback to the legacy
-    code and never an empty list: both would silently stop monitoring counties the operator selected."""
-    if counties is None:
+    ``source`` is "areas" or "legacy".  An unusable explicit list is a problem, never a fallback to the legacy code
+    and never an empty list: both would silently stop monitoring areas the operator selected."""
+    if areas is None:
         code, problem = normalize_legacy_code(legacy_zone)
         return ([code] if code else []), "legacy", ([problem] if problem else [])
-    codes, problems = validate_counties(counties)
-    return ([] if problems else codes), "counties", problems
+    codes, problems = validate_areas(areas)
+    return ([] if problems else codes), "areas", problems

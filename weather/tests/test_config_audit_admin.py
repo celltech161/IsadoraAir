@@ -363,7 +363,7 @@ class NWSDiscoveryApplyAuditTests(TestCase):
         self.assertEqual(event.detail["changed_by"], "nws-audit-operator")
         # Without a saved county list, Apply leaves that setting (None) alone.
         self.assertEqual(event.detail["changed_fields"],
-                         [f for f in _NWS_APPLY_FIELDS if f != "nws_alert_counties"])
+                         [f for f in _NWS_APPLY_FIELDS if f != "nws_alert_areas"])
         self.assertEqual(
             event.detail["changes"]["nws_forecast_office"],
             {"old": "OLD", "new": "TOP"},

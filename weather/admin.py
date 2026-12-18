@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from adminsortable2.admin import SortableAdminMixin
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import HttpResponseRedirect
@@ -10,10 +11,12 @@ from django.utils.html import format_html, format_html_join
 from isadoraair import env_admin, env_config, nws_counties
 from monitoring.services.config_audit import emit_config_change_event
 
+from . import alert_types
 from .diagnostics import get_weather_diagnostics
 from .forms import WeatherConfigForm
 from .models import (
     AmberAlertConfig,
+    WeatherAlertType,
     WeatherConfig,
     WeatherVoicePersona,
     normalize_alert_sound_trigger_events,
@@ -27,20 +30,26 @@ _WEATHER_ENV_KEYS = ["WEATHER_DATA_DIR"]
 # write -- also the exact set validated via WeatherConfig.full_clean()
 # before that write (see nws_discovery_view).
 _NWS_APPLY_FIELDS = ["nws_forecast_office", "nws_forecast_grid_x", "nws_forecast_grid_y", "nws_alert_zone",
-                     "nws_alert_counties"]
+                     "nws_alert_areas"]
 _WEATHER_CONFIG_AUDIT_FIELDS = (
-    "station_lat", "station_lon", "sun_alt_threshold_deg", "nws_alert_zone", "nws_alert_counties",
+    "station_lat", "station_lon", "sun_alt_threshold_deg", "nws_alert_zone", "nws_alert_areas",
+    "alerts_confirmed_at", "timed_reminders_enabled", "timed_reminder_interval_minutes", "critical_override_enabled",
     "nws_forecast_office", "nws_forecast_grid_x", "nws_forecast_grid_y",
     "nws_cloud_stations", "voice_schedule", "notify_email",
     "alert_sound_enabled", "alert_sound_cart",
     "alert_sound_interval_seconds", "alert_sound_trigger_events",
+    "alert_confirmation_required", "alert_types_seeded",
 )
 _WEATHER_CONFIG_APPLY_MODES = {
     "station_lat": "next_weather_ingest_cycle",
     "station_lon": "next_weather_ingest_cycle",
     "sun_alt_threshold_deg": "next_weather_ingest_cycle",
     "nws_alert_zone": "next_weather_ingest_cycle",
-    "nws_alert_counties": "next_weather_ingest_cycle",
+    "nws_alert_areas": "next_weather_ingest_cycle",
+    "alerts_confirmed_at": "next_weather_ingest_cycle",
+    "timed_reminders_enabled": "next_weather_ingest_cycle",
+    "timed_reminder_interval_minutes": "next_weather_ingest_cycle",
+    "critical_override_enabled": "next_weather_ingest_cycle",
     "nws_forecast_office": "next_forecast_cycle",
     "nws_forecast_grid_x": "next_forecast_cycle",
     "nws_forecast_grid_y": "next_forecast_cycle",
@@ -53,6 +62,8 @@ _WEATHER_CONFIG_APPLY_MODES = {
     # update_local_wx_data reads this through dump_weather_config at the
     # start of each weather-ingest one-shot; no service restart is needed.
     "alert_sound_trigger_events": "next_weather_ingest_cycle",
+    "alert_confirmation_required": "next_weather_ingest_cycle",
+    "alert_types_seeded": "next_weather_ingest_cycle",
 }
 _WEATHER_PRIVATE_AUDIT_FIELDS = frozenset({"notify_email"})
 
@@ -122,15 +133,15 @@ def _weather_alert_event_audit_summary(raw):
     }
 
 
-def _alert_counties_audit_value(raw):
-    """Named counties (at most 50 by validation); None means the single legacy code."""
+def _alert_areas_audit_value(raw):
+    """Named areas (at most 8 by validation); None means the home county alone."""
 
     if raw is None:
         return None
-    codes, problems = nws_counties.validate_counties(raw)
+    codes, problems = nws_counties.validate_areas(raw)
     if problems:
-        return {"count": None, "counties": [], "representation": "invalid_county_list_omitted"}
-    return {"count": len(codes), "counties": [nws_counties.describe(code) for code in codes]}
+        return {"count": None, "areas": [], "representation": "invalid_area_list_omitted"}
+    return {"count": len(codes), "areas": [nws_counties.describe(code) for code in codes]}
 
 
 def _voice_schedule_audit_value(raw):
@@ -178,9 +189,12 @@ def _weather_config_snapshot_values(obj, fields):
             audit[field] = _weather_alert_event_audit_summary(
                 obj.alert_sound_trigger_events
             )
-        elif field == "nws_alert_counties":
-            comparison[field] = obj.nws_alert_counties
-            audit[field] = _alert_counties_audit_value(obj.nws_alert_counties)
+        elif field == "nws_alert_areas":
+            comparison[field] = obj.nws_alert_areas
+            audit[field] = _alert_areas_audit_value(obj.nws_alert_areas)
+        elif field == "alerts_confirmed_at":
+            comparison[field] = obj.alerts_confirmed_at
+            audit[field] = obj.alerts_confirmed_at.isoformat() if obj.alerts_confirmed_at else None
         elif field == "voice_schedule":
             comparison[field] = obj.voice_schedule
             audit[field] = _voice_schedule_audit_value(obj.voice_schedule)
@@ -394,6 +408,45 @@ class WeatherVoicePersonaAdmin(admin.ModelAdmin):
         return super().delete_view(request, object_id, extra_context)
 
 
+@admin.register(WeatherAlertType)
+class WeatherAlertTypeAdmin(SortableAdminMixin, admin.ModelAdmin):
+    """The station's NWS alert types in announcement priority order (drag to reorder)."""
+
+    list_display = ["name", "announce", "reminder", "beep", "critical"]
+    list_editable = ["announce", "reminder", "beep", "critical"]
+    list_filter = ["announce", "reminder", "beep", "critical"]
+    search_fields = ["name"]
+    fields = ["name", "announce", "reminder", "beep", "critical"]
+
+    def changelist_view(self, request, extra_context=None):
+        alert_types.seed()
+        extra_context = {**(extra_context or {}), "subtitle": (
+            "Order is announcement priority, after the home county (see Critical hazards first under Weather "
+            "Configuration). An NWS type that is not listed is announced and reminded if it is a Watch or "
+            "Warning, and beeps if it matches the beep trigger list under Weather Configuration.")}
+        return super().changelist_view(request, extra_context)
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        changed = list(form.changed_data) if change else ["name", "announce", "reminder", "beep", "critical"]
+        emit_config_change_event(
+            category="weather", title=f"Weather alert type {obj.name} {'updated' if change else 'added'}",
+            action="update" if change else "create", object_type="weather.WeatherAlertType", object_id=obj.pk,
+            object_name=obj.name, changed_fields=changed,
+            changes={field: getattr(obj, field) for field in changed}, request=request,
+            apply_modes={field: "next_weather_ingest_cycle" for field in changed},
+        )
+
+    def delete_model(self, request, obj):
+        name, pk = obj.name, obj.pk
+        super().delete_model(request, obj)
+        emit_config_change_event(
+            category="weather", title=f"Weather alert type {name} removed", action="delete",
+            object_type="weather.WeatherAlertType", object_id=pk, object_name=name, changed_fields=["name"],
+            changes={"name": name}, request=request, apply_modes={"name": "next_weather_ingest_cycle"},
+        )
+
+
 @admin.register(WeatherConfig)
 class WeatherConfigAdmin(admin.ModelAdmin):
     """weather_env_link/weather_env_view (Phase 2, 2026-08-11): Weather
@@ -427,9 +480,14 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                             "only assists filling them in from your station's coordinates -- it "
                             "never runs automatically and never saves without an explicit Apply.",
         }),
-        ("NWS Alert Counties", {
-            "fields": ["alert_counties_summary", "nws_alert_counties_text"],
-            "description": "The counties whose NWS watches, warnings and advisories this station follows.",
+        ("NWS Alerts", {
+            "fields": ["alert_areas_summary", "nws_alert_zone", "additional_alert_areas", "confirm_alert_areas",
+                       "critical_override_enabled", "alert_types_link", "timed_reminders_enabled",
+                       "timed_reminder_interval_minutes"],
+            "description": "The areas whose NWS watches, warnings and advisories this station follows, and how "
+                            "they are announced. A change takes effect at the next alert poll, within about 5 "
+                            "minutes. AMBER alerts have their own six-digit SAME area codes and are not changed "
+                            "here.",
         }),
         ("Announcer Voices", {
             "fields": ["announcer_summary", "voice_schedule"],
@@ -458,19 +516,26 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                             ".env, not this database record.",
         }),
         ("Advanced Weather Settings", {
-            "fields": ["sun_alt_threshold_deg", "nws_alert_zone", "nws_forecast_office",
+            "fields": ["sun_alt_threshold_deg", "nws_forecast_office",
                        "nws_forecast_grid_x", "nws_forecast_grid_y", "nws_cloud_stations"],
             "classes": ["collapse"],
             "description": "Manual overrides -- fully editable by hand at any time. NWS Setup's "
-                            "discovery action can fill nws_alert_zone/nws_forecast_office/"
+                            "discovery action can fill the home county and nws_forecast_office/"
                             "nws_forecast_grid_x/nws_forecast_grid_y in for you, but never "
                             "touches sun_alt_threshold_deg or nws_cloud_stations (METAR station "
                             "selection stays entirely operator-controlled).",
         }),
     ]
-    readonly_fields = ["setup_status", "announcer_summary", "nws_summary", "alert_counties_summary",
-                       "weather_env_link"]
+    readonly_fields = ["setup_status", "announcer_summary", "nws_summary", "alert_areas_summary",
+                       "alert_types_link", "weather_env_link"]
     autocomplete_fields = ["alert_sound_cart"]
+
+    def get_fieldsets(self, request, obj=None):
+        """The confirmation checkbox is shown only on a new station whose alert areas are not yet confirmed."""
+        alert_types.seed()
+        gated = obj is not None and obj.alert_confirmation_required and obj.alerts_confirmed_at is None
+        return [(name, {**options, "fields": [f for f in options["fields"] if gated or f != "confirm_alert_areas"]})
+                for name, options in self.fieldsets]
 
     def has_add_permission(self, request):
         return not WeatherConfig.objects.exists()
@@ -487,15 +552,6 @@ class WeatherConfigAdmin(admin.ModelAdmin):
     def save_model(self, request, obj, form, change):
         before = _persisted_weather_config_snapshot(obj) if change else None
         super().save_model(request, obj, form, change)
-        submitted_zone = getattr(form, "cleaned_data", {}).get("nws_alert_zone")
-        submitted_zone = submitted_zone.strip().upper() if submitted_zone is not None else obj.nws_alert_zone
-        if obj.nws_alert_counties and submitted_zone != obj.nws_alert_zone:
-            self.message_user(
-                request,
-                f"The single alert county was set to {nws_counties.describe(obj.nws_alert_zone)} because "
-                f"{submitted_zone or 'the previous value'} is not one of the NWS alert counties.",
-                level=messages.WARNING,
-            )
         _audit_weather_config_change(
             request=request,
             action="update" if change else "create",
@@ -557,29 +613,42 @@ class WeatherConfigAdmin(admin.ModelAdmin):
             "click this -- never on an ordinary page load, and never saves without an "
             "explicit Apply.</span></p>",
             obj.nws_forecast_office, obj.nws_forecast_grid_x, obj.nws_forecast_grid_y,
-            *(("county UGC", obj.nws_alert_zone) if obj.nws_alert_counties is None
-              else ("counties", ", ".join(obj.alert_coverage()[0]) or "not usable, see below")),
+            *(("county UGC", obj.nws_alert_zone) if obj.nws_alert_areas is None
+              else ("areas", ", ".join(obj.alert_coverage()[0]) or "not usable, see below")),
             discovery_url,
         )
 
     @admin.display(description="Monitored now")
-    def alert_counties_summary(self, obj):
-        """The saved setting with county names, from the shipped catalogue (no
-        network request). Weather Setup Status says what was last polled."""
+    def alert_areas_summary(self, obj):
+        """The saved setting with names, from the shipped catalogues (no network request), and whether automatic
+        alerts are on. Weather Setup Status says what was last polled."""
         if obj is None or obj.pk is None:
             return "(save the configuration first)"
         codes, source, problems = obj.alert_coverage()
+        if not obj.alerts_enabled:
+            gate = format_html('<p class="errornote">Automatic alerts are off on this new station until the alert '
+                               'areas are confirmed below. Alerts are polled and shown in Weather Setup Status, but '
+                               'nothing is announced, reminded, beeped or sent as alert text.</p>')
+        else:
+            gate = format_html("<p>Automatic alerts are on{}.</p>", format_html(
+                " (confirmed {})", obj.alerts_confirmed_at.strftime("%Y-%m-%d %H:%M")) if obj.alerts_confirmed_at
+                else "")
         if problems:
-            return format_html('<p class="errornote">Not usable, so NWS alerts are not polled: {}</p>',
+            return format_html('{}<p class="errornote">Not usable, so NWS alerts are not polled: {}</p>', gate,
                                " ".join(problems))
         listing = format_html("<ul>{}</ul>", format_html_join(
-            "", "<li>{}</li>", ((nws_counties.describe(code),) for code in codes)))
-        if source == "counties":
-            return listing
-        return format_html("{}<p>{}</p>", listing, (
-            "This is a forecast-zone code: tornado and severe thunderstorm warnings and watches are left out. "
-            "Enter the county code below." if nws_counties.is_forecast_zone(codes[0])
-            else "From the single alert county under Advanced Weather Settings, because no county list is saved."))
+            "", "<li>{}{}</li>", ((nws_counties.describe(code), " -- home county" if i == 0 else "")
+                                  for i, code in enumerate(codes))))
+        note = ""
+        if source == "legacy" and nws_counties.is_forecast_zone(codes[0]):
+            note = format_html("<p>{}</p>", "The home area is a forecast-zone code: tornado and severe "
+                                            "thunderstorm warnings and watches are left out. Choose the county.")
+        return format_html("{}{}{}", gate, listing, note)
+
+    @admin.display(description="Alert types")
+    def alert_types_link(self, obj):
+        return format_html('<a href="{}">Which alert types are announced, reminded and beeped, and their order</a>',
+                           reverse("admin:weather_weatheralerttype_changelist"))
 
     def get_urls(self):
         return [
@@ -716,19 +785,19 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                 obj.nws_alert_zone = county_ugc
 
                 problems = []
-                added_county = None
+                kept_home = None
                 _code, problem = nws_counties.normalize_legacy_code(county_ugc)
                 if problem:
                     problems.append(problem)
-                elif obj.nws_alert_counties is not None:
-                    # A saved county list is the operator's: the discovered
-                    # county is added when it is missing, never swapped in.
-                    codes, problems = nws_counties.validate_counties(obj.nws_alert_counties)
-                    if not problems and county_ugc not in codes:
-                        codes, problems = nws_counties.validate_counties([*codes, county_ugc])
-                        added_county = county_ugc
+                elif obj.nws_alert_areas is not None:
+                    # Saved areas are the operator's: the discovered county becomes the home county, and the
+                    # previous home county stays as an additional area; nothing is dropped.
+                    codes, problems = nws_counties.validate_areas(obj.nws_alert_areas)
+                    if not problems and codes[0] != county_ugc:
+                        kept_home = codes[0]
+                        codes, problems = nws_counties.validate_areas([county_ugc, *codes])
                     if not problems:
-                        obj.nws_alert_counties = codes
+                        obj.nws_alert_areas = codes
                 exclude_fields = [f.name for f in WeatherConfig._meta.fields if f.name not in _NWS_APPLY_FIELDS]
                 try:
                     obj.full_clean(exclude=exclude_fields)
@@ -768,10 +837,10 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                 self.message_user(
                     request,
                     f"Applied discovered NWS values: office {office}, grid {grid_x},{grid_y}, "
-                    f"alert county UGC {county_ugc}."
-                    + (f" {nws_counties.describe(added_county)} was added to the NWS alert counties; the others "
-                       "are unchanged." if added_county
-                       else " The NWS alert counties are unchanged." if obj.nws_alert_counties is not None else ""),
+                    f"home county {county_ugc}."
+                    + (f" The previous home county {nws_counties.describe(kept_home)} is kept as an additional "
+                       "alert area." if kept_home
+                       else " The other alert areas are unchanged." if obj.nws_alert_areas is not None else ""),
                 )
                 return HttpResponseRedirect(change_url)
 
@@ -788,8 +857,8 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                 "grid_x": obj.nws_forecast_grid_x,
                 "grid_y": obj.nws_forecast_grid_y,
                 "alert_zone": obj.nws_alert_zone,
-                "alert_counties": (None if obj.nws_alert_counties is None
-                                   else [nws_counties.describe(c) for c in obj.alert_coverage()[0]]),
+                "alert_areas": (None if obj.nws_alert_areas is None
+                                else [nws_counties.describe(c) for c in obj.alert_coverage()[0]]),
             },
             "discovered": discovered,
             "discovery_error": discovery_error,

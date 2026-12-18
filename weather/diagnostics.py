@@ -349,7 +349,7 @@ def _read_last_complete_poll(path: Path) -> tuple[list[str] | None, datetime | N
 
 
 def _check_nws_alert_coverage(cfg: WeatherConfig | None, status_path: Path, now) -> DiagnosticFact:
-    """Which counties are saved, which were last polled successfully, and why they differ. No network call."""
+    """Which alert areas are saved, which were last polled successfully, and why they differ. No network call."""
     key = "nws_alert_coverage"
     if cfg is None:
         return DiagnosticFact(key=key, state="needs_attention", summary=_NO_WEATHER_CONFIG_SUMMARY)
@@ -359,7 +359,7 @@ def _check_nws_alert_coverage(cfg: WeatherConfig | None, status_path: Path, now)
                 "last_polled_counties": polled, "last_polled_at": _iso(polled_at) if polled_at else None}
     if problems:
         return DiagnosticFact(key=key, state="needs_attention",
-                              summary="The NWS alert county setting is unusable, so alerts are not polled.",
+                              summary="The NWS alert area setting is unusable, so alerts are not polled.",
                               detail=" ".join(problems), evidence=evidence)
     failure = _read_nws_alert_fetch_failure(status_path, now)
     if failure is not None:
@@ -386,7 +386,7 @@ def _check_nws_alert_coverage(cfg: WeatherConfig | None, status_path: Path, now)
     if source == "legacy" and nws_counties.is_forecast_zone(codes[0]):
         state = "degraded" if state == "ready" else state
         summary += (" This is a forecast-zone code: tornado and severe thunderstorm warnings and watches are left "
-                    "out. Save the county under NWS Alert Counties.")
+                    "out. Choose the home county under NWS Alerts.")
     elif source == "legacy" and not nws_counties.is_known(codes[0]):
         state = "needs_attention"
         summary += " This code is not in the NWS county list, so NWS returns no alerts for it."

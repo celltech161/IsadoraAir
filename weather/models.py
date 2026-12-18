@@ -1,4 +1,5 @@
 from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models, transaction
 
 from isadoraair import nws_counties
@@ -105,20 +106,52 @@ class WeatherConfig(models.Model):
 
     nws_alert_zone = models.CharField(
         max_length=16, default="KSC143",
-        help_text="NWS county/zone UGC used to look up active alerts, e.g. KSC143 -- "
-                   "a COUNTY UGC (the 'C' in KSC143), not a public forecast-zone code "
-                   "('Z'). Deliberately county-based: NWS alert lookup by county "
-                   "returns both county-based alerts and zone-based alerts mapped to "
-                   "that county, so this is not a mistake to 'correct' to a KSZ... "
-                   "code. The NWS Setup discovery action above always discovers and "
-                   "offers this same county UGC, never a forecast-zone code.",
+        help_text="The station's home county as an NWS county code (UGC), e.g. KSC143 -- a COUNTY "
+                   "code (the 'C' in KSC143), not a public forecast-zone code ('Z'): NWS alert lookup "
+                   "by county returns both county-based alerts and zone-based alerts mapped to that "
+                   "county. Alerts for the home county are announced first. The NWS Setup discovery "
+                   "action above always discovers and offers this county code.",
     )
-    nws_alert_counties = models.JSONField(
+    nws_alert_areas = models.JSONField(
         null=True, blank=True, default=None,
-        verbose_name="NWS alert counties",
-        help_text="List of NWS county codes monitored for alerts, e.g. [\"MOC021\", \"KSC043\"]. "
-                   "NULL means the single nws_alert_zone above, exactly as before this field "
-                   "existed. See alert_coverage().",
+        verbose_name="NWS alert areas",
+        help_text="The home county followed by up to seven more NWS county or public-zone codes, e.g. "
+                   "[\"KSC143\", \"KSC169\", \"KSZ049\"]. NULL means only the home county above, exactly "
+                   "as before this field existed. See alert_coverage().",
+    )
+    alert_confirmation_required = models.BooleanField(
+        default=False,
+        help_text="Set on a newly installed station: automatic alerts (spoken announcements, reminders, the "
+                   "beep and alert text) stay off until an operator confirms the alert areas. An existing "
+                   "station is upgraded with this off, so its alerts continue unchanged.",
+    )
+    alerts_confirmed_at = models.DateTimeField(
+        null=True, blank=True,
+        help_text="When an operator confirmed the alert areas and turned automatic alerts on.",
+    )
+    timed_reminders_enabled = models.BooleanField(
+        default=False,
+        verbose_name="Timed alert reminders",
+        help_text="For a station without Weather rotation slots: re-air a short reminder of the alerts in "
+                   "effect as a WxAlert insert at the interval below. Off (the default) leaves reminders to "
+                   "the station's Weather segments.",
+    )
+    timed_reminder_interval_minutes = models.PositiveIntegerField(
+        default=30,
+        validators=[MinValueValidator(10), MaxValueValidator(240)],
+        verbose_name="Reminder interval (minutes)",
+        help_text="Minimum time between the last alert that actually aired and the next timed reminder.",
+    )
+    critical_override_enabled = models.BooleanField(
+        default=False,
+        verbose_name="Critical hazards first",
+        help_text="Announce alert types marked critical (for example a Tornado Warning) ahead of the home "
+                   "county's other alerts, wherever in the alert areas they are. Off: the home county's "
+                   "alerts always come first.",
+    )
+    alert_types_seeded = models.BooleanField(
+        default=False,
+        help_text="Set once the alert type list has been filled in from this station's earlier settings.",
     )
     nws_forecast_office = models.CharField(
         max_length=8, default="TOP",
@@ -197,37 +230,41 @@ class WeatherConfig(models.Model):
         return "Weather Configuration"
 
     def alert_coverage(self):
-        """``(codes, source, problems)``: the counties NWS alerts are monitored for -- the one
-        interpretation of nws_alert_counties/nws_alert_zone used by the bridge, admin and diagnostics."""
-        return nws_counties.resolve_coverage(self.nws_alert_counties, self.nws_alert_zone)
+        """``(codes, source, problems)``: the areas NWS alerts are monitored for, the home county first -- the one
+        interpretation of nws_alert_areas/nws_alert_zone used by the bridge, admin and diagnostics."""
+        return nws_counties.resolve_coverage(self.nws_alert_areas, self.nws_alert_zone)
+
+    @property
+    def alerts_enabled(self):
+        """Automatic alerts are on: an existing station always; a new one once its alert areas were confirmed."""
+        return not self.alert_confirmation_required or self.alerts_confirmed_at is not None
 
     def clean(self):
         super().clean()
-        self._normalize_alert_counties()
+        self._normalize_alert_areas()
 
-    def _normalize_alert_counties(self):
-        """Validate an explicit county list and keep nws_alert_zone inside it, so software that only knows
-        the single code still watches a county the operator selected."""
-        if self.nws_alert_counties is None:
+    def _normalize_alert_areas(self):
+        """Validate an explicit area list and keep nws_alert_zone as its first entry, the home county, so software
+        that only knows the single code still watches the home county."""
+        if self.nws_alert_areas is None:
             return
-        codes, problems = nws_counties.validate_counties(self.nws_alert_counties)
+        codes, problems = nws_counties.validate_areas(self.nws_alert_areas)
         if problems:
-            raise ValidationError(problems)          # not keyed by field: admin edits it through another field
-        self.nws_alert_counties = codes
-        zone = (self.nws_alert_zone or "").strip().upper()
-        self.nws_alert_zone = zone if zone in codes else codes[0]
+            raise ValidationError(problems)          # not keyed by field: admin edits it through other fields
+        self.nws_alert_areas = codes
+        self.nws_alert_zone = codes[0]
 
     def save(self, *args, **kwargs):
         self.pk = 1
         # Enforced here too: scripts and shells do not run full_clean().
-        county_fields = {"nws_alert_counties", "nws_alert_zone"}
+        area_fields = {"nws_alert_areas", "nws_alert_zone"}
         update_fields = kwargs.get("update_fields")
-        if self.nws_alert_counties is not None and (
-            update_fields is None or county_fields & set(update_fields)
+        if self.nws_alert_areas is not None and (
+            update_fields is None or area_fields & set(update_fields)
         ):
-            self._normalize_alert_counties()
+            self._normalize_alert_areas()
             if update_fields is not None:
-                kwargs["update_fields"] = set(update_fields) | county_fields
+                kwargs["update_fields"] = set(update_fields) | area_fields
         super().save(*args, **kwargs)
 
     @classmethod
@@ -237,9 +274,11 @@ class WeatherConfig(models.Model):
         # configured -- in particular, legacy day/night slots are never
         # renamed, rewritten, or "repaired" here.
         with transaction.atomic():
+            # A new station starts from the starter alert area (the model default) with automatic alerts
+            # off until an operator confirms its own areas; see alerts_enabled.
             obj, created = cls.objects.get_or_create(
                 pk=1,
-                defaults={"voice_schedule": [["default", 0, 23]]},
+                defaults={"voice_schedule": [["default", 0, 23]], "alert_confirmation_required": True},
             )
             if created:
                 WeatherVoicePersona.objects.get_or_create(
@@ -413,3 +452,32 @@ class AmberAlertConfig(models.Model):
     @property
     def same_codes_set(self):
         return {c.strip() for c in self.same_codes.split(",") if c.strip()}
+
+
+class WeatherAlertType(models.Model):
+    """One NWS alert type (event name) and what this station does with it.
+
+    The list order is the announcement priority: within the home county first (unless a critical type elsewhere is
+    put first by WeatherConfig.critical_override_enabled), then by position.  Filled in once from the station's
+    earlier settings by ``weather.alert_types.seed``; an NWS type not in the list is handled by
+    ``weather.alert_types.UNLISTED`` rules."""
+
+    name = models.CharField(max_length=80, unique=True, help_text="The NWS event name, e.g. Tornado Warning.")
+    position = models.PositiveIntegerField(default=0, db_index=True)
+    announce = models.BooleanField(
+        default=False, help_text="Speak the full alert as a WxAlert insert when it is issued or materially changes.")
+    reminder = models.BooleanField(
+        default=False, help_text="Mention the alert in short reminders (Weather segments, timed reminders) while it "
+                                 "is in effect.")
+    beep = models.BooleanField(
+        default=False, help_text="Fire the Alert FX Cart repeatedly while the alert is in effect.")
+    critical = models.BooleanField(
+        default=False, help_text="With Critical hazards first on, announced ahead of the home county's other alerts.")
+
+    class Meta:
+        ordering = ["position", "name"]
+        verbose_name = "Weather Alert Type"
+        verbose_name_plural = "Weather Alert Types"
+
+    def __str__(self):
+        return self.name

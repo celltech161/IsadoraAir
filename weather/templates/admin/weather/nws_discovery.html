@@ -33,8 +33,8 @@
 <p>Currently saved:</p>
 <ul>
   <li>Forecast office/grid: <strong>{{ current.office }} {{ current.grid_x }},{{ current.grid_y }}</strong></li>
-  <li>Alert county UGC: <strong>{{ current.alert_zone }}</strong></li>
-  {% if current.alert_counties is not None %}<li>NWS alert counties: <strong>{{ current.alert_counties|join:", " }}</strong></li>{% endif %}
+  <li>Home county: <strong>{{ current.alert_zone }}</strong></li>
+  {% if current.alert_areas is not None %}<li>NWS alert areas: <strong>{{ current.alert_areas|join:", " }}</strong></li>{% endif %}
 </ul>
 
 {% if discovery_error %}
@@ -82,8 +82,9 @@
     </p>
   {% endif %}
 
-  {% if current.alert_counties is not None %}
-    <p>Your NWS alert counties stay as they are. If the discovered county is not one of them, Apply adds it.</p>
+  {% if current.alert_areas is not None %}
+    <p>Apply makes the discovered county the home county. Your other alert areas stay as they are, and the previous
+    home county is kept as an additional area.</p>
   {% endif %}
 
   <form method="post">

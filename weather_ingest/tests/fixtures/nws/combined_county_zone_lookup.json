@@ -1,0 +1,541 @@
+{
+ "areas": [
+  "FLC001",
+  "CAZ506",
+  "CAZ340"
+ ],
+ "combined": {
+  "features": [
+   {
+    "properties": {
+     "areaDesc": "San Luis Obispo County Beaches; Santa Lucia Mountains; San Luis Obispo County Mountains; Southeastern Ventura County Valleys; Santa Susana Mountains; Western San Gabriel Mountains and Highway 14 Corridor",
+     "ends": "2026-12-18T11:00:00-08:00",
+     "event": "Wind Advisory",
+     "expires": "2026-12-18T11:00:00-08:00",
+     "geocode": {
+      "SAME": [
+       "006079",
+       "006111",
+       "006037"
+      ],
+      "UGC": [
+       "CAZ340",
+       "CAZ342",
+       "CAZ345",
+       "CAZ374",
+       "CAZ375",
+       "CAZ379"
+      ]
+     },
+     "id": "urn:oid:2.49.0.1.840.0.5fdfa22cf4668cb01bed91328ebb2345a9a6551f.001.1",
+     "messageType": "Alert",
+     "sent": "2026-12-17T20:39:00-08:00",
+     "status": "Actual"
+    },
+    "type": "Feature"
+   },
+   {
+    "properties": {
+     "areaDesc": "North Bay Interior Valleys; San Francisco Bay Shoreline",
+     "ends": "2026-12-26T15:00:00-08:00",
+     "event": "Coastal Flood Watch",
+     "expires": "2026-12-19T05:00:00-08:00",
+     "geocode": {
+      "SAME": [
+       "006041",
+       "006055",
+       "006097",
+       "006001",
+       "006013",
+       "006081",
+       "006085"
+      ],
+      "UGC": [
+       "CAZ506",
+       "CAZ508"
+      ]
+     },
+     "id": "urn:oid:2.49.0.1.840.0.8abc431e4892acb261bf24fe16f6658d8c67b02c.002.2",
+     "messageType": "Update",
+     "sent": "2026-12-17T20:19:00-08:00",
+     "status": "Actual"
+    },
+    "type": "Feature"
+   },
+   {
+    "properties": {
+     "areaDesc": "North Bay Interior Valleys; San Francisco Bay Shoreline",
+     "ends": "2026-12-23T12:00:00-08:00",
+     "event": "Coastal Flood Advisory",
+     "expires": "2026-12-19T05:00:00-08:00",
+     "geocode": {
+      "SAME": [
+       "006041",
+       "006055",
+       "006097",
+       "006001",
+       "006013",
+       "006081",
+       "006085"
+      ],
+      "UGC": [
+       "CAZ506",
+       "CAZ508"
+      ]
+     },
+     "id": "urn:oid:2.49.0.1.840.0.8abc431e4892acb261bf24fe16f6658d8c67b02c.002.1",
+     "messageType": "Update",
+     "sent": "2026-12-17T20:19:00-08:00",
+     "status": "Actual"
+    },
+    "type": "Feature"
+   },
+   {
+    "properties": {
+     "areaDesc": "San Luis Obispo County Beaches; Santa Barbara County Central Coast Beaches",
+     "ends": "2026-12-20T18:00:00-08:00",
+     "event": "High Surf Advisory",
+     "expires": "2026-12-18T09:00:00-08:00",
+     "geocode": {
+      "SAME": [
+       "006079",
+       "006083"
+      ],
+      "UGC": [
+       "CAZ340",
+       "CAZ346"
+      ]
+     },
+     "id": "urn:oid:2.49.0.1.840.0.707270e99d7e53a4043d71097d8f1c24d10d9b5a.001.1",
+     "messageType": "Update",
+     "sent": "2026-12-17T18:03:00-08:00",
+     "status": "Actual"
+    },
+    "type": "Feature"
+   },
+   {
+    "properties": {
+     "areaDesc": "San Luis Obispo County Beaches; Santa Barbara County Central Coast Beaches",
+     "ends": "2026-12-18T08:00:00-08:00",
+     "event": "Coastal Flood Advisory",
+     "expires": "2026-12-18T09:00:00-08:00",
+     "geocode": {
+      "SAME": [
+       "006079",
+       "006083"
+      ],
+      "UGC": [
+       "CAZ340",
+       "CAZ346"
+      ]
+     },
+     "id": "urn:oid:2.49.0.1.840.0.707270e99d7e53a4043d71097d8f1c24d10d9b5a.001.2",
+     "messageType": "Update",
+     "sent": "2026-12-17T18:03:00-08:00",
+     "status": "Actual"
+    },
+    "type": "Feature"
+   },
+   {
+    "properties": {
+     "areaDesc": "Alachua, FL; Union, FL",
+     "ends": null,
+     "event": "Flood Warning",
+     "expires": "2026-12-18T20:45:00-05:00",
+     "geocode": {
+      "SAME": [
+       "012001",
+       "012125"
+      ],
+      "UGC": [
+       "FLC001",
+       "FLC125"
+      ]
+     },
+     "id": "urn:oid:2.49.0.1.840.0.211fa2347db5a4ef77ba7307950c7283bf4a17e5.004.1",
+     "messageType": "Update",
+     "sent": "2026-12-17T20:37:00-05:00",
+     "status": "Actual"
+    },
+    "type": "Feature"
+   },
+   {
+    "properties": {
+     "areaDesc": "Alachua, FL; Columbia, FL",
+     "ends": null,
+     "event": "Flood Warning",
+     "expires": "2026-12-18T20:45:00-05:00",
+     "geocode": {
+      "SAME": [
+       "012001",
+       "012023"
+      ],
+      "UGC": [
+       "FLC001",
+       "FLC023"
+      ]
+     },
+     "id": "urn:oid:2.49.0.1.840.0.211fa2347db5a4ef77ba7307950c7283bf4a17e5.002.1",
+     "messageType": "Update",
+     "sent": "2026-12-17T20:37:00-05:00",
+     "status": "Actual"
+    },
+    "type": "Feature"
+   },
+   {
+    "properties": {
+     "areaDesc": "Alachua, FL; Columbia, FL",
+     "ends": null,
+     "event": "Flood Warning",
+     "expires": "2026-12-18T20:45:00-05:00",
+     "geocode": {
+      "SAME": [
+       "012001",
+       "012023"
+      ],
+      "UGC": [
+       "FLC001",
+       "FLC023"
+      ]
+     },
+     "id": "urn:oid:2.49.0.1.840.0.211fa2347db5a4ef77ba7307950c7283bf4a17e5.003.1",
+     "messageType": "Update",
+     "sent": "2026-12-17T20:37:00-05:00",
+     "status": "Actual"
+    },
+    "type": "Feature"
+   },
+   {
+    "properties": {
+     "areaDesc": "North Bay Interior Valleys; East Bay Interior Valleys; Southern Salinas Valley/Arroyo Seco and Lake San Antonio",
+     "ends": "2026-12-19T09:00:00-08:00",
+     "event": "Cold Weather Advisory",
+     "expires": "2026-12-17T21:00:00-08:00",
+     "geocode": {
+      "SAME": [
+       "006041",
+       "006055",
+       "006097",
+       "006001",
+       "006013",
+       "006053"
+      ],
+      "UGC": [
+       "CAZ506",
+       "CAZ510",
+       "CAZ516"
+      ]
+     },
+     "id": "urn:oid:2.49.0.1.840.0.d6e3e5849e6e588f4c53e27a9c2c9175f4f0bba4.001.2",
+     "messageType": "Alert",
+     "sent": "2026-12-17T08:37:00-08:00",
+     "status": "Actual"
+    },
+    "type": "Feature"
+   },
+   {
+    "properties": {
+     "areaDesc": "North Bay Interior Valleys; East Bay Interior Valleys; Southern Salinas Valley/Arroyo Seco and Lake San Antonio",
+     "ends": "2026-12-18T09:00:00-08:00",
+     "event": "Cold Weather Advisory",
+     "expires": "2026-12-17T21:00:00-08:00",
+     "geocode": {
+      "SAME": [
+       "006041",
+       "006055",
+       "006097",
+       "006001",
+       "006013",
+       "006053"
+      ],
+      "UGC": [
+       "CAZ506",
+       "CAZ510",
+       "CAZ516"
+      ]
+     },
+     "id": "urn:oid:2.49.0.1.840.0.d6e3e5849e6e588f4c53e27a9c2c9175f4f0bba4.001.3",
+     "messageType": "Update",
+     "sent": "2026-12-17T08:37:00-08:00",
+     "status": "Actual"
+    },
+    "type": "Feature"
+   }
+  ],
+  "type": "FeatureCollection"
+ },
+ "description": "Recorded api.weather.gov/alerts/active?zone= answers for one county and two public zones, separately and in one combined request (properties reduced to identity and geography).",
+ "recorded_at": "2026-12-18T04:45:00Z",
+ "single": {
+  "CAZ340": {
+   "features": [
+    {
+     "properties": {
+      "areaDesc": "San Luis Obispo County Beaches; Santa Lucia Mountains; San Luis Obispo County Mountains; Southeastern Ventura County Valleys; Santa Susana Mountains; Western San Gabriel Mountains and Highway 14 Corridor",
+      "ends": "2026-12-18T11:00:00-08:00",
+      "event": "Wind Advisory",
+      "expires": "2026-12-18T11:00:00-08:00",
+      "geocode": {
+       "SAME": [
+        "006079",
+        "006111",
+        "006037"
+       ],
+       "UGC": [
+        "CAZ340",
+        "CAZ342",
+        "CAZ345",
+        "CAZ374",
+        "CAZ375",
+        "CAZ379"
+       ]
+      },
+      "id": "urn:oid:2.49.0.1.840.0.5fdfa22cf4668cb01bed91328ebb2345a9a6551f.001.1",
+      "messageType": "Alert",
+      "sent": "2026-12-17T20:39:00-08:00",
+      "status": "Actual"
+     },
+     "type": "Feature"
+    },
+    {
+     "properties": {
+      "areaDesc": "San Luis Obispo County Beaches; Santa Barbara County Central Coast Beaches",
+      "ends": "2026-12-20T18:00:00-08:00",
+      "event": "High Surf Advisory",
+      "expires": "2026-12-18T09:00:00-08:00",
+      "geocode": {
+       "SAME": [
+        "006079",
+        "006083"
+       ],
+       "UGC": [
+        "CAZ340",
+        "CAZ346"
+       ]
+      },
+      "id": "urn:oid:2.49.0.1.840.0.707270e99d7e53a4043d71097d8f1c24d10d9b5a.001.1",
+      "messageType": "Update",
+      "sent": "2026-12-17T18:03:00-08:00",
+      "status": "Actual"
+     },
+     "type": "Feature"
+    },
+    {
+     "properties": {
+      "areaDesc": "San Luis Obispo County Beaches; Santa Barbara County Central Coast Beaches",
+      "ends": "2026-12-18T08:00:00-08:00",
+      "event": "Coastal Flood Advisory",
+      "expires": "2026-12-18T09:00:00-08:00",
+      "geocode": {
+       "SAME": [
+        "006079",
+        "006083"
+       ],
+       "UGC": [
+        "CAZ340",
+        "CAZ346"
+       ]
+      },
+      "id": "urn:oid:2.49.0.1.840.0.707270e99d7e53a4043d71097d8f1c24d10d9b5a.001.2",
+      "messageType": "Update",
+      "sent": "2026-12-17T18:03:00-08:00",
+      "status": "Actual"
+     },
+     "type": "Feature"
+    }
+   ],
+   "type": "FeatureCollection"
+  },
+  "CAZ506": {
+   "features": [
+    {
+     "properties": {
+      "areaDesc": "North Bay Interior Valleys; San Francisco Bay Shoreline",
+      "ends": "2026-12-26T15:00:00-08:00",
+      "event": "Coastal Flood Watch",
+      "expires": "2026-12-19T05:00:00-08:00",
+      "geocode": {
+       "SAME": [
+        "006041",
+        "006055",
+        "006097",
+        "006001",
+        "006013",
+        "006081",
+        "006085"
+       ],
+       "UGC": [
+        "CAZ506",
+        "CAZ508"
+       ]
+      },
+      "id": "urn:oid:2.49.0.1.840.0.8abc431e4892acb261bf24fe16f6658d8c67b02c.002.2",
+      "messageType": "Update",
+      "sent": "2026-12-17T20:19:00-08:00",
+      "status": "Actual"
+     },
+     "type": "Feature"
+    },
+    {
+     "properties": {
+      "areaDesc": "North Bay Interior Valleys; San Francisco Bay Shoreline",
+      "ends": "2026-12-23T12:00:00-08:00",
+      "event": "Coastal Flood Advisory",
+      "expires": "2026-12-19T05:00:00-08:00",
+      "geocode": {
+       "SAME": [
+        "006041",
+        "006055",
+        "006097",
+        "006001",
+        "006013",
+        "006081",
+        "006085"
+       ],
+       "UGC": [
+        "CAZ506",
+        "CAZ508"
+       ]
+      },
+      "id": "urn:oid:2.49.0.1.840.0.8abc431e4892acb261bf24fe16f6658d8c67b02c.002.1",
+      "messageType": "Update",
+      "sent": "2026-12-17T20:19:00-08:00",
+      "status": "Actual"
+     },
+     "type": "Feature"
+    },
+    {
+     "properties": {
+      "areaDesc": "North Bay Interior Valleys; East Bay Interior Valleys; Southern Salinas Valley/Arroyo Seco and Lake San Antonio",
+      "ends": "2026-12-19T09:00:00-08:00",
+      "event": "Cold Weather Advisory",
+      "expires": "2026-12-17T21:00:00-08:00",
+      "geocode": {
+       "SAME": [
+        "006041",
+        "006055",
+        "006097",
+        "006001",
+        "006013",
+        "006053"
+       ],
+       "UGC": [
+        "CAZ506",
+        "CAZ510",
+        "CAZ516"
+       ]
+      },
+      "id": "urn:oid:2.49.0.1.840.0.d6e3e5849e6e588f4c53e27a9c2c9175f4f0bba4.001.2",
+      "messageType": "Alert",
+      "sent": "2026-12-17T08:37:00-08:00",
+      "status": "Actual"
+     },
+     "type": "Feature"
+    },
+    {
+     "properties": {
+      "areaDesc": "North Bay Interior Valleys; East Bay Interior Valleys; Southern Salinas Valley/Arroyo Seco and Lake San Antonio",
+      "ends": "2026-12-18T09:00:00-08:00",
+      "event": "Cold Weather Advisory",
+      "expires": "2026-12-17T21:00:00-08:00",
+      "geocode": {
+       "SAME": [
+        "006041",
+        "006055",
+        "006097",
+        "006001",
+        "006013",
+        "006053"
+       ],
+       "UGC": [
+        "CAZ506",
+        "CAZ510",
+        "CAZ516"
+       ]
+      },
+      "id": "urn:oid:2.49.0.1.840.0.d6e3e5849e6e588f4c53e27a9c2c9175f4f0bba4.001.3",
+      "messageType": "Update",
+      "sent": "2026-12-17T08:37:00-08:00",
+      "status": "Actual"
+     },
+     "type": "Feature"
+    }
+   ],
+   "type": "FeatureCollection"
+  },
+  "FLC001": {
+   "features": [
+    {
+     "properties": {
+      "areaDesc": "Alachua, FL; Columbia, FL",
+      "ends": null,
+      "event": "Flood Warning",
+      "expires": "2026-12-18T20:45:00-05:00",
+      "geocode": {
+       "SAME": [
+        "012001",
+        "012023"
+       ],
+       "UGC": [
+        "FLC001",
+        "FLC023"
+       ]
+      },
+      "id": "urn:oid:2.49.0.1.840.0.211fa2347db5a4ef77ba7307950c7283bf4a17e5.002.1",
+      "messageType": "Update",
+      "sent": "2026-12-17T20:37:00-05:00",
+      "status": "Actual"
+     },
+     "type": "Feature"
+    },
+    {
+     "properties": {
+      "areaDesc": "Alachua, FL; Union, FL",
+      "ends": null,
+      "event": "Flood Warning",
+      "expires": "2026-12-18T20:45:00-05:00",
+      "geocode": {
+       "SAME": [
+        "012001",
+        "012125"
+       ],
+       "UGC": [
+        "FLC001",
+        "FLC125"
+       ]
+      },
+      "id": "urn:oid:2.49.0.1.840.0.211fa2347db5a4ef77ba7307950c7283bf4a17e5.004.1",
+      "messageType": "Update",
+      "sent": "2026-12-17T20:37:00-05:00",
+      "status": "Actual"
+     },
+     "type": "Feature"
+    },
+    {
+     "properties": {
+      "areaDesc": "Alachua, FL; Columbia, FL",
+      "ends": null,
+      "event": "Flood Warning",
+      "expires": "2026-12-18T20:45:00-05:00",
+      "geocode": {
+       "SAME": [
+        "012001",
+        "012023"
+       ],
+       "UGC": [
+        "FLC001",
+        "FLC023"
+       ]
+      },
+      "id": "urn:oid:2.49.0.1.840.0.211fa2347db5a4ef77ba7307950c7283bf4a17e5.003.1",
+      "messageType": "Update",
+      "sent": "2026-12-17T20:37:00-05:00",
+      "status": "Actual"
+     },
+     "type": "Feature"
+    }
+   ],
+   "type": "FeatureCollection"
+  }
+ }
+}
