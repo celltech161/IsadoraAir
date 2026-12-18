@@ -208,15 +208,17 @@ logic and no state:
   forward only from a coherent previous record (timezone-aware `failing_since` <= `checked_at` <= now, same kind,
   checked within 15 minutes), otherwise a new run starts. The file is evidence only; failing to write it never
   affects the cycle.
-* `weather/diagnostics.py` appends the cause to the `watch_warnings` summary only when that fact is already degraded
-  (snapshot missing or stale) AND the status record is a coherent, fresh failure: `ok` exactly false, a known `kind`,
+* `weather/diagnostics.py` identifies a local processing/publication failure immediately, even when the previous
+  snapshot is fresh. Both `watch_warnings` and `nws_alert_coverage` require attention, and the watch/warning summary
+  is labelled as the last committed snapshot. For an upstream outage, the existing freshness allowance applies.
+  The status record must be a coherent, fresh failure: `ok` exactly false, a known `kind`,
   timezone-aware `checked_at` and `failing_since`, neither in the future, `failing_since` not after `checked_at`, and
   `checked_at` within 15 minutes (an older record means the updater stopped, which stays plain staleness). Any invalid
   record is ignored and the original plain staleness text stands -- no cause is inferred. `upstream`: `... The NWS
   alerts fetch has been failing for 14 min (HTTP 503); the last snapshot is kept until it succeeds.` `local`: `...
   The NWS alerts answer could not be processed or published on this station for 14 min (<error>); the last snapshot
-  is kept until it succeeds.` The fact's evidence carries `nws_alert_fetch`. A fresh snapshot is never degraded by
-  this file.
+  is kept until it succeeds.` The fact's evidence carries `nws_alert_fetch`. A successful complete snapshot
+  publication clears the local failure.
 * The Weather Health probe (`monitoring.services.probes.probe_weather`) adds `degraded_details` (and, when critical,
   `needs_attention_details`): each fact's own summary keyed by fact key. `reason` and `degraded_keys` /
   `needs_attention_keys` are unchanged. Recent Events and notifications therefore show the cause when the row is
@@ -231,7 +233,7 @@ and `last_complete` (the last complete answer: time and areas), shown by Weather
 
 iWeather (first release) is the native alert foundation: several areas in one request, one snapshot, spoken text that
 says where and until when, announcements of what is new only, delivery from the engine's own evidence, timed
-reminders for stations without Weather rotation slots, and routine audio that drops ended alerts within one poll.
+reminders for stations without Weather rotation slots, and routine audio that attempts to drop ended alerts within one poll.
 No personal weather station is needed for any of it.
 
 ### Coverage and the new-station gate
@@ -290,9 +292,11 @@ across polls.
   new, ends or restates; it never merges different descriptions, areas or deadlines of one event.
 * Carried segments are dropped once provably outside the configured areas (a county removed by the operator ends its
   alerts at once). The current answer is trusted as NWS selected it.
-* Segments of one event with the same description become one entry with a `segments` list (areas and validity each).
-  NWS siblings with one text (Extreme Heat Warning and Watch) are read once, by the first in order; the other keeps its
-  own validity and reminder and is read in full when the first has ended.
+* Segments of one event with the same description, advertised end and reader deadlines become one entry with a
+  `segments` list. Different endings or validity deadlines remain separate entries and expire independently.
+  Each geographic opening is spoken. Identical detail within one event is read once per recording.
+  NWS siblings with one text and the same areas (Extreme Heat Warning and Watch) are read once, by the first in
+  order; the other keeps its own validity and reminder and is read in full when the first has ended.
 
 ### Validity
 
@@ -318,14 +322,15 @@ Each entry opens with the hazard, this station's affected areas and the end in t
 what NWS says and its instructions:
 
 > A Severe Thunderstorm Warning is in effect for Kent and Sussex counties in Delaware and Caroline and Talbot counties
-> in Maryland until 10:15 PM. At 9:23 PM, a severe thunderstorm was located over Agner, ... For your protection move to
+> in Maryland until 10:15 PM. At 9:23 PM Eastern Standard Time, a severe thunderstorm was located over Agner, ... For your protection move to
 > an interior room on the lowest floor of a building.
 
 * Areas follow local usage: counties and parishes said together, independent cities, Alaska boroughs and territories
   as named, "the ... area" for a forecast zone, the state when states mix; home area first.
 * The end is said without a day within 12 hours, else with the weekday (within 6 days) or the date.
-* Statements continuing a convective warning speak the storm's current position. NWS times ("923 PM") are spoken as
-  times; time zones are not read out.
+* Statements continuing a convective warning speak the storm's current position. NWS narrative times ("923 PM EST")
+  preserve the stated source time and speak the named time zone. Structured warning ending times use the station's
+  configured time zone.
 * `reminder` is the opening sentence; `reminder_stale` its "according to the last update" form.
 * `material` decides whether an alert is new: the event, what NWS says and advises (without the storm's latest
   position), the advertised end and the NWS areas. Message ids, send times, headline wording, the order and the
@@ -341,6 +346,9 @@ readings are recorded in the state's `announced` (pruned once each alert has end
 
 * An announcement reads what is new first, then mentions the other NWS alerts in effect by their reminders.
 * A reading that has not aired is never dropped: if another alert ends first, the replacement still reads it.
+* Failure to enqueue an engine synchronization command is recorded in the pending generation's `last_error`
+  and reported by Weather Health. A later successful retry clears the error without republishing unchanged
+  audio. Normal pending, already-delivered and duplicate-prevention outcomes follow the existing authority.
 * The engine refuses a pending generation while a current alert with new content is missing from it; the poll that
   committed it runs the coordinator, which replaces the generation.
 * **KOGR's rotation reminders** (the temperature announcement's alert reminders and the forecasts' descriptions) are
@@ -357,8 +365,26 @@ and air in rotation until the next render. Each records, after a successful deli
 own command (`WEATHER_DATA_DIR/alert_words/<product>.json`; only `current_temp.py` and `wx_forecast.py` may be named).
 After every NWS poll, a product whose recorded lines are no longer what it would say now -- cancelled, ended, message
 expired, description changed -- is rendered again at once (synchronously, 300 s limit; retried after the next poll on
-failure). Bound: one poll (5 minutes) plus a render. A product that spoke no alert is never re-rendered by this; new
+failure). When regeneration succeeds the target is one poll (5 minutes) plus a render. A product that spoke no alert
+is never re-rendered by this; new
 alerts reach the forecasts at their next scheduled render, and the temperature keeps its headline-change trigger.
+
+If a render fails, guarded publication retains the last-known-good audio. That audio can temporarily continue to
+contain outdated warning wording. The poller retries stale products on subsequent cycles and records unresolved
+failures in `WEATHER_DATA_DIR/routine_alert_refresh.json`. Weather Health reports these as degraded (warning).
+Automatic retry subprocesses use the ordinary Monitoring notification transitions, cooldowns and recovery instead
+of sending their own render-failure emails on every retry. A successful exit alone does not prove recovery; the
+delivered alert-word record must show that the outdated wording is gone. Verify management warning notifications
+are enabled for the Weather Health check if email reporting is required.
+
+If regeneration remains unsuccessful and obsolete warning words are airing, the operator can temporarily suppress
+only the identified product. Identify its canonical Track and the relevant rotation slots or scheduled log entries,
+record their current settings, then remove/suspend those selections and check the upcoming log for any already
+queued entries of that Track. Clear Ready to Air if appropriate; a subsequent successful publisher may set it again,
+so do not rely on that flag alone. Leave the NWS poller, WxAlert, beep, unaffected routine products and independent
+weather/EAS coverage operating. Diagnose the observation, voice, forecast or guarded-publication failure, confirm
+the replacement and current wording, and restore the recorded selection/schedule only after verifying recovery.
+No deletion, renaming, Track recreation or bypass of the guarded publisher is required.
 
 ### Weather media analysis (D4-P)
 
@@ -411,8 +437,9 @@ Alerts are polled, reconciled and coordinated whether or not `latest_weather.jso
   what aired.
 * While AMBER is enabled but its snapshot is missing or unreadable, no NWS alert can start either (the sources are
   verified together). Weather Diagnostics names this; a station must either run the AMBER poller or turn AMBER off.
-* Routine audio is rendered again within one NWS poll plus a render after its alert words stop being current, not
-  instantly; a render that fails is retried after the next poll.
+* Routine audio is refreshed after its alert words stop being current. Failed regeneration retains last-good audio
+  and can leave outdated wording airable until successful retry or operator suppression; Weather Health reports
+  the unresolved condition.
 * A material change is decided by the normalized text: an NWS rewording of the hazard or instructions is read in full
   again, as is an extension of the end.
 
