@@ -901,15 +901,46 @@ def _run_alert_coordinator():
     except Exception as e:
         log.error("Failed to run wx_alert.py (alert coordinator): %s", e)
 
+ROUTINE_RENDER_TIMEOUT_SECONDS = 300
+
+
+def _refresh_routine_products(now=None):
+    """Render again, at once, every routine product whose airing audio speaks alert lines that are no longer
+    current (nws_alerts.stale_routine_products): bounded invalidation of rotation audio with alert words.  Each
+    product takes its own lock (a running one is left alone) and records its new lines itself; a failure is
+    logged and retried after the next poll.  Returns the products rendered."""
+    try:
+        stale = nws_alerts.stale_routine_products(DATA_DIR, now or datetime.now(timezone.utc))
+    except Exception as e:
+        log.error("Could not check routine audio for outdated alert words: %s", e)
+        return set()
+    for product, argv in stale:
+        log.info("Routine audio %s speaks alert lines that are no longer current; rendering it again.", product)
+        try:
+            result = subprocess.run([sys.executable, str(BASE_DIR / argv[0]), *argv[1:]], cwd=str(BASE_DIR),
+                                    check=False, timeout=ROUTINE_RENDER_TIMEOUT_SECONDS)
+            if result.returncode != 0:
+                log.error("Rendering %s again failed (exit %d); retried after the next poll.", product,
+                          result.returncode)
+        except subprocess.TimeoutExpired:
+            log.error("Rendering %s again timed out after %ss.", product, ROUTINE_RENDER_TIMEOUT_SECONDS)
+        except Exception as e:
+            log.error("Could not render %s again: %s", product, e)
+    return {product for product, _argv in stale}
+
+
 def update_wx_alerts():
     """Refresh the NWS snapshots, then run the combined alert coordinator on
     EVERY cycle (also after a failed fetch, which keeps the previous
-    snapshot), then -- only when the headline fingerprint changed -- the
+    snapshot), then renders again every routine product whose audio speaks
+    alert lines that are no longer current, then -- only when the headline
+    fingerprint changed and that did not already render it -- the
     current_temp.py blurb. The coordinator runs first so a new spoken
     alert is queued before current_temp's routine short blurb."""
     headlines_changed = _refresh_wx_alerts()
     _run_alert_coordinator()
-    if headlines_changed:
+    rendered = _refresh_routine_products()
+    if headlines_changed and "current_temp" not in rendered:
         _trigger_current_temp()
 
 

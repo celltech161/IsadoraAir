@@ -577,6 +577,8 @@ def build_announcement(mode, voice):
 _ALERT_CONNECTORS = ("And,", "Also,", "In addition,")
 
 
+ALERT_LINES = []          # the alert descriptions the forecast being built speaks (recorded after delivery)
+
 def _build_alert_block():
     """Read active watches/warnings and format the description-only
     variant of each as a single string ready to append to the
@@ -592,12 +594,12 @@ def _build_alert_block():
         log(f"Could not read {WATCHWARN_FILE}: {e}")
         return ""
 
+    global ALERT_LINES
     cores = []
     if isinstance(entries, list):
-        for entry in nws_alerts.effective_entries(entries, datetime.now(timezone.utc)):
-            core = (entry.get("text_core") or "").strip()
-            if core:
-                cores.append(core)
+        cores = nws_alerts.routine_lines(nws_alerts.DESCRIPTIONS, [e for e in entries if isinstance(e, dict)],
+                                         datetime.now(timezone.utc))
+    ALERT_LINES = list(cores)
 
     if not cores:
         return ""
@@ -776,6 +778,11 @@ def main():
             log(f"Delivery failed: {e}")
             notify(f"wx_forecast ({args.mode}) FAILED", f"Delivery failed: {e}")
             return False
+        try:
+            nws_alerts.record_alert_words(DATA_DIR, f"wx_forecast-{args.mode}", nws_alerts.DESCRIPTIONS,
+                                          ALERT_LINES, ["wx_forecast.py", *sys.argv[1:]])
+        except Exception as e:      # the next poll then has nothing to compare: the audio stays until its next render
+            log(f"Could not record the alert lines of the forecast: {e}")
 
         log("=== Completed successfully ===")
         return True

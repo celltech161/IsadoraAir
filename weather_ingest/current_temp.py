@@ -133,13 +133,17 @@ def load_smoothed_wind():
             return {}
 
 
+ALERT_LINES = []          # the alert reminders the announcement being built speaks (recorded after delivery)
+
 def get_alert_summary():
     """Comma-joined string of the alert reminders in effect right now, from
     the alert snapshot (warn.txt holds the same lines for older readers but
     carries no expiry of its own).
     Collapses duplicate flood warnings (NWS often issues several for
     different waterways in the same area)."""
-    content = nws_alerts.active_headlines(DATA_DIR, datetime.now(timezone.utc))
+    global ALERT_LINES
+    ALERT_LINES = nws_alerts.active_lines(DATA_DIR, datetime.now(timezone.utc))
+    content = ", ".join(ALERT_LINES)
     if not content:
         return ""
 
@@ -321,6 +325,11 @@ def main():
             log.error("Delivery failed: %s", e)
             notify("current_temp FAILED", f"Delivery failed: {e}")
             return False
+        try:
+            nws_alerts.record_alert_words(DATA_DIR, "current_temp", nws_alerts.HEADLINES, ALERT_LINES,
+                                          ["current_temp.py", *sys.argv[1:]])
+        except Exception as e:      # the next poll then has nothing to compare: the audio stays until its next render
+            log.warning("Could not record the alert lines of the temperature announcement: %s", e)
 
         log.info("=== Completed successfully ===")
         return True

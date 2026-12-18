@@ -91,6 +91,7 @@ class NwsHarness(unittest.TestCase):
             "ALERT_DESCRIPTION": self.tmp / "warn.txt",
             "ALERT_FINGERPRINT_FILE": self.tmp / "alert_fingerprint.txt",
             "NWS_ALERT_FETCH_STATUS_FILE": self.tmp / "nws_alert_fetch_status.json",
+            "DATA_DIR": self.tmp,
         }
         self.sleeps = []
         patches = [patch.object(update_local_wx_data, name, value) for name, value in targets.items()]

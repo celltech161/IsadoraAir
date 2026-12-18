@@ -56,7 +56,8 @@ def alerts_after_local_observations():
 
 def plain_headlines(data_dir, _now):
     path = Path(data_dir) / "warn.txt"
-    return path.read_text().strip() if path.exists() else ""
+    text = path.read_text().strip() if path.exists() else ""
+    return [text] if text else []
 
 
 CONTROLS = {
@@ -111,7 +112,7 @@ CONTROLS = {
         {"beep_due": lambda data_dir, _now: (Path(data_dir) / "alert.txt").exists()},
         [(outputs.BeepProgramTests, "test_the_beep_plays_during_the_alert_and_not_after_it")]),
     "wording follows the plain file": (
-        {"active_headlines": plain_headlines},
+        {"active_lines": plain_headlines},
         [(outputs.ExpiryDuringOutageTests, "test_everything_stops_at_the_end_of_the_alert_even_without_another_poll")]),
     "the forecast ignores the end": (
         {"effective_entries": lambda entries, now: list(entries)},

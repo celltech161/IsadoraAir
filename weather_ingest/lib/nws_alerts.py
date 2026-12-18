@@ -796,9 +796,14 @@ def current_headlines(entries, now):
     return result
 
 
+def active_lines(data_dir, now):
+    """The reminder lines the temperature announcement may mention now."""
+    return current_headlines(read_records(data_dir), now)
+
+
 def active_headlines(data_dir, now):
-    """What the temperature announcement may mention now, as the comma-separated text it has always parsed."""
-    return ", ".join(current_headlines(read_records(data_dir), now))
+    """The same, as the comma-separated text it has always parsed."""
+    return ", ".join(active_lines(data_dir, now))
 
 
 def effective_entries(entries, now):
@@ -831,6 +836,57 @@ def _sync_directory(path):
         pass
     finally:
         os.close(descriptor)
+
+
+# ---------------- ROUTINE AUDIO WITH ALERT WORDS (bounded invalidation) ----------------
+#
+# A routine Weather product (the temperature with its alert reminders, a forecast with the alert descriptions) is
+# rendered on its own schedule -- a forecast only a few times a day -- and airs in rotation until the next render.
+# Each records the alert lines it spoke; after every NWS poll, a product whose recorded lines are no longer what it
+# would say now is rendered again at once (see update_local_wx_data._refresh_routine_products), so an ended,
+# cancelled, expired or changed alert leaves rotation audio within one poll plus a render.  A product that spoke no
+# alert is never re-rendered by this.
+
+ALERT_WORDS_DIRNAME = "alert_words"
+HEADLINES, DESCRIPTIONS = "headlines", "descriptions"
+ROUTINE_SCRIPTS = ("current_temp.py", "wx_forecast.py")       # the only scripts a record may name
+
+
+def routine_lines(kind, entries, now):
+    """The alert lines a routine product of ``kind`` says now: the current reminders (temperature) or the text of
+    every current description (forecast)."""
+    if kind == HEADLINES:
+        return current_headlines(entries, now)
+    return [_text(e.get("text_core")) for e in effective_entries(entries, now) if _text(e.get("text_core"))]
+
+
+def record_alert_words(data_dir, product, kind, lines, argv):
+    """After ``product`` delivered audio containing ``lines``, record them with the command that renders it again."""
+    if kind not in (HEADLINES, DESCRIPTIONS) or not argv or argv[0] not in ROUTINE_SCRIPTS:
+        raise ValueError(f"not a routine product: {product} {argv}")
+    directory = Path(data_dir) / ALERT_WORDS_DIRNAME
+    directory.mkdir(parents=True, exist_ok=True)
+    wx_alert_state.write_state(directory / f"{product}.json",
+                               {"product": product, "kind": kind, "lines": list(lines), "argv": list(argv)})
+
+
+def stale_routine_products(data_dir, now):
+    """``[(product, argv)]``: products whose delivered audio speaks alert lines that are no longer current."""
+    directory = Path(data_dir) / ALERT_WORDS_DIRNAME
+    if not directory.is_dir():
+        return []
+    entries, stale = read_records(data_dir), []
+    for path in sorted(directory.glob("*.json")):
+        record, _error = wx_alert_state.read_state(path)
+        if not record or not record.get("lines") or record.get("kind") not in (HEADLINES, DESCRIPTIONS):
+            continue
+        argv = record.get("argv")
+        if not isinstance(argv, list) or not argv or argv[0] not in ROUTINE_SCRIPTS or not all(
+                isinstance(a, str) for a in argv):
+            continue
+        if record["lines"] != routine_lines(record["kind"], entries, now):
+            stale.append((str(record.get("product") or path.stem), argv))
+    return stale
 
 
 def write_snapshot(path, entries, write):
