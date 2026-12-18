@@ -16,6 +16,9 @@ from library.services import media_publication as mp, waveform_cache
 from library.tests.test_media_publication import MP3, make
 from weather import provenance
 from weather.publication import PublicationError, publish_weather_asset
+# Imported with the module, while the runner's isolated settings are in effect: the weather_ingest test package
+# checks isolation when first imported, and the tests below override the media and data paths.
+from weather_ingest.tests.nws_support import nws_alerts, update_local_wx_data
 
 
 class PublicationTestCase(TransactionTestCase):
@@ -84,7 +87,6 @@ class RoutineRefreshRecoveryTests(PublicationTestCase):
         from monitoring.models import MonitorCheck, NotificationConfig
         from monitoring.services import notify, probes
         from weather.diagnostics import WeatherDiagnosticsSnapshot, _check_routine_alert_refresh
-        from weather_ingest.tests.nws_support import nws_alerts, update_local_wx_data
 
         initial = publish_weather_asset(self.make_candidate("initial.flac"), "WxTemp", "current_temp.flac")
         path = Path(initial.track.filepath)
