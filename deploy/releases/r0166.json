@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "release_id": "r0166",
+  "previous_release_id": "r0165",
+  "minimum_updater_protocol_version": 5,
+  "summary": "iWeather Release A: native NWS alerts for one to eight confirmed areas without a weather station, priorities, one snapshot, spoken areas and end times, rotation and timed reminders, air-start delivery tracking, category-scoped D4-P for Weather media, Weather Health reporting. Two additive migrations; Gunicorn, engine, Monitoring restarts; from r0165 only. Follow docs/releases/r0166_installation.md. No static collection.",
+  "migrations_required": [
+    "library.0110_category_analysis_backend",
+    "weather.0010_weatherconfig_iweather_alerts"
+  ],
+  "migration_compatibility": "additive",
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-engine",
+    "isadoraair-monitoring"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0165",
+  "protected_runtime": null
+}
