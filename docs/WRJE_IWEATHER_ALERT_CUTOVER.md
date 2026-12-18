@@ -23,6 +23,7 @@ Proposed home county is Buchanan, Missouri (MOC021). Add Holt (MOC087), Andrew (
 - Discover actual local timers/services/legacy scheduling and record their active/enabled states. Include NWS update, AMBER where installed, native routine products, beep, analyzer and the legacy monitor. Account for timer-managed and locally scheduled services. Drain relevant running one-shots and their publication/coordinator children before changes; avoid replaying missed work unintentionally.
 - Ensure AMBER is operational with a current, readable snapshot or deliberately disabled. An enabled unreadable/missing AMBER source can prevent all NWS WxAlert starts. If neither condition can be achieved, the narrow source-independence correction is a cutover prerequisite.
 - Verify Weather voice/persona readiness, approved FX Cart, and the station's existing 48 kHz playout path. Qualify an appropriate large representative multi-warning render and station-load/timing before relying on natural events. No local observation feed is required for NWS alert retrieval.
+- Weather Health monitoring must be enabled, with appropriate warning notifications configured and operational management email delivery available. This is a condition of the operator-accepted degraded routine-weather regeneration policy. WRJE's setting has not been verified: during the separately authorized preflight, confirm that WRJE's Weather Health check is enabled with warning (and critical) notifications, that notifications are enabled with recipients, and that management email delivery works, using a recently delivered Monitoring notification. Do not create a Weather fault to test it.
 - Capture Track 51519 metadata, readiness, associated rotation/clocks and schedule. Record current hourly-forecast and RadioText behavior. This is an independent cutover preflight; completed W1 inspection is already evidence and need not be repeated.
 
 ## Cutover and acceptance
@@ -42,5 +43,12 @@ If initial cutover or qualification fails, maintain independent station EAS and 
 The trusted Update Center advances releases forward. If installation has advanced, recover on the installed release with appropriate service refreshes and controlled repairs, or through a separately authorized forward corrective release/station recovery procedure. A source-only downgrade or an old engine alongside new schema/state is unsuitable.
 
 Re-enabling the legacy alert monitor would reproduce the known MP3/canonical-FLAC/state incompatibility and the other legacy limitations. It is not an established spoken-alert restoration on r0165 or Release A. Any separately authorized temporary use of the legacy monitor would require assessing its actual operational limitations and preventing its direct command writes and misleading RadioText. Continue independent alert delivery/monitoring until native spoken-alert operation has been restored and verified.
+
+## Accepted operational limitations
+
+- If routine regeneration fails, last-good routine audio can retain obsolete warning wording. Weather Health reports the unresolved condition and later polls retry. Operators may need to suppress the affected recurring product until recovery. Native routine products stay off at WRJE during this interim; the legacy hourly forecast (Track 51519) is not refreshed by iWeather.
+- A regeneration that hangs to its time limit can delay the next NWS poll; the current poll's urgent announcement is published first.
+- Weather Health uses one combined notification check, so a failure that coincides with another degraded Weather fact does not produce a separate transition email.
+- An enabled AMBER source with a missing or unreadable snapshot holds every NWS announcement.
 
 GW3000, observation-provider integration, combined RBDS, AMBER administration, Edge TTS and software EAS remain separate phases.

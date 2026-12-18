@@ -374,8 +374,9 @@ contain outdated warning wording. The poller retries stale products on subsequen
 failures in `WEATHER_DATA_DIR/routine_alert_refresh.json`. Weather Health reports these as degraded (warning).
 Automatic retry subprocesses use the ordinary Monitoring notification transitions, cooldowns and recovery instead
 of sending their own render-failure emails on every retry. A successful exit alone does not prove recovery; the
-delivered alert-word record must show that the outdated wording is gone. Verify management warning notifications
-are enabled for the Weather Health check if email reporting is required.
+delivered alert-word record must show that the outdated wording is gone. This accepted policy requires Weather
+Health monitoring to be enabled, with appropriate warning notifications configured and operational management
+email delivery available; it is an installation and WRJE cutover prerequisite.
 
 If regeneration remains unsuccessful and obsolete warning words are airing, the operator can temporarily suppress
 only the identified product. Identify its canonical Track and the relevant rotation slots or scheduled log entries,
@@ -401,14 +402,17 @@ Alerts are polled, reconciled and coordinated whether or not `latest_weather.jso
 
 * Migrations `library.0110` and `weather.0010` are additive (nullable or literal-default fields, one help-text-only
   change, one new model).
-* Restart Gunicorn, Monitoring and the **engine**: the shared reader changed (state schema 2, per-item validity).
+* Before installing, confirm Weather Health monitoring is enabled with warning notifications configured and
+  management email delivery working (the routine-regeneration policy depends on it).
+* Restart Gunicorn, the **engine** and Monitoring (the updater's order): the shared reader changed (state schema 2,
+  per-item validity).
   An engine still running older code refuses every schema 2 record (no alert can start) until it is restarted.
 * The first coordinator pass replaces an r0165 record silently: alerts in effect count as already announced, the
   generation continues. Install when no spoken alert is pending.
 * Until the first NWS poll after installation, the beep and the alert wording of routine audio rely on the new
   snapshot fields and stay off (`alert.txt`/`warn.txt` are no longer read); they return at that poll (5 minutes).
 * Quiesce, recording each timer's state first: the NWS and AMBER pollers, the temperature announcement, the four
-  forecast timers and the WxAlert beep timer, and wait for running one-shot services and coordinator children. Restore
+  forecast timers, the WxAlert beep timer and the analyzer, and wait for running one-shot services and coordinator children. Restore
   exactly the recorded states afterwards.
 * The Update Center only moves forward. Putting back only the old code on a station with several areas would silently
   monitor one of them.
@@ -440,6 +444,10 @@ Alerts are polled, reconciled and coordinated whether or not `latest_weather.jso
 * Routine audio is refreshed after its alert words stop being current. Failed regeneration retains last-good audio
   and can leave outdated wording airable until successful retry or operator suppression; Weather Health reports
   the unresolved condition.
+* Routine regeneration runs synchronously after the coordinator (300 s limit per stale product). A regeneration
+  that hangs to its limit delays the next NWS poll; the current poll's urgent announcement is published first.
+* Weather Health is one combined Monitoring check. A routine regeneration failure that coincides with another
+  degraded Weather fact is listed in its details but does not produce a separate transition email.
 * A material change is decided by the normalized text: an NWS rewording of the hazard or instructions is read in full
   again, as is an extension of the end.
 
