@@ -367,6 +367,12 @@ def _check_nws_alert_coverage(cfg: WeatherConfig | None, status_path: Path, now)
         if state == "ready" and (failure is not None or is_stale(_age_seconds(now, polled_at),
                                                                  CURRENT_DERIVED_FRESHNESS_SECONDS)):
             state = "degraded"
+    evidence["alerts_enabled"] = cfg.alerts_enabled
+    if not cfg.alerts_enabled:
+        state = "degraded" if state == "ready" else state
+        summary += (" Automatic alerts are off until an operator confirms these areas in the Weather settings: "
+                    "alerts are polled and recorded, but nothing is announced, reminded, beeped or sent as alert "
+                    "text.")
     if source == "legacy" and nws_counties.is_forecast_zone(codes[0]):
         state = "degraded" if state == "ready" else state
         summary += (" This is a forecast-zone code: tornado and severe thunderstorm warnings and watches are left "
@@ -874,6 +880,13 @@ def _check_watch_warnings_snapshot(path: Path, now) -> DiagnosticFact:
         return DiagnosticFact(key=key, state="needs_attention", summary="Watch/warning snapshot exists but failed to parse.", detail=error, path=str(path), evidence={"exists": True})
     if not isinstance(data, list):
         return DiagnosticFact(key=key, state="needs_attention", summary="Watch/warning snapshot is not a list.", path=str(path), evidence={"exists": True})
+    # iWeather records carry their own validity (consumers apply it at every use): one past its end is no longer
+    # in effect; one whose last NWS message has expired without a newer one is in effect only as a short reminder
+    # ("according to the last update ...") -- honest, but not current NWS confirmation.
+    data = [e for e in data if not isinstance(e, dict) or _record_until(e, "valid_until") is None
+            or _record_until(e, "valid_until") > now]
+    lapsed = [e for e in data if isinstance(e, dict) and _record_until(e, "detail_until") is not None
+              and _record_until(e, "detail_until") <= now]
     events = [e.get("event") for e in data if isinstance(e, dict) and e.get("event")]
     timestamp, age = _mtime_evidence(path, now)
     # P1 2.4 Pass G: this is recurring source evidence written every
@@ -892,11 +905,29 @@ def _check_watch_warnings_snapshot(path: Path, now) -> DiagnosticFact:
         f"{len(data)} active watch/warning(s)." if data else "No active watches/warnings.",
         age, CURRENT_DERIVED_FRESHNESS_SECONDS,
     )
+    if lapsed:
+        state = "degraded" if state == "ready" else state
+        summary += (" No current NWS message for "
+                    + ", ".join(f"{e.get('event') or e.get('key')} (only its short reminder airs, until "
+                                f"{e.get('valid_until')})" for e in lapsed) + ".")
     return DiagnosticFact(
         key=key, state=state, summary=summary,
         path=str(path), count=len(data), timestamp=timestamp, age_seconds=age,
-        evidence={"events": events, "timestamp_source": "file_mtime", "exists": True},
+        evidence={"events": events, "timestamp_source": "file_mtime", "exists": True,
+                  "without_current_message": [e.get("key") for e in lapsed]},
     )
+
+
+def _record_until(entry, name):
+    """An iWeather record's validity boundary (``valid_until``/``detail_until``), or None for an older entry."""
+    if "valid_until" not in entry or "detail_until" not in entry:
+        return None
+    value = entry.get(name)
+    try:
+        parsed = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    return parsed if parsed is not None and parsed.tzinfo is not None else None
 
 
 def _check_amber_alerts_data(amber_cfg: AmberAlertConfig | None, path: Path, now) -> DiagnosticFact:
@@ -1205,6 +1236,14 @@ def _check_wx_alert_state(data_dir: Path, now) -> DiagnosticFact:
     key = "wx_alert_state"
     path = wx_alert_state.state_path(data_dir)
     state, error = wx_alert_state.read_state(path)
+    if error == "legacy":
+        return DiagnosticFact(
+            key=key, state="degraded",
+            summary="The alert coordinator's record is from before iWeather; the next weather or AMBER poll "
+                    "replaces it (alerts in effect then count as already announced). Until then no announcement "
+                    "may start.",
+            path=str(path), evidence={"exists": True, "schema": wx_alert_state.LEGACY_SCHEMA_VERSION},
+        )
     if error == "missing":
         return DiagnosticFact(
             key=key, state="degraded",
@@ -1224,6 +1263,10 @@ def _check_wx_alert_state(data_dir: Path, now) -> DiagnosticFact:
     evidence = {
         "generation": state.get("generation"),
         "active": bool(state.get("active")),
+        "items": [f"{a.get('kind', 'full')}:{a.get('source')}:{a.get('event') or a.get('key')}"
+                  for a in alerts if isinstance(a, dict)],
+        "delivered_at": state.get("delivered_at"),
+        "last_delivered_at": state.get("last_delivered_at"),
         "baseline": bool(state.get("baseline")),
         "alerts": [f"{a.get('source')}:{a.get('event') or a.get('key')}" for a in alerts if isinstance(a, dict)],
         "valid_until": state.get("valid_until"),
@@ -1234,17 +1277,19 @@ def _check_wx_alert_state(data_dir: Path, now) -> DiagnosticFact:
     }
     common = dict(key=key, path=str(path), count=len(alerts), timestamp=timestamp, age_seconds=age, evidence=evidence)
     if state.get("last_error"):
-        return DiagnosticFact(
-            state="needs_attention",
-            summary=f"The last alert coordinator pass failed: {state['last_error']} (retried every poll).",
-            **common,
-        )
+        summary = f"The last alert coordinator pass failed: {state['last_error']} (retried every poll)."
+        if "source snapshot missing" in str(state["last_error"]) or "unreadable" in str(state["last_error"]):
+            summary += (" While a source that is enabled has no readable snapshot, no NWS or AMBER alert can "
+                        "start: run its poller, or turn AMBER alerts off if this station does not use them.")
+        return DiagnosticFact(state="needs_attention", summary=summary, **common)
     if not state.get("active"):
-        summary = (
-            "Alerts present at first run were recorded as an un-announced baseline."
-            if state.get("baseline") and alerts else
-            f"No Weather/AMBER announcement is active (generation {state.get('generation')})."
-        )
+        if state.get("delivered_at"):
+            summary = (f"Announcement generation {state.get('generation')} aired at {state['delivered_at']}; "
+                       f"nothing new to announce.")
+        elif state.get("baseline"):
+            summary = "Alerts in effect at first run (or at the upgrade) were recorded as already announced."
+        else:
+            summary = f"No Weather/AMBER announcement is active (generation {state.get('generation')})."
         return DiagnosticFact(state="ready", summary=summary, **common)
     valid_until = wx_alert_state.parse_ts(state.get("valid_until"))
     if valid_until is None or now >= valid_until:
@@ -1256,8 +1301,8 @@ def _check_wx_alert_state(data_dir: Path, now) -> DiagnosticFact:
         )
     return DiagnosticFact(
         state="ready",
-        summary=f"Announcement generation {state.get('generation')} active with {len(alerts)} alert(s) "
-                f"until {state.get('valid_until')}.",
+        summary=f"Announcement generation {state.get('generation')} is waiting to air with {len(alerts)} "
+                f"item(s) until {state.get('valid_until')}.",
         **common,
     )
 

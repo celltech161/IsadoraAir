@@ -350,6 +350,7 @@ class DiagnosticsTests(TestCase):
         self.dir = Path(tmp.name)
         self.now = timezone.now()
         WeatherConfig.load()
+        WeatherConfig.objects.update(alerts_confirmed_at=self.now)     # coverage, not the new-station gate
 
     def fact(self, *, counties=None, zone="KSC143", polled=None, age=2, **record):
         WeatherConfig.objects.update(nws_alert_areas=counties, nws_alert_zone=zone)
