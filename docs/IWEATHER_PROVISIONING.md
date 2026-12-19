@@ -21,7 +21,8 @@ or is refused. It never disables or deletes anything, and never enables a timer 
 | `--enable LIST` | starts timers: `alerts`, `beep`, `temperature`, `conditions`, `forecast` |
 
 `--enable` refuses when the data directory, Python environment, speech launcher or units are not ready, and when the
-product is not **On** in the Admin. Speech itself is installed with `deploy/restore/70-tts.sh`; this tool only checks for
+product is not **On** in the Admin. The tool never disables a timer; turning a product off in the Admin is enough, but
+also remove its category from the rotations. Speech itself is installed with `deploy/restore/70-tts.sh`; this tool only checks for
 it.
 
 The service account is the one `isadoraair-gunicorn.service` runs as. Another can be given with `--user`, never root.
@@ -40,6 +41,9 @@ sudo python3 /opt/isadoraair/deploy/provision_iweather.py --apply --enable alert
 ```
 
 ## Existing station
+
+On a GW3000 station, save the gateway's passkey **before** installing Release B
+([IWEATHER_OBSERVATIONS.md](IWEATHER_OBSERVATIONS.md), "The gateway's passkey").
 
 Run the plan first and read every line that is not `ok`. `different` on a unit may be a deliberate local change: compare
 before replacing. Typical repairs:
@@ -77,8 +81,9 @@ an alert it mentions has changed. To remove them, delete `50-iweather-limits.con
 
 The gateway cannot log in, so `/wx/gw3000` is reachable without an account, by HTTP and through the HTTPS site. If the
 web server can be reached from the internet, so can this address. The receiver refuses everything on a station that has
-selected an NWS station or no observations. On a GW3000 station, set `allowed_networks` and `passkey` (see
-[IWEATHER_OBSERVATIONS.md](IWEATHER_OBSERVATIONS.md)). That is sufficient by itself.
+selected an NWS station or no observations. On a GW3000 station, set `allowed_networks` and `passkey`. The passkey is
+easiest to copy before Release B is installed: see "The gateway's passkey" in
+[IWEATHER_OBSERVATIONS.md](IWEATHER_OBSERVATIONS.md). These two settings are sufficient by themselves.
 
 As a second barrier, nginx can refuse earlier. Put this block, with the gateway's own address, in **every** server block
 that serves the application, before including `isadoraair-locations.conf`:

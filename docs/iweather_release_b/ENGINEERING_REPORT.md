@@ -14,8 +14,35 @@ Companions: [REVIEW_GUIDE.md](REVIEW_GUIDE.md), [ACCEPTANCE_PLANS.md](ACCEPTANCE
 - A new or other station never says KOGR's name, frequency or place.
 - The forecast that repeated "A chance of rain after noon." was the NWS's own text. It is now corrected where the same
   forecast period contradicts it.
+- A GW3000 station can let an NWS station stand in while its gateway is silent. This is off by default.
 - Two exposures found in the audit are closed: the gateway's passkey is no longer stored, and the receiver can be
   restricted.
+
+## Corrections after the independent review
+
+The architecture was accepted at `b885926`. These corrections follow it.
+
+| Item | Was | Now |
+|---|---|---|
+| Temperature product with neither a temperature nor a forecast | the old audio stayed | "Current weather information is not available right now.", with the alert reminders, through the same guarded publication and D4-P path. A failed synthesis or publication keeps the published audio, reports, and is retried. |
+| Temperature product on a station without a stored forecast | nothing to fall back on | the forecast is asked for |
+| Sleet, freezing rain and freezing drizzle | all announced as "snow" (inherited from r0166) | each by its own name, with its own "light" or "heavy"; "ice pellets" is spoken as "sleet" |
+| Weather reported without a cloud cover | dropped with the sky | "it's 35 degrees with light snow"; a sky the report gives in words is used |
+| KOGR's identity | home county and grid | also the call letters in Station Info; nothing is filled in beside wording already set, introduction and signoff included |
+| Contradicted precipitation | the sentence could contain other weather; a later mention was not looked at | dropped only if the whole sentence is a chance of plain rain or snow and one time, and the rest of the period mentions no precipitation or percentage |
+| Alert-triggered temperature refresh | skipped on a station without observations | runs whenever the product is On |
+| A product that is off but still in a rotation | a general note | named when saving and in Weather Health |
+| NWS contact | station-local file | *NWS contact e-mail* in Weather Configuration, the only place; the JSON setting is gone |
+| Passkey | no way to obtain it was correct | documented for before and after the update |
+| PWS fallback | deferred | below |
+| Failed NWS request while the stored report is current | announcements used the report, RadioText and sky were not renewed | all use it |
+
+**The gateway's NWS fallback.** Two sources, one rule, in one function (`wx_observations.choose`): the gateway's report if
+it is current and has a temperature, else the NWS station's if it is, else whatever is current. The poller, announcers and
+RadioText all ask through it, so they agree. It returns one whole observation and never combines two. The NWS station is
+asked only while the gateway is more than 7.5 minutes late, and not at all while the fallback is off. Its driver, stored
+report and limits are those of an NWS primary source. `observation_status.json` records the source in use, the current
+outage and the last one. There is no general failover mechanism.
 
 ## Audit findings
 
@@ -28,7 +55,7 @@ gateway's relative pressure. All of that behaviour is kept.
 |---|---|---|
 | The receiver took posts from anyone, over HTTP and through the HTTPS site | `weather/views.py`, `deploy/isadoraair.nginx`, `isadoraair-locations.conf` | refused unless the station uses a gateway; optional passkey and networks |
 | The gateway's PASSKEY was written to `latest_weather.json` and `processed_weather.json` | `weather/services.py` | never stored |
-| KOGR's contact address was in the NWS client identification of every installation | announcers, poller, discovery | product name, plus an optional station-local contact |
+| KOGR's contact address was in the NWS client identification of every installation | announcers, poller, discovery | product name, plus an optional contact set in the Admin |
 | "Weather data is incomplete or invalid." could go on the air when humidity or wind was missing | `current_temp.py` | removed; only the missing value is left out |
 | A missing wind reading entered the history as zero | `weather/services.py` | not recorded |
 | Old conditions stayed in announcements and RadioText after the gateway fell silent | announcers, poller | left out after 15 minutes |
@@ -64,11 +91,13 @@ replaced. Duplicate copies of the calculations are now one.
 
 ## Settings
 
-Migration `weather.0011` adds 13 columns and nothing else. The protected updater's classifier calls it additive. Unset
+Migration `weather.0011` adds 16 columns and nothing else. It was extended in place for the corrections, since no station
+has applied it. The protected updater's classifier calls it additive. Unset
 means "as before" on an upgraded station; a new station starts with no source, no identity and no products.
 
-KOGR's words are filled in once, for a configuration that has KOGR's home county and forecast grid. The station-local
-file `/etc/isadoraair/iweather.json` holds the passkey, allowed networks and NWS contact. It is outside Git, the
+KOGR's words are filled in once, for a configuration that has KOGR's home county and forecast grid and whose Station Info
+has its call letters. KOGR's present Station Info and configuration meet that (checked read-only). The station-local file
+`/etc/isadoraair/iweather.json` holds the passkey and allowed networks. It is outside Git, the
 database, the Admin and ordinary backups. If it is damaged, the receiver refuses rather than opens.
 
 ## The repeated rain sentence
@@ -76,13 +105,14 @@ database, the Admin and ordinary backups. If it is damaged, the receiver refuses
 The stored NWS answer from KOGR, 2026-12-18 at 6 PM, has "A chance of rain after noon." at the start of eight consecutive
 periods, nights included, with a probability of 0 or 1 percent in each. Association, reuse and assembly in iWeather were
 correct. A leading "chance of" sentence is now dropped when all of these hold: the same period's probability is given and
-under 15 percent, the text gives no percentage, and the sentence mentions no thunder, freezing rain, sleet, ice or
-storm. Otherwise the NWS's text is kept. The recorded answer is the regression fixture.
+under 15 percent; the whole sentence is a chance of rain, showers, drizzle, snow or flurries with at most one time; and
+the rest of the period mentions neither precipitation nor a percentage. Otherwise the NWS's text is kept. The recorded answer is the regression fixture.
 
 ## Weather Health
 
 A new *Observation Source* line tells apart: not selected, intentionally none, not initialized, normal, temporary
-failure, stale, invalid configuration. Outages become "needs attention" after 6 hours. Files and products a station does
+failure, stale, invalid configuration, and with the fallback also: standing by, in use, neither source, and recovered
+(for a day). Outages become "needs attention" after 6 hours, but stay "degraded" while the fallback is in use. Files and products a station does
 not use are shown as disabled. E-mail and cooldown are the existing ones.
 
 ## Performance
@@ -99,7 +129,7 @@ dedications requested at the same time. Dedications do not use the routine-speec
 ## Intended differences at KOGR
 
 1. After 15 minutes without a gateway report, conditions are left out, RadioText is emptied, and the temperature product
-   gives the present part of the forecast.
+   gives the present part of the forecast, or says that weather information is not available.
 2. The one-day product goes out with current conditions alone when no forecast is available. Before, it failed.
 3. The pressure trend is left out until there are three hours of history. Before, it said "steady".
 4. The temperature, forecast and RadioText now use one calculation, so they always agree.
@@ -109,10 +139,16 @@ dedications requested at the same time. Dedications do not use the routine-speec
    of "Light and Variable".
 5. An alert whose only text is its headline loses any "by NWS (office)" ending, not only Topeka's.
 
+6. Sleet and freezing rain near KOGR are announced as such, not as snow, and weather reported by a cloud station that
+   gives no cloud cover is no longer left out.
+
 ## Limitations
 
-- The temperature product's fallback needs a stored forecast. A station with no observations that makes no forecast
-  product has none, so it should leave the temperature product off.
+- If speech fails while there is neither a temperature nor a forecast, the last published temperature stays on the air
+  until a later run succeeds. This follows from keeping last-good audio, and is reported.
+- A report's other words for precipitation, such as hail or squalls, are still not announced, as at r0166.
+- The command that reads the passkey from a passing report (for stations already on Release B) was not tried against a
+  gateway. The one for before the update was tried on made-up data.
 - Dedicated gain values exist for KOGR's voices only. Other voices use the existing fallback.
 - The `amber-alert-poll` units have no template in this repository, so provisioning does not cover them (Release C).
 - A routine product that the poller renders again for changed alert words is not under the CPU limits.
@@ -121,15 +157,15 @@ dedications requested at the same time. Dedications do not use the routine-speec
 - NWS stations usually report no gust or rain, and a report without a direction is spoken as variable wind.
 - The Admin pages were checked through the test client, not in a browser.
 
-No BLOCKING issue is known. All of the above are NONBLOCKING. DEFERRED: more PWS brands, automatic failover, native WRJE
+No BLOCKING issue is known. All of the above are NONBLOCKING. DEFERRED: more PWS brands, native WRJE
 forecasts, AMBER provisioning.
 
-## Decisions for the operator
+## Operator decisions
 
-1. **Temperature product without a temperature:** it gives the forecast for the present part of the day. The
-   alternative is silence of the product, which would leave the old temperature on the air.
-2. **KOGR's receiver:** set the passkey and the gateway's address, and consider the nginx rule in the provisioning
-   document.
-3. **NWS contact:** whether each station wants to give one.
-4. **The passkey** was readable in the weather data directory and in anything copied from it. It only identifies the
-   gateway to services it reports to. If it is also used for an Ecowitt account, consider whether that matters.
+| Decision | State |
+|---|---|
+| Forecast in place of a missing temperature | implemented as the review recommends; the operator's approval is recommended there |
+| Restrict KOGR's receiver by passkey and gateway address | approved by the operator; done at installation, not in this work |
+| NWS contact | optional, per station, in the Admin |
+| PWS-to-NWS fallback | off by default; each station decides |
+| The nginx rule in the provisioning document | open |
