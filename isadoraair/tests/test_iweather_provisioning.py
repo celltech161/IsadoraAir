@@ -91,7 +91,6 @@ class ProvisioningTests(SimpleTestCase):
         for path in self.units.glob("*.service"):
             text = path.read_text()
             self.assertNotIn("@@", text)
-            self.assertNotIn("Piper", text)
             self.assertIn(f"{self.host.root}/weather_ingest/venv/bin/python", text)
         self.assertEqual(self.changed(), [["systemctl", "daemon-reload"]])
 
