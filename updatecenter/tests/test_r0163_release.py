@@ -51,7 +51,8 @@ MIGRATIONS = ("aircheck.0007_manualrecordingissueacknowledgement", "library.0108
 BASELINE_MIGRATIONS = (("aircheck", "0006_scheduled_recording"), ("library", "0107_remove_track_file_hash"))
 # Migrations introduced by later releases. They are not part of r0163's contract and are not applied at its baseline.
 LATER_MIGRATIONS = (("library", "0109_mediapublicationreceipt"), ("library", "0110_category_analysis_backend"),
-                    ("weather", "0010_weatherconfig_iweather_alerts"))
+                    ("weather", "0010_weatherconfig_iweather_alerts"),
+                    ("weather", "0011_iweather_observations_identity"))
 # Apps whose current leaf is a later release's migration are held at their state before it.
 LATER_BASELINE_MIGRATIONS = (("weather", "0009_weatherconfig_alert_sound_trigger_events_and_more"),)
 LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)

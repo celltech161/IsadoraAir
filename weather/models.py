@@ -2,7 +2,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models, transaction
 
-from isadoraair import nws_counties
+from isadoraair import nws_counties, wx_announcement, wx_observations
 
 
 # r0053: the Weather Alert Beep's qualifying-event list. Historically a
@@ -164,6 +164,65 @@ class WeatherConfig(models.Model):
         help_text="Comma-separated METAR station codes used to blend sky condition.",
     )
 
+    # iWeather observations, station identity on the air, and products ------------------------------------------------
+    observation_provider = models.CharField(
+        max_length=16, blank=True, default="", choices=list(wx_observations.PROVIDERS.items()),
+        verbose_name="Observation source",
+        help_text="Where current conditions come from. A station without weather equipment can use an NWS "
+                  "observation station or none: forecasts and alerts work either way.",
+    )
+    nws_observation_station = models.CharField(
+        max_length=8, blank=True, default="", verbose_name="NWS observation station",
+        help_text="Identifier of the NWS station whose reports are used, e.g. KSTJ. Used only when the observation "
+                  "source is an NWS station.",
+    )
+    spoken_station_name = models.CharField(
+        max_length=100, blank=True, default="",
+        help_text="The station's name as it is spoken. Blank leaves it out.",
+    )
+    spoken_frequency = models.CharField(
+        max_length=60, blank=True, default="", verbose_name="Spoken frequency or identification",
+        help_text="As it is spoken, in words, e.g. \"ninety-eight point five\". Blank leaves it out.",
+    )
+    spoken_locality = models.CharField(
+        max_length=100, blank=True, default="", verbose_name="Locality",
+        help_text="The place current conditions are given for: \"Currently in (locality) it's ...\". Blank says "
+                  "\"Currently it's ...\".",
+    )
+    time_of_day_greeting = models.BooleanField(
+        default=False,
+        help_text="Begin forecasts with \"Good morning.\", \"Good afternoon.\" or \"Good evening.\" The greeting is "
+                  "chosen when the forecast is recorded, which may be up to three hours before it airs.",
+    )
+    forecast_intro = models.CharField(
+        max_length=300, blank=True, default="", verbose_name="Forecast introduction",
+        help_text="Said before the weather. Blank for none.",
+    )
+    forecast_signoff = models.CharField(
+        max_length=300, blank=True, default="",
+        help_text="Said last. Blank uses the standard one: \"For (station name) (frequency), (announcer's signoff)\".",
+    )
+    forecast_include_conditions = models.BooleanField(
+        default=True, verbose_name="Current conditions in the three-day forecast",
+        help_text="Begin the three-day forecast with the current conditions when there are any.",
+    )
+    temperature_product_enabled = models.BooleanField(
+        null=True, default=None, verbose_name="Current temperature",
+        help_text="The short temperature announcement (category WxTemp).",
+    )
+    conditions_product_enabled = models.BooleanField(
+        null=True, default=None, verbose_name="Current conditions and one-day forecast",
+        help_text="Category WxObs.",
+    )
+    forecast_product_enabled = models.BooleanField(
+        null=True, default=None, verbose_name="Three-day forecast",
+        help_text="Category WxForecast.",
+    )
+    identity_seeded = models.BooleanField(
+        default=False,
+        help_text="Set once the spoken identity has been filled in from this station's earlier fixed wording.",
+    )
+
     voice_schedule = models.JSONField(
         default=list,
         help_text='List of [persona_slot, start_hour, end_hour] triples, local time, '
@@ -239,9 +298,34 @@ class WeatherConfig(models.Model):
         """Automatic alerts are on: an existing station always; a new one once its alert areas were confirmed."""
         return not self.alert_confirmation_required or self.alerts_confirmed_at is not None
 
+    def spoken_identity(self):
+        """The settings spoken wording is built from (isadoraair/wx_announcement.py)."""
+        return {name: getattr(self, name) for name in
+                ("spoken_station_name", "spoken_frequency", "spoken_locality", "time_of_day_greeting",
+                 "forecast_intro", "forecast_signoff", "forecast_include_conditions")}
+
     def clean(self):
         super().clean()
         self._normalize_alert_areas()
+        self.clean_iweather()
+
+    def clean_iweather(self):
+        errors = {}
+        if self.observation_provider == wx_observations.NWS or self.nws_observation_station:
+            code, problem = wx_observations.normalize_station_id(self.nws_observation_station)
+            self.nws_observation_station = code or self.nws_observation_station
+            if problem:
+                errors["nws_observation_station"] = problem
+        identity = self.spoken_identity()
+        for name in ("spoken_station_name", "spoken_frequency", "spoken_locality"):
+            if not identity[name].isprintable() or any(c in identity[name] for c in "{}<>"):
+                errors[name] = "Use plain words, without braces or markup."
+        for name in ("forecast_intro", "forecast_signoff"):
+            problems = wx_announcement.problems(identity[name], identity)
+            if problems:
+                errors[name] = problems
+        if errors:
+            raise ValidationError(errors)
 
     def _normalize_alert_areas(self):
         """Validate an explicit area list and keep nws_alert_zone as its first entry, the home county, so software
@@ -278,7 +362,11 @@ class WeatherConfig(models.Model):
             # off until an operator confirms its own areas; see alerts_enabled.
             obj, created = cls.objects.get_or_create(
                 pk=1,
-                defaults={"voice_schedule": [["default", 0, 23]], "alert_confirmation_required": True},
+                defaults={"voice_schedule": [["default", 0, 23]], "alert_confirmation_required": True,
+                          # Nothing is switched on, and no other station's name is spoken, until it is chosen.
+                          "observation_provider": wx_observations.NONE, "identity_seeded": True,
+                          "temperature_product_enabled": False, "conditions_product_enabled": False,
+                          "forecast_product_enabled": False},
             )
             if created:
                 WeatherVoicePersona.objects.get_or_create(

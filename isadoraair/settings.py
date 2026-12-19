@@ -278,6 +278,10 @@ PRODUCTION_RENDER_MAX_PENDING = config('PRODUCTION_RENDER_MAX_PENDING', default=
 # wind_history.json, and smoothed_wind.json -- read by the /wx/ views and
 # the companion `weather-ingest` cron scripts. The two sides must agree.
 WEATHER_DATA_DIR = config('WEATHER_DATA_DIR', default='/var/lib/isadoraair/weather')
+# iWeather's optional station-local private file (gateway passkey and allowed
+# networks, NWS contact): isadoraair/wx_station_config.py. Outside the
+# repository, the database and the Admin on purpose.
+IWEATHER_STATION_CONFIG = config('IWEATHER_STATION_CONFIG', default='/etc/isadoraair/iweather.json')
 
 # Optional listener song-request bridge. WebRequestConfig.enabled remains the
 # operator-facing master switch; these environment values define the remote

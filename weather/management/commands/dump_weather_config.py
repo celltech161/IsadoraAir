@@ -3,8 +3,9 @@ import json
 from django.conf import settings
 from django.core.management.base import BaseCommand
 
+from isadoraair import wx_products, wx_station_config
 from library.models import StationTimeConfig
-from weather import alert_types
+from weather import alert_types, identity
 from weather.models import WeatherConfig, WeatherVoicePersona, normalize_alert_sound_trigger_events
 
 
@@ -16,6 +17,7 @@ class Command(BaseCommand):
     help = "Dump WeatherConfig as JSON for the in-tree weather_ingest jobs."
 
     def handle(self, *args, **options):
+        identity.seed()
         cfg = WeatherConfig.load()
         personas = {
             persona.slot: {
@@ -52,6 +54,16 @@ class Command(BaseCommand):
             "nws_forecast_grid_x": cfg.nws_forecast_grid_x,
             "nws_forecast_grid_y": cfg.nws_forecast_grid_y,
             "nws_cloud_stations": [s.strip() for s in cfg.nws_cloud_stations.split(",") if s.strip()],
+            # iWeather Release B. "" = an upgraded station that has not chosen (wx_observations.effective_provider).
+            "observation_provider": cfg.observation_provider,
+            "nws_observation_station": cfg.nws_observation_station,
+            # The application and, when the operator gave one, a contact, as the NWS asks. Nothing else from the
+            # station-local private file is handed on.
+            "nws_user_agent": wx_station_config.load(settings.IWEATHER_STATION_CONFIG).user_agent,
+            "announcement": cfg.spoken_identity(),
+            "audio_artist": identity.audio_artist(),
+            # True, False, or null: an upgraded station that has not chosen, where the timers decide as before.
+            "products": {product.key: getattr(cfg, product.setting) for product in wx_products.PRODUCTS},
             "voice_schedule": cfg.voice_schedule,
             "voice_personas": personas,
             "notify_email": cfg.notify_email,
