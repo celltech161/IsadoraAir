@@ -112,6 +112,7 @@ class NwsParsingTests(DriverCase):
         for speed, gust, direction, expected in (
                 (0, None, 0, ("calm", None)), (3.3, None, 90, ("light", None)), (9, None, None, ("light", None)),
                 (24, None, None, ("variable", None)), (24, None, 0, ("from", "North")),
+                (3.5, 4.6, 90, ("from", "East")), (0.9, None, 90, ("light", None)),
                 (24, 40, 225, ("from", "Southwest")), (None, None, 90, (None, None))):
             with self.subTest(speed=speed, gust=gust, direction=direction):
                 seen = self.parse(windSpeed=speed, windGust=gust, windDirection=direction)

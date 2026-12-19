@@ -1375,7 +1375,8 @@ def _write_processed_report(observation):
         data = json.load(f)
     data.pop("PASSKEY", None)
     derived = observation.derived()
-    data["feels_like"] = derived.get("feels_like_f")
+    feels_like = derived.get("feels_like_f")
+    data["feels_like"] = round(feels_like, 1) if feels_like is not None else None
     dew_point = derived.get("dew_point_f")
     data["dew_point"] = round(dew_point, 1) if dew_point is not None else None
     safe_write_json(PROCESSED_FILE, data)

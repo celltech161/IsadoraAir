@@ -184,7 +184,7 @@ def dew_point_f(temp_f, humidity):
 
 
 def feels_like_f(temp_f, humidity, wind_mph):
-    """NWS apparent temperature to one decimal: heat index from 80F, wind chill at or below 50F with at least 3 mph
+    """NWS apparent temperature: heat index from 80F, wind chill at or below 50F with at least 3 mph
     of wind, otherwise the air temperature.  None when the value it depends on was not reported."""
     if temp_f is None:
         return None
@@ -200,13 +200,13 @@ def feels_like_f(temp_f, humidity, wind_mph):
             hi -= ((13 - hum) / 4.0) * math.sqrt((17 - abs(temp_f - 95)) / 17.0)
         elif hum > 85 and temp_f <= 87:
             hi += ((hum - 85) / 10.0) * ((87 - temp_f) / 5.0)
-        return round(hi, 1)
+        return hi
     if temp_f <= 50:
         if wind_mph is None:
             return None
         if wind_mph >= 3:
-            return round(35.74 + 0.6215 * temp_f - 35.75 * wind_mph ** 0.16 + 0.4275 * temp_f * wind_mph ** 0.16, 1)
-    return round(temp_f, 1)
+            return 35.74 + 0.6215 * temp_f - 35.75 * wind_mph ** 0.16 + 0.4275 * temp_f * wind_mph ** 0.16
+    return temp_f
 
 
 _COMPASS = ("North", "Northeast", "East", "Southeast", "South", "Southwest", "West", "Northwest")
@@ -225,12 +225,12 @@ def wind_words(observation):
                             ("wind_speed_mph", "wind_gust_mph", "wind_direction_deg"))
     if speed is None:
         return None, None, None, None
-    strongest = gust if gust is not None else speed
-    gust = round(gust) if gust is not None else None
+    speed, gust = round(speed), round(gust) if gust is not None else None
+    strongest = gust if gust is not None else speed             # in the whole numbers that are spoken
     if strongest < 1:
-        return "calm", None, round(speed), gust
+        return "calm", None, speed, gust
     if strongest < 3:
-        return "light", None, round(speed), gust
+        return "light", None, speed, gust
     if degrees is None:
-        return ("light" if strongest < 7 else "variable"), None, round(speed), gust
-    return "from", compass(degrees), round(speed), gust
+        return ("light" if strongest < 7 else "variable"), None, speed, gust
+    return "from", compass(degrees), speed, gust
