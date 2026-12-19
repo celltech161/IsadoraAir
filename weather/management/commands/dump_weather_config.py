@@ -57,9 +57,10 @@ class Command(BaseCommand):
             # iWeather Release B. "" = an upgraded station that has not chosen (wx_observations.effective_provider).
             "observation_provider": cfg.observation_provider,
             "nws_observation_station": cfg.nws_observation_station,
-            # The application and, when the operator gave one, a contact, as the NWS asks. Nothing else from the
-            # station-local private file is handed on.
-            "nws_user_agent": wx_station_config.load(settings.IWEATHER_STATION_CONFIG).user_agent,
+            "observation_fallback_enabled": cfg.observation_fallback_enabled,
+            # The application and, when the operator gave one, a contact, as the NWS asks. The station-local private
+            # file is never read here.
+            "nws_user_agent": wx_station_config.user_agent(cfg.nws_contact_email),
             "announcement": cfg.spoken_identity(),
             "audio_artist": identity.audio_artist(),
             # True, False, or null: an upgraded station that has not chosen, where the timers decide as before.

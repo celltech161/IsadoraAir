@@ -231,8 +231,16 @@ def get_periods():
 #: Below this probability the NWS does not mention precipitation at all ("slight chance" starts at 15 percent).
 PRECIP_MENTION_PERCENT = 15
 
-_CHANCE_SENTENCE = re.compile(r"(A |A slight |Slight )?chance of [^.]*\.\s*", re.IGNORECASE)
-_NEVER_DROPPED = re.compile(r"thunder|storm|freez|ice|sleet|tornad|blizzard", re.IGNORECASE)
+#: The whole sentence must be a chance of plain rain or snow and at most one time: anything else it mentions (fog,
+#: thunder, ice, wind, a percentage) keeps it.
+_KIND = r"(?:rain showers|snow showers|rain|showers|snow|flurries|drizzle)"
+_CLOCK = r"(?:noon|midnight|\d{1,2}(?::\d\d)?\s?[ap]m)"
+_CHANCE_SENTENCE = re.compile(
+    rf"(?:a )?(?:slight )?chance of {_KIND}(?: (?:and|or) {_KIND})?"
+    rf"(?:,? (?:mainly )?(?:(?:before|after) {_CLOCK}|between {_CLOCK} and {_CLOCK}"
+    r"|in the (?:morning|afternoon|evening)|overnight))?\.\s+", re.IGNORECASE)
+_PRECIPITATION = re.compile(r"rain|shower|snow|flurr|drizzle|sleet|ice|precipitation|percent|%|thunder|storm",
+                            re.IGNORECASE)
 
 
 def drop_contradicted_precip(period):
@@ -241,34 +249,42 @@ def drop_contradicted_precip(period):
 
     On 2026-12-18 the NWS sent "A chance of rain after noon." at the start of the next eight periods, nights
     included, each with a probability of 0 or 1 percent.  Only that contradiction is removed: a period without a
-    probability keeps its text, and so does one that states a chance in percent or mentions a hazard."""
+    probability keeps its text, and so does one whose sentence says anything more than that, or whose other sentences
+    mention precipitation or a percentage themselves."""
     text = period.get("detailedForecast") or ""
     probability = period.get("probabilityOfPrecipitation")
     probability = probability.get("value") if isinstance(probability, dict) else None
     if isinstance(probability, bool) or not isinstance(probability, (int, float)):
         return text
-    if not 0 <= probability < PRECIP_MENTION_PERCENT or "chance of precipitation is" in text.lower():
+    if not 0 <= probability < PRECIP_MENTION_PERCENT:
         return text
     match = _CHANCE_SENTENCE.match(text)
-    if match is None or _NEVER_DROPPED.search(match[0]) or not text[match.end():].strip():
+    if match is None or not text[match.end():].strip() or _PRECIPITATION.search(text, match.end()):
         return text
     log(f"{period.get('name', '')}: left out {match[0].strip()!r}; the NWS gives a {probability:g} percent chance.")
     return text[match.end():]
 
 
+def _stored_periods():
+    if time.time() - os.path.getmtime(FORECAST_CACHE_FILE) > FORECAST_CACHE_STALE_HOURS * 3600:
+        return []
+    with open(FORECAST_CACHE_FILE) as f:
+        return json.load(f)
+
+
 def present_period_text():
-    """The stored forecast for the part of the day it is now ("" when the stored forecast is missing or old)."""
-    try:
-        if time.time() - os.path.getmtime(FORECAST_CACHE_FILE) > FORECAST_CACHE_STALE_HOURS * 3600:
-            return ""
-        with open(FORECAST_CACHE_FILE) as f:
-            periods = json.load(f)
-        now = datetime.now(timezone.utc)
-        for period in periods:
-            if datetime.fromisoformat(period["startTime"]) <= now < datetime.fromisoformat(period["endTime"]):
-                return speakable(speak_forecast([period]))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        pass
+    """The forecast for the part of the day it is now, or "".  The stored forecast is enough while it is usable; a
+    station that makes no forecast announcements has none, so it is then asked for."""
+    now = datetime.now(timezone.utc)
+    for source in (_stored_periods, lambda: get_periods()[0]):
+        try:
+            for period in source():
+                if datetime.fromisoformat(period["startTime"]) <= now < datetime.fromisoformat(period["endTime"]):
+                    text = speak_forecast([period])
+                    if text:
+                        return speakable(text)
+        except (ForecastUnavailableError, OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
     return ""
 
 
@@ -514,13 +530,16 @@ def merge_precip_clauses(period_name, forecast_text):
 # ---------------- ANNOUNCEMENT BUILDER ----------------
 
 def conditions_text():
-    """The current conditions, or "" when the station has no current observation."""
+    """``(the current conditions or "", their age)`` from the observation every product uses."""
     now = datetime.now(timezone.utc)
     observation = observation_providers.current_observation(CFG, DATA_DIR, now, log=log)
     if observation is None:
         return "", None
     sky, trend = conditions.read_sky(DATA_DIR, observation, now)
-    return (conditions.describe(observation, sky, trend, (IDENTITY.get("spoken_locality") or "").strip()),
+    log(f"Current conditions from {observation.station_id or observation.provider}, "
+        f"observed {observation.observed_at.isoformat()}.")
+    where = conditions.place(IDENTITY, observation_providers.is_fallback(CFG, observation))
+    return (conditions.describe(observation, sky, trend, where),
             observation.age_seconds(now))
 
 

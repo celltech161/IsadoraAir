@@ -38,7 +38,7 @@ def period(text, probability="absent", name="Tonight", start=NOW - timedelta(hou
 
 
 class ConditionsTests(unittest.TestCase):
-    def say(self, sky="Sunny", trend="falling", locality="Minneapolis", **changes):
+    def say(self, sky="Sunny", trend="falling", locality="in Minneapolis", **changes):
         return conditions.describe(seen(**{**FULL, **changes}), sky, trend, locality)
 
     def test_complete_conditions_are_word_for_word_kogrs(self):
@@ -60,7 +60,7 @@ class ConditionsTests(unittest.TestCase):
         self.assertNotIn("feels like", self.say(wind_speed_mph=None))
 
     def test_nothing_reported_says_nothing(self):
-        self.assertEqual(conditions.describe(seen(), "", None, "Minneapolis"), "")
+        self.assertEqual(conditions.describe(seen(), "", None, "in Minneapolis"), "")
         self.assertEqual(conditions.describe(seen(humidity_pct=60.0), "", None, ""),
                          "Currently the humidity is 60 percent.")
 
@@ -68,6 +68,17 @@ class ConditionsTests(unittest.TestCase):
         text = self.say(temperature_f=0.0, wind_speed_mph=0.0, wind_gust_mph=0.0, trend=None, sky="")
         self.assertIn("it's 0 degrees, with", text)
         self.assertIn("The wind is calm, and the barometer is 30.12 inches.", text)
+
+    def test_weather_without_a_cloud_cover(self):
+        self.assertIn("it's 43 degrees with light snow but it feels like 39", self.say(sky="with light snow"))
+        self.assertTrue(self.say(sky="with freezing rain", temperature_f=None).startswith(
+            "Currently in Minneapolis conditions include freezing rain, with the humidity at 51 percent."))
+
+    def test_the_place_of_a_stand_in_is_never_the_stations_own(self):
+        self.assertEqual(conditions.place(KOGR, False), "in Minneapolis")
+        self.assertEqual(conditions.place(KOGR, True), "at a nearby weather station")
+        self.assertEqual(conditions.place({**KOGR, "spoken_fallback_locality": "Salina"}, True), "in Salina")
+        self.assertEqual(conditions.place({}, False), "")
 
     def test_rain(self):
         self.assertIn("We've had 25 hundredths of an inch of rainfall since midnight. Of that, 10 hundredths of an "
@@ -83,6 +94,7 @@ class ConditionsTests(unittest.TestCase):
             self.assertEqual(conditions.read_sky(holder, seen(), NOW), ("", None))
             self.assertEqual(sky(), ("Partly cloudy", "rising"))
             self.assertEqual(sky(words="Unknown sky"), ("", "rising"))
+            self.assertEqual(sky(words="Unknown with light snow"), ("with light snow", "rising"))
             self.assertEqual(sky(source="nws"), ("", None))
             self.assertEqual(sky(at=NOW - timedelta(hours=2)), ("", None))
 
@@ -96,7 +108,8 @@ class AnnouncerCase(unittest.TestCase):
         self.dir = Path(holder.name)
         self.published, self.spoken, self.emails = self.dir / "published", [], []
         self.observation, self.synthesis = seen(**FULL), voices_ok()
-        self.cfg = {**FAKE_CFG, "announcement": KOGR, "audio_artist": "Oak Grove Radio", "products": {}}
+        self.cfg = {**FAKE_CFG, "announcement": KOGR, "audio_artist": "Oak Grove Radio", "products": {},
+                    "observation_provider": "gw3000"}
         self.cache = self.dir / "wx_forecast_cache.json"
         for module in (current_temp, wx_forecast):
             self.replace(module, DATA_DIR=self.dir, LIBRARY_ROOT=self.published, deliver=self.deliver,
@@ -158,6 +171,7 @@ class TemperatureProductTests(AnnouncerCase):
         self.assertEqual(self.provenance["source_kind"], "derived_local")
 
     def test_missing_humidity_and_wind_do_not_suppress_the_temperature(self):
+        self.cfg["observation_provider"] = "nws"
         self.observation = seen("nws", temperature_f=43.0)
         self.assertTrue(self.run_temp())
         self.assertEqual((self.spoken, self.provenance["source_kind"]), (["It's 43 degrees."], "nws_observation"))
@@ -172,17 +186,69 @@ class TemperatureProductTests(AnnouncerCase):
         self.assertNotIn("Sunny", self.spoken[0])
         self.assertNotIn("It's", self.spoken[0])
 
-    def test_with_nothing_true_to_say_the_last_audio_stays_and_no_error_is_spoken_or_mailed(self):
+    def no_forecast(self):
+        self.replace(wx_forecast, get_periods=lambda: (_ for _ in ()).throw(
+            wx_forecast.ForecastUnavailableError("none")))
+
+    def test_with_neither_source_it_says_so_with_the_alerts_and_replaces_the_old_temperature(self):
+        self.no_forecast()
+        self.assertTrue(self.run_temp())                        # a temperature is on the air
         self.observation = None
-        now = datetime.now(timezone.utc)
-        for old in (None, 7):
-            if old:
-                self.store_forecast(period("Clear.", start=now - timedelta(hours=1)), hours_old=old)
-            self.cfg["observation_provider"] = "nws"
-            self.assertFalse(self.run_temp())
-            self.cfg["observation_provider"] = "none"
-            self.assertTrue(self.run_temp())
-        self.assertEqual((self.spoken, self.emails, self.published.exists()), ([], [], False))
+        self.store_forecast(period("Clear.", start=datetime.now(timezone.utc) - timedelta(hours=1)), hours_old=7)
+        self.assertTrue(self.run_temp())
+        self.assertEqual(self.spoken[1:], ["Current weather information is not available right now."])
+        self.assertEqual((self.provenance["source_kind"], self.provenance["used_fallback"]), ("unavailable", True))
+        self.assertIsNone(self.provenance["source_age_seconds"])
+        self.replace(current_temp, get_alert_summary=lambda: "A Winter Storm Warning is in effect.")
+        self.assertTrue(self.run_temp())
+        self.assertEqual(self.spoken[-1], "Current weather information is not available right now. Weather alert: "
+                                          "A Winter Storm Warning is in effect.")
+        self.assertEqual(self.emails, [])
+        self.observation = seen(**FULL)                         # ...and the temperature returns by itself
+        self.replace(current_temp, get_alert_summary=lambda: "")
+        self.assertTrue(self.run_temp())
+        self.assertEqual(self.spoken[-1], "It's 43 degrees, but it feels like 39.")
+
+    def test_a_failure_to_make_the_notice_keeps_the_published_audio_and_is_tried_again(self):
+        self.no_forecast()
+        self.run_temp()
+        published = self.published / "WxTemp" / "current_temp.flac"
+        before = published.read_bytes()
+        self.observation, self.synthesis = None, voices_fail()
+        self.assertFalse(self.run_temp())
+        self.synthesis = voices_ok()
+        self.replace(current_temp, deliver=lambda *a, **k: (_ for _ in ()).throw(RuntimeError("guard")))
+        self.assertFalse(self.run_temp())
+        self.assertEqual((published.read_bytes(), self.emails), (before, ["current_temp FAILED"] * 2))
+        self.replace(current_temp, deliver=self.deliver)
+        self.assertTrue(self.run_temp())
+        self.assertNotEqual(published.read_bytes(), before)
+
+    def test_a_station_that_never_had_the_announcement_does_not_get_one(self):
+        self.no_forecast()
+        self.observation, self.cfg["observation_provider"] = None, ""
+        self.assertTrue(self.run_temp())
+        self.assertEqual(self.spoken, [])
+        self.cfg.update(observation_provider="none", products={"temperature": True})     # chosen: it is made
+        self.assertTrue(self.run_temp())
+        self.assertEqual(len(self.spoken), 1)
+
+    def test_a_station_without_a_stored_forecast_asks_for_one(self):
+        self.observation = None
+        fresh = [period("Mostly clear, with a low around 30.", start=datetime.now(timezone.utc) - timedelta(hours=1))]
+        self.replace(wx_forecast, get_periods=lambda: (fresh, "live_nws", 0.0, False))
+        self.assertTrue(self.run_temp())
+        self.assertIn("low around 30", self.spoken[0])
+        self.assertEqual(self.provenance["source_kind"], "forecast_fallback")
+
+    def test_a_stand_in_names_its_place(self):
+        self.cfg.update(observation_fallback_enabled=True, nws_observation_station="KSLN")
+        self.observation = seen("nws", temperature_f=43.0)
+        self.assertTrue(self.run_temp())
+        self.identity({**KOGR, "spoken_fallback_locality": "Salina"})
+        self.assertTrue(self.run_temp())
+        self.assertEqual(self.spoken, ["At a nearby weather station, it's 43 degrees.", "In Salina, it's 43 degrees."])
+        self.assertTrue(self.provenance["used_fallback"])
 
     def test_unchanged_words_are_not_synthesized_again(self):
         self.assertTrue(self.run_temp() and self.run_temp())
@@ -284,7 +350,16 @@ class PrecipitationWordingTests(unittest.TestCase):
                 ("Rain likely. " + rest, 0, None),
                 (rest + " A chance of rain after noon.", 0, None),
                 ("A chance of rain. " + rest + " Chance of precipitation is 20%.", 0, None),
-                ("A chance of rain after noon.", 0, None)):
+                ("A chance of rain after noon.", 0, None),
+                ("A chance of rain and snow showers before 9am. " + rest, 3, rest),
+                ("A chance of rain between 6am and noon. " + rest, 3, rest),
+                ("A chance of rain, mainly after 4pm. " + rest, 3, rest),
+                ("A chance of drizzle and patchy fog. " + rest, 0, None),
+                ("A chance of rain with gusts to 50 mph. " + rest, 0, None),
+                ("A 10 percent chance of rain. " + rest, 10, None),
+                ("A chance of rain. " + rest + " Rain chance near 10 percent.", 10, None),
+                ("A chance of rain. Patchy fog. " + rest, 1, "Patchy fog. " + rest),
+                ("A chance of rain. Snow after midnight. " + rest, 1, None)):
             with self.subTest(text=text[:45], probability=probability):
                 self.assertEqual(wx_forecast.drop_contradicted_precip(period(text, probability)), kept or text)
 

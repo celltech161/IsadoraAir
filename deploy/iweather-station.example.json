@@ -1,10 +1,7 @@
 {
-  "_comment": "Copy to /etc/isadoraair/iweather.json (root:<service group>, mode 0640). Every setting is optional; delete what you do not use. Never commit the real file. See docs/IWEATHER_OBSERVATIONS.md.",
+  "_comment": "Copy to /etc/isadoraair/iweather.json (root:<service group>, mode 0640). Both settings are optional; delete what you do not use. Never commit the real file. See docs/IWEATHER_OBSERVATIONS.md.",
   "gw3000": {
-    "passkey": "REPLACE-WITH-THE-PASSKEY-YOUR-GATEWAY-SENDS",
-    "allowed_networks": ["192.0.2.0/24"]
-  },
-  "nws": {
-    "contact": "weather-contact@example.org"
+    "passkey": "REPLACE-WITH-THE-PASSKEY-YOUR-GATEWAY-ALREADY-SENDS",
+    "allowed_networks": ["192.0.2.10"]
   }
 }

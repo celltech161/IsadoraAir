@@ -388,6 +388,12 @@ class WeatherConfigForm(forms.ModelForm):
     def clean_nws_observation_station(self):
         return (self._kept_when_absent("nws_observation_station") or "").strip().upper()
 
+    def clean_nws_contact_email(self):
+        return self._kept_when_absent("nws_contact_email")
+
+    def clean_spoken_fallback_locality(self):
+        return self._kept_when_absent("spoken_fallback_locality")
+
     def clean_spoken_station_name(self):
         return self._kept_when_absent("spoken_station_name")
 

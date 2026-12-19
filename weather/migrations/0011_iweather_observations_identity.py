@@ -46,7 +46,7 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name='weatherconfig',
             name='nws_observation_station',
-            field=models.CharField(blank=True, default='', help_text='Identifier of the NWS station whose reports are used, e.g. KSTJ. Used only when the observation source is an NWS station.', max_length=8, verbose_name='NWS observation station'),
+            field=models.CharField(blank=True, default='', help_text='Identifier of the NWS station whose reports are used, e.g. KSTJ: as the observation source, or as the fallback below.', max_length=8, verbose_name='NWS observation station'),
         ),
         migrations.AddField(
             model_name='weatherconfig',
@@ -77,5 +77,20 @@ class Migration(migrations.Migration):
             model_name='weatherconfig',
             name='time_of_day_greeting',
             field=models.BooleanField(default=False, help_text='Begin forecasts with "Good morning.", "Good afternoon." or "Good evening." The greeting is chosen when the forecast is recorded, which may be up to three hours before it airs.'),
+        ),
+        migrations.AddField(
+            model_name='weatherconfig',
+            name='nws_contact_email',
+            field=models.EmailField(blank=True, default='', help_text="Optional. Sent to api.weather.gov with every request, so that the NWS can write to the station about its use of the service. Use a public station address. Blank sends only the program's name.", max_length=254, verbose_name='NWS contact e-mail'),
+        ),
+        migrations.AddField(
+            model_name='weatherconfig',
+            name='observation_fallback_enabled',
+            field=models.BooleanField(default=False, help_text='Only for a station whose observation source is its local gateway. When the gateway has had no usable report for 15 minutes, the NWS observation station above is used until the gateway reports again.', verbose_name='Use the NWS station while the gateway is silent'),
+        ),
+        migrations.AddField(
+            model_name='weatherconfig',
+            name='spoken_fallback_locality',
+            field=models.CharField(blank=True, default='', help_text='The place of the NWS station that stands in for the gateway, e.g. "Salina": "Currently in Salina it\'s ...". Blank says "at a nearby weather station".', max_length=100, verbose_name='Locality of the fallback station'),
         ),
     ]

@@ -267,28 +267,46 @@ def driver_for(config, data_dir, get=None):
     return None
 
 
+def fallback_driver_for(config, data_dir, get=None):
+    """The NWS station that stands in for a silent gateway, or None.  Only for a station that selected its gateway and
+    turned the fallback on."""
+    if config.get("observation_provider") != wx.GW3000 or config.get("observation_fallback_enabled") is not True:
+        return None
+    return driver_for({**config, "observation_provider": wx.NWS}, data_dir, get)
+
+
+def is_fallback(config, observation):
+    """This observation is the stand-in's, not the selected source's."""
+    return (observation is not None and observation.provider == wx.NWS
+            and config.get("observation_provider") != wx.NWS)
+
+
 def current_observation(config, data_dir, now, log=None):
-    """The observation that may be announced as current, or None.  Never raises and never uses the network."""
-    driver = driver_for(config, data_dir)
-    if driver is None:
-        return None
-    try:
-        observation = driver.read(now)
-    except ObservationError as exc:
-        if log:
-            log(f"Observations are not available: {exc}")
-        return None
-    if observation is None or not observation.is_current(now):
-        if log:
-            log("There is no current observation; current conditions are left out.")
-        return None
+    """The observation that may be announced as current, or None.  Never raises and never uses the network.  Every
+    product asks here, so all of them use the same source."""
+    found = []
+    for driver in (driver_for(config, data_dir), fallback_driver_for(config, data_dir)):
+        try:
+            found.append(driver.read(now) if driver is not None else None)
+        except ObservationError as exc:
+            found.append(None)
+            if log:
+                log(f"Observations from the {wx.PROVIDERS[driver.key]} are not available: {exc}")
+    observation = wx.choose(*found, now)
+    if log and is_fallback(config, observation):
+        log(f"The gateway has no usable observation; NWS station {observation.station_id} is used.")
+    elif log and observation is None and provider_key(config, data_dir) != wx.NONE:
+        log("There is no current observation; current conditions are left out.")
     return observation
 
 
 # The poller's record of the source, for Weather Health ---------------------------------------------------------------
 
-def update_status(data_dir, driver, now, observation=None, error=None):
-    """Write observation_status.json: evidence only, never read to decide what is announced."""
+def update_status(data_dir, driver, now, observation=None, error=None, standby=None, standby_error=None, chosen=None):
+    """Write observation_status.json: evidence only, never read to decide what is announced.
+
+    ``driver``, ``observation`` and ``error`` are the selected source's.  ``standby`` and ``standby_error`` are the
+    fallback station's when one is enabled, and ``chosen`` is the observation in use."""
     path = Path(data_dir) / wx.STATUS_FILENAME
     try:
         previous = json.loads(path.read_text(encoding="utf-8"))
@@ -297,7 +315,7 @@ def update_status(data_dir, driver, now, observation=None, error=None):
     if (not isinstance(previous, dict) or previous.get("provider") != driver.key
             or previous.get("station_id") != driver.station_id):
         previous = {}                                   # another source's history says nothing about this one
-    usable = error is None and observation is not None and observation.is_current(now)
+    usable = error is None and wx.is_usable(observation, now)
     stamp = now.astimezone(timezone.utc).isoformat()
     if usable:
         stage, message = "", ""
@@ -305,13 +323,29 @@ def update_status(data_dir, driver, now, observation=None, error=None):
         stage, message = error.stage, str(error)
     elif observation is None:
         stage, message = RETRIEVAL, "Nothing has been received yet."
+    elif observation.is_current(now):
+        stage, message = PARSING, "The newest report has no temperature."
     else:
         stage, message = RETRIEVAL, "The newest observation is too old to be current."
+    # An outage is the time without a usable observation from the selected source: a single failed request while the
+    # stored report is still current is not one.
+    interrupted, outage = not wx.is_usable(observation, now), previous.get("outage")
+    last_outage = previous.get("last_outage")
+    stood_in = chosen is not None and chosen.provider != driver.key
+    if interrupted:
+        outage = {"since": (outage or {}).get("since") or stamp,
+                  "fallback_used": stood_in or bool((outage or {}).get("fallback_used"))}
+    elif outage:
+        last_outage, outage = {**outage, "until": stamp}, None
     status = {
         "schema": wx.STATUS_SCHEMA, "provider": driver.key, "station_id": driver.station_id,
         "checked_at": stamp, "ok": usable, "stage": stage, "error": message,
         "last_success_at": stamp if usable else previous.get("last_success_at"),
         "failing_since": None if usable else (previous.get("failing_since") or stamp),
+        "active": chosen.provider if chosen is not None else "", "outage": outage, "last_outage": last_outage,
+        "fallback": None if standby is None else {
+            "station_id": standby.station_id, "stage": standby_error.stage if standby_error else "",
+            "error": str(standby_error) if standby_error else ""},
         "observation": observation.to_dict() if observation is not None else previous.get("observation"),
     }
     staged = path.with_name(f"{path.name}.{os.getpid()}.tmp")

@@ -171,6 +171,23 @@ class Observation:
                    observed, received, values, tuple(str(name) for name in dropped))
 
 
+#: While the fallback is enabled, the NWS station is asked as soon as the gateway is this late, so that a usable report
+#: is already there when the gateway's last one stops being current.
+STANDBY_AFTER_SECONDS = 450
+
+
+def is_usable(observation, now):
+    """Good enough to be preferred: current, and with a temperature."""
+    return observation is not None and observation.is_current(now) and observation.get("temperature_f") is not None
+
+
+def choose(primary, fallback, now):
+    """The one observation every product uses: the primary source's if usable, else the fallback's if usable, else
+    whatever is at least current (primary first), else None.  Always one whole observation, never a mixture."""
+    current = [seen for seen in (primary, fallback) if seen is not None and seen.is_current(now)]
+    return next((seen for seen in current if is_usable(seen, now)), current[0] if current else None)
+
+
 # Calculations (unchanged from the KOGR scripts; one copy now serves every product, so they always agree).
 
 def dew_point_f(temp_f, humidity):

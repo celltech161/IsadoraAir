@@ -24,13 +24,14 @@ MAX_BYTES = 64 * 1024
 #: (https://www.weather.gov/documentation/services-web-api, "Authentication", read 2026-12-18).
 PRODUCT = "IsadoraAir-iWeather/1.0"
 _CONTACT = re.compile(r"[A-Za-z0-9@._+:/~-]{3,120}")
-_KEYS = {"gw3000": {"passkey", "allowed_networks"}, "nws": {"contact"}}
+_KEYS = {"gw3000": {"passkey", "allowed_networks"}}
 
 MISSING, OK, INVALID = "missing", "ok", "invalid"
 
 
 def user_agent(contact=""):
-    return f"{PRODUCT} ({contact})" if contact else PRODUCT
+    """``contact`` is the Admin's optional NWS contact e-mail (WeatherConfig.nws_contact_email)."""
+    return f"{PRODUCT} ({contact})" if contact and _CONTACT.fullmatch(contact) else PRODUCT
 
 
 @dataclass(frozen=True)
@@ -39,12 +40,7 @@ class StationConfig:
     problems: tuple = ()
     passkey: str = ""
     allowed_networks: tuple = ()
-    nws_contact: str = ""
     readable_by_everyone: bool = False
-
-    @property
-    def user_agent(self):
-        return user_agent(self.nws_contact)
 
     @property
     def gateway_restricted(self):
@@ -87,7 +83,7 @@ def _parse(raw, readable_by_everyone):
             problems.append(f"{name} has {len(unknown)} setting(s) that are not known; check the spelling.")
         sections[name] = section
     if set(raw) - set(_KEYS) - {"_comment"}:
-        problems.append("There is a section that is not known; only gw3000 and nws are used.")
+        problems.append("There is a section that is not known; only gw3000 is used.")
 
     passkey = sections["gw3000"].get("passkey", "")
     if not isinstance(passkey, str) or len(passkey) > 200 or (passkey and not passkey.isprintable()):
@@ -102,9 +98,5 @@ def _parse(raw, readable_by_everyone):
             networks.append(ipaddress.ip_network(entry if isinstance(entry, str) else "", strict=False))
         except ValueError:
             problems.append(f"gw3000.allowed_networks entry {position} is not an address or network.")
-    contact = sections["nws"].get("contact", "")
-    if not isinstance(contact, str) or (contact and not _CONTACT.fullmatch(contact)):
-        problems.append("nws.contact must be one e-mail address or web address.")
-        contact = ""
-    return StationConfig(INVALID if problems else OK, tuple(problems), passkey.strip(), tuple(networks), contact,
+    return StationConfig(INVALID if problems else OK, tuple(problems), passkey.strip(), tuple(networks),
                          readable_by_everyone)

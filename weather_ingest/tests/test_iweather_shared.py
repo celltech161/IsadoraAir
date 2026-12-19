@@ -54,27 +54,32 @@ class StationFileTests(unittest.TestCase):
 
     def test_the_file_is_optional_and_the_shipped_example_is_valid(self):
         missing = wx_station_config.load("/nonexistent/iweather.json")
-        self.assertEqual((missing.state, missing.user_agent, missing.gateway_restricted),
-                         ("missing", "IsadoraAir-iWeather/1.0", False))
+        self.assertEqual((missing.state, missing.gateway_restricted), ("missing", False))
         self.assertEqual(self.load(EXAMPLE.read_text()).state, "ok")
 
     def test_settings_are_read(self):
-        got = self.load({"gw3000": {"passkey": "ABC", "allowed_networks": ["192.0.2.7", "198.51.100.0/24"]},
-                         "nws": {"contact": "weather@example.org"}})
+        got = self.load({"gw3000": {"passkey": "ABC", "allowed_networks": ["192.0.2.7", "198.51.100.0/24"]}})
         self.assertEqual((got.state, got.passkey, len(got.allowed_networks), got.readable_by_everyone),
                          ("ok", "ABC", 2, False))
-        self.assertEqual(got.user_agent, "IsadoraAir-iWeather/1.0 (weather@example.org)")
         self.assertTrue(self.load({}, mode=0o644).readable_by_everyone)
 
     def test_a_mistake_makes_the_file_invalid_without_repeating_its_values(self):
         for content in ("{", "[]", {"gw3000": {"pass_key": "S3CRET"}}, {"gw3000": {"passkey": ["S3CRET"]}},
                         {"gw3000": {"allowed_networks": ["S3CRET"]}}, {"gw3000": {"allowed_networks": "S3CRET"}},
-                        {"nws": {"contact": "S3CRET\r\nX-Header: 1"}}, {"S3CRET": {}}, '{"gw3000": "S3CRET"}'):
+                        {"nws": {"contact": "S3CRET"}}, {"S3CRET": {}}, '{"gw3000": "S3CRET"}'):
             with self.subTest(content=str(content)[:40]):
                 got = self.load(content)
                 self.assertEqual(got.state, "invalid")
                 self.assertTrue(got.problems)
                 self.assertNotIn("S3CRET", " ".join(got.problems) + repr(got))
+
+
+class ClientIdentityTests(unittest.TestCase):
+    def test_the_contact_is_optional_and_can_never_break_the_header(self):
+        self.assertEqual(wx_station_config.user_agent("weather@example.org"),
+                         "IsadoraAir-iWeather/1.0 (weather@example.org)")
+        for contact in ("", None, "a\r\nX-Header: 1", "a b@example.org"):
+            self.assertEqual(wx_station_config.user_agent(contact), "IsadoraAir-iWeather/1.0")
 
 
 class ProductTests(unittest.TestCase):

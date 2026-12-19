@@ -16,7 +16,7 @@ from django.urls import reverse
 from isadoraair import wx_observations as wx
 from isadoraair import wx_products
 from isadoraair.tts.models import StationTTSVoice
-from library.models import StationInfo
+from library.models import Playlist, PlaylistItem, Rotation, RotationSlot, StationInfo
 from weather import identity, nws_discovery, services
 from weather.diagnostics import get_weather_diagnostics
 from weather.forms import WeatherConfigForm
@@ -70,7 +70,11 @@ class IdentityTests(StationCase):
         """A row from before Release B: only the migration's defaults."""
         return WeatherConfig.objects.create(pk=1, voice_schedule=[["day", 6, 17], ["night", 18, 5]], **place)
 
+    def station_info(self, letters="KOGR-LP"):
+        StationInfo.objects.update_or_create(pk=1, defaults={"call_letters": letters, "legal_name": "Oak Grove Radio"})
+
     def test_kogr_keeps_its_words_without_a_visit_to_the_admin(self):
+        self.station_info()
         self.upgraded()
         told = self.bridge()
         self.assertEqual({k: told["announcement"][k] for k in identity.STARTER_IDENTITY},
@@ -80,6 +84,22 @@ class IdentityTests(StationCase):
         self.assertEqual((told["audio_artist"], told["observation_provider"]), ("Oak Grove Radio", ""))
         self.assertEqual(set(told["products"].values()), {None})
 
+    def test_the_place_alone_does_not_make_a_station_kogr(self):
+        for letters in (None, "", "KXYZ", "KOGRX"):
+            with self.subTest(letters=letters):
+                StationInfo.objects.all().delete()
+                if letters is not None:
+                    self.station_info(letters)
+                WeatherConfig.objects.all().delete()
+                self.upgraded()
+                self.assertEqual(self.bridge()["announcement"]["spoken_station_name"], "")
+                self.assertTrue(WeatherConfig.load().identity_seeded)
+
+    def test_the_call_letters_alone_do_not_either(self):
+        self.station_info("kogr")
+        self.upgraded(nws_alert_zone="MOC021", nws_forecast_office="EAX")
+        self.assertEqual(self.bridge()["announcement"]["spoken_station_name"], "")
+
     def test_no_other_upgraded_station_and_no_new_one_gets_them(self):
         self.upgraded(nws_alert_zone="MOC021", nws_forecast_office="EAX")
         self.assertNotIn("Oak Grove", json.dumps(self.bridge()))
@@ -88,7 +108,14 @@ class IdentityTests(StationCase):
         self.assertNotIn("Oak Grove", json.dumps(told))
         self.assertEqual((told["observation_provider"], set(told["products"].values())), ("none", {False}))
 
+    def test_an_operators_own_introduction_is_a_choice_too(self):
+        self.station_info()
+        self.upgraded(forecast_intro="Here is the weather.")
+        told = self.bridge()["announcement"]
+        self.assertEqual((told["forecast_intro"], told["spoken_station_name"]), ("Here is the weather.", ""))
+
     def test_an_operators_choice_is_never_seeded_over(self):
+        self.station_info()
         self.upgraded(spoken_station_name="Our Own")
         self.assertTrue(identity.seed())
         self.assertFalse(identity.seed())
@@ -106,12 +133,12 @@ class IdentityTests(StationCase):
         self.assertIn(identity.audio_artist(), ("Example Community Radio", StationInfo.objects.get(pk=1).stream_name))
 
     def test_the_bridge_hands_on_the_contact_but_no_other_private_value(self):
-        self.station()
-        self.write_local({"gw3000": {"passkey": SECRET}, "nws": {"contact": "weather@example.org"}})
+        self.station(nws_contact_email="weather@example.org")
+        self.write_local({"gw3000": {"passkey": SECRET}})
         told = self.bridge()
         self.assertEqual(told["nws_user_agent"], "IsadoraAir-iWeather/1.0 (weather@example.org)")
         self.assertNotIn(SECRET, json.dumps(told))
-        self.write_local("{")
+        self.station(nws_contact_email="")
         self.assertEqual(self.bridge()["nws_user_agent"], "IsadoraAir-iWeather/1.0")
 
     def test_settings_are_validated(self):
@@ -121,6 +148,12 @@ class IdentityTests(StationCase):
                                 "nws_observation_station"),
                                ({"forecast_intro": "{{ settings }}"}, "forecast_intro"),
                                ({"forecast_signoff": "{station_name}"}, "forecast_signoff"),
+                               ({"observation_provider": "gw3000", "observation_fallback_enabled": True},
+                                "nws_observation_station"),
+                               ({"observation_provider": "", "observation_fallback_enabled": True},
+                                "observation_fallback_enabled"),
+                               ({"nws_contact_email": "o'neil@example.org"}, "nws_contact_email"),
+                               ({"spoken_fallback_locality": "{x}"}, "spoken_fallback_locality"),
                                ({"spoken_locality": "<b>"}, "spoken_locality")):
             with self.subTest(changes=changes), self.assertRaises(ValidationError) as caught:
                 for name, value in changes.items():
@@ -133,7 +166,7 @@ class IdentityTests(StationCase):
         self.assertEqual(config.nws_observation_station, "KSTJ")
 
 
-class FormTests(StationCase):
+class FormCase(StationCase):
     def data_for(self, config, **changes):
         voice = StationTTSVoice.objects.get_or_create(name="example_voice", defaults={
             "enabled": True, "engine": StationTTSVoice.Engine.KOKORO, "provider_voice": "example", "language": "en-us"})[0]
@@ -145,6 +178,8 @@ class FormTests(StationCase):
         data.update({f"voice_schedule_{hour}": "default" for hour in range(24)})
         return {**data, **changes}
 
+
+class FormTests(FormCase):
     def test_products_are_on_or_off_and_as_before_only_while_unchosen(self):
         config = WeatherConfig.objects.create(pk=1, voice_schedule=[["default", 0, 23]])
         labels = [value for value, _label in WeatherConfigForm(instance=config).fields["forecast_product_enabled"].choices]
@@ -371,6 +406,42 @@ class ObservationHealthTests(StationCase):
         self.nws_report()
         self.assertEqual(self.fact().state, "degraded")
 
+    def test_the_nws_fallback_through_an_outage(self):
+        self.station(observation_provider="gw3000", nws_observation_station="KSTJ", observation_fallback_enabled=True)
+        self.gateway_report()
+        fact = self.fact()                                                      # the gateway reports
+        self.assertEqual((fact.state, fact.evidence["active"]), ("ready", "gw3000"))
+        self.assertIn("KSTJ stands by", fact.summary)
+        self.gateway_report(age_hours=8)
+        self.nws_report(age_hours=0.5)
+        fact = self.fact()                                                      # the stand-in is in use
+        self.assertEqual((fact.state, fact.evidence["active"]), ("degraded", "nws"))
+        self.assertIn("instead of the gateway", fact.summary)
+        self.assertNotIn("left out", fact.summary)
+        self.nws_report(age_hours=2)
+        self.status("gw3000", fallback={"station_id": "KSTJ", "error": "The NWS did not answer in time."})
+        fact = self.fact()                                                      # neither
+        self.assertEqual((fact.state, fact.evidence["active"]), ("needs_attention", ""))
+        self.assertIn("No observations from either source", fact.summary)
+        self.assertIn("did not answer in time", fact.summary)
+        self.gateway_report(age_hours=1)
+        self.assertEqual(self.fact().state, "degraded")
+        self.gateway_report()
+        self.status("gw3000", last_outage={"since": (self.NOW - timedelta(hours=8)).isoformat(),
+                                           "until": (self.NOW - timedelta(minutes=30)).isoformat(),
+                                           "fallback_used": True})
+        fact = self.fact()                                                      # recovered
+        self.assertEqual(fact.state, "ready")
+        self.assertIn("recovered 30 min ago after 7 h on the NWS fallback station", fact.summary)
+
+    def test_a_fallback_that_is_off_is_not_mentioned(self):
+        self.station(observation_provider="gw3000", nws_observation_station="KSTJ")
+        self.gateway_report(age_hours=1)
+        self.nws_report()
+        fact = self.fact()
+        self.assertEqual(fact.state, "degraded")
+        self.assertNotIn("KSTJ", fact.summary)
+
     def test_a_gateway_outage_shows_the_refusal_but_no_secret(self):
         self.station(observation_provider="gw3000")
         self.write_local({"gw3000": {"passkey": SECRET}})
@@ -385,10 +456,10 @@ class ObservationHealthTests(StationCase):
 
     def test_the_station_local_file(self):
         self.station()
-        self.write_local({"nws": {"contact": "weather@example.org"}}, mode=0o644)
+        self.write_local({"gw3000": {"passkey": SECRET}}, mode=0o644)
         fact = self.fact("station_file")
         self.assertEqual(fact.state, "degraded")
-        self.assertNotIn("example.org", repr(fact))
+        self.assertNotIn(SECRET, repr(fact))
         self.local.chmod(0o640)
         self.assertEqual(self.fact("station_file").state, "ready")
         self.write_local("{")
@@ -415,3 +486,68 @@ class ObservationHealthTests(StationCase):
         fact = self.fact("generated_artifact:wx_forecast")
         self.assertEqual(fact.state, "optional_disabled")
         self.assertIn("keep WxForecast out of the rotations", fact.summary)
+
+    def test_an_announcement_without_weather_is_shown_for_what_it_is(self):
+        self.station(temperature_product_enabled=True)
+        path = self.library / "WxTemp" / "current_temp.flac"
+        path.parent.mkdir()
+        path.write_bytes(b"audio")
+        os.utime(path, (self.NOW.timestamp(),) * 2)
+        make_track(path, make_category("WxTemp"), ready2air=True)
+        write_matching_provenance(self.data, "WxTemp", path)
+        sidecar = next(p for p in self.data.rglob("*.json") if "source_kind" in p.read_text())
+        recorded = json.loads(sidecar.read_text())
+        for kind, state, words in (("derived_local", "ready", "present"), ("unavailable", "degraded", "not available"),
+                                   ("forecast_fallback", "ready", "gives the forecast")):
+            sidecar.write_text(json.dumps({**recorded, "source_kind": kind}))
+            with self.subTest(kind=kind):
+                fact = self.fact("generated_artifact:wx_temp")
+                self.assertEqual(fact.state, state)
+                self.assertIn(words, fact.summary)
+
+
+class RotationReminderTests(FormCase):
+    """Turning a product off does not take its last recording off the air; the operator is told where it still is."""
+
+    def setUp(self):
+        super().setUp()
+        self.client.force_login(get_user_model().objects.create_superuser("operator", "o@example.org", "x"))
+        self.category = make_category("WxTemp")
+        self.slot = RotationSlot.objects.create(rotation=Rotation.objects.create(name="Mornings"), position=1,
+                                                category=self.category)
+        self.path = self.library / "WxTemp" / "current_temp.flac"
+        self.path.parent.mkdir()
+        self.path.write_bytes(b"audio")
+
+    def fact(self):
+        return get_weather_diagnostics(data_dir=self.data, library_root=self.library).get("generated_artifact:wx_temp")
+
+    def test_saving_a_product_off_names_the_rotations(self):
+        config = self.station(observation_provider="none")
+        page = self.client.post(reverse("admin:weather_weatherconfig_change", args=[config.pk]),
+                                self.data_for(config, temperature_product_enabled="off"), follow=True)
+        self.assertContains(page, "WxTemp is still in rotation Mornings")
+        self.assertContains(page, "keeps airing")
+
+    def test_weather_health_repeats_it_until_it_is_done(self):
+        self.station(temperature_product_enabled=False)
+        self.assertEqual(self.fact().state, "degraded")
+        self.assertIn("rotation Mornings", self.fact().summary)
+        self.slot.delete()
+        self.assertEqual(self.fact().state, "optional_disabled")
+        track = make_track(self.path, self.category, ready2air=True)
+        PlaylistItem.objects.create(playlist=Playlist.objects.create(name="Sunday"), track=track, position=1)
+        self.assertIn("playlist Sunday", self.fact().summary)
+
+
+class ContactTests(FormCase):
+    def test_the_contact_is_set_in_the_admin_and_kept_by_an_older_post(self):
+        config = self.station()
+        form = WeatherConfigForm(self.data_for(config, nws_contact_email="weather@example.org"), instance=config)
+        self.assertTrue(form.is_valid(), form.errors)
+        config = form.save()
+        form = WeatherConfigForm(self.data_for(config), instance=config)
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.save().nws_contact_email, "weather@example.org")
+        self.assertFalse(WeatherConfigForm(self.data_for(config, nws_contact_email="not an address"),
+                                           instance=config).is_valid())

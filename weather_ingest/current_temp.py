@@ -25,8 +25,9 @@
 #
 # The temperature comes from the station's selected observation source
 # (lib/observation_providers.py). While that has nothing current, the
-# forecast for the present part of the day is given instead, so a stale
-# temperature is not repeated as the present one.
+# forecast for the present part of the day is given instead, and without
+# that either, that weather information is not available. An outdated
+# temperature is never left on the air because nothing replaced it.
 #
 # --voice takes a persona slot, or auto for WeatherConfig.voice_schedule.
 #
@@ -52,6 +53,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from delivery import LIBRARY_ROOT, deliver
+import conditions
 import nws_alerts
 import observation_providers
 import speech_audio
@@ -148,16 +150,23 @@ def get_alert_summary():
     return ", and, ".join(filtered)
 
 
-def temperature_text(observation):
+#: What provenance calls the words' source when they are not a reading.
+FORECAST, UNAVAILABLE = "forecast_fallback", "unavailable"
+NOTHING_AVAILABLE = "Current weather information is not available right now."
+TITLES = {FORECAST: "Weather Outlook", UNAVAILABLE: "Weather Information"}
+
+
+def temperature_text(observation, where=""):
     """"It's 43 degrees, but it feels like 39." or "" when no temperature was reported.  Wind is used only for the
     apparent temperature; nothing else is mentioned, by design -- this is a quick temperature hit."""
     temperature = observation.get("temperature_f") if observation is not None else None
     if temperature is None:
         return ""
     feels_like = observation.derived().get("feels_like_f")
+    opening = f"{where[0].upper()}{where[1:]}, it's" if where else "It's"
     if feels_like is not None and round(feels_like) != round(temperature):
-        return f"It's {round(temperature)} degrees, but it feels like {round(feels_like)}."
-    return f"It's {round(temperature)} degrees."
+        return f"{opening} {round(temperature)} degrees, but it feels like {round(feels_like)}."
+    return f"{opening} {round(temperature)} degrees."
 
 
 def outlook_text():
@@ -166,15 +175,16 @@ def outlook_text():
     return wx_forecast.present_period_text()
 
 
-def build_announcement(observation):
-    """``(text, source kind)``, or ("", "") when there is nothing true to say about the present weather."""
-    text, source = temperature_text(observation), "derived_local"
+def build_announcement(observation, where=""):
+    """``(text, source kind)``: the temperature, else the forecast for now, else that neither is available; always
+    with the alert reminders.  ``where`` names the place of a reading that is not the station's own."""
+    text, source = temperature_text(observation, where), "derived_local"
     if text and observation.provider == wx_observations.NWS:
         source = "nws_observation"
     if not text:
-        text, source = outlook_text(), "cached_fallback"
+        text, source = outlook_text(), FORECAST
     if not text:
-        return "", ""
+        text, source = NOTHING_AVAILABLE, UNAVAILABLE
     alert_text = get_alert_summary()
     return f"{text}{' Weather alert: ' if alert_text else ''}{alert_text}", source
 
@@ -226,6 +236,10 @@ def main():
                 nws_alerts.forget_alert_words(DATA_DIR, "current_temp")
                 return True
             voice_key, voice = resolve_voice(cfg, args.voice)
+            if (cfg.get("products") or {}).get(PRODUCT.key) is None and (
+                    observation_providers.provider_key(cfg, DATA_DIR) == wx_observations.NONE):
+                log.info("This station has no observations and has not chosen this announcement. Nothing to do.")
+                return True
         except VoiceResolutionError as e:
             log.error("Voice resolution failed: %s", e)
             notify("current_temp FAILED", f"Voice resolution failed: {e}")
@@ -238,14 +252,13 @@ def main():
         with wx_products.routine_speech_slot(DATA_DIR):
             now = datetime.now(timezone.utc)
             observation = observation_providers.current_observation(cfg, DATA_DIR, now, log=log.warning)
-            announcement, source_kind = build_announcement(observation)
-            if not announcement:
-                # Weather Health reports this (observation source, forecast cache, age of this audio); no e-mail per run.
-                log.error("There is neither a current temperature nor a usable forecast; the previous audio stays.")
-                return observation_providers.provider_key(cfg, DATA_DIR) == wx_observations.NONE
+            stand_in = observation_providers.is_fallback(cfg, observation)
+            where = conditions.place(cfg.get("announcement") or {}, True) if stand_in else ""
+            announcement, source_kind = build_announcement(observation, where)
+            if source_kind == UNAVAILABLE:          # Weather Health shows it for as long as it airs; no e-mail per run
+                log.error("There is neither a current temperature nor a usable forecast; that is what is announced.")
             log.info("Announcement: %s", announcement)
-            product_title = "Weather Outlook" if source_kind == "cached_fallback" else "Current Temp"
-            id3_title = f"{product_title} ({voice['name']})"
+            id3_title = f"{TITLES.get(source_kind, 'Current Temp')} ({voice['name']})"
 
             def remember_alert_words():
                 try:
@@ -274,12 +287,12 @@ def main():
             return False
 
         try:
-            source_age_seconds = observation.age_seconds(now) if source_kind != "cached_fallback" else None
+            source_age_seconds = observation.age_seconds(now) if source_kind not in TITLES else None
             dest = deliver(
                 OUTPUT_FLAC, CATEGORY_CODE, DEST_FILENAME,
                 producer="current_temp.py", voice=voice["name"],
                 source_kind=source_kind, source_age_seconds=source_age_seconds,
-                used_fallback=source_kind == "cached_fallback",
+                used_fallback=stand_in or source_kind in TITLES,
             )
             log.info("Delivered and synced: %s", dest)
         except Exception as e:

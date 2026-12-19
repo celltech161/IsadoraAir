@@ -17,6 +17,19 @@ STARTER_IDENTITY = {"spoken_station_name": "Oak Grove Radio", "spoken_frequency"
                     "spoken_locality": "Minneapolis"}
 
 
+#: Where a station is does not say who it is: another station may share the county and grid.
+STARTER_CALL_SIGN = "KOGR"
+
+
+def _is_starter_station(config):
+    """The station whose wording was fixed in the software: its place, confirmed by the call letters in Station Info."""
+    from library.models import StationInfo
+
+    letters = StationInfo.objects.filter(pk=1).values_list("call_letters", flat=True).first() or ""
+    return (letters.strip().upper().partition("-")[0] == STARTER_CALL_SIGN
+            and all(getattr(config, name) == value for name, value in STARTER_PLACE.items()))
+
+
 def seed():
     """Fill in the identity once, on an upgraded station; afterwards it is the operator's."""
     config = WeatherConfig.load()
@@ -27,8 +40,9 @@ def seed():
         if config.identity_seeded:
             return False
         fields = ["identity_seeded"]
-        if (all(getattr(config, name) == value for name, value in STARTER_PLACE.items())
-                and not any(getattr(config, name) for name in STARTER_IDENTITY)):
+        # Any wording already set here, of whatever kind, means the operator has made the choice.
+        if _is_starter_station(config) and not any(
+                getattr(config, name) for name in (*STARTER_IDENTITY, "forecast_intro", "forecast_signoff")):
             for name, value in STARTER_IDENTITY.items():
                 setattr(config, name, value)
             fields += STARTER_IDENTITY

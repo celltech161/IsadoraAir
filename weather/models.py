@@ -2,7 +2,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models, transaction
 
-from isadoraair import nws_counties, wx_announcement, wx_observations
+from isadoraair import nws_counties, wx_announcement, wx_observations, wx_station_config
 
 
 # r0053: the Weather Alert Beep's qualifying-event list. Historically a
@@ -173,8 +173,18 @@ class WeatherConfig(models.Model):
     )
     nws_observation_station = models.CharField(
         max_length=8, blank=True, default="", verbose_name="NWS observation station",
-        help_text="Identifier of the NWS station whose reports are used, e.g. KSTJ. Used only when the observation "
-                  "source is an NWS station.",
+        help_text="Identifier of the NWS station whose reports are used, e.g. KSTJ: as the observation source, or as "
+                  "the fallback below.",
+    )
+    observation_fallback_enabled = models.BooleanField(
+        default=False, verbose_name="Use the NWS station while the gateway is silent",
+        help_text="Only for a station whose observation source is its local gateway. When the gateway has had no usable "
+                  "report for 15 minutes, the NWS observation station above is used until the gateway reports again.",
+    )
+    nws_contact_email = models.EmailField(
+        blank=True, default="", verbose_name="NWS contact e-mail",
+        help_text="Optional. Sent to api.weather.gov with every request, so that the NWS can write to the station "
+                  "about its use of the service. Use a public station address. Blank sends only the program's name.",
     )
     spoken_station_name = models.CharField(
         max_length=100, blank=True, default="",
@@ -188,6 +198,11 @@ class WeatherConfig(models.Model):
         max_length=100, blank=True, default="", verbose_name="Locality",
         help_text="The place current conditions are given for: \"Currently in (locality) it's ...\". Blank says "
                   "\"Currently it's ...\".",
+    )
+    spoken_fallback_locality = models.CharField(
+        max_length=100, blank=True, default="", verbose_name="Locality of the fallback station",
+        help_text="The place of the NWS station that stands in for the gateway, e.g. \"Salina\": \"Currently in Salina "
+                  "it's ...\". Blank says \"at a nearby weather station\".",
     )
     time_of_day_greeting = models.BooleanField(
         default=False,
@@ -301,8 +316,8 @@ class WeatherConfig(models.Model):
     def spoken_identity(self):
         """The settings spoken wording is built from (isadoraair/wx_announcement.py)."""
         return {name: getattr(self, name) for name in
-                ("spoken_station_name", "spoken_frequency", "spoken_locality", "time_of_day_greeting",
-                 "forecast_intro", "forecast_signoff", "forecast_include_conditions")}
+                ("spoken_station_name", "spoken_frequency", "spoken_locality", "spoken_fallback_locality",
+                 "time_of_day_greeting", "forecast_intro", "forecast_signoff", "forecast_include_conditions")}
 
     def clean(self):
         super().clean()
@@ -311,13 +326,18 @@ class WeatherConfig(models.Model):
 
     def clean_iweather(self):
         errors = {}
-        if self.observation_provider == wx_observations.NWS or self.nws_observation_station:
+        fallback = self.observation_fallback_enabled and self.observation_provider == wx_observations.GW3000
+        if self.observation_fallback_enabled and self.observation_provider == wx_observations.UNSELECTED:
+            errors["observation_fallback_enabled"] = "Choose the local gateway as the observation source first."
+        if fallback or self.observation_provider == wx_observations.NWS or self.nws_observation_station:
             code, problem = wx_observations.normalize_station_id(self.nws_observation_station)
             self.nws_observation_station = code or self.nws_observation_station
             if problem:
                 errors["nws_observation_station"] = problem
+        if self.nws_contact_email and wx_station_config.user_agent(self.nws_contact_email) == wx_station_config.PRODUCT:
+            errors["nws_contact_email"] = "Use a plain e-mail address: letters, digits and . _ + - only."
         identity = self.spoken_identity()
-        for name in ("spoken_station_name", "spoken_frequency", "spoken_locality"):
+        for name in ("spoken_station_name", "spoken_frequency", "spoken_locality", "spoken_fallback_locality"):
             if not identity[name].isprintable() or any(c in identity[name] for c in "{}<>"):
                 errors[name] = "Use plain words, without braces or markup."
         for name in ("forecast_intro", "forecast_signoff"):

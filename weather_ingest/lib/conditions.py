@@ -14,8 +14,19 @@ from isadoraair import wx_observations as wx
 SKY_MAX_AGE_SECONDS = 30 * 60
 
 
+def place(identity, stand_in):
+    """Where the reading is from, as it is spoken: "in Minneapolis", or "" when the station gave no locality.  A
+    stand-in's reading (the NWS station used while the gateway is silent) is never given as the station's own."""
+    if stand_in:
+        locality = (identity.get("spoken_fallback_locality") or "").strip()
+        return f"in {locality}" if locality else "at a nearby weather station"
+    locality = (identity.get("spoken_locality") or "").strip()
+    return f"in {locality}" if locality else ""
+
+
 def read_sky(data_dir, observation, now):
-    """``(sky wording or "", pressure trend or None)`` recorded by the poller for this observation's source."""
+    """``(sky wording or "", pressure trend or None)`` recorded by the poller for this observation's source.  Weather
+    reported without a cloud cover is worded "with light snow"."""
     try:
         sky = json.loads((Path(data_dir) / "sky_condition.json").read_text(encoding="utf-8"))
         at = wx.parse_time(sky["time"])
@@ -26,8 +37,13 @@ def read_sky(data_dir, observation, now):
     if sky.get("observations", wx.GW3000) != observation.provider:
         return "", None                                 # recorded for the previous source
     condition = sky.get("condition")
-    usable = isinstance(condition, str) and condition and not condition.lower().startswith("unknown")
-    return (condition.capitalize() if usable else ""), sky.get("pressure_trend")
+    if not isinstance(condition, str):
+        condition = ""
+    elif condition.lower().startswith("unknown"):
+        condition = condition[len("unknown "):] if condition.lower().startswith("unknown with ") else ""
+    else:
+        condition = condition.capitalize()
+    return condition, sky.get("pressure_trend")
 
 
 def rainfall_words(inches):
@@ -40,16 +56,18 @@ def rainfall_words(inches):
     return f"{hundredths} hundredths of an inch"
 
 
-def _outdoors(observation, sky, locality):
-    get, where = observation.get, f"Currently in {locality}" if locality else "Currently"
+def _outdoors(observation, sky, where):
+    get, where = observation.get, f"Currently {where}" if where else "Currently"
+    weather, sky = (sky, "") if sky.startswith("with ") else ("", sky)
     temperature, humidity = get("temperature_f"), get("humidity_pct")
     if temperature is not None:
         text = f"{where} it's {sky + ' and ' if sky else ''}{round(temperature)} degrees"
+        text += f" {weather}" if weather else ""
         feels_like = observation.derived().get("feels_like_f")
         if feels_like is not None and round(feels_like) != round(temperature):
             text += f" but it feels like {round(feels_like)}"
-    elif sky:
-        text = f"{where} it's {sky}"
+    elif sky or weather:
+        text = f"{where} it's {sky}" if sky else f"{where} conditions include {weather[len('with '):]}"
     elif humidity is not None:
         return f"{where} the humidity is {round(humidity)} percent."
     else:
@@ -79,7 +97,7 @@ def _rain(observation):
     return ""
 
 
-def describe(observation, sky, trend, locality):
+def describe(observation, sky, trend, where):
     """The whole section, or "" when nothing that can be said was reported."""
     wind, pressure, barometer = _wind(observation), observation.get("pressure_inhg"), ""
     if pressure is not None:
@@ -90,4 +108,4 @@ def describe(observation, sky, trend, locality):
         air = f"{wind}."
     else:
         air = f"{barometer[0].upper()}{barometer[1:]}." if barometer else ""
-    return " ".join(part for part in (_outdoors(observation, sky, locality), air, _rain(observation)) if part)
+    return " ".join(part for part in (_outdoors(observation, sky, where), air, _rain(observation)) if part)

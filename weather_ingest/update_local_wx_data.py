@@ -264,9 +264,10 @@ def sun_above_horizon(lat, lon, dt):
 
 # ---------------- PRESSURE HISTORY & TREND ----------------
 
-def _load_pressure_history(source):
-    """``[(time, pressure)]`` of the last six hours from one source.  Readings of different instruments are not
-    comparable.  Entries written before the source was recorded came from the gateway."""
+def _load_pressure_history(source=None):
+    """``[(time, pressure)]`` of the last six hours from one source, or ``[(time, pressure, source)]`` of all.
+    Readings of different instruments are not comparable.  Entries written before the source was recorded came from
+    the gateway."""
     if not os.path.exists(PRESSURE_HISTORY_FILE):
         return []
     try:
@@ -283,17 +284,18 @@ def _load_pressure_history(source):
         try:
             t = datetime.fromisoformat(h["time"]).replace(tzinfo=timezone.utc)
             p = float(h["pressure"])
-            if h.get("source", wx_observations.GW3000) != source:
+            origin = h.get("source", wx_observations.GW3000)
+            if source is not None and origin != source:
                 continue
         except Exception:
             continue
         if t >= cutoff:
-            out.append((t, p))
+            out.append((t, p) if source is not None else (t, p, origin))
     return out
 
 def update_pressure_history(current_pressure, source=wx_observations.GW3000):
     now = datetime.now(timezone.utc)
-    history = [{"time": t.isoformat(), "pressure": p, "source": source} for t, p in _load_pressure_history(source)]
+    history = [{"time": t.isoformat(), "pressure": p, "source": origin} for t, p, origin in _load_pressure_history()]
     history.append({"time": now.isoformat(), "pressure": float(current_pressure), "source": source})
     safe_write_json(PRESSURE_HISTORY_FILE, history)
     if VERBOSE:
@@ -329,19 +331,43 @@ def describe_sky_condition(blended_cover, is_daytime=False):
     else:
         return "Cloudy"
 
+_WINTRY = {"freezing rain": "freezing rain", "freezing drizzle": "freezing drizzle", "ice pellets": "sleet",
+           "sleet": "sleet", "blowing snow": "blowing snow", "drifting snow": "drifting snow", "snow": "snow"}
+_FALLING = re.compile(r"(?:\b(light|heavy) )?(" + "|".join([*_WINTRY, r"rain\b", r"drizzle\b"]) + ")")
+#: Sky words the NWS uses in a report's text, for one that gives no cloud layers.
+_SKY_WORDS = ("clear", "sunny", "fair", "mostly clear", "mostly sunny", "partly cloudy", "mostly cloudy", "cloudy",
+              "overcast")
+
+
+def _wintry_words(wx_desc):
+    """"light snow", "freezing rain and sleet", "light rain and snow": what is reported, each kind as itself, or ""
+    when nothing wintry is."""
+    found = {}
+    for intensity, kind in _FALLING.findall(wx_desc):
+        found.setdefault(_WINTRY.get(kind, kind), intensity)
+    if not set(found) & set(_WINTRY.values()):
+        return ""
+    return " and ".join(f"{intensity} {kind}".strip() for kind, intensity in found.items())
+
+
+def sky_words(blended_cover, is_daytime, wx_desc, rain_rate):
+    """The sky, with the weather in it.  Reported weather is kept when the cloud cover is not known ("Unknown with
+    light snow"; conditions.read_sky words that case)."""
+    base = describe_sky_condition(blended_cover, is_daytime)
+    if blended_cover is None and (wx_desc or "").strip().lower() in _SKY_WORDS:
+        base = wx_desc.strip().capitalize()
+    return refine_sky_with_precip(base, wx_desc, rain_rate)
+
+
 def refine_sky_with_precip(base_condition, wx_desc, rain_rate):
     desc = base_condition
     wx_desc = (wx_desc or "").lower()
+    wintry = _wintry_words(wx_desc)
     rain_rate = float(rain_rate or 0.0)
     if "thunder" in wx_desc or "storm" in wx_desc:
-        return f"{base_condition} with storms in the area"
-    if any(word in wx_desc for word in ["snow", "sleet", "freezing rain", "freezing drizzle"]):
-        if "light" in wx_desc:
-            return f"{base_condition} with light snow"
-        elif "heavy" in wx_desc:
-            return f"{base_condition} with heavy snow"
-        else:
-            return f"{base_condition} with snow"
+        return f"{base_condition} with storms in the area" + (f" and {wintry}" if wintry else "")
+    if wintry:
+        return f"{base_condition} with {wintry}"
     if rain_rate > 0.05:
         if rain_rate > 0.3:
             return f"{base_condition} with steady rain"
@@ -826,8 +852,11 @@ def _trigger_current_temp():
         log.warning("Alert state changed but %s not found - skipping immediate broadcast trigger.",
                     CURRENT_TEMP_SCRIPT)
         return
-    if wx_products.switched_off(CFG, wx_products.TEMPERATURE) or (
-            observation_providers.provider_key(CFG, Path(DATA_FILE).parent) == wx_observations.NONE):
+    # Turned on, it is announced whatever its source (the forecast, without observations). Not chosen, as on an
+    # upgraded station, it exists only where there are observations.
+    chosen = (CFG.get("products") or {}).get(wx_products.TEMPERATURE.key)
+    if chosen is False or (chosen is None and observation_providers.provider_key(
+            CFG, Path(DATA_FILE).parent) == wx_observations.NONE):
         log.info("Alert state changed; this station has no temperature announcement.")
         return
     try:
@@ -1323,12 +1352,13 @@ def _write_plain_outputs(records, now):
 
 # ---------------- RDS & PROCESSED WEATHER ----------------
 
-def rds_texts(observation, trend):
-    """The two RadioText lines, from what was actually reported ("" when there is nothing to say)."""
+def rds_texts(observation, trend, origin=""):
+    """The two RadioText lines, from what was actually reported ("" when there is nothing to say).  ``origin`` names a
+    stand-in station, whose readings are not the station's own: "KSLN: 43F | ..."."""
     get, derived = observation.get, observation.derived()
     parts = []
     if get("temperature_f") is not None:
-        parts.append(f"Temp: {round(get('temperature_f'))}F")
+        parts.append(f"{origin or 'Temp'}: {round(get('temperature_f'))}F")
         feels_like = derived.get("feels_like_f")
         if feels_like is not None and round(feels_like) != round(get("temperature_f")):
             parts.append(f"Feels Like: {round(feels_like)}F")
@@ -1353,14 +1383,26 @@ def rds_texts(observation, trend):
     if get("pressure_inhg") is not None:
         symbol = {"rising rapidly": "++", "rising": "+", "falling": "-", "falling rapidly": "--"}.get(trend, " ")
         parts.append(f"Barometer: {get('pressure_inhg'):.2f} {symbol}")
-    return temperature_line, " | ".join(parts)
+    wind_line = " | ".join(parts)
+    return temperature_line, f"{origin} {wind_line}" if origin and wind_line else wind_line
+
+
+#: RadioText holds 64 characters: a longer place name gives way to the station's identifier.
+RDS_PLACE_LENGTH = 12
+
+
+def _rds_origin(observation):
+    if not observation_providers.is_fallback(CFG, observation):
+        return ""
+    locality = ((CFG.get("announcement") or {}).get("spoken_fallback_locality") or "").strip()
+    return locality if 0 < len(locality) <= RDS_PLACE_LENGTH else observation.station_id
 
 
 def update_rds(observation, trend):
     """Write the RadioText files.  Without a current observation, text that is already there is emptied: it would
     otherwise go on describing old conditions as the present ones.  Files are not created for a station that has
     none."""
-    texts = rds_texts(observation, trend) if observation is not None else ("", "")
+    texts = rds_texts(observation, trend, _rds_origin(observation)) if observation is not None else ("", "")
     for path, text in zip((RDS_FILE_1, RDS_FILE_2), texts):
         if text or (os.path.exists(path) and os.path.getsize(path)):
             safe_write_text(path, text)
@@ -1387,34 +1429,47 @@ def _write_processed_report(observation):
 SKY_REPORT_MAX_AGE_MIN = 180
 
 
+def _ask(driver, now):
+    """``(observation or None, error or None)`` of one source.  After a failure the stored observation is returned: it
+    stays in use until it is too old."""
+    try:
+        return driver.refresh(now), None
+    except observation_providers.ObservationError as e:
+        log.warning("Observations from the %s: %s", wx_observations.PROVIDERS[driver.key], e)
+        try:
+            return driver.read(now), e
+        except observation_providers.ObservationError:
+            return None, e
+
+
 def _observe(now):
-    """Poll the selected source.  Returns (observation or None, pressure trend, unexpected failure or None) and records
-    the outcome for Weather Health.  A source that cannot be reached is an outage, not a failure of this run."""
-    driver = observation_providers.driver_for(CFG, Path(DATA_FILE).parent, get=session.get)
+    """Poll the selected source, and the fallback station when that is enabled and the gateway is late.  Returns
+    (observation in use or None, pressure trend, unexpected failure or None) and records the outcome for Weather
+    Health.  A source that cannot be reached is an outage, not a failure of this run."""
+    data_dir = Path(DATA_FILE).parent
+    driver = observation_providers.driver_for(CFG, data_dir, get=session.get)
     if driver is None:
         return None, None, None
-    observation = error = failure = None
+    primary, error = _ask(driver, now)
+    failure = error if error is not None and driver.key == wx_observations.GW3000 else None
+
+    standby = observation_providers.fallback_driver_for(CFG, data_dir, get=session.get)
+    stand_in = standby_error = None
+    if standby is not None and (not wx_observations.is_usable(primary, now)
+                                or primary.age_seconds(now) > wx_observations.STANDBY_AFTER_SECONDS):
+        stand_in, standby_error = _ask(standby, now)
+    observation = wx_observations.choose(primary, stand_in, now)
+    if observation_providers.is_fallback(CFG, observation):
+        log.warning("The gateway has no usable observation; NWS station %s is used.", observation.station_id)
     try:
-        observation = driver.refresh(now)
-    except observation_providers.ObservationError as e:
-        error = e
-        log.warning("Observations from the %s: %s", wx_observations.PROVIDERS[driver.key], e)
-        if e.stage in (observation_providers.STORAGE, observation_providers.PARSING) and (
-                driver.key == wx_observations.GW3000):
-            failure = e
-        try:
-            observation = driver.read(now)              # the last one stays in use until it is too old
-        except observation_providers.ObservationError:
-            pass
-    try:
-        observation_providers.update_status(Path(DATA_FILE).parent, driver, now, observation, error)
+        observation_providers.update_status(data_dir, driver, now, primary, error, standby, standby_error, observation)
     except OSError as e:
         log.error("Could not record the observation status: %s", e)
-    if observation is None or not observation.is_current(now):
+    if observation is None:
         return None, None, failure
     trend, pressure = None, observation.get("pressure_inhg")
     if pressure is not None:
-        source = driver.key + (f":{driver.station_id}" if driver.station_id else "")
+        source = observation.provider + (f":{observation.station_id}" if observation.station_id else "")
         update_pressure_history(pressure, source)
         trend = get_pressure_trend(pressure, source)
     return observation, trend, failure
@@ -1443,13 +1498,12 @@ def _main_body():
 def _process_observations():
     observation, p_trend, failure = _observe(datetime.now(timezone.utc))
     update_rds(observation, p_trend)
+    if observation is not None:
+        if observation.provider == wx_observations.GW3000:
+            _write_processed_report(observation)
+        _update_sky(observation, p_trend)
     if failure is not None:
         raise failure
-    if observation is None:
-        return
-    if observation.provider == wx_observations.GW3000:
-        _write_processed_report(observation)
-    _update_sky(observation, p_trend)
 
 
 def _update_sky(observation, p_trend):
@@ -1475,9 +1529,7 @@ def _update_sky(observation, p_trend):
         if not recent:
             wx_desc = None
 
-    condition = describe_sky_condition(blended_cover, is_daytime)
-    if blended_cover is not None:
-        condition = refine_sky_with_precip(condition, wx_desc, observation.get("rain_rate_in_per_hour"))
+    condition = sky_words(blended_cover, is_daytime, wx_desc, observation.get("rain_rate_in_per_hour"))
 
     sky_result = {
         "time": now.isoformat(),

@@ -82,7 +82,7 @@ from django.utils import timezone as dj_timezone
 
 from isadoraair import nws_counties, wx_observations, wx_products, wx_station_config
 from library.models import Category, Track
-from . import provenance as provenance_mod
+from . import provenance as provenance_mod, wx_rotations
 from .freshness import (
     CURRENT_DERIVED_FRESHNESS_SECONDS,
     WX_FORECAST_FRESHNESS_SECONDS,
@@ -234,7 +234,7 @@ def get_weather_diagnostics(now=None, data_dir=None, library_root=None) -> Weath
     facts.append(_check_amber_config(amber_cfg))
 
     facts.append(_check_data_dir(data_dir))
-    facts.append(_check_observation_source(cfg, provider, data_dir, now))
+    facts.append(_with_fallback(_check_observation_source(cfg, provider, data_dir, now), cfg, provider, data_dir, now))
     for filename in _SIMPLE_DATA_FILES:
         facts.append(_for_provider(provider, filename, lambda: _check_simple_json_file(data_dir / filename, now)))
     facts.append(_for_provider(provider, "latest_weather.json",
@@ -316,15 +316,14 @@ def _check_station_file() -> DiagnosticFact:
     local = wx_station_config.load(settings.IWEATHER_STATION_CONFIG)
     if local.state == wx_station_config.MISSING:
         return DiagnosticFact(key=key, state="optional_disabled",
-                              summary="There is no station-local iWeather file (optional: gateway restrictions and "
-                                      "an NWS contact).")
+                              summary="There is no station-local iWeather file (optional: gateway "
+                                      "restrictions).")
     if local.state == wx_station_config.INVALID:
         return DiagnosticFact(key=key, state="needs_attention", path=str(settings.IWEATHER_STATION_CONFIG),
                               summary="The station-local iWeather file is not usable; gateway reports are refused "
                                       "until it is corrected.", detail=" ".join(local.problems))
     used = [name for name, given in (("a gateway passkey", local.passkey),
-                                     ("allowed gateway networks", local.allowed_networks),
-                                     ("an NWS contact", local.nws_contact)) if given]
+                                     ("allowed gateway networks", local.allowed_networks)) if given]
     summary = f"The station-local iWeather file sets {', '.join(used) or 'nothing'}."
     if local.readable_by_everyone:
         return DiagnosticFact(key=key, state="degraded", path=str(settings.IWEATHER_STATION_CONFIG),
@@ -629,13 +628,17 @@ def _product_use(cfg: WeatherConfig | None, product, library_root: Path) -> str:
 
 def _product_off(cfg: WeatherConfig | None, suffix, category_code, filename, library_root: Path) -> DiagnosticFact:
     path = library_root / category_code / filename
-    chosen = cfg is not None and getattr(
-        cfg, next(p.setting for p in wx_products.PRODUCTS if p.category == category_code)) is False
+    product = next(p for p in wx_products.PRODUCTS if p.category == category_code)
+    chosen = cfg is not None and getattr(cfg, product.setting) is False
+    used = wx_rotations.using(product) if path.is_file() else []
     summary = ("Turned off in the Weather settings." if chosen else "This station does not make this announcement.")
-    if path.is_file():
+    if used:
+        summary += f" But {wx_rotations.sentence(product, used)}"
+    elif path.is_file():
         summary += f" Earlier audio is still in the library: keep {category_code} out of the rotations."
-    return DiagnosticFact(key=f"generated_artifact:{suffix}", state="optional_disabled", summary=summary,
-                          evidence={"category_code": category_code, "filename": filename, "exists": path.is_file()})
+    return DiagnosticFact(key=f"generated_artifact:{suffix}", state="degraded" if used else "optional_disabled",
+                          summary=summary, evidence={"category_code": category_code, "filename": filename,
+                                                     "exists": path.is_file(), "used_by": used})
 
 
 def _for_provider(provider, filename, check) -> DiagnosticFact:
@@ -720,9 +723,50 @@ def _check_observation_source(cfg: WeatherConfig | None, provider, data_dir: Pat
     if missing:
         return DiagnosticFact(state="degraded", summary=f"{label}: the newest report has no temperature.{reason}",
                               **common)
+    recovered = _recovery_words(status, now) if configured else ""
     note = f" The last attempt failed and is repeated every poll; the stored one is still current.{reason}" if (
         status.get("error")) else ""
-    return DiagnosticFact(state="ready", summary=f"{label}: current.{note}", **common)
+    return DiagnosticFact(state="ready", summary=f"{label}: current.{recovered}{note}", **common)
+
+
+def _recovery_words(status, now) -> str:
+    """The last outage of the selected source, for a day after it ended. The poller records it."""
+    last = status.get("last_outage")
+    since, until = (_parse_aware_timestamp(last.get(name)) if isinstance(last, dict) else None
+                    for name in ("since", "until"))
+    if since is None or until is None or _age_seconds(now, until) > 24 * 3600:
+        return ""
+    words = f" It recovered {_words_for_age(_age_seconds(now, until))} ago after {_words_for_age(_age_seconds(until, since))}"
+    return words + (" on the NWS fallback station." if last.get("fallback_used") else " without observations.")
+
+
+def _with_fallback(fact: DiagnosticFact, cfg: WeatherConfig | None, provider, data_dir: Path, now) -> DiagnosticFact:
+    """What the enabled NWS fallback makes of a gateway fact: the gateway alone, the stand-in in use, or neither."""
+    if cfg is None or not cfg.observation_fallback_enabled or cfg.observation_provider != wx_observations.GW3000:
+        return fact
+    station, problem = wx_observations.normalize_station_id(cfg.nws_observation_station)
+    evidence = {**(fact.evidence or {}), "fallback_station": station}
+    if problem:
+        return dataclasses.replace(fact, state="needs_attention", evidence=evidence, detail=problem,
+                                   summary=f"{fact.summary} The NWS fallback station is not set correctly.")
+    if fact.state == "ready":
+        return dataclasses.replace(fact, evidence={**evidence, "active": provider},
+                                   summary=f"{fact.summary} NWS station {station} stands by.")
+    stored, _error = _load_json_file(data_dir / wx_observations.NWS_OBSERVATION_FILENAME)
+    stand_in = wx_observations.Observation.from_dict(stored) if isinstance(stored, dict) else None
+    if stand_in is not None and stand_in.station_id == station and wx_observations.is_usable(stand_in, now):
+        since = _words_for_age(_age_seconds(now, stand_in.observed_at))
+        missing = fact.summary.replace("; current conditions are left out of announcements", "")
+        return dataclasses.replace(
+            fact, state="degraded", evidence={**evidence, "active": wx_observations.NWS},
+            summary=f"NWS station {station} is in use (observed {since} ago) instead of the gateway. {missing}")
+    status, _error = _load_json_file(data_dir / wx_observations.STATUS_FILENAME)
+    asked = status.get("fallback") if isinstance(status, dict) else None
+    why = asked.get("error") if isinstance(asked, dict) and asked.get("station_id") == station else ""
+    return dataclasses.replace(
+        fact, evidence={**evidence, "active": ""},
+        summary=f"No observations from either source. {fact.summary} NWS station {station} has no current "
+                f"observation either.{' ' + why if why else ''}")
 
 
 def _recent_refusal(data_dir: Path, now) -> dict[str, Any] | None:
@@ -1301,7 +1345,20 @@ def _check_generated_artifact(
 
     if file_exists:
         fact = _apply_provenance_overlay(fact, data_dir, category_code, expected_path)
+        said = _WHAT_IT_SAYS_INSTEAD.get(((fact.evidence or {}).get("provenance") or {}).get("source_kind"))
+        if said and fact.evidence.get("provenance_state") == "ok":
+            state = "degraded" if said[0] and fact.state == "ready" else fact.state
+            fact = dataclasses.replace(fact, state=state, summary=f"{fact.summary} {said[1]}")
     return fact
+
+
+#: source_kind of the temperature announcement when it is not a reading (weather_ingest/current_temp.py):
+#: (counts as degraded, words).
+_WHAT_IT_SAYS_INSTEAD = {
+    "forecast_fallback": (False, "It gives the forecast, because there is no current temperature."),
+    "unavailable": (True, "It says that weather information is not available: there is neither a current temperature "
+                          "nor a usable forecast."),
+}
 
 
 def _check_routine_generated_artifact(key, suffix, filename, expected_path, file_exists, track, timestamp, age, evidence) -> DiagnosticFact:
