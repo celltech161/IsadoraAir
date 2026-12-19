@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 #
-# GW3000 Master Weather Data Updater
+# iWeather data updater (every five minutes)
 # ------------------------------------------------
-# Reads latest_weather.json (written by IsadoraAir's weather Django app,
-# ported from /home/jreed/wx_scripts/app.py), updates pressure
-# history/trend, computes feels_like and dew_point, updates RDS files
-# and alerts, and determines sky condition using NWS recent
-# observations.
+# Polls the station's selected observation source (lib/observation_providers.py:
+# a GW3000 gateway, an NWS station, or none), updates pressure
+# history/trend, feels_like and dew_point, the RDS files and the sky
+# condition; and, independently of all that, the NWS alerts.
 #
-# Ported from /home/jreed/auto_dl_scripts's sibling
-# /home/jreed/wx_scripts/update_local_wx_data.py (originally on the
-# kogr-sc box). The meteorology/alert-text logic below is unchanged --
+# Ported from KOGR's own update script. The meteorology/alert-text logic below is unchanged --
 # it was never NextKast-specific. What changed:
 #   - All paths use IsadoraAir's admin-editable WEATHER_DATA_DIR via
 #     lib/wxconfig.py instead of /root/gw3000_receiver + /root/wxdata.
@@ -49,7 +46,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import nws_alerts
+import observation_providers
 from wxconfig import load_weather_config, resolve_weather_data_dir
+
+from isadoraair import wx_observations, wx_products
+from isadoraair.wx_station_config import PRODUCT as NWS_CLIENT
 
 # ---------------- LOGGING ----------------
 logging.basicConfig(
@@ -68,7 +69,6 @@ DATA_FILE = DATA_DIR / "latest_weather.json"
 PROCESSED_FILE = DATA_DIR / "processed_weather.json"
 PRESSURE_HISTORY_FILE = DATA_DIR / "pressure_history.json"
 SKY_FILE = DATA_DIR / "sky_condition.json"
-SMOOTHED_WIND_FILE = DATA_DIR / "smoothed_wind.json"
 NWS_CACHE_FILE = DATA_DIR / "nws_obs_cache.json"
 
 # RDS outputs -- consumed by an RBDSMessage row (source_type="file")
@@ -187,7 +187,8 @@ def acquire_lock(path):
         raise RuntimeError("Another instance is already running.")
 
 session = requests.Session()
-session.headers.update({"User-Agent": "OakGroveRadio-WX/1.0"})
+# How this station identifies itself to the NWS: the product, and the operator's contact when one is set.
+session.headers.update({"User-Agent": CFG.get("nws_user_agent") or NWS_CLIENT})
 
 # ---------------- FILE UTILS ----------------
 
@@ -263,7 +264,9 @@ def sun_above_horizon(lat, lon, dt):
 
 # ---------------- PRESSURE HISTORY & TREND ----------------
 
-def _load_pressure_history():
+def _load_pressure_history(source):
+    """``[(time, pressure)]`` of the last six hours from one source.  Readings of different instruments are not
+    comparable.  Entries written before the source was recorded came from the gateway."""
     if not os.path.exists(PRESSURE_HISTORY_FILE):
         return []
     try:
@@ -280,86 +283,35 @@ def _load_pressure_history():
         try:
             t = datetime.fromisoformat(h["time"]).replace(tzinfo=timezone.utc)
             p = float(h["pressure"])
+            if h.get("source", wx_observations.GW3000) != source:
+                continue
         except Exception:
             continue
         if t >= cutoff:
             out.append((t, p))
     return out
 
-def update_pressure_history(current_pressure):
+def update_pressure_history(current_pressure, source=wx_observations.GW3000):
     now = datetime.now(timezone.utc)
-    parsed = _load_pressure_history()
-    history = [{"time": t.isoformat(), "pressure": p} for t, p in parsed]
-    history.append({"time": now.isoformat(), "pressure": float(current_pressure)})
+    history = [{"time": t.isoformat(), "pressure": p, "source": source} for t, p in _load_pressure_history(source)]
+    history.append({"time": now.isoformat(), "pressure": float(current_pressure), "source": source})
     safe_write_json(PRESSURE_HISTORY_FILE, history)
     if VERBOSE:
         log.info("Updated pressure history at %s", now.isoformat())
 
-def get_pressure_trend(current_pressure):
+def get_pressure_trend(current_pressure, source=wx_observations.GW3000):
+    """The change over about three hours in words, or None while there is not that much history."""
     now = datetime.now(timezone.utc)
-    parsed = _load_pressure_history()
     threshold = now - timedelta(hours=3)
-    past = [(t, p) for (t, p) in parsed if t <= threshold]
+    past = [(t, p) for (t, p) in _load_pressure_history(source) if t <= threshold]
     if not past:
-        return "steady"
+        return None
     delta = float(current_pressure) - past[0][1]
     if delta >= 0.09: return "rising rapidly"
     if delta >= 0.03: return "rising"
     if delta <= -0.09: return "falling rapidly"
     if delta <= -0.03: return "falling"
     return "steady"
-
-# ---------------- THERMO & WIND ----------------
-
-def calculate_dew_point(temp_f, humidity):
-    try:
-        t_c = (float(temp_f) - 32) * 5 / 9
-        a, b = 17.625, 243.04
-        alpha = ((a * t_c) / (b + t_c)) + math.log(float(humidity) / 100)
-        dp_c = (b * alpha) / (a - alpha)
-        return dp_c * 9 / 5 + 32
-    except Exception:
-        return None
-
-def calculate_feels_like(temp_f, hum, wind):
-    """Return NWS-spec apparent temperature: heat index above 80F,
-    wind chill at/below 50F with wind >= 3 mph, otherwise the raw air
-    temp. When HI comes out within rounding of the actual temp the
-    caller's `round(feels_like) != round(temp_f)` gate cleanly
-    suppresses the "feels like" phrase -- no need to gate here on
-    humidity, and doing so silences valid HI at hot + mid-humidity
-    conditions (e.g. 100F/37% RH would compute to ~107F but was
-    previously suppressed by the arbitrary hum >= 40 threshold)."""
-    try:
-        temp_f = float(temp_f)
-        hum = float(hum)
-        wind = float(wind)
-    except Exception:
-        return round(temp_f, 1)
-    if temp_f <= 50 and wind >= 3:
-        wc = 35.74 + 0.6215 * temp_f - 35.75 * (wind ** 0.16) + 0.4275 * temp_f * (wind ** 0.16)
-        return round(wc, 1)
-    if temp_f >= 80:
-        # NWS Rothfusz regression -- the base formula.
-        hi = (-42.379 + 2.04901523 * temp_f + 10.14333127 * hum - 0.22475541 * temp_f * hum
-              - 6.83783e-3 * temp_f ** 2 - 5.481717e-2 * hum ** 2 + 1.22874e-3 * temp_f ** 2 * hum
-              + 8.5282e-4 * temp_f * hum ** 2 - 1.99e-6 * temp_f ** 2 * hum ** 2)
-        # Low-humidity correction (dry heat overestimates otherwise).
-        if hum < 13 and 80 <= temp_f <= 112:
-            hi -= ((13 - hum) / 4.0) * math.sqrt((17 - abs(temp_f - 95)) / 17.0)
-        # High-humidity correction (muggy at mid-80s underestimates).
-        elif hum > 85 and 80 <= temp_f <= 87:
-            hi += ((hum - 85) / 10.0) * ((87 - temp_f) / 5.0)
-        return round(hi, 1)
-    return round(temp_f, 1)
-
-def wind_direction_to_compass(deg):
-    try:
-        deg = float(deg)
-    except Exception:
-        return "unknown"
-    dirs = ['North', 'Northeast', 'East', 'Southeast', 'South', 'Southwest', 'West', 'Northwest']
-    return dirs[int((deg + 22.5) / 45) % 8]
 
 # ---------------- SKY CONDITION ----------------
 
@@ -560,7 +512,7 @@ def _localize_until_phrase(text):
 
 
 def clean_alert_text(text):
-    text = text.replace("by NWS Topeka KS", "")
+    text = re.sub(r"\s*\bby NWS [A-Z][A-Za-z ./'-]*$", "", text.strip())       # the issuing office, whichever it is
     text = _localize_until_phrase(text)
     text = re.sub(r"\bissued\b.*?\buntil\b", r"is in effect until", text, flags=re.IGNORECASE)
     text = normalize_times_for_tts(text)
@@ -874,8 +826,9 @@ def _trigger_current_temp():
         log.warning("Alert state changed but %s not found - skipping immediate broadcast trigger.",
                     CURRENT_TEMP_SCRIPT)
         return
-    if not os.path.exists(DATA_FILE):
-        log.info("Alert state changed; there are no local observations for a temperature announcement.")
+    if wx_products.switched_off(CFG, wx_products.TEMPERATURE) or (
+            observation_providers.provider_key(CFG, Path(DATA_FILE).parent) == wx_observations.NONE):
+        log.info("Alert state changed; this station has no temperature announcement.")
         return
     try:
         subprocess.Popen(
@@ -1370,124 +1323,165 @@ def _write_plain_outputs(records, now):
 
 # ---------------- RDS & PROCESSED WEATHER ----------------
 
-def update_rds(data, trend):
-    temp_f = float(data.get("tempf", 0))
-    hum = float(data.get("humidity", 0))
-    pres = float(data.get("baromrelin", 0))
-    rain = float(data.get("dailyrainin", 0))
+def rds_texts(observation, trend):
+    """The two RadioText lines, from what was actually reported ("" when there is nothing to say)."""
+    get, derived = observation.get, observation.derived()
+    parts = []
+    if get("temperature_f") is not None:
+        parts.append(f"Temp: {round(get('temperature_f'))}F")
+        feels_like = derived.get("feels_like_f")
+        if feels_like is not None and round(feels_like) != round(get("temperature_f")):
+            parts.append(f"Feels Like: {round(feels_like)}F")
+    if get("humidity_pct") is not None:
+        parts.append(f"Humidity: {round(get('humidity_pct'))}%")
+    dew_point = get("dew_point_f") if get("dew_point_f") is not None else derived.get("dew_point_f")
+    if (get("rain_today_in") or 0) > 0:
+        parts.append(f"Rain: {get('rain_today_in'):.2f} in")
+    elif dew_point is not None:
+        parts.append(f"DewPt: {round(dew_point)}F")
+    temperature_line = " | ".join(parts)
 
-    try:
-        with open(SMOOTHED_WIND_FILE, "r") as f:
-            sw = json.load(f)
-        wind = sw.get("speed", data.get("windspeedmph", 0))
-        gust = sw.get("gust", data.get("windgustmph", 0))
-        wdir = sw.get("dir", data.get("winddir", 0))
-    except Exception:
-        wind = data.get("windspeedmph", 0)
-        gust = data.get("windgustmph", 0)
-        wdir = data.get("winddir", 0)
+    parts = []
+    kind, direction, speed, gust = wx_observations.wind_words(observation)
+    if kind == "calm":
+        parts.append("Wind: Calm")
+    elif kind == "light":
+        parts.append("Wind: Light and Variable")
+    elif kind is not None:
+        gusts = f", Gusts {gust}" if gust is not None and gust != speed else ""
+        parts.append(f"Wind: {direction or 'Variable'} at {speed}{gusts}")
+    if get("pressure_inhg") is not None:
+        symbol = {"rising rapidly": "++", "rising": "+", "falling": "-", "falling rapidly": "--"}.get(trend, " ")
+        parts.append(f"Barometer: {get('pressure_inhg'):.2f} {symbol}")
+    return temperature_line, " | ".join(parts)
 
-    dew_point = calculate_dew_point(temp_f, hum)
-    feels_like = calculate_feels_like(temp_f, hum, wind)
 
-    data["feels_like"] = feels_like
+def update_rds(observation, trend):
+    """Write the RadioText files.  Without a current observation, text that is already there is emptied: it would
+    otherwise go on describing old conditions as the present ones.  Files are not created for a station that has
+    none."""
+    texts = rds_texts(observation, trend) if observation is not None else ("", "")
+    for path, text in zip((RDS_FILE_1, RDS_FILE_2), texts):
+        if text or (os.path.exists(path) and os.path.getsize(path)):
+            safe_write_text(path, text)
+    if VERBOSE and observation is not None:
+        log.info("Updated RDS text files.")
+
+
+def _write_processed_report(observation):
+    """processed_weather.json: the gateway's report with what was calculated from it, as before.  Nothing in iWeather
+    reads it any more; it stays for other readers and for a return to the previous release."""
+    with open(DATA_FILE, "r") as f:
+        data = json.load(f)
+    data.pop("PASSKEY", None)
+    derived = observation.derived()
+    data["feels_like"] = derived.get("feels_like_f")
+    dew_point = derived.get("dew_point_f")
     data["dew_point"] = round(dew_point, 1) if dew_point is not None else None
-
-    symbol = {"rising rapidly": "++", "rising": "+", "falling": "-", "falling rapidly": "--"}.get(trend, " ")
-    wtxt = wind_direction_to_compass(wdir)
-
-    try:
-        base = f"Temp: {round(temp_f)}F"
-        feel = f" | Feels Like: {round(feels_like)}F" if round(feels_like) != round(temp_f) else ""
-        humt = f" | Humidity: {round(hum)}%"
-        extra = f" | Rain: {rain:.2f} in" if rain > 0 else f" | DewPt: {round(dew_point)}F"
-        rds_temp_txt = f"{base}{feel}{humt}{extra}"
-
-        wind_f = float(wind)
-        gust_f = float(gust)
-        if gust_f < 1:
-            txt = "Wind: Calm"
-        elif gust_f < 3:
-            txt = "Wind: Light and Variable"
-        else:
-            wind_rounded = round(wind_f)
-            gust_rounded = round(gust_f)
-            gtxt = f", Gusts {gust_rounded}" if gust_rounded != wind_rounded else ""
-            txt = f"Wind: {wtxt} at {wind_rounded}{gtxt}"
-        rds_wind_txt = f"{txt} | Barometer: {pres:.2f} {symbol}"
-
-        safe_write_text(RDS_FILE_1, rds_temp_txt)
-        safe_write_text(RDS_FILE_2, rds_wind_txt)
-
-        if VERBOSE:
-            log.info("Updated RDS text files.")
-    except Exception as e:
-        log.error("Error writing RDS: %s", e)
-
     safe_write_json(PROCESSED_FILE, data)
-    if VERBOSE:
-        log.info("Updated processed weather file: %s", PROCESSED_FILE)
 
 # ---------------- MAIN ----------------
 
-def _load_local_observations():
-    """(data, pressure trend) from the local weather station; None when there
-    is no file. Raises when the file is unusable."""
-    if not os.path.exists(DATA_FILE):
-        log.error("No weather data found at %s", DATA_FILE)
-        return None
-    with open(DATA_FILE, "r") as f:
-        data = json.load(f)
-    pressure = float(data.get("baromrelin", 0))
-    update_pressure_history(pressure)
-    return data, get_pressure_trend(pressure)
+#: A sky report older than this says nothing about the sky now.
+SKY_REPORT_MAX_AGE_MIN = 180
+
+
+def _observe(now):
+    """Poll the selected source.  Returns (observation or None, pressure trend, unexpected failure or None) and records
+    the outcome for Weather Health.  A source that cannot be reached is an outage, not a failure of this run."""
+    driver = observation_providers.driver_for(CFG, Path(DATA_FILE).parent, get=session.get)
+    if driver is None:
+        return None, None, None
+    observation = error = failure = None
+    try:
+        observation = driver.refresh(now)
+    except observation_providers.ObservationError as e:
+        error = e
+        log.warning("Observations from the %s: %s", wx_observations.PROVIDERS[driver.key], e)
+        if e.stage in (observation_providers.STORAGE, observation_providers.PARSING) and (
+                driver.key == wx_observations.GW3000):
+            failure = e
+        try:
+            observation = driver.read(now)              # the last one stays in use until it is too old
+        except observation_providers.ObservationError:
+            pass
+    try:
+        observation_providers.update_status(Path(DATA_FILE).parent, driver, now, observation, error)
+    except OSError as e:
+        log.error("Could not record the observation status: %s", e)
+    if observation is None or not observation.is_current(now):
+        return None, None, failure
+    trend, pressure = None, observation.get("pressure_inhg")
+    if pressure is not None:
+        source = driver.key + (f":{driver.station_id}" if driver.station_id else "")
+        update_pressure_history(pressure, source)
+        trend = get_pressure_trend(pressure, source)
+    return observation, trend, failure
 
 
 def _main_body():
-    # NWS alerts come from NWS alone: they are polled, reconciled and
-    # coordinated whatever the state of the local observations. A damaged
-    # observation file still fails the run, as before -- afterwards.
-    local, failure = None, None
+    # NWS alerts and observations are separate functions: neither waits for
+    # the other's source or is stopped by the other's failure. Alerts go first,
+    # so a slow observation source cannot delay them. A failure still fails
+    # the run, after both were processed.
+    failures = []
     try:
-        local = _load_local_observations()
+        update_wx_alerts()
     except Exception as e:
-        failure = e
-    update_wx_alerts()
-    if failure is not None:
-        log.error("Local weather data in %s is unusable; NWS alerts were processed without it.", DATA_FILE)
-        raise failure
-    if local is None:
-        return
-    data, p_trend = local
-    update_rds(data, p_trend)
+        log.exception("NWS alert processing failed; the observations are processed all the same.")
+        failures.append(e)
+    try:
+        _process_observations()
+    except Exception as e:
+        log.error("The observations are unusable (%s); the NWS alerts were processed without them.", e)
+        failures.append(e)
+    if failures:
+        raise failures[0]
 
+
+def _process_observations():
+    observation, p_trend, failure = _observe(datetime.now(timezone.utc))
+    update_rds(observation, p_trend)
+    if failure is not None:
+        raise failure
+    if observation is None:
+        return
+    if observation.provider == wx_observations.GW3000:
+        _write_processed_report(observation)
+    _update_sky(observation, p_trend)
+
+
+def _update_sky(observation, p_trend):
     now = datetime.now(timezone.utc)
     is_daytime = sun_above_horizon(LAT, LON, now)
 
-    force = ("--no-cache" in sys.argv) or (os.environ.get("WX_NO_CACHE") == "1")
-
-    nws_data, nws_avg, nws_newest_age_min = get_nws_cloud_cover(force_refresh=force)
-
-    if nws_avg is not None and (nws_newest_age_min is not None and nws_newest_age_min <= NWS_RECENT_MIN):
-        blended_cover = nws_avg
-        used_source = "NWS"
+    nws_data, nws_avg, nws_newest_age_min = {}, None, None
+    if observation.provider == wx_observations.NWS:
+        # The station reports its own sky.
+        used_source, blended_cover = "OBSERVATION", observation.get("cloud_fraction")
+        wx_desc = observation.get("weather_text")
     else:
-        blended_cover = nws_avg
-        used_source = "NWS_FALLBACK"
+        force = ("--no-cache" in sys.argv) or (os.environ.get("WX_NO_CACHE") == "1")
+        nws_data, nws_avg, nws_newest_age_min = get_nws_cloud_cover(force_refresh=force)
+        recent = nws_newest_age_min is not None and nws_newest_age_min <= SKY_REPORT_MAX_AGE_MIN
+        blended_cover = nws_avg if recent else None
+        used_source = "NWS" if recent and nws_newest_age_min <= NWS_RECENT_MIN else "NWS_FALLBACK"
+        wx_desc = None
+        for v in (nws_data or {}).values():
+            if v.get("obs_time") and v.get("nws_text") and v["nws_text"].lower() != "unknown":
+                wx_desc = v["nws_text"]
+                break
+        if not recent:
+            wx_desc = None
 
     condition = describe_sky_condition(blended_cover, is_daytime)
-
-    wx_desc = None
-    for v in (nws_data or {}).values():
-        if v.get("nws_text") and v["nws_text"].lower() != "unknown":
-            wx_desc = v["nws_text"]
-            break
-    rain_rate = data.get("rainratein", 0)
-    condition = refine_sky_with_precip(condition, wx_desc, rain_rate)
+    if blended_cover is not None:
+        condition = refine_sky_with_precip(condition, wx_desc, observation.get("rain_rate_in_per_hour"))
 
     sky_result = {
         "time": now.isoformat(),
         "source_used": used_source,
+        "observations": observation.provider,
         "nws_newest_age_min": nws_newest_age_min,
         "nws_avg": nws_avg,
         "blended_cover": blended_cover,
@@ -1498,29 +1492,12 @@ def _main_body():
     safe_write_json(SKY_FILE, sky_result)
 
     if VERBOSE:
-        if nws_data:
-            log.info("NWS station cloud observations:")
-            for code, info in nws_data.items():
-                frac = info.get("fraction")
-                nws_text = info.get("nws_text", "Unknown")
-                amounts = info.get("amounts", [])
-                obs_time = info.get("obs_time")
-                if frac is not None:
-                    derived_label = describe_sky_condition(frac, is_daytime)
-                    if obs_time:
-                        log.info("  %s: %.1f%% -> %s (NWS: %s; layers: %s; time: %s)",
-                                 code, frac*100, derived_label, nws_text, amounts, obs_time)
-                    else:
-                        log.info("  %s: %.1f%% -> %s (NWS: %s; layers: %s)",
-                                 code, frac*100, derived_label, nws_text, amounts)
-                else:
-                    log.info("  %s: No cloud data (NWS: %s; layers: %s; time: %s)",
-                             code, nws_text, amounts, obs_time)
-        if nws_avg is not None:
-            log.info("NWS average cloud cover: %.1f%% (newest age: %s min)",
-                     nws_avg*100, nws_newest_age_min)
-        log.info("Blended sky condition: %s [source=%s]", condition, used_source)
-        log.info("Processed weather data written to %s", PROCESSED_FILE)
+        for code, info in (nws_data or {}).items():
+            frac = info.get("fraction")
+            cover = f"{frac * 100:.1f}% cloud" if frac is not None else "no cloud data"
+            log.info("  %s: %s (NWS: %s; layers: %s; time: %s)", code, cover, info.get("nws_text", "Unknown"),
+                     info.get("amounts", []), info.get("obs_time"))
+        log.info("Sky condition: %s [source=%s]", condition, used_source)
         log.info("=== Cycle complete ===")
 
 def main():

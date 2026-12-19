@@ -8,8 +8,7 @@
 # lib/voices.py). Used as a between-songs filler that also delivers
 # weather-alert context in its short blurb.
 #
-# Ported from /home/jreed/wx_scripts/current_temp.py (originally on the
-# kogr-sc box, delivered via a Samba/webroot copy that NextKast polled
+# Ported from KOGR's own temperature script (delivered there via a Samba/webroot copy that NextKast polled
 # as a remote URL stream). Delivered here via lib/delivery.py straight
 # into the existing WxTemp category/current_temp.flac filename instead --
 # the engine reads the file fresh off local disk at play time (same
@@ -24,10 +23,12 @@
 # exist in this design; wx_alert.py's clip only plays once, at
 # insertion, not on every subsequent temp/forecast segment).
 #
-# Two voice variants are supported via --voice:
-#   day   -> Claira Sky (female voice)
-#   night -> Max Weatherly (male voice)
-#   auto  -> consults WeatherConfig.voice_schedule for the current hour
+# The temperature comes from the station's selected observation source
+# (lib/observation_providers.py). While that has nothing current, the
+# forecast for the present part of the day is given instead, so a stale
+# temperature is not repeated as the present one.
+#
+# --voice takes a persona slot, or auto for WeatherConfig.voice_schedule.
 #
 # Cron + immediate-trigger usage:
 #   /path/to/current_temp.py --voice auto    # cron every 15 min
@@ -40,26 +41,26 @@
 
 import argparse
 import fcntl
-import json
 import logging
-import math
 import os
 import re
 import shutil
 import subprocess
 import sys
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
-from delivery import deliver
+from delivery import LIBRARY_ROOT, deliver
 import nws_alerts
+import observation_providers
 import speech_audio
 from notify import notify
 import voices
 from voices import VoiceResolutionError, resolve_voice
 from wxconfig import load_weather_config, resolve_weather_data_dir
+
+from isadoraair import wx_observations, wx_products
 
 logging.basicConfig(
     level=logging.INFO,
@@ -72,15 +73,13 @@ log = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = resolve_weather_data_dir()
 
-DATA_FILE = DATA_DIR / "latest_weather.json"
-SMOOTHED_WIND_FILE = DATA_DIR / "smoothed_wind.json"
-
 TMP_DIR = "/tmp/syndicated-current-temp"
 OUTPUT_WAV = os.path.join(TMP_DIR, "current_temp.wav")
 OUTPUT_FLAC = os.path.join(TMP_DIR, "current_temp.flac")
 
-CATEGORY_CODE = "WxTemp"
-DEST_FILENAME = "current_temp.flac"
+PRODUCT = wx_products.TEMPERATURE
+CATEGORY_CODE = PRODUCT.category
+DEST_FILENAME = PRODUCT.filename
 
 # Best-effort with LOCK_NB: if a run is in progress, the second
 # invocation exits cleanly. The trigger from update_local_wx_data.py
@@ -89,11 +88,9 @@ DEST_FILENAME = "current_temp.flac"
 # trigger fires).
 LOCK_FILE = "/tmp/syndicated-current-temp.lock"
 
-ID3_ARTIST = "Oak Grove Radio"
-
 # ---------------- HELPERS ----------------
 
-def convert_to_flac(wav_file, flac_file, id3_title, voice=None):
+def convert_to_flac(wav_file, flac_file, id3_title, voice=None, artist=""):
     """WAV -> calibrated 44.1 kHz stereo FLAC (gain + peak limiter + 1 s lead-in): see lib/speech_audio.py."""
     if not os.path.exists(wav_file):
         log.error("WAV file missing: %s", wav_file)
@@ -107,30 +104,13 @@ def convert_to_flac(wav_file, flac_file, id3_title, voice=None):
     try:
         speech_audio.encode_flac(
             ["-i", wav_file], flac_file, speech_audio.gain_db_for("temp", voice),
-            {"artist": ID3_ARTIST, "title": id3_title},
+            {"artist": artist, "title": id3_title},
         )
         log.info("Converted WAV to FLAC (44.1 kHz, stereo, calibrated): %s", flac_file)
         return True
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
         log.error("FFmpeg conversion failed: %s", e)
         return False
-
-
-def load_weather():
-    if not os.path.exists(DATA_FILE):
-        return None
-    with open(DATA_FILE, "r") as f:
-        return json.load(f)
-
-
-def load_smoothed_wind():
-    if not os.path.exists(SMOOTHED_WIND_FILE):
-        return {}
-    with open(SMOOTHED_WIND_FILE, "r") as f:
-        try:
-            return json.load(f)
-        except json.JSONDecodeError:
-            return {}
 
 
 ALERT_LINES = []          # the alert reminders the announcement being built speaks (recorded after delivery)
@@ -168,72 +148,35 @@ def get_alert_summary():
     return ", and, ".join(filtered)
 
 
-def calculate_feels_like(temp_f, humidity, wind_mph):
-    """Return NWS-spec apparent temperature: heat index above 80F,
-    wind chill at/below 50F with wind >= 3 mph, otherwise the raw air
-    temp. Kept identical to weather-ingest/update_local_wx_data.py's
-    version so the spoken temp and the RDS temp always agree. When HI
-    rounds equal to actual temp, build_announcement's phrase gate
-    (`feels_like != round(temp_f)`) cleanly drops the "but it feels
-    like" sentence -- no need to gate on humidity here."""
-    try:
-        temp_f = float(temp_f)
-        humidity = float(humidity)
-        wind_mph = float(wind_mph)
-    except (TypeError, ValueError):
-        return round(temp_f)
-
-    if temp_f >= 80:
-        # NWS Rothfusz regression -- the base formula.
-        hi = (-42.379 + 2.04901523 * temp_f + 10.14333127 * humidity
-              - 0.22475541 * temp_f * humidity - 0.00683783 * temp_f ** 2
-              - 0.05481717 * humidity ** 2 + 0.00122874 * temp_f ** 2 * humidity
-              + 0.00085282 * temp_f * humidity ** 2 - 0.00000199 * temp_f ** 2 * humidity ** 2)
-        # Low-humidity correction (dry heat overestimates otherwise).
-        if humidity < 13 and 80 <= temp_f <= 112:
-            hi -= ((13 - humidity) / 4.0) * math.sqrt((17 - abs(temp_f - 95)) / 17.0)
-        # High-humidity correction (muggy at mid-80s underestimates).
-        elif humidity > 85 and 80 <= temp_f <= 87:
-            hi += ((humidity - 85) / 10.0) * ((87 - temp_f) / 5.0)
-        return round(hi)
-
-    if temp_f <= 50 and wind_mph >= 3:
-        wc = (35.74 + 0.6215 * temp_f - 35.75 * wind_mph ** 0.16 + 0.4275 * temp_f * wind_mph ** 0.16)
-        return round(wc)
-
-    return round(temp_f)
+def temperature_text(observation):
+    """"It's 43 degrees, but it feels like 39." or "" when no temperature was reported.  Wind is used only for the
+    apparent temperature; nothing else is mentioned, by design -- this is a quick temperature hit."""
+    temperature = observation.get("temperature_f") if observation is not None else None
+    if temperature is None:
+        return ""
+    feels_like = observation.derived().get("feels_like_f")
+    if feels_like is not None and round(feels_like) != round(temperature):
+        return f"It's {round(temperature)} degrees, but it feels like {round(feels_like)}."
+    return f"It's {round(temperature)} degrees."
 
 
-def build_announcement(data):
-    """Wind is used only as input to feels_like; nothing about wind
-    appears in the spoken output, by design -- this is a quick
-    temperature hit, not a full weather report."""
-    temp_f = data.get("tempf", "unknown")
-    humidity = data.get("humidity", "unknown")
+def outlook_text():
+    """The forecast for the present part of the day, or ""."""
+    import wx_forecast          # only needed here; it reads its configuration when imported
+    return wx_forecast.present_period_text()
 
-    smoothed = load_smoothed_wind()
-    wind_mph = smoothed.get("speed")
-    if wind_mph is None:
-        log.info("Smoothed wind missing - falling back to raw wind data for feels_like input.")
-        wind_mph = data.get("windspeedmph", "unknown")
 
-    try:
-        temp_f = float(temp_f)
-        humidity = float(humidity)
-        wind_mph = float(wind_mph)
-    except (TypeError, ValueError):
-        return "Weather data is incomplete or invalid."
-
-    feels_like = calculate_feels_like(temp_f, humidity, wind_mph)
-    if feels_like != round(temp_f):
-        temp_string = f"It's {round(temp_f)} degrees, but it feels like {feels_like}."
-    else:
-        temp_string = f"It's {round(temp_f)} degrees."
-
+def build_announcement(observation):
+    """``(text, source kind)``, or ("", "") when there is nothing true to say about the present weather."""
+    text, source = temperature_text(observation), "derived_local"
+    if text and observation.provider == wx_observations.NWS:
+        source = "nws_observation"
+    if not text:
+        text, source = outlook_text(), "cached_fallback"
+    if not text:
+        return "", ""
     alert_text = get_alert_summary()
-    alert_intro = " Weather alert: " if alert_text else ""
-
-    return f"{temp_string}{alert_intro}{alert_text}"
+    return f"{text}{' Weather alert: ' if alert_text else ''}{alert_text}", source
 
 
 def generate_wav_with_piper(text, voice):
@@ -250,7 +193,7 @@ def generate_wav_with_piper(text, voice):
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Generate the Oak Grove Radio current-temperature announcement.",
+        description="Generate the current-temperature announcement.",
     )
     parser.add_argument(
         "--voice",
@@ -278,6 +221,10 @@ def main():
     try:
         try:
             cfg = load_weather_config()
+            if wx_products.switched_off(cfg, PRODUCT):
+                log.info("The current-temperature announcement is turned off in the Weather settings. Nothing to do.")
+                nws_alerts.forget_alert_words(DATA_DIR, "current_temp")
+                return True
             voice_key, voice = resolve_voice(cfg, args.voice)
         except VoiceResolutionError as e:
             log.error("Voice resolution failed: %s", e)
@@ -286,18 +233,35 @@ def main():
         if args.voice == "auto":
             log.info("Voice auto-selected: %s", voice_key)
 
-        id3_title = f"Current Temp ({voice['name']})"
-
         log.info("=== WX Temperature Announcer Started (voice=%s) ===", voice_key)
-        data = load_weather()
-        if not data:
-            log.error("No weather data found at %s", DATA_FILE)
-            return False
+        # The words are chosen once it is this product's turn to speak, so they are current when they are recorded.
+        with wx_products.routine_speech_slot(DATA_DIR):
+            now = datetime.now(timezone.utc)
+            observation = observation_providers.current_observation(cfg, DATA_DIR, now, log=log.warning)
+            announcement, source_kind = build_announcement(observation)
+            if not announcement:
+                # Weather Health reports this (observation source, forecast cache, age of this audio); no e-mail per run.
+                log.error("There is neither a current temperature nor a usable forecast; the previous audio stays.")
+                return observation_providers.provider_key(cfg, DATA_DIR) == wx_observations.NONE
+            log.info("Announcement: %s", announcement)
+            product_title = "Weather Outlook" if source_kind == "cached_fallback" else "Current Temp"
+            id3_title = f"{product_title} ({voice['name']})"
 
-        announcement = build_announcement(data)
-        log.info("Announcement: %s", announcement)
+            def remember_alert_words():
+                try:
+                    nws_alerts.record_alert_words(DATA_DIR, "current_temp", nws_alerts.HEADLINES, ALERT_LINES,
+                                                  ["current_temp.py", *sys.argv[1:]])
+                except Exception as e:  # the next poll then has nothing to compare
+                    log.warning("Could not record the alert lines of the temperature announcement: %s", e)
 
-        synth_result = generate_wav_with_piper(announcement, voice)
+            published = LIBRARY_ROOT / CATEGORY_CODE / DEST_FILENAME
+            if wx_products.confirm_unchanged(DATA_DIR, PRODUCT, published, announcement, voice["logical_voice"],
+                                             id3_title):
+                log.info("The published audio already says this; it stays.")
+                remember_alert_words()
+                return True
+
+            synth_result = generate_wav_with_piper(announcement, voice)
         if not synth_result:
             notify(
                 "current_temp FAILED",
@@ -305,31 +269,28 @@ def main():
             )
             return False
 
-        if not convert_to_flac(OUTPUT_WAV, OUTPUT_FLAC, id3_title, voice):
+        if not convert_to_flac(OUTPUT_WAV, OUTPUT_FLAC, id3_title, voice, cfg.get("audio_artist") or ""):
             notify("current_temp FAILED", "FLAC conversion failed.")
             return False
 
         try:
-            source_age_seconds = None
-            try:
-                source_age_seconds = time.time() - os.path.getmtime(DATA_FILE)
-            except OSError:
-                pass  # provenance is best-effort; publish proceeds either way
+            source_age_seconds = observation.age_seconds(now) if source_kind != "cached_fallback" else None
             dest = deliver(
                 OUTPUT_FLAC, CATEGORY_CODE, DEST_FILENAME,
                 producer="current_temp.py", voice=voice["name"],
-                source_kind="derived_local", source_age_seconds=source_age_seconds,
+                source_kind=source_kind, source_age_seconds=source_age_seconds,
+                used_fallback=source_kind == "cached_fallback",
             )
             log.info("Delivered and synced: %s", dest)
         except Exception as e:
             log.error("Delivery failed: %s", e)
             notify("current_temp FAILED", f"Delivery failed: {e}")
             return False
+        remember_alert_words()
         try:
-            nws_alerts.record_alert_words(DATA_DIR, "current_temp", nws_alerts.HEADLINES, ALERT_LINES,
-                                          ["current_temp.py", *sys.argv[1:]])
-        except Exception as e:      # the next poll then has nothing to compare: the audio stays until its next render
-            log.warning("Could not record the alert lines of the temperature announcement: %s", e)
+            wx_products.record_published(DATA_DIR, PRODUCT, dest, announcement, voice["logical_voice"], id3_title)
+        except OSError as e:        # the next run then renders again
+            log.warning("Could not record what the published audio says: %s", e)
 
         log.info("=== Completed successfully ===")
         return True

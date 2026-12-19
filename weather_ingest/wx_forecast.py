@@ -7,8 +7,7 @@
 # rendered as FLAC via the canonical shared IsadoraAir TTS CLI (see
 # lib/voices.py) for broadcast.
 #
-# Ported from /home/jreed/wx_scripts/wx_forecast.py (originally on the
-# kogr-sc box, delivered via a Samba/webroot copy that NextKast polled
+# Ported from KOGR's own forecast script (delivered there via a Samba/webroot copy that NextKast polled
 # as a remote URL stream). Delivered here via lib/delivery.py straight
 # into the existing WxForecast/forecast.flac and WxObs/current_obs.flac
 # categories instead -- see current_temp.py's header comment for why
@@ -47,13 +46,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
-from delivery import deliver
+import conditions
+from delivery import LIBRARY_ROOT, deliver
 import nws_alerts
+import observation_providers
 import speech_audio
 from notify import notify
 import voices
-from voices import VoiceResolutionError, resolve_voice
+from voices import VoiceResolutionError, resolve_voice, station_now
 from wxconfig import load_weather_config, resolve_weather_data_dir
+
+from isadoraair import wx_announcement, wx_products
+from isadoraair.wx_station_config import PRODUCT as NWS_CLIENT
 
 # ---------------- CONFIGURATION ----------------
 
@@ -61,10 +65,6 @@ BASE_DIR = Path(__file__).resolve().parent
 CFG = load_weather_config()
 DATA_DIR = resolve_weather_data_dir(CFG)
 
-DATA_FILE = DATA_DIR / "processed_weather.json"
-SMOOTHED_WIND_FILE = DATA_DIR / "smoothed_wind.json"
-SKY_FILE = DATA_DIR / "sky_condition.json"
-WARN_FILE = DATA_DIR / "warn.txt"
 # Detailed watches/warnings JSON (description-only variant per entry) --
 # used by the alert-append block below. wx_alert.py's fingerprint-driven
 # urgent insert still consumes the "text" field of the same file with
@@ -90,12 +90,13 @@ FORECAST_URL = (
 )
 
 NWS_HEADERS = {
-    "User-Agent": "OakGroveRadio WX Bot (oakgroveradio@gmail.com)",
+    "User-Agent": CFG.get("nws_user_agent") or NWS_CLIENT,
     "Accept": "application/geo+json"
 }
 NWS_TIMEOUT = 15
 
-ID3_ARTIST = "Oak Grove Radio"
+#: The station's own words (see isadoraair/wx_announcement.py); every part is optional.
+IDENTITY = CFG.get("announcement") or {}
 
 # ---------------- MODES ----------------
 
@@ -107,6 +108,7 @@ MODES = {
         "category_code": "WxForecast",
         "dest_filename": "forecast.flac",
         "product": "forecast",
+        "identity": wx_products.FORECAST,
     },
     "1day": {
         "periods": 2,
@@ -115,6 +117,7 @@ MODES = {
         "category_code": "WxObs",
         "dest_filename": "current_obs.flac",
         "product": "obs",
+        "identity": wx_products.CONDITIONS,
     },
 }
 
@@ -139,34 +142,6 @@ PRONUNCIATION_MAP = {
 
 def log(msg):
     print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}")
-
-def load_json(path):
-    if not os.path.exists(path):
-        return {}
-    try:
-        with open(path, "r") as f:
-            return json.load(f)
-    except Exception:
-        return {}
-
-def wind_direction_to_compass(deg):
-    try:
-        deg = float(deg)
-    except Exception:
-        return "unknown"
-    dirs = ["North","Northeast","East","Southeast","South","Southwest","West","Northwest"]
-    return dirs[int((deg + 22.5) / 45) % 8]
-
-def format_rainfall_inches(a):
-    h = round(a * 100)
-    if a >= 1:
-        whole = int(a)
-        rem = h - (whole * 100)
-        unit = "inch" if whole == 1 else "inches"
-        if rem > 0:
-            return f"{whole} and {rem} hundredths of an {unit}"
-        return f"{whole} {unit}"
-    return f"{h} hundredths of an inch"
 
 # ---------------- FORECAST ----------------
 
@@ -253,6 +228,50 @@ def get_periods():
             log(f"Failed to read cached forecast: {e2}")
     raise ForecastUnavailableError("live fetch failed and no usable forecast cache exists")
 
+#: Below this probability the NWS does not mention precipitation at all ("slight chance" starts at 15 percent).
+PRECIP_MENTION_PERCENT = 15
+
+_CHANCE_SENTENCE = re.compile(r"(A |A slight |Slight )?chance of [^.]*\.\s*", re.IGNORECASE)
+_NEVER_DROPPED = re.compile(r"thunder|storm|freez|ice|sleet|tornad|blizzard", re.IGNORECASE)
+
+
+def drop_contradicted_precip(period):
+    """The period's text, without a leading "A chance of rain ..." sentence that the same period's own probability of
+    precipitation contradicts.
+
+    On 2026-12-18 the NWS sent "A chance of rain after noon." at the start of the next eight periods, nights
+    included, each with a probability of 0 or 1 percent.  Only that contradiction is removed: a period without a
+    probability keeps its text, and so does one that states a chance in percent or mentions a hazard."""
+    text = period.get("detailedForecast") or ""
+    probability = period.get("probabilityOfPrecipitation")
+    probability = probability.get("value") if isinstance(probability, dict) else None
+    if isinstance(probability, bool) or not isinstance(probability, (int, float)):
+        return text
+    if not 0 <= probability < PRECIP_MENTION_PERCENT or "chance of precipitation is" in text.lower():
+        return text
+    match = _CHANCE_SENTENCE.match(text)
+    if match is None or _NEVER_DROPPED.search(match[0]) or not text[match.end():].strip():
+        return text
+    log(f"{period.get('name', '')}: left out {match[0].strip()!r}; the NWS gives a {probability:g} percent chance.")
+    return text[match.end():]
+
+
+def present_period_text():
+    """The stored forecast for the part of the day it is now ("" when the stored forecast is missing or old)."""
+    try:
+        if time.time() - os.path.getmtime(FORECAST_CACHE_FILE) > FORECAST_CACHE_STALE_HOURS * 3600:
+            return ""
+        with open(FORECAST_CACHE_FILE) as f:
+            periods = json.load(f)
+        now = datetime.now(timezone.utc)
+        for period in periods:
+            if datetime.fromisoformat(period["startTime"]) <= now < datetime.fromisoformat(period["endTime"]):
+                return speakable(speak_forecast([period]))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return ""
+
+
 def speak_forecast(periods):
     """Render a list of NWS period dicts into a single broadcast-ready
        string. Applies the precip merger and mph normalization."""
@@ -260,7 +279,7 @@ def speak_forecast(periods):
     mph_replaced = False
     for p in periods:
         name = p.get("name", "")
-        forecast = p.get("detailedForecast", "")
+        forecast = drop_contradicted_precip(p)
         if not forecast:
             continue
         try:
@@ -494,78 +513,51 @@ def merge_precip_clauses(period_name, forecast_text):
 
 # ---------------- ANNOUNCEMENT BUILDER ----------------
 
+def conditions_text():
+    """The current conditions, or "" when the station has no current observation."""
+    now = datetime.now(timezone.utc)
+    observation = observation_providers.current_observation(CFG, DATA_DIR, now, log=log)
+    if observation is None:
+        return "", None
+    sky, trend = conditions.read_sky(DATA_DIR, observation, now)
+    return (conditions.describe(observation, sky, trend, (IDENTITY.get("spoken_locality") or "").strip()),
+            observation.age_seconds(now))
+
+
 def build_announcement(mode, voice):
-    data = load_json(DATA_FILE)
-    smoothed = load_json(SMOOTHED_WIND_FILE)
-    sky = load_json(SKY_FILE)
-
-    temp_f = round(float(data.get("tempf", 0)))
-    feels_like = round(float(data.get("feels_like", temp_f)))
-    humidity = round(float(data.get("humidity", 0)))
-    pressure = round(float(data.get("baromrelin", 0)), 2)
-    rainfall = float(data.get("dailyrainin", 0))
-    hourly = float(data.get("hourlyrainin", 0))
-
-    wind_mph = round(smoothed.get("speed", data.get("windspeedmph", 0)))
-    wind_gst = round(smoothed.get("gust", data.get("windgustmph", 0)))
-    wind_dir = smoothed.get("dir", data.get("winddir", 0))
-    wind_compass = wind_direction_to_compass(wind_dir)
-
-    sky_condition = sky.get("condition", "clear").capitalize()
-    trend = sky.get("pressure_trend", "steady")
-
-    if feels_like != temp_f:
-        obs = f"Currently in Minneapolis it's {sky_condition} and {temp_f} degrees but it feels like {feels_like},"
-    else:
-        obs = f"Currently in Minneapolis it's {sky_condition} and {temp_f} degrees,"
-
-    if wind_gst < 1:
-        wind_str = "The wind is calm"
-    elif wind_gst < 3:
-        wind_str = "The wind is light and variable"
-    elif wind_gst == wind_mph:
-        wind_str = f"The wind is from the {wind_compass} at {wind_mph}"
-    else:
-        wind_str = f"The wind is from the {wind_compass} at {wind_mph} gusting to {wind_gst}"
-
-    announcement = (
-        f"{obs} with the humidity at {humidity} percent. {wind_str}, "
-        f"and the barometer is {pressure} inches and {trend}."
-    )
-
-    if rainfall >= 0.01:
-        rain_str = f" We've had {format_rainfall_inches(rainfall)} of rainfall since midnight."
-        if hourly >= 0.01:
-            rain_str += f" Of that, {format_rainfall_inches(hourly)} fell in the past hour."
-        announcement += rain_str
+    one_day = mode["identity"] is wx_products.CONDITIONS
+    current, age = "", None
+    if one_day or IDENTITY.get("forecast_include_conditions", True):
+        current, age = conditions_text()
 
     # Raises ForecastUnavailableError (propagated to main(), which
     # aborts the whole run without publishing anything) when no usable
     # forecast data exists this run -- see get_periods()'s docstring.
-    periods, source_kind, source_age_seconds, used_fallback = get_periods()
-    sliced = periods[: mode["periods"]]
-    forecast = speak_forecast(sliced)
+    # The one-day product is first of all the current conditions: it goes
+    # out with those alone when the forecast is what is missing.
+    try:
+        periods, source_kind, source_age_seconds, used_fallback = get_periods()
+    except ForecastUnavailableError as e:
+        if not (one_day and current):
+            raise
+        log(f"No usable forecast ({e}); the current conditions are announced without it.")
+        periods, source_kind, source_age_seconds, used_fallback = [], "derived_local", age, True
+
+    hour = station_now(CFG).hour
+    parts = [wx_announcement.opening(IDENTITY, voice, hour), current]
+    forecast = speak_forecast(periods[: mode["periods"]])
     if forecast:
-        announcement += f" {mode['intro']} {forecast}"
-
-    alert_block = _build_alert_block()
-    if alert_block:
-        announcement += f" {alert_block}"
-
-    amber_block = _build_amber_block()
-    if amber_block:
-        announcement += f" {amber_block}"
-
+        parts.append(f"{mode['intro']} {forecast}")
     # Signoff goes LAST so the whole piece -- forecast + optional
     # NWS alert detail + optional AMBER content -- lands under a single
     # announcer bow-out instead of the signoff sitting mid-message.
-    announcement += f" For Oak Grove Radio ninety-eight point five, {voice['signoff']}"
+    parts += [_build_alert_block(), _build_amber_block(), wx_announcement.closing(IDENTITY, voice, hour)]
     forecast_meta = {
         "source_kind": source_kind,
         "source_age_seconds": source_age_seconds,
         "used_fallback": used_fallback,
     }
-    return announcement, forecast_meta
+    return " ".join(part for part in parts if part), forecast_meta
 
 
 # Rotating connectors used to introduce each alert AFTER the first.
@@ -663,12 +655,17 @@ def _build_amber_block():
 
 # ---------------- AUDIO GENERATION ----------------
 
+def speakable(text):
+    for pattern, repl in PRONUNCIATION_MAP.items():
+        text = re.sub(pattern, repl, text, flags=re.IGNORECASE)
+    return text
+
+
 def generate_wav_with_piper(text, wav_path, voice):
     """Preserves the original name/signature for the caller below;
     synthesis itself is voices.synthesize()'s job, via the canonical
     shared TTS CLI -- see lib/voices.py."""
-    for pattern, repl in PRONUNCIATION_MAP.items():
-        text = re.sub(pattern, repl, text, flags=re.IGNORECASE)
+    text = speakable(text)
 
     ok = voices.synthesize(text, wav_path, voice)
     if ok:
@@ -689,7 +686,7 @@ def convert_to_flac(wav_file, flac_file, id3_title, product, voice=None):
     try:
         speech_audio.encode_flac(
             ["-i", wav_file], flac_file, speech_audio.gain_db_for(product, voice),
-            {"artist": ID3_ARTIST, "title": id3_title},
+            {"artist": CFG.get("audio_artist") or "", "title": id3_title},
         )
         log(f"Converted WAV to FLAC (44.1 kHz, stereo, calibrated): {flac_file}")
         return True
@@ -701,7 +698,7 @@ def convert_to_flac(wav_file, flac_file, id3_title, product, voice=None):
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Generate the Oak Grove Radio weather announcement.",
+        description="Generate the weather forecast announcement.",
     )
     parser.add_argument(
         "--mode",
@@ -723,6 +720,11 @@ def main():
     FLAC conversion, or delivery)."""
     args = parse_args()
     mode = MODES[args.mode]
+    product = mode["identity"]
+    if wx_products.switched_off(CFG, product):
+        log(f"{product.label} is turned off in the Weather settings. Nothing to do.")
+        nws_alerts.forget_alert_words(DATA_DIR, f"wx_forecast-{args.mode}")
+        return True
     try:
         voice_key, voice = resolve_voice(CFG, args.voice)
     except VoiceResolutionError as e:
@@ -751,9 +753,24 @@ def main():
             )
             return False
         log(f"Announcement: {announcement}")
+
+        def remember_alert_words():
+            try:
+                nws_alerts.record_alert_words(DATA_DIR, f"wx_forecast-{args.mode}", nws_alerts.DESCRIPTIONS,
+                                              ALERT_LINES, ["wx_forecast.py", *sys.argv[1:]])
+            except Exception as e:  # the next poll then has nothing to compare: the audio stays until its next render
+                log(f"Could not record the alert lines of the forecast: {e}")
+
+        published = LIBRARY_ROOT / mode["category_code"] / mode["dest_filename"]
+        if wx_products.confirm_unchanged(DATA_DIR, product, published, announcement, voice.get("logical_voice"),
+                                         id3_title):
+            log("The published audio already says this; it stays.")
+            remember_alert_words()
+            return True
         os.makedirs(tmp_dir, exist_ok=True)
 
-        synth_result = generate_wav_with_piper(announcement, output_wav, voice)
+        with wx_products.routine_speech_slot(DATA_DIR):
+            synth_result = generate_wav_with_piper(announcement, output_wav, voice)
         if not synth_result:
             notify(
                 f"wx_forecast ({args.mode}) FAILED",
@@ -778,11 +795,11 @@ def main():
             log(f"Delivery failed: {e}")
             notify(f"wx_forecast ({args.mode}) FAILED", f"Delivery failed: {e}")
             return False
+        remember_alert_words()
         try:
-            nws_alerts.record_alert_words(DATA_DIR, f"wx_forecast-{args.mode}", nws_alerts.DESCRIPTIONS,
-                                          ALERT_LINES, ["wx_forecast.py", *sys.argv[1:]])
-        except Exception as e:      # the next poll then has nothing to compare: the audio stays until its next render
-            log(f"Could not record the alert lines of the forecast: {e}")
+            wx_products.record_published(DATA_DIR, product, dest, announcement, voice.get("logical_voice"), id3_title)
+        except OSError as e:        # the next run then renders again
+            log(f"Could not record what the published audio says: {e}")
 
         log("=== Completed successfully ===")
         return True

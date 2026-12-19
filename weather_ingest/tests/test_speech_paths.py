@@ -108,7 +108,6 @@ class FilenameCategoryMetadataUnchangedTests(unittest.TestCase):
     def test_current_temp_category_and_filename(self):
         self.assertEqual(current_temp.CATEGORY_CODE, "WxTemp")
         self.assertEqual(current_temp.DEST_FILENAME, "current_temp.flac")
-        self.assertEqual(current_temp.ID3_ARTIST, "Oak Grove Radio")
 
     def test_wx_alert_category_and_filename(self):
         self.assertEqual(wx_alert.CATEGORY_CODE, "WxAlert")
@@ -331,7 +330,8 @@ class FailedCliOutputCannotProceedTests(unittest.TestCase):
 
     def test_current_temp_failed_synthesis_never_reaches_ffmpeg_or_delivery(self):
         with patch.object(current_temp, "load_weather_config", return_value=FAKE_CFG), \
-             patch.object(current_temp, "load_weather", return_value={"tempf": "50", "humidity": "40"}), \
+             patch.object(current_temp, "build_announcement", return_value=("It's 50 degrees.", "derived_local")), \
+             patch.object(current_temp.wx_products, "routine_speech_slot"), \
              patch.object(current_temp.voices, "synthesize", return_value=voices_fail()), \
              patch.object(current_temp, "convert_to_flac") as mock_convert, \
              patch.object(current_temp, "deliver") as mock_deliver, \

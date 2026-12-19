@@ -1,0 +1,240 @@
+[
+ {
+  "number": 1,
+  "name": "Tonight",
+  "startTime": "2026-12-18T18:00:00-06:00",
+  "endTime": "2026-12-19T06:00:00-06:00",
+  "isDaytime": false,
+  "temperature": 23,
+  "temperatureUnit": "F",
+  "probabilityOfPrecipitation": {
+   "unitCode": "wmoUnit:percent",
+   "value": 0
+  },
+  "windSpeed": "0 to 5 mph",
+  "windDirection": "SW",
+  "shortForecast": "Mostly Clear then Chance Light Rain",
+  "detailedForecast": "A chance of rain after noon. Mostly clear, with a low around 23. Southwest wind 0 to 5 mph."
+ },
+ {
+  "number": 2,
+  "name": "Saturday",
+  "startTime": "2026-12-19T06:00:00-06:00",
+  "endTime": "2026-12-19T18:00:00-06:00",
+  "isDaytime": true,
+  "temperature": 55,
+  "temperatureUnit": "F",
+  "probabilityOfPrecipitation": {
+   "unitCode": "wmoUnit:percent",
+   "value": 1
+  },
+  "windSpeed": "5 to 10 mph",
+  "windDirection": "SW",
+  "shortForecast": "Sunny then Chance Light Rain",
+  "detailedForecast": "A chance of rain after noon. Sunny, with a high near 55. Southwest wind 5 to 10 mph."
+ },
+ {
+  "number": 3,
+  "name": "Saturday Night",
+  "startTime": "2026-12-19T18:00:00-06:00",
+  "endTime": "2026-12-20T06:00:00-06:00",
+  "isDaytime": false,
+  "temperature": 32,
+  "temperatureUnit": "F",
+  "probabilityOfPrecipitation": {
+   "unitCode": "wmoUnit:percent",
+   "value": 0
+  },
+  "windSpeed": "0 to 5 mph",
+  "windDirection": "SW",
+  "shortForecast": "Mostly Clear then Chance Light Rain",
+  "detailedForecast": "A chance of rain after noon. Mostly clear, with a low around 32. Southwest wind 0 to 5 mph."
+ },
+ {
+  "number": 4,
+  "name": "Sunday",
+  "startTime": "2026-12-20T06:00:00-06:00",
+  "endTime": "2026-12-20T18:00:00-06:00",
+  "isDaytime": true,
+  "temperature": 59,
+  "temperatureUnit": "F",
+  "probabilityOfPrecipitation": {
+   "unitCode": "wmoUnit:percent",
+   "value": 0
+  },
+  "windSpeed": "5 mph",
+  "windDirection": "SW",
+  "shortForecast": "Sunny then Chance Light Rain",
+  "detailedForecast": "A chance of rain after noon. Sunny, with a high near 59. Southwest wind around 5 mph."
+ },
+ {
+  "number": 5,
+  "name": "Sunday Night",
+  "startTime": "2026-12-20T18:00:00-06:00",
+  "endTime": "2026-12-21T06:00:00-06:00",
+  "isDaytime": false,
+  "temperature": 35,
+  "temperatureUnit": "F",
+  "probabilityOfPrecipitation": {
+   "unitCode": "wmoUnit:percent",
+   "value": 0
+  },
+  "windSpeed": "5 to 10 mph",
+  "windDirection": "S",
+  "shortForecast": "Mostly Clear then Chance Light Rain",
+  "detailedForecast": "A chance of rain after noon. Mostly clear, with a low around 35. South wind 5 to 10 mph."
+ },
+ {
+  "number": 6,
+  "name": "Monday",
+  "startTime": "2026-12-21T06:00:00-06:00",
+  "endTime": "2026-12-21T18:00:00-06:00",
+  "isDaytime": true,
+  "temperature": 63,
+  "temperatureUnit": "F",
+  "probabilityOfPrecipitation": {
+   "unitCode": "wmoUnit:percent",
+   "value": 0
+  },
+  "windSpeed": "10 to 20 mph",
+  "windDirection": "S",
+  "shortForecast": "Mostly Sunny then Chance Light Rain",
+  "detailedForecast": "A chance of rain after noon. Mostly sunny, with a high near 63. South wind 10 to 20 mph, with gusts as high as 40 mph."
+ },
+ {
+  "number": 7,
+  "name": "Monday Night",
+  "startTime": "2026-12-21T18:00:00-06:00",
+  "endTime": "2026-12-22T06:00:00-06:00",
+  "isDaytime": false,
+  "temperature": 37,
+  "temperatureUnit": "F",
+  "probabilityOfPrecipitation": {
+   "unitCode": "wmoUnit:percent",
+   "value": 0
+  },
+  "windSpeed": "10 to 20 mph",
+  "windDirection": "SW",
+  "shortForecast": "Mostly Cloudy then Chance Light Rain",
+  "detailedForecast": "A chance of rain after noon. Mostly cloudy, with a low around 37. Southwest wind 10 to 20 mph, with gusts as high as 35 mph."
+ },
+ {
+  "number": 8,
+  "name": "Tuesday",
+  "startTime": "2026-12-22T06:00:00-06:00",
+  "endTime": "2026-12-22T18:00:00-06:00",
+  "isDaytime": true,
+  "temperature": 49,
+  "temperatureUnit": "F",
+  "probabilityOfPrecipitation": {
+   "unitCode": "wmoUnit:percent",
+   "value": 31
+  },
+  "windSpeed": "10 to 15 mph",
+  "windDirection": "NW",
+  "shortForecast": "Mostly Sunny then Chance Light Rain",
+  "detailedForecast": "A chance of rain after noon. Mostly sunny, with a high near 49. Northwest wind 10 to 15 mph, with gusts as high as 30 mph. Chance of precipitation is 30%."
+ },
+ {
+  "number": 9,
+  "name": "Tuesday Night",
+  "startTime": "2026-12-22T18:00:00-06:00",
+  "endTime": "2026-12-23T06:00:00-06:00",
+  "isDaytime": false,
+  "temperature": 16,
+  "temperatureUnit": "F",
+  "probabilityOfPrecipitation": {
+   "unitCode": "wmoUnit:percent",
+   "value": 66
+  },
+  "windSpeed": "15 to 20 mph",
+  "windDirection": "N",
+  "shortForecast": "Rain And Snow Likely",
+  "detailedForecast": "Rain and snow likely. Mostly cloudy, with a low around 16. North wind 15 to 20 mph, with gusts as high as 35 mph. Chance of precipitation is 70%. New snow accumulation of 1 to 3 inches possible."
+ },
+ {
+  "number": 10,
+  "name": "Wednesday",
+  "startTime": "2026-12-23T06:00:00-06:00",
+  "endTime": "2026-12-23T18:00:00-06:00",
+  "isDaytime": true,
+  "temperature": 33,
+  "temperatureUnit": "F",
+  "probabilityOfPrecipitation": {
+   "unitCode": "wmoUnit:percent",
+   "value": 14
+  },
+  "windSpeed": "15 to 25 mph",
+  "windDirection": "NW",
+  "shortForecast": "Partly Sunny",
+  "detailedForecast": "Partly sunny, with a high near 33."
+ },
+ {
+  "number": 11,
+  "name": "Wednesday Night",
+  "startTime": "2026-12-23T18:00:00-06:00",
+  "endTime": "2026-12-24T06:00:00-06:00",
+  "isDaytime": false,
+  "temperature": 13,
+  "temperatureUnit": "F",
+  "probabilityOfPrecipitation": {
+   "unitCode": "wmoUnit:percent",
+   "value": 0
+  },
+  "windSpeed": "5 to 10 mph",
+  "windDirection": "NW",
+  "shortForecast": "Partly Cloudy",
+  "detailedForecast": "Partly cloudy, with a low around 13."
+ },
+ {
+  "number": 12,
+  "name": "Thursday",
+  "startTime": "2026-12-24T06:00:00-06:00",
+  "endTime": "2026-12-24T18:00:00-06:00",
+  "isDaytime": true,
+  "temperature": 35,
+  "temperatureUnit": "F",
+  "probabilityOfPrecipitation": {
+   "unitCode": "wmoUnit:percent",
+   "value": 0
+  },
+  "windSpeed": "10 to 15 mph",
+  "windDirection": "W",
+  "shortForecast": "Sunny",
+  "detailedForecast": "Sunny, with a high near 35."
+ },
+ {
+  "number": 13,
+  "name": "Thursday Night",
+  "startTime": "2026-12-24T18:00:00-06:00",
+  "endTime": "2026-12-25T06:00:00-06:00",
+  "isDaytime": false,
+  "temperature": 14,
+  "temperatureUnit": "F",
+  "probabilityOfPrecipitation": {
+   "unitCode": "wmoUnit:percent",
+   "value": 0
+  },
+  "windSpeed": "5 mph",
+  "windDirection": "W",
+  "shortForecast": "Mostly Clear",
+  "detailedForecast": "Mostly clear, with a low around 14."
+ },
+ {
+  "number": 14,
+  "name": "Christmas Day",
+  "startTime": "2026-12-25T06:00:00-06:00",
+  "endTime": "2026-12-25T18:00:00-06:00",
+  "isDaytime": true,
+  "temperature": 42,
+  "temperatureUnit": "F",
+  "probabilityOfPrecipitation": {
+   "unitCode": "wmoUnit:percent",
+   "value": 0
+  },
+  "windSpeed": "5 mph",
+  "windDirection": "W",
+  "shortForecast": "Sunny",
+  "detailedForecast": "Sunny, with a high near 42."
+ }
+]

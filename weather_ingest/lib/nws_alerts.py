@@ -874,6 +874,14 @@ def record_alert_words(data_dir, product, kind, lines, argv):
                                {"product": product, "kind": kind, "lines": list(lines), "argv": list(argv)})
 
 
+def forget_alert_words(data_dir, product):
+    """``product`` was turned off: its last audio is no longer this station's concern, so it is not rendered again."""
+    path = Path(data_dir) / ALERT_WORDS_DIRNAME / f"{product}.json"
+    record, _error = wx_alert_state.read_state(path)
+    if record and record.get("lines"):
+        wx_alert_state.write_state(path, {**record, "lines": []})
+
+
 def stale_routine_products(data_dir, now):
     """``[(product, argv)]``: products whose delivered audio speaks alert lines that are no longer current."""
     directory = Path(data_dir) / ALERT_WORDS_DIRNAME

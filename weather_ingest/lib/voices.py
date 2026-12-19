@@ -144,6 +144,16 @@ def voice_for_hour(hour, voice_schedule):
     return hour_to_slot[hour]
 
 
+def station_now(cfg):
+    """The time at the station (its Station Time setting); the system's local time when that is unknown."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    try:
+        return datetime.now(ZoneInfo(cfg["station_timezone"]))
+    except (KeyError, TypeError, ValueError, OSError):      # ZoneInfoNotFoundError is a KeyError
+        return datetime.now()
+
+
 def resolve_voice(cfg, requested_slot, *, now=None):
     """Returns (slot, voice) where voice is a dict with "slot",
     "logical_voice" (the ONLY identity ever passed to synthesize()),
@@ -157,9 +167,7 @@ def resolve_voice(cfg, requested_slot, *, now=None):
     requested_slot is an arbitrary nonblank persona slot key, or "auto",
     which resolves the current
     slot from cfg["voice_schedule"] via voice_for_hour()). `now` is an
-    optional datetime for tests; defaults to the current local time
-    (this project runs without TZ-aware datetimes, same as its own
-    historical current_temp.py/wx_forecast.py callers)."""
+    optional datetime for tests; defaults to the station's own time."""
     if not isinstance(cfg, dict):
         raise VoiceResolutionError("weather configuration is missing or malformed")
     if not isinstance(requested_slot, str) or not requested_slot.strip():
@@ -172,8 +180,7 @@ def resolve_voice(cfg, requested_slot, *, now=None):
             raise VoiceResolutionError(
                 "weather configuration has no voice_schedule -- cannot resolve 'auto'"
             )
-        from datetime import datetime
-        hour = (now or datetime.now()).hour
+        hour = (now or station_now(cfg)).hour
         try:
             slot = voice_for_hour(hour, schedule)
         except ScheduleError as exc:
