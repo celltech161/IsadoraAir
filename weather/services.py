@@ -4,7 +4,7 @@ Ported from a Flask receiver + wind-smoother subprocess pair. Folded
 into Django as plain function calls instead of a second web service +
 a subprocess-per-POST: both are cheap, pure-Python, sub-millisecond
 operations over small JSON files, so there's nothing here that
-benefits from a separate process the way Piper/ffmpeg-based work does.
+benefits from a separate process the way speech synthesis does.
 
 Data files live under DATA_DIR (settings.WEATHER_DATA_DIR), read and
 written by both this module (via the Django view, running as the
@@ -13,6 +13,8 @@ same user in their dedicated environment) -- the same
 shared-directory convention as syndicated-ingest/lib.
 """
 
+import hmac
+import ipaddress
 import json
 import math
 import os
@@ -21,6 +23,8 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 from django.conf import settings
+
+from isadoraair import wx_observations, wx_station_config
 
 DATA_DIR = Path(getattr(settings, "WEATHER_DATA_DIR", "/var/lib/isadoraair/weather"))
 
@@ -63,10 +67,70 @@ def safe_write_json(path, obj):
         raise
 
 
+#: A report is a few dozen short fields (under 1 KB).
+MAX_REPORT_BYTES = 16 * 1024
+MAX_REPORT_FIELDS = 200
+#: Sent by the gateway to identify itself, never needed again: not stored.
+SECRET_REPORT_FIELDS = frozenset({"passkey"})
+REFUSAL_RECORD_INTERVAL = timedelta(minutes=1)
+
+
+class GatewayRefused(Exception):
+    """This report is not accepted. ``reason`` is a fixed phrase without anything from the request."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def check_gateway_request(payload, client_address):
+    """Raise GatewayRefused unless this station takes reports from this sender.
+
+    The station has to use a gateway (an upgraded station that has not chosen a source still does), and the sender
+    has to satisfy the restrictions of the station-local file, when there are any. A file that cannot be used
+    refuses: a typing mistake must not quietly open the door."""
+    from .models import WeatherConfig
+
+    provider = WeatherConfig.objects.filter(pk=1).values_list("observation_provider", flat=True).first()
+    if provider not in (None, wx_observations.UNSELECTED, wx_observations.GW3000):
+        raise GatewayRefused("this station does not use a gateway")
+    local = wx_station_config.load(settings.IWEATHER_STATION_CONFIG)
+    if local.state == wx_station_config.INVALID:
+        raise GatewayRefused("the station-local iWeather file is not usable")
+    if local.allowed_networks:
+        try:
+            address = ipaddress.ip_address(client_address or "")
+        except ValueError:
+            raise GatewayRefused("the sender's address is not known") from None
+        if not any(address in network for network in local.allowed_networks):
+            raise GatewayRefused("the sender is not in an allowed network")
+    if local.passkey:
+        sent = next((str(value) for name, value in payload.items() if name.lower() == "passkey"), "")
+        if not hmac.compare_digest(sent.encode(), local.passkey.encode()):
+            raise GatewayRefused("the passkey does not match")
+
+
+def note_refusal(reason):
+    """Keep the latest refusal for Weather Health, at most once a minute whatever is sent."""
+    path, now = DATA_DIR / wx_observations.GATEWAY_REFUSED_FILENAME, datetime.now(timezone.utc)
+    try:
+        if now.timestamp() - path.stat().st_mtime < REFUSAL_RECORD_INTERVAL.total_seconds():
+            return
+    except OSError:
+        pass
+    try:
+        safe_write_json(path, {"refused_at": now.isoformat(), "reason": reason})
+    except OSError:
+        pass
+
+
 def record_gateway_payload(payload):
     """Write latest_weather.json and append to the rolling wind history.
-    Returns the payload with its injected timestamp."""
-    payload = dict(payload)
+    Returns the payload with its injected timestamp. Only plain values are
+    kept, and never the gateway's passkey."""
+    payload = {str(name): value for name, value in payload.items()
+               if str(name).lower() not in SECRET_REPORT_FIELDS
+               and (value is None or isinstance(value, (str, int, float)))}
     payload["timestamp"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     safe_write_json(LATEST_WEATHER_FILE, payload)
     _update_wind_history(payload)
@@ -75,12 +139,13 @@ def record_gateway_payload(payload):
 
 def _update_wind_history(payload):
     now = datetime.now(timezone.utc)
-    entry = {
-        "time": now.isoformat(),
-        "dir": float(payload.get("winddir", 0)),
-        "speed": float(payload.get("windspeedmph", 0)),
-        "gust": float(payload.get("windgustmph", 0)),
-    }
+    values, _dropped = wx_observations.clean_values({
+        "wind_direction_deg": payload.get("winddir"), "wind_speed_mph": payload.get("windspeedmph"),
+        "wind_gust_mph": payload.get("windgustmph")})
+    if "wind_speed_mph" not in values:
+        return                      # no reading is not a calm: it must not enter the history as zero
+    entry = {"time": now.isoformat(), "dir": values.get("wind_direction_deg"), "speed": values["wind_speed_mph"],
+             "gust": values.get("wind_gust_mph")}
 
     # The lock spans the full read-filter-append-write cycle -- narrower
     # scope would reopen the race this exists to prevent (two concurrent
@@ -163,15 +228,16 @@ def smooth_wind():
         weights.append(weight)
 
     samples = [entry for _t, entry in timed_samples]
-    speeds = [float(s.get("speed", 0)) for s in samples]
-    gusts = [float(s.get("gust", 0)) for s in samples]
-    dirs = [float(s.get("dir", 0)) for s in samples]
+    speeds = [float(s["speed"]) for s in samples if s.get("speed") is not None]
+    gusts = [float(s["gust"]) for s in samples if s.get("gust") is not None]
+    directed = [(float(s["dir"]), weight) for s, weight in zip(samples, weights) if s.get("dir") is not None]
 
     smoothed = {
         "time": now.isoformat().replace("+00:00", "Z"),
-        "speed": round(max(speeds), 1) if speeds else 0.0,
-        "gust": round(max(gusts), 1) if gusts else 0.0,
-        "dir": round(_average_wind_direction(dirs, weights), 1) if dirs else 0.0,
+        "speed": round(max(speeds), 1) if speeds else None,
+        "gust": round(max(gusts), 1) if gusts else None,
+        "dir": round(_average_wind_direction([d for d, _w in directed], [w for _d, w in directed]), 1)
+               if directed else None,
     }
     safe_write_json(SMOOTHED_WIND_FILE, smoothed)
     return smoothed

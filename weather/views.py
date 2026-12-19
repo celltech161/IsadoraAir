@@ -12,23 +12,41 @@ from weather import services
 @csrf_exempt
 @require_http_methods(["POST"])
 def api_gw3000_ingest(request):
-    """Public webhook endpoint for a GW3000/Ecowitt weather gateway.
-    (login_not_required) because the caller is the physical Ecowitt/GW3000
-    gateway hardware, which can't authenticate -- same reasoning as any
-    other hardware-facing webhook. Ecowitt gateways POST form-encoded
-    fields by default, so form data is checked first; JSON is accepted
-    too in case that's ever reconfigured."""
+    """The local GW3000/Ecowitt gateway's report. (login_not_required)
+    because the gateway cannot log in; who may report is decided by
+    services.check_gateway_request() instead. Ecowitt gateways POST
+    form-encoded fields by default, so form data is checked first; JSON is
+    accepted too in case that's ever reconfigured."""
+    try:
+        size = int(request.META.get("CONTENT_LENGTH") or 0)
+    except ValueError:
+        size = services.MAX_REPORT_BYTES + 1
+    if size > services.MAX_REPORT_BYTES:
+        return JsonResponse({"error": "Report too large"}, status=413)
     if request.content_type == "application/json":
         try:
             payload = json.loads(request.body)
-        except (json.JSONDecodeError, ValueError):
+        except ValueError:
             payload = None
     else:
         payload = request.POST.dict()
 
-    if not isinstance(payload, dict) or not payload:
+    if not isinstance(payload, dict) or not 0 < len(payload) <= services.MAX_REPORT_FIELDS:
         return JsonResponse({"error": "Bad Request"}, status=400)
+
+    try:
+        services.check_gateway_request(payload, _client_address(request))
+    except services.GatewayRefused as refused:
+        services.note_refusal(refused.reason)
+        return JsonResponse({"error": "Forbidden"}, status=403)
 
     services.record_gateway_payload(payload)
     services.smooth_wind()
     return JsonResponse({"ok": True})
+
+
+def _client_address(request):
+    """The sender. nginx is the only client that connects from this computer, and it sets X-Real-IP itself, replacing
+    whatever the sender put there; from any other peer the header proves nothing and is ignored."""
+    peer = request.META.get("REMOTE_ADDR", "")
+    return request.headers.get("X-Real-IP", peer) if peer in ("127.0.0.1", "::1", "") else peer
