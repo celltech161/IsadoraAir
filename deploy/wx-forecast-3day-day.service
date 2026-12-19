@@ -1,5 +1,5 @@
 [Unit]
-Description=3-day forecast announcer, day voice (Piper TTS -> WxForecast)
+Description=3-day forecast announcer, day voice (shared station TTS -> WxForecast)
 After=network-online.target
 Wants=network-online.target
 

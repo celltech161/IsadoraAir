@@ -1,5 +1,5 @@
 [Unit]
-Description=Current temperature announcer (Piper TTS -> WxTemp)
+Description=Current temperature announcer (shared station TTS -> WxTemp)
 After=network-online.target
 Wants=network-online.target
 
