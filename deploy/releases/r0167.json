@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "release_id": "r0167",
+  "previous_release_id": "r0166",
+  "minimum_updater_protocol_version": 5,
+  "summary": "iWeather Release B: per-station observation source (GW3000 gateway, NWS station or none), optional NWS stand-in for a silent gateway, station-owned spoken identity and product switches, gateway receiver passkey and network restrictions, source-aware Weather Health, provisioning tool. One additive migration, weather.0011; Gunicorn and Monitoring restarts, no engine restart; from r0166 only. Save KOGR's gateway passkey first. Follow docs/releases/r0167_installation.md. No static collection.",
+  "migrations_required": [
+    "weather.0011_iweather_observations_identity"
+  ],
+  "migration_compatibility": "additive",
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-monitoring"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0166",
+  "protected_runtime": null
+}
