@@ -146,7 +146,7 @@ Timer-driven jobs (fire on a schedule, exit):
 | `isadoraair-mitd-prep.timer` | Weekly (Mon 10:15) MITD show file staging |
 | `isadoraair-engine-boot-restart.timer` | Once, ~50s after boot — force-restarts the engine if silence is detected on first startup |
 | `syndicated-*.timer` (20+) | Per-show ingestion on each source's real broadcast schedule — needs the separate syndicated-ingest scripts + venv at `@@SYNDICATED_ROOT@@` |
-| `wx-*.timer` | Weather data + alert-beep checks — needs `@@WEATHER_ROOT@@` |
+| `wx-*.timer` | Weather data + alert-beep checks — needs `@@WEATHER_ROOT@@`. For an existing station use `provision_iweather.py` (docs/IWEATHER_PROVISIONING.md) |
 | `ogremote-poll.timer` / `ogremote-urgent-replay.timer` | Remote content polling + urgent-replay dispatch — needs `@@OGREMOTE_ROOT@@` |
 | `syndicated-bsky-post.timer` | Every 2 minutes: now-playing → Bluesky |
 

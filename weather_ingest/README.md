@@ -13,6 +13,7 @@ canonical logical-voice TTS surface at
 ## What it does
 
 - `current_temp.py` -- current temperature announcer (shared logical TTS).
+  Without a current temperature it gives the present part of the forecast.
 - `wx_forecast.py` -- 1-day/3-day forecast announcements; persona
   selection is automatic from `WeatherConfig.voice_schedule`.
 - `update_local_wx_data.py` -- polls/refreshes the shared weather cache
@@ -20,6 +21,10 @@ canonical logical-voice TTS surface at
   alerts of one or more counties (`lib/nws_alerts.py`; rules in
   `docs/WEATHER_ALERT_COMBINED.md`, "Multi-county NWS alerts"). Alerts
   do not depend on the local observations.
+- `lib/observation_providers.py` -- where observations come from: the
+  station's own GW3000 gateway, an NWS station, or none. One driver per
+  source, one common form (`isadoraair/wx_observations.py`). Operator
+  documentation: `docs/IWEATHER_OBSERVATIONS.md`.
 - `wx_alert.py` / `wx_alert_beep.py` -- watch/warning detection and the
   on-air alert beep (fires an IsadoraAir FX Cart through the playback
   engine).
@@ -43,7 +48,8 @@ legacy unit filenames do not define persona semantics.
 with no `--system-site-packages`. On a canonical installation it
 lives under `/opt/isadoraair/weather_ingest/venv`.
 
-Recreate it:
+Recreate it (or use `deploy/provision_iweather.py`, see
+`docs/IWEATHER_PROVISIONING.md`):
 
 ```bash
 python3 -m venv venv
