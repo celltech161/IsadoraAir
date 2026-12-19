@@ -1,8 +1,10 @@
 # r0167 installation, Weather coordination and acceptance
 
 Use the protected Update Center job from a clean, accepted r0166 at `90c2a9bfa8ec35cefa49e17b12e9c9f73dff6ede`.
-Obtain the published r0167 SHA and manifest digest from the authorized release record. **The operator must
-coordinate Weather separately from Update Center.** The Bash blocks apply to the reviewed KOGR inventory. On any
+Obtain the published r0167 SHA and manifest digest from the authorized release record. Update Center installs the
+release commit, `ac114c80dbb0c217e7bee571ce177e5c0ef4d876`, which introduced the manifest. This runbook was corrected
+after that commit: **read it from GitHub `main`, not from the installed checkout**, whose copy is the earlier one.
+**The operator must coordinate Weather separately from Update Center.** The Bash blocks apply to the reviewed KOGR inventory. On any
 other station, adapt and verify the inventory under that station's own authorization. **Installing at WRJE is a
 separate procedure with its own authorization** ([WRJE plan](#wrje-acceptance-plan-separate-authorization)). Keep this
 guide available outside the live checkout before starting.
@@ -68,7 +70,9 @@ EOF
 
 2. **Station identity.** KOGR's spoken name, frequency and place are filled in once, automatically, only when Station
    Info has the call letters `KOGR-LP` and Weather Configuration has KOGR's home county and forecast grid (both read
-   2026-12-18). Recheck at the window, because nothing is filled in where wording has already been set.
+   2026-12-18). Recheck at the window, because nothing is filled in where wording has already been set. The filling in
+   is done by `manage.py dump_weather_config` (every Weather job runs it) or by opening Weather Configuration in the
+   Admin. Reading the configuration in a shell, as below, does not do it.
 
 ```bash
 (cd /opt/isadoraair && ./venv/bin/python manage.py shell -c '
@@ -339,7 +343,9 @@ wx_assets > "$wxdir/assets.installed" && cat "$wxdir/assets.installed"
 **Gateway receiver and passkey.** Wait for the next gateway report (16 to 60 seconds after Gunicorn is up), then
 compare `assets.installed` with `assets.before`. Require:
 - the gateway report age under one minute and **no `gateway_refused.json`** (or none newer than the restart);
-- the stored report **no longer contains a PASSKEY**, and neither does `processed_weather.json`;
+- the stored report `latest_weather.json` **no longer contains a PASSKEY** (`PASSKEY in stored report False`).
+  `processed_weather.json` may still hold the copy r0166 wrote: only the weather job rewrites it, and that job is
+  still paused. It is checked after the restore, not here;
 - `iweather.json` unchanged (`root:<service group> 640`, same size);
 - if a refusal is recorded, Weather Health names the reason: compare the file with the proven passkey of
   prerequisite 1 and correct only the file.
@@ -348,10 +354,21 @@ compare `assets.installed` with `assets.before`. Require:
 - `nws_alert_zone`, `nws_alert_areas`, the beep settings and timed reminders **unchanged** from `assets.before`;
 - `observation_provider` empty (Not chosen yet), the three product settings empty (As before), the fallback off, the
   NWS contact empty and the NWS observation station empty;
-- `identity_seeded` true after the first configuration read, with the spoken station name, frequency and locality
-  filled in with KOGR's own words, and the greeting off, no introduction and no signoff;
+- the spoken identity not yet filled in unless the Admin page has been opened (see **Station identity** below);
 - each Weather category's `analysis_backend` and the global analysis backend unchanged;
 - Tracks 37635, 37636 and 37637 with the same IDs and paths.
+
+**Station identity (before the restore).** Fill it in now, so that it is checked before any product is rendered. An
+ordinary configuration read does not do this. The command prints the whole configuration, so discard its output:
+
+```bash
+(cd /opt/isadoraair && ./venv/bin/python manage.py dump_weather_config > /dev/null) && wx_assets > "$wxdir/assets.seeded" && cat "$wxdir/assets.seeded"
+```
+
+Require `identity_seeded` true, `spoken_station_name` `Oak Grove Radio`, `spoken_frequency`
+`ninety-eight point five`, `spoken_locality` `Minneapolis`, the greeting off, and no introduction or signoff. If the
+three spoken values are empty, the station was not recognised and will not be filled in later: enter them in Weather
+Configuration (Station and On-Air Identity), save, and check again before restoring the timers.
 
 Resolve any remaining journal before resuming producers. Only after these checks, restore the captured active set:
 
@@ -376,10 +393,15 @@ wx_restore
 (cd /opt/isadoraair && ./venv/bin/python manage.py weather_diagnostics)
 systemctl show wx-update-local-data.service amber-alert-poll.service -p Result -p ExecMainStatus -p ExecMainExitTimestamp
 wx_assets > "$wxdir/assets.firstpoll" && cat "$wxdir/assets.firstpoll"
+stat -c '%y %n' /var/lib/isadoraair/weather/processed_weather.json
 ```
 
 Require all of the following:
 - **Poll results.** The NWS and AMBER poll services exited successfully after the restore time.
+- **Processed report.** After the first successful `wx-update-local-data` run since the restore,
+  `processed_weather.json` has been modified since the restore and holds no PASSKEY
+  (`processed_weather.json PASSKEY False`). A run without a current gateway report does not rewrite the file: check
+  again after a run that had one.
 - **Coverage.** `nws_alert_coverage` is ready, the last complete answer is fresh and there is no local publication
   failure. Alert settings and the alert record agree with `assets.before`.
 - **Observation Source.** The line reads as for a gateway station that has not chosen yet and receives reports
@@ -430,8 +452,9 @@ Record:
 - the successful job, the migration and refreshed process evidence, including the **unchanged engine process**;
 - healthy downstream audio and uninterrupted playout;
 - restored timer states and schedules, resumed polling and analysis;
-- the passkey requirement: the saved file present and accepted, no PASSKEY left in the stored reports, reports
-  accepted without a refusal;
+- the passkey requirement: the saved file present and accepted, reports accepted without a refusal, no PASSKEY in
+  `latest_weather.json` after the first accepted report, and none in `processed_weather.json` after the first
+  successful weather processing cycle following the restore;
 - the first poll verification above, and an empty journal inventory.
 
 ### Stage B — existing operation, identity and Track preservation (natural runs only)
