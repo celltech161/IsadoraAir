@@ -6,9 +6,15 @@ from pathlib import Path
 from django.test import TestCase
 
 from weather.diagnostics import GENERATED_ARTIFACTS, get_weather_diagnostics
-from weather.models import WeatherConfig
 
-from .test_diagnostics import NOW, make_category, make_track, write_json, write_matching_provenance
+from .test_diagnostics import (
+    NOW,
+    make_category,
+    make_track,
+    use_gateway_station,
+    write_json,
+    write_matching_provenance,
+)
 
 
 class FlacDiagnosticsTests(TestCase):
@@ -18,7 +24,7 @@ class FlacDiagnosticsTests(TestCase):
         self.data = tempfile.TemporaryDirectory(prefix="isadoraair-wxdiag-flacdata-")
         self.addCleanup(self.data.cleanup)
         self.library_root, self.data_dir = Path(self.lib.name), Path(self.data.name)
-        WeatherConfig.load()
+        use_gateway_station()
         self.category = make_category("WxTemp")
 
     def snapshot(self):

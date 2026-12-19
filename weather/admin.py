@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from adminsortable2.admin import SortableAdminMixin
+from django.conf import settings
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import HttpResponseRedirect
@@ -8,10 +9,10 @@ from django.template.response import TemplateResponse
 from django.urls import path, reverse
 from django.utils.html import format_html, format_html_join
 
-from isadoraair import env_admin, env_config, nws_counties
+from isadoraair import env_admin, env_config, nws_counties, wx_observations, wx_station_config
 from monitoring.services.config_audit import emit_config_change_event
 
-from . import alert_types
+from . import alert_types, identity
 from .diagnostics import get_weather_diagnostics
 from .forms import WeatherConfigForm
 from .models import (
@@ -21,7 +22,7 @@ from .models import (
     WeatherVoicePersona,
     normalize_alert_sound_trigger_events,
 )
-from .nws_discovery import NWSDiscoveryError, fetch_nws_point
+from .nws_discovery import NWSDiscoveryError, fetch_nearby_stations, fetch_nws_point, fetch_station
 from .setup_status import render_setup_status
 from .voice_schedule import ScheduleError, expand_to_hours
 
@@ -39,6 +40,11 @@ _WEATHER_CONFIG_AUDIT_FIELDS = (
     "alert_sound_enabled", "alert_sound_cart",
     "alert_sound_interval_seconds", "alert_sound_trigger_events",
     "alert_confirmation_required", "alert_types_seeded",
+    "observation_provider", "nws_observation_station",
+    "spoken_station_name", "spoken_frequency", "spoken_locality",
+    "time_of_day_greeting", "forecast_intro", "forecast_signoff", "forecast_include_conditions",
+    "temperature_product_enabled", "conditions_product_enabled", "forecast_product_enabled",
+    "identity_seeded",
 )
 _WEATHER_CONFIG_APPLY_MODES = {
     "station_lat": "next_weather_ingest_cycle",
@@ -64,6 +70,12 @@ _WEATHER_CONFIG_APPLY_MODES = {
     "alert_sound_trigger_events": "next_weather_ingest_cycle",
     "alert_confirmation_required": "next_weather_ingest_cycle",
     "alert_types_seeded": "next_weather_ingest_cycle",
+    "observation_provider": "next_weather_ingest_cycle",
+    "nws_observation_station": "next_weather_ingest_cycle",
+    **{field: "next_announcement" for field in (
+        "spoken_station_name", "spoken_frequency", "spoken_locality", "time_of_day_greeting", "forecast_intro",
+        "forecast_signoff", "forecast_include_conditions", "temperature_product_enabled",
+        "conditions_product_enabled", "forecast_product_enabled", "identity_seeded")},
 }
 _WEATHER_PRIVATE_AUDIT_FIELDS = frozenset({"notify_email"})
 
@@ -315,6 +327,10 @@ def _audit_weather_config_change(
     )
 
 
+def _nws_user_agent():
+    return wx_station_config.load(settings.IWEATHER_STATION_CONFIG).user_agent
+
+
 def _weather_schedule_reference_status():
     """The one place that decides whether the current Weather announcer
     schedule can be trusted to say a persona slot is safe to delete.
@@ -470,11 +486,20 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                             "every page load -- reload the page to recheck. This panel never "
                             "changes anything; the ordinary form below is unaffected by it.",
         }),
-        ("Station Location", {
-            "fields": ["station_lat", "station_lon"],
+        ("Station and On-Air Identity", {
+            "fields": ["spoken_station_name", "spoken_frequency", "spoken_locality", "time_of_day_greeting",
+                       "forecast_intro", "forecast_signoff", "identity_preview", "station_lat", "station_lon"],
+            "description": "How forecasts name the station, and where it is. The station's time zone is set once for "
+                            "all of IsadoraAir under Station Time, and its legal name and call letters under "
+                            "Station Info.",
         }),
-        ("NWS Setup", {
-            "fields": ["nws_summary"],
+        ("Observation Source", {
+            "fields": ["observation_provider", "nws_observation_station", "observation_summary"],
+            "description": "Where the current temperature, humidity and wind come from. Forecasts and NWS alerts do "
+                            "not depend on this: they work without any observations.",
+        }),
+        ("Forecast", {
+            "fields": ["nws_summary", "forecast_include_conditions"],
             "description": "The manual office/grid/alert-zone values below (Advanced Weather "
                             "Settings) are what weather_ingest actually reads. Discovery here "
                             "only assists filling them in from your station's coordinates -- it "
@@ -489,11 +514,6 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                             "minutes. AMBER alerts have their own six-digit SAME area codes and are not changed "
                             "here.",
         }),
-        ("Announcer Voices", {
-            "fields": ["announcer_summary", "voice_schedule"],
-            "description": "Click an hour to assign the announcer on duty for that hour, "
-                            "station-local time.",
-        }),
         ("Alert Beep", {
             "fields": ["alert_sound_enabled", "alert_sound_cart", "alert_sound_interval_minutes",
                        "alert_sound_trigger_events_text"],
@@ -507,6 +527,18 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                             "cart's own filepath, gain, and retrigger mode are set on the FX "
                             "Cart itself (Library -> FX Carts), not here.",
         }),
+        ("Announcer Voices", {
+            "fields": ["announcer_summary", "voice_schedule"],
+            "description": "Click an hour to assign the announcer on duty for that hour, "
+                            "station-local time.",
+        }),
+        ("Audio Products", {
+            "fields": ["temperature_product_enabled", "conditions_product_enabled", "forecast_product_enabled"],
+            "description": "Which routine announcements this station makes. Each also needs its timer on this "
+                            "computer (see the iWeather provisioning documentation). Turning one off stops making "
+                            "new audio; take its category out of your rotations as well, because audio already in "
+                            "the library stays there.",
+        }),
         ("Notifications", {
             "fields": ["notify_email"],
         }),
@@ -519,20 +551,23 @@ class WeatherConfigAdmin(admin.ModelAdmin):
             "fields": ["sun_alt_threshold_deg", "nws_forecast_office",
                        "nws_forecast_grid_x", "nws_forecast_grid_y", "nws_cloud_stations"],
             "classes": ["collapse"],
-            "description": "Manual overrides -- fully editable by hand at any time. NWS Setup's "
+            "description": "Manual overrides -- fully editable by hand at any time. Forecast's "
                             "discovery action can fill the home county and nws_forecast_office/"
                             "nws_forecast_grid_x/nws_forecast_grid_y in for you, but never "
                             "touches sun_alt_threshold_deg or nws_cloud_stations (METAR station "
-                            "selection stays entirely operator-controlled).",
+                            "selection stays entirely operator-controlled). The cloud stations give the sky "
+                            "condition for a local weather station, which cannot see it.",
         }),
     ]
-    readonly_fields = ["setup_status", "announcer_summary", "nws_summary", "alert_areas_summary",
+    readonly_fields = ["setup_status", "identity_preview", "observation_summary", "announcer_summary", "nws_summary", "alert_areas_summary",
                        "alert_types_link", "weather_env_link"]
     autocomplete_fields = ["alert_sound_cart"]
 
     def get_fieldsets(self, request, obj=None):
         """The confirmation checkbox is shown only on a new station whose alert areas are not yet confirmed."""
         alert_types.seed()
+        if identity.seed() and obj is not None:
+            obj.refresh_from_db()
         gated = obj is not None and obj.alert_confirmation_required and obj.alerts_confirmed_at is None
         return [(name, {**options, "fields": [f for f in options["fields"] if gated or f != "confirm_alert_areas"]})
                 for name, options in self.fieldsets]
@@ -600,6 +635,39 @@ class WeatherConfigAdmin(admin.ModelAdmin):
             body = format_html("<ul>{}</ul>", items)
         return format_html('{}<p><a class="button" href="{}">Manage Weather Announcers</a></p>', body, manage_url)
 
+    @admin.display(description="How it sounds")
+    def identity_preview(self, obj):
+        """The saved identity around a forecast, for the announcer on duty now."""
+        if obj is None or obj.pk is None:
+            return "(save the configuration first)"
+        from django.utils import timezone
+
+        from isadoraair import wx_announcement
+
+        hour, voice = timezone.localtime().hour, {"name": "(announcer)", "signoff": "(announcer's signoff)"}
+        try:
+            persona = WeatherVoicePersona.objects.filter(slot=expand_to_hours(obj.voice_schedule)[hour]).first()
+        except ScheduleError:
+            persona = None
+        if persona is not None:
+            voice = {"name": persona.display_name or persona.full_name or persona.slot, "signoff": persona.signoff}
+        saved = obj.spoken_identity()
+        place = f"Currently in {obj.spoken_locality} it's" if obj.spoken_locality else "Currently it's"
+        words = (wx_announcement.opening(saved, voice, hour), f"{place} \N{HORIZONTAL ELLIPSIS}",
+                 wx_announcement.closing(saved, voice, hour))
+        return format_html("<p>{}</p>", " ".join(part for part in words if part))
+
+    @admin.display(description="In use now")
+    def observation_summary(self, obj):
+        if obj is None or obj.pk is None:
+            return "(save the configuration first)"
+        fact = get_weather_diagnostics().get("observation_source")
+        return format_html(
+            '<p>{}</p><p><a class="button" href="{}">Find or check an NWS station</a> '
+            '<span style="color:#888;font-size:0.85em;">Asks api.weather.gov only when you press a button '
+            "there.</span></p>",
+            fact.summary if fact else "", reverse("admin:weather_weatherconfig_nws_stations"))
+
     @admin.display(description="NWS setup")
     def nws_summary(self, obj):
         if obj is None or obj.pk is None:
@@ -666,6 +734,11 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                 "nws-discovery/",
                 self.admin_site.admin_view(self.nws_discovery_view),
                 name="weather_weatherconfig_nws_discovery",
+            ),
+            path(
+                "nws-stations/",
+                self.admin_site.admin_view(self.nws_stations_view),
+                name="weather_weatherconfig_nws_stations",
             ),
             *super().get_urls(),
         ]
@@ -753,7 +826,7 @@ class WeatherConfigAdmin(admin.ModelAdmin):
             action = request.POST.get("action")
             if action == "discover":
                 try:
-                    discovered = fetch_nws_point(obj.station_lat, obj.station_lon)
+                    discovered = fetch_nws_point(obj.station_lat, obj.station_lon, user_agent=_nws_user_agent())
                 except NWSDiscoveryError as exc:
                     discovery_error = str(exc)
             elif action == "apply":
@@ -864,6 +937,57 @@ class WeatherConfigAdmin(admin.ModelAdmin):
             "discovery_error": discovery_error,
         }
         return TemplateResponse(request, "admin/weather/nws_discovery.html", context)
+
+    # ---------------------------------
+    # nws-stations/ -- find nearby NWS observation stations, or check one.
+    # GET never contacts the NWS. Only "use" saves, and only the station
+    # identifier the operator picked: a configured station is never replaced
+    # by a discovered one, and choosing a station does not choose the source.
+    # ---------------------------------
+
+    def nws_stations_view(self, request):
+        if not self.has_view_permission(request):
+            raise PermissionDenied
+        obj = WeatherConfig.load()
+        change_url = reverse("admin:weather_weatherconfig_change", args=[obj.pk])
+        stations = checked = error = None
+        if request.method == "POST":
+            if not self.has_change_permission(request):
+                raise PermissionDenied
+            action, wanted = request.POST.get("action"), request.POST.get("station", "")
+            try:
+                if action == "find":
+                    stations = fetch_nearby_stations(obj.nws_forecast_office, obj.nws_forecast_grid_x,
+                                                     obj.nws_forecast_grid_y, user_agent=_nws_user_agent())
+                elif action == "check":
+                    checked = fetch_station(wanted, user_agent=_nws_user_agent())
+                elif action == "use":
+                    code, error = wx_observations.normalize_station_id(wanted)
+                    if code and not error:
+                        fields = ["nws_observation_station"]
+                        before = _persisted_weather_config_snapshot(obj, fields=fields)
+                        obj.nws_observation_station = code
+                        obj.save(update_fields=fields)
+                        _audit_weather_config_change(
+                            request=request, action="update", before=before,
+                            after=_weather_config_snapshot(obj, fields=fields), fields=fields,
+                            title="Weather observation station updated", object_type="weather.WeatherConfig",
+                            object_name="Weather Configuration", apply_modes=_WEATHER_CONFIG_APPLY_MODES,
+                            change_source="weather_nws_station_choice",
+                        )
+                        self.message_user(
+                            request, f"The NWS observation station is now {code}."
+                            + ("" if obj.observation_provider == wx_observations.NWS else
+                               " It is used once the observation source is set to NWS observation station."))
+                        return HttpResponseRedirect(change_url)
+            except NWSDiscoveryError as exc:
+                error = str(exc)
+        return TemplateResponse(request, "admin/weather/nws_stations.html", {
+            **self.admin_site.each_context(request), "title": "NWS Observation Station", "opts": self.model._meta,
+            "change_url": change_url, "configured": obj.nws_observation_station, "stations": stations,
+            "checked": checked, "error": error, "wanted": request.POST.get("station", "")[:20],
+            "grid": f"{obj.nws_forecast_office} {obj.nws_forecast_grid_x},{obj.nws_forecast_grid_y}",
+        })
 
     def weather_env_view(self, request):
         obj = WeatherConfig.load()

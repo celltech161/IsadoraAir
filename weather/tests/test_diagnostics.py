@@ -70,6 +70,15 @@ def write_matching_provenance(data_dir, category_code, final_path, **overrides):
     return provenance_mod.write_provenance(data_dir, **kwargs)
 
 
+def use_gateway_station():
+    """A station like KOGR: its own gateway, and every routine product. (A new station has neither until chosen.)"""
+    config = WeatherConfig.load()
+    config.observation_provider = "gw3000"
+    config.temperature_product_enabled = config.conditions_product_enabled = config.forecast_product_enabled = True
+    config.save()
+    return config
+
+
 class DiagnosticsConfigurationTests(TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="isadoraair-wxdiag-")
@@ -325,7 +334,7 @@ class DiagnosticsDataDirectoryTests(TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix="isadoraair-wxdiag-")
         self.addCleanup(self.tmp.cleanup)
         self.data_dir = Path(self.tmp.name)
-        WeatherConfig.load()
+        use_gateway_station()
 
     def snapshot(self, data_dir=None, now=NOW):
         return get_weather_diagnostics(now=now, data_dir=data_dir or self.data_dir)
@@ -418,7 +427,7 @@ class DiagnosticsForecastCacheTests(TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix="isadoraair-wxdiag-")
         self.addCleanup(self.tmp.cleanup)
         self.data_dir = Path(self.tmp.name)
-        WeatherConfig.load()
+        use_gateway_station()
 
     def snapshot(self):
         return get_weather_diagnostics(now=NOW, data_dir=self.data_dir)
@@ -600,7 +609,7 @@ class DiagnosticsGeneratedArtifactTests(TestCase):
         self.data_tmp = tempfile.TemporaryDirectory(prefix="isadoraair-wxdiag-data-")
         self.addCleanup(self.data_tmp.cleanup)
         self.data_dir = Path(self.data_tmp.name)
-        WeatherConfig.load()
+        use_gateway_station()
         self.category = make_category("WxTemp")
 
     def snapshot(self):
@@ -812,7 +821,7 @@ class DiagnosticsFreshnessTests(TestCase):
         self.lib_tmp = tempfile.TemporaryDirectory(prefix="isadoraair-wxdiag-fresh-lib-")
         self.addCleanup(self.lib_tmp.cleanup)
         self.library_root = Path(self.lib_tmp.name)
-        WeatherConfig.load()
+        use_gateway_station()
 
     def snapshot(self):
         return get_weather_diagnostics(now=NOW, data_dir=self.data_dir, library_root=self.library_root)
@@ -1102,7 +1111,7 @@ class WeatherEnvAdminUsesDiagnosticsTests(TestCase):
         self.data_dir = Path(self.tmp.name)
         self.staff = User.objects.create_superuser("wxdiagadmin", "x@example.invalid", "pw")
         self.client.force_login(self.staff)
-        WeatherConfig.load()
+        use_gateway_station()
         from isadoraair import env_config
         patcher = patch.object(env_config, "ENV_FILE_PATH", Path(self.tmp.name) / ".env")
         patcher.start()

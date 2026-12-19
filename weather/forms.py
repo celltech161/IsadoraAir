@@ -15,7 +15,7 @@ from django.contrib.admin.widgets import FilteredSelectMultiple
 from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 
-from isadoraair import nws_counties
+from isadoraair import nws_counties, wx_announcement, wx_observations, wx_products
 
 from .models import WeatherConfig, WeatherVoicePersona, normalize_alert_sound_trigger_events
 from .persona_readiness import check_persona_slots
@@ -231,6 +231,28 @@ class HourlyScheduleField(forms.Field):
             raise forms.ValidationError(problems)
 
 
+class ProductField(forms.TypedChoiceField):
+    """On, off, or -- only on an upgraded station that has not chosen yet -- as before."""
+
+    AS_BEFORE = ("", "As before: decided by the timers installed on this computer")
+
+    def __init__(self, **kwargs):
+        super().__init__(choices=[("on", "On"), ("off", "Off"), self.AS_BEFORE], required=False,
+                         coerce=self._choice, empty_value=None, **kwargs)
+
+    @staticmethod
+    def _choice(value):
+        """What was posted, or what is stored (Django compares the two to see whether the field changed)."""
+        if value in (True, "on"):
+            return True
+        if value in (False, "off"):
+            return False
+        raise ValueError(value)
+
+    def prepare_value(self, value):
+        return {True: "on", False: "off", None: ""}.get(value, value)
+
+
 class WeatherConfigForm(forms.ModelForm):
     """r0053 (Pass D): also shadows alert_sound_interval_seconds with an
     operator-facing minutes field -- see alert_sound_interval_minutes/
@@ -272,6 +294,15 @@ class WeatherConfigForm(forms.ModelForm):
                    "was configurable. Leave blank so no NWS event triggers the beep.",
     )
 
+    temperature_product_enabled = ProductField(
+        label="Current temperature",
+        help_text="The short temperature announcement, with any alert reminders (category WxTemp). Without a "
+                  "current temperature it gives the forecast for the present part of the day.")
+    conditions_product_enabled = ProductField(
+        label="Current conditions and one-day forecast", help_text="Category WxObs.")
+    forecast_product_enabled = ProductField(
+        label="Three-day forecast", help_text="Category WxForecast.")
+
     nws_alert_zone = forms.CharField(
         label="Home county",
         max_length=16,
@@ -301,7 +332,7 @@ class WeatherConfigForm(forms.ModelForm):
     class Meta:
         model = WeatherConfig
         exclude = ["alert_sound_interval_seconds", "alert_sound_trigger_events", "nws_alert_areas",
-                   "alert_confirmation_required", "alerts_confirmed_at", "alert_types_seeded"]
+                   "alert_confirmation_required", "alerts_confirmed_at", "alert_types_seeded", "identity_seeded"]
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -318,12 +349,74 @@ class WeatherConfigForm(forms.ModelForm):
         self.fields["additional_alert_areas"].choices = nws_counties.choices()
         # A form posted without it (scripts, older pages) keeps the stored interval.
         self.fields["timed_reminder_interval_minutes"].required = False
+        self._set_up_iweather_fields()
         if not (self.instance.alert_confirmation_required and self.instance.alerts_confirmed_at is None):
             del self.fields["confirm_alert_areas"]
         if not self.is_bound and self.instance is not None and self.instance.pk:
             areas = self.instance.nws_alert_areas
             if isinstance(areas, list):
                 self.fields["additional_alert_areas"].initial = [str(code) for code in areas[1:]]
+
+    def _set_up_iweather_fields(self):
+        provider = self.fields["observation_provider"]
+        provider.required = False
+        provider.choices = list(wx_observations.PROVIDERS.items())
+        if self.instance.observation_provider == wx_observations.UNSELECTED:
+            provider.choices = [("", "Not chosen yet: the local gateway if it reports here, otherwise none"),
+                                *provider.choices]
+        for name in ("forecast_intro", "forecast_signoff"):
+            self.fields[name].widget.attrs["size"] = 90
+            self.fields[name].help_text += " You may use " + ", ".join(
+                f"{{{key}}} ({meaning})" for key, meaning in wx_announcement.PLACEHOLDERS.items()) + "."
+        for product in wx_products.PRODUCTS:
+            field = self.fields[product.setting]
+            if getattr(self.instance, product.setting) is not None:
+                field.choices = [choice for choice in field.choices if choice != ProductField.AS_BEFORE]
+
+    def _kept_when_absent(self, name):
+        """A form posted without the field (scripts, older pages) keeps the stored value instead of clearing it."""
+        if self.add_prefix(name) not in self.data:
+            return getattr(self.instance, name)
+        return self.cleaned_data.get(name)
+
+    def clean_observation_provider(self):
+        value = self._kept_when_absent("observation_provider")
+        if value == wx_observations.UNSELECTED and self.instance.observation_provider != wx_observations.UNSELECTED:
+            raise forms.ValidationError("Choose the observation source, or No observations.")
+        return value
+
+    def clean_nws_observation_station(self):
+        return (self._kept_when_absent("nws_observation_station") or "").strip().upper()
+
+    def clean_spoken_station_name(self):
+        return self._kept_when_absent("spoken_station_name")
+
+    def clean_spoken_frequency(self):
+        return self._kept_when_absent("spoken_frequency")
+
+    def clean_spoken_locality(self):
+        return self._kept_when_absent("spoken_locality")
+
+    def clean_forecast_intro(self):
+        return self._kept_when_absent("forecast_intro")
+
+    def clean_forecast_signoff(self):
+        return self._kept_when_absent("forecast_signoff")
+
+    def _clean_product(self, name):
+        value = self._kept_when_absent(name)
+        if value is None and getattr(self.instance, name) is not None:
+            raise forms.ValidationError("Choose On or Off.")
+        return value
+
+    def clean_temperature_product_enabled(self):
+        return self._clean_product("temperature_product_enabled")
+
+    def clean_conditions_product_enabled(self):
+        return self._clean_product("conditions_product_enabled")
+
+    def clean_forecast_product_enabled(self):
+        return self._clean_product("forecast_product_enabled")
 
     def clean_timed_reminder_interval_minutes(self):
         value = self.cleaned_data.get("timed_reminder_interval_minutes")

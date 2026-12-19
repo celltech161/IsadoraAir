@@ -80,6 +80,8 @@ _EXACT_KEY_GROUPS = {
     "notifications": "configuration",
     "amber_alerts_config": "configuration",
     "weather_data_dir": "configuration",
+    "station_file": "configuration",
+    "observation_source": "live_data",
     "forecast_cache": "live_data",
     "watch_warnings": "alert_state",
     "amber_alerts_data": "alert_state",
@@ -117,6 +119,8 @@ _FRIENDLY_LABELS = {
     "notifications": "Failure Notifications",
     "amber_alerts_config": "AMBER-Family Alert Configuration",
     "weather_data_dir": "Weather Data Directory",
+    "station_file": "Station-Local File",
+    "observation_source": "Observation Source",
     "forecast_cache": "Forecast Cache",
     "watch_warnings": "Active Watches/Warnings",
     "amber_alerts_data": "Active AMBER-Family Alerts",
@@ -221,7 +225,7 @@ def _safe_reverse(url_name, args=None):
 
 def links_for_fact(fact: DiagnosticFact) -> list[tuple[str, str]]:
     links = []
-    if fact.key in ("station_location", "nws_config", "nws_alert_coverage"):
+    if fact.key in ("station_location", "nws_config", "nws_alert_coverage", "observation_source"):
         url = _safe_reverse("admin:weather_weatherconfig_change", [1])
         if url:
             links.append(("Edit", url))

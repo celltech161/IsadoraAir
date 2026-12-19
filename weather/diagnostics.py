@@ -80,7 +80,7 @@ from typing import Any
 from django.conf import settings
 from django.utils import timezone as dj_timezone
 
-from isadoraair import nws_counties
+from isadoraair import nws_counties, wx_observations, wx_products, wx_station_config
 from library.models import Category, Track
 from . import provenance as provenance_mod
 from .freshness import (
@@ -220,8 +220,13 @@ def get_weather_diagnostics(now=None, data_dir=None, library_root=None) -> Weath
     cfg = WeatherConfig.objects.filter(pk=1).first()
     amber_cfg = AmberAlertConfig.objects.filter(pk=1).first()
 
+    provider = wx_observations.effective_provider(
+        cfg.observation_provider if cfg is not None else wx_observations.UNSELECTED,
+        (data_dir / wx_observations.GATEWAY_FILENAME).exists())
+
     facts.append(_check_station_location(cfg))
-    facts.append(_check_nws_config(cfg))
+    facts.append(_check_station_file())
+    facts.append(_check_nws_config(cfg, provider))
     facts.append(_check_nws_alert_coverage(cfg, data_dir / NWS_ALERT_FETCH_STATUS_FILENAME, now))
     facts.extend(_check_announcer_schedule(cfg))
     facts.append(_check_alert_fx_cart(cfg))
@@ -229,12 +234,21 @@ def get_weather_diagnostics(now=None, data_dir=None, library_root=None) -> Weath
     facts.append(_check_amber_config(amber_cfg))
 
     facts.append(_check_data_dir(data_dir))
+    facts.append(_check_observation_source(cfg, provider, data_dir, now))
     for filename in _SIMPLE_DATA_FILES:
-        facts.append(_check_simple_json_file(data_dir / filename, now))
-    facts.append(_check_latest_weather(data_dir / "latest_weather.json", now))
-    facts.append(_check_wind_history(data_dir / "wind_history.json", now))
-    facts.append(_check_smoothed_wind(data_dir / "smoothed_wind.json", now))
-    facts.append(_check_forecast_cache(data_dir / "wx_forecast_cache.json", now))
+        facts.append(_for_provider(provider, filename, lambda: _check_simple_json_file(data_dir / filename, now)))
+    facts.append(_for_provider(provider, "latest_weather.json",
+                               lambda: _check_latest_weather(data_dir / "latest_weather.json", now)))
+    facts.append(_for_provider(provider, "wind_history.json",
+                               lambda: _check_wind_history(data_dir / "wind_history.json", now)))
+    facts.append(_for_provider(provider, "smoothed_wind.json",
+                               lambda: _check_smoothed_wind(data_dir / "smoothed_wind.json", now)))
+    products = {product.category: _product_use(cfg, product, library_root) for product in wx_products.PRODUCTS}
+    if OFF == products["WxObs"] == products["WxForecast"]:
+        facts.append(DiagnosticFact(key="forecast_cache", state="optional_disabled",
+                                    summary="This station makes no forecast announcements."))
+    else:
+        facts.append(_check_forecast_cache(data_dir / "wx_forecast_cache.json", now))
     watch_fact = _check_watch_warnings(
         data_dir / "active_watches_warnings.json", now, data_dir / NWS_ALERT_FETCH_STATUS_FILENAME)
     facts.append(watch_fact)
@@ -248,6 +262,9 @@ def get_weather_diagnostics(now=None, data_dir=None, library_root=None) -> Weath
     alert_applicability = _classify_alert_applicability(watch_fact, amber_data_fact)
     for suffix, category_code, filename, event_driven in GENERATED_ARTIFACTS:
         applicability = alert_applicability if event_driven else None
+        if products.get(category_code) == OFF:
+            facts.append(_product_off(cfg, suffix, category_code, filename, library_root))
+            continue
         facts.append(_check_generated_artifact(
             suffix, category_code, filename, event_driven, library_root, data_dir, now, applicability,
         ))
@@ -293,7 +310,29 @@ def _check_station_location(cfg: WeatherConfig | None) -> DiagnosticFact:
     )
 
 
-def _check_nws_config(cfg: WeatherConfig | None) -> DiagnosticFact:
+def _check_station_file() -> DiagnosticFact:
+    """The station-local private file: whether it is usable, never what it says."""
+    key = "station_file"
+    local = wx_station_config.load(settings.IWEATHER_STATION_CONFIG)
+    if local.state == wx_station_config.MISSING:
+        return DiagnosticFact(key=key, state="optional_disabled",
+                              summary="There is no station-local iWeather file (optional: gateway restrictions and "
+                                      "an NWS contact).")
+    if local.state == wx_station_config.INVALID:
+        return DiagnosticFact(key=key, state="needs_attention", path=str(settings.IWEATHER_STATION_CONFIG),
+                              summary="The station-local iWeather file is not usable; gateway reports are refused "
+                                      "until it is corrected.", detail=" ".join(local.problems))
+    used = [name for name, given in (("a gateway passkey", local.passkey),
+                                     ("allowed gateway networks", local.allowed_networks),
+                                     ("an NWS contact", local.nws_contact)) if given]
+    summary = f"The station-local iWeather file sets {', '.join(used) or 'nothing'}."
+    if local.readable_by_everyone:
+        return DiagnosticFact(key=key, state="degraded", path=str(settings.IWEATHER_STATION_CONFIG),
+                              summary=summary + " Every account on this computer can read it; use mode 0640.")
+    return DiagnosticFact(key=key, state="ready", summary=summary, path=str(settings.IWEATHER_STATION_CONFIG))
+
+
+def _check_nws_config(cfg: WeatherConfig | None, provider=wx_observations.GW3000) -> DiagnosticFact:
     """Structural sanity only -- no network call to api.weather.gov."""
     if cfg is None:
         return DiagnosticFact(key="nws_config", state="needs_attention", summary=_NO_WEATHER_CONFIG_SUMMARY)
@@ -305,7 +344,7 @@ def _check_nws_config(cfg: WeatherConfig | None) -> DiagnosticFact:
     if cfg.nws_forecast_grid_x is None or cfg.nws_forecast_grid_y is None:
         problems.append("forecast grid X/Y is not set.")
     stations = [s.strip() for s in (cfg.nws_cloud_stations or "").split(",") if s.strip()]
-    if not stations:
+    if not stations and provider == wx_observations.GW3000:     # the sky for a gateway that cannot see it
         problems.append("nws_cloud_stations has no METAR station codes configured.")
     evidence = {
         "nws_alert_zone": cfg.nws_alert_zone,
@@ -569,6 +608,129 @@ def _check_data_dir(data_dir: Path) -> DiagnosticFact:
         key="weather_data_dir", state="ready",
         summary="Weather data directory exists and is readable.", path=str(data_dir),
     )
+
+
+# ---------------------------------
+# Observation source and products (iWeather Release B)
+# ---------------------------------
+
+OFF, AS_BEFORE, ON = "off", "as_before", "on"
+
+
+def _product_use(cfg: WeatherConfig | None, product, library_root: Path) -> str:
+    """Whether the station makes this product. An upgraded station that has not chosen is judged by what it has: a
+    product that never existed here is not in use, and one that does is expected to stay fresh, as before."""
+    choice = getattr(cfg, product.setting) if cfg is not None else None
+    if choice is not None:
+        return ON if choice else OFF
+    path = library_root / product.category / product.filename
+    return AS_BEFORE if path.is_file() or Track.objects.filter(filepath=str(path)).exists() else OFF
+
+
+def _product_off(cfg: WeatherConfig | None, suffix, category_code, filename, library_root: Path) -> DiagnosticFact:
+    path = library_root / category_code / filename
+    chosen = cfg is not None and getattr(
+        cfg, next(p.setting for p in wx_products.PRODUCTS if p.category == category_code)) is False
+    summary = ("Turned off in the Weather settings." if chosen else "This station does not make this announcement.")
+    if path.is_file():
+        summary += f" Earlier audio is still in the library: keep {category_code} out of the rotations."
+    return DiagnosticFact(key=f"generated_artifact:{suffix}", state="optional_disabled", summary=summary,
+                          evidence={"category_code": category_code, "filename": filename, "exists": path.is_file()})
+
+
+def _for_provider(provider, filename, check) -> DiagnosticFact:
+    """``check()``, unless the selected observation source does not produce this file."""
+    if provider == wx_observations.GW3000 or (provider == wx_observations.NWS and filename == "sky_condition.json"):
+        return check()
+    return DiagnosticFact(key=f"weather_data_file:{filename}", state="optional_disabled",
+                          summary="Not used with this station's observation source.", evidence={"exists": None})
+
+
+def _words_for_age(seconds) -> str:
+    minutes = int(seconds // 60)
+    return f"{minutes} min" if minutes < 120 else f"{minutes // 60} h"
+
+
+def _check_observation_source(cfg: WeatherConfig | None, provider, data_dir: Path, now) -> DiagnosticFact:
+    """The one fact about where observations come from and whether they arrive. The poller's observation_status.json
+    and the gateway's last refusal explain; the age of the newest observation decides."""
+    key, configured = "observation_source", cfg.observation_provider if cfg is not None else ""
+    evidence = {"configured": configured or "not chosen", "provider": provider}
+    label = wx_observations.PROVIDERS[provider]
+    if provider == wx_observations.NONE:
+        summary = ("This station uses no observations, as selected." if configured == wx_observations.NONE else
+                   "No observation source has been chosen, so current conditions are not announced.")
+        return DiagnosticFact(key=key, state="optional_disabled", evidence=evidence,
+                              summary=f"{summary} Forecasts and alerts do not need one.")
+
+    station = ""
+    if provider == wx_observations.NWS:
+        station, problem = wx_observations.normalize_station_id(cfg.nws_observation_station)
+        if problem:
+            return DiagnosticFact(key=key, state="needs_attention", evidence=evidence, detail=problem,
+                                  summary="The NWS observation station is not set correctly.")
+        label = f"NWS station {station}"
+        evidence["station"] = station
+
+    status, _error = _load_json_file(data_dir / wx_observations.STATUS_FILENAME)
+    if (not isinstance(status, dict) or status.get("provider") != provider
+            or (status.get("station_id") or "") != station):
+        status = {}
+    evidence.update({name: status.get(name) for name in ("checked_at", "last_success_at", "failing_since", "stage",
+                                                         "error")})
+    path = data_dir / (wx_observations.GATEWAY_FILENAME if provider == wx_observations.GW3000
+                       else wx_observations.NWS_OBSERVATION_FILENAME)
+    stored, error = _load_json_file(path)
+    observed, missing = None, []
+    if isinstance(stored, dict) and provider == wx_observations.GW3000:
+        observed = _parse_aware_timestamp(stored.get("timestamp"))
+        missing = [] if stored.get("tempf") is not None else ["temperature"]
+    elif isinstance(stored, dict):
+        observation = wx_observations.Observation.from_dict(stored)
+        if observation is not None and observation.station_id == station:
+            observed = observation.observed_at
+            if observation.station_name:
+                label = f"NWS station {station} ({observation.station_name})"
+            missing = [] if observation.get("temperature_f") is not None else ["temperature"]
+    reason = f" {status['error']}" if status.get("error") else ""
+    refusal = _recent_refusal(data_dir, now) if provider == wx_observations.GW3000 else None
+    if refusal:
+        evidence["gateway_refused"] = refusal
+        reason += f" The last refused gateway report: {refusal['reason']}."
+    if not configured:
+        label += " (in use because it already reports here; confirm it under Observation Source)"
+
+    if error and error != "missing":
+        return DiagnosticFact(key=key, state="needs_attention", path=str(path), evidence=evidence, detail=error,
+                              summary=f"{label}: the stored observation cannot be read.")
+    if observed is None:
+        since = _parse_aware_timestamp(status.get("failing_since"))
+        prolonged = since is not None and _age_seconds(now, since) > wx_observations.PROLONGED_OUTAGE_SECONDS
+        return DiagnosticFact(key=key, state="needs_attention" if prolonged else "degraded", path=str(path),
+                              evidence=evidence,
+                              summary=f"{label}: selected, but nothing has been received yet.{reason}")
+    age = _age_seconds(now, observed)
+    common = dict(key=key, path=str(path), timestamp=_iso(observed), age_seconds=age, evidence=evidence)
+    if age > wx_observations.MAX_AGE_SECONDS[provider]:
+        prolonged = age > wx_observations.PROLONGED_OUTAGE_SECONDS
+        return DiagnosticFact(
+            state="needs_attention" if prolonged else "degraded",
+            summary=f"{label}: no current observation for {_words_for_age(age)}; current conditions are left out of "
+                    f"announcements. It recovers by itself when reports return.{reason}", **common)
+    if missing:
+        return DiagnosticFact(state="degraded", summary=f"{label}: the newest report has no temperature.{reason}",
+                              **common)
+    note = f" The last attempt failed and is repeated every poll; the stored one is still current.{reason}" if (
+        status.get("error")) else ""
+    return DiagnosticFact(state="ready", summary=f"{label}: current.{note}", **common)
+
+
+def _recent_refusal(data_dir: Path, now) -> dict[str, Any] | None:
+    data, _error = _load_json_file(data_dir / wx_observations.GATEWAY_REFUSED_FILENAME)
+    at = _parse_aware_timestamp(data.get("refused_at")) if isinstance(data, dict) else None
+    if at is None or _age_seconds(now, at) > 24 * 3600:
+        return None
+    return {"refused_at": _iso(at), "reason": str(data.get("reason") or "")[:100]}
 
 
 def _load_json_file(path: Path):
@@ -1122,6 +1284,13 @@ def _check_generated_artifact(
     timestamp = age = None
     if file_exists:
         timestamp, age = _mtime_evidence(expected_path, now)
+        product = next((p for p in wx_products.PRODUCTS if p.category == category_code), None)
+        confirmed = wx_products.confirmed_at(data_dir, product, expected_path) if product is not None else None
+        if confirmed is not None:
+            # A run that found nothing new to say keeps the audio and confirms it: as fresh as that run.
+            confirmed = datetime.fromtimestamp(confirmed, tz=dt_timezone.utc)
+            evidence["confirmed_at"] = _iso(confirmed)
+            timestamp, age = _iso(confirmed), _age_seconds(now, confirmed)
     if track is not None:
         evidence["track_id"] = track.id
 
