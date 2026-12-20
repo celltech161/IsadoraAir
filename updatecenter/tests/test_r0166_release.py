@@ -62,7 +62,9 @@ OPERATIONS = (["AddField"], ["AddField"] * 7 + ["AlterField", "CreateModel"])
 BASELINE_MIGRATIONS = (("library", "0109_mediapublicationreceipt"),
                        ("weather", "0009_weatherconfig_alert_sound_trigger_events_and_more"))
 # Migrations introduced by later releases. They are not part of r0166's contract and are not applied at its baseline.
-LATER_MIGRATIONS = (("weather", "0011_iweather_observations_identity"),)
+LATER_MIGRATIONS = (("weather", "0011_iweather_observations_identity"),
+                    ("weather", "0012_weatherconfig_nws_alerts_enabled"),
+                    ("weather", "0013_weatherconfig_forecast_music_bed"))
 LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)
 RESTARTS = ("isadoraair-gunicorn", "isadoraair-engine", "isadoraair-monitoring")
 NOT_RESTARTED = (
