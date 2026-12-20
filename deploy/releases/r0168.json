@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "release_id": "r0168",
+  "previous_release_id": "r0167",
+  "minimum_updater_protocol_version": 5,
+  "summary": "iWeather Release C: fixes the r0167 weather jobs that fail to start; unified NWS/AMBER switches; independent alert sources and AMBER expiry; optional forecast music bed; forecast Regenerate buttons; long-stale products need attention. Two additive migrations, weather.0012 and 0013; Gunicorn, engine and Monitoring restarts; from r0167 only. Follow docs/releases/r0168_installation.md, including removal of temporary PYTHONPATH overrides. No static collection.",
+  "migrations_required": [
+    "weather.0012_weatherconfig_nws_alerts_enabled",
+    "weather.0013_weatherconfig_forecast_music_bed"
+  ],
+  "migration_compatibility": "additive",
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-engine",
+    "isadoraair-monitoring"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0167",
+  "protected_runtime": null
+}
