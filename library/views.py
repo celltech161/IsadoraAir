@@ -3282,27 +3282,40 @@ def _write_file_tags(filepath, values):
     if audio is None:
         raise ValueError("Unrecognized or unreadable audio file")
 
-    written, skipped = [], []
-    for field, key in _METADATA_TAG_MAP.items():
-        value = values.get(field)
-        if not value:
-            continue
+    # The file is rewritten only when a tag actually differs.  Saving identical tags still rewrites the container
+    # (padding, block order), changing the file's bytes -- and its hash -- for nothing, which Track Detail's Save
+    # did on every cue-point edit; a file that is not touched cannot disagree with anything recorded about it.
+    written, skipped, changed = [], [], False
+
+    def put(field, key, value):
+        nonlocal changed
         try:
-            audio[key] = str(value)
+            if _tag_values(audio, key) != [value]:
+                audio[key] = value
+                changed = True
             written.append(field)
         except Exception:
             skipped.append(field)
 
+    for field, key in _METADATA_TAG_MAP.items():
+        value = values.get(field)
+        if value:
+            put(field, key, str(value))
     year = values.get("year")
     if year:
-        try:
-            audio["date"] = str(year)
-            written.append("year")
-        except Exception:
-            skipped.append("year")
+        put("year", "date", str(year))
 
-    audio.save()
+    if changed:
+        audio.save()
     return written, skipped
+
+
+def _tag_values(audio, key):
+    """The stored values of an easy tag as a list, [] when it has none (or the format has no tags)."""
+    try:
+        return [str(v) for v in (audio.get(key) or [])]
+    except Exception:
+        return []
 
 
 @require_http_methods(["POST"])
@@ -3331,8 +3344,12 @@ def api_track_write_metadata(request, pk):
         return JsonResponse({"error": "File not found on disk"}, status=400)
 
     from library.services import media_publication, source_paths
+    from django.conf import settings as django_settings
+    from weather import provenance as weather_provenance
     try:
-        with media_publication.editing(fp):
+        with media_publication.editing(fp), weather_provenance.authorized_tag_edit(
+                getattr(django_settings, "WEATHER_DATA_DIR", "/var/lib/isadoraair/weather"), fp,
+                request.user.get_username()):
             written, skipped = _write_file_tags(fp, body)
     except source_paths.PathFenced as exc:
         return JsonResponse({"error": f"Nothing was changed: {exc}. Try again in a minute."}, status=409)
