@@ -32,8 +32,9 @@ The record is the authority for WHAT should air:
 
 * ``fingerprint`` / ``sources`` -- the identity of ``items`` and the source states it was built from.  The check
   against the CURRENT source snapshots (``playback_decision`` with ``data_dir``) needs no lock shared between the
-  pollers and the coordinator (snapshots are replaced atomically and read whole).  A missing or unreadable source
-  is unknown and never authorizes.
+  pollers and the coordinator (snapshots are replaced atomically and read whole).  The two sources are
+  independent: a missing or unreadable snapshot is unknown -- it adds nothing and withdraws nothing.  What was
+  already published from it stays authorized until the record's ``valid_until``; the other source carries on.
 * ``announced`` / ``delivered_at`` / ``last_delivered_at`` -- the coordinator's delivery record (iWeather): which
   alert contents have actually aired, from the engine's persisted playback claims and ``played_at`` (actual air
   start).  The engine derives delivery itself (which survives a restart); it reads ``announced`` only to refuse a
@@ -151,7 +152,8 @@ def audio_identity(path):
 def read_snapshot(path, source=None):
     """``(entries, status)``.  Only ``OK`` (a readable list -- possibly a confirmed-empty one) is authoritative.
     ``MISSING`` (no file: never produced, or lost) and ``"malformed: ..."`` are unknown, never "empty";
-    ``LEGACY`` is an NWS snapshot written before r0137 (entries without identity/validity)."""
+    ``LEGACY`` is an NWS snapshot written before r0137 (entries without identity/validity).  A list that holds
+    something but no alert record at all is malformed."""
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -161,6 +163,8 @@ def read_snapshot(path, source=None):
         return None, f"malformed: {exc}"
     if not isinstance(data, list):
         return None, "malformed: not a list"
+    if data and not any(isinstance(e, dict) for e in data):
+        return None, "malformed: no alert records"
     if source == "nws" and any(isinstance(e, dict) and "key" not in e for e in data):
         return None, LEGACY
     return data, OK
@@ -197,63 +201,79 @@ def _entry_key(source, entry):
     return str(entry.get("identifier") or entry.get("event") or "")
 
 
+def unknown_sources(sources):
+    """The sources of ``effective_alerts`` whose content cannot be established."""
+    return {source for source, status in sources.items() if status not in KNOWN_STATES}
+
+
 def effective_alerts(data_dir, now, *, disabled=()):
     """``(alerts, sources, excluded)`` from the snapshots in ``data_dir`` at ``now``.
 
-    ``alerts`` is None unless every source is known: a readable snapshot, or a source listed in ``disabled``
-    whose snapshot is absent (an explicitly disabled source is authoritatively empty).  Entries past their
-    authoritative end, or with none, are excluded (listed in ``excluded``).
+    Each source stands alone.  A source listed in ``disabled`` is authoritatively empty whatever its snapshot
+    holds.  Otherwise a source is known when its snapshot is readable; one that is not contributes nothing, and
+    ``sources`` says why.  ``alerts`` is None only when no source is known.  Entries past their authoritative end,
+    or with none, are excluded (listed in ``excluded``).
 
     Each alert: ``source``, ``key``, ``event``; ``text`` -- its full description while that is current, else "",
     with ``deadline`` (None without text); ``reminder`` -- its current short reminder line (NWS only; "" when its
     type has none), with ``until``, the end of the alert; ``material`` -- what decides whether it is new or
     materially changed (NWS: the poller's ``material``; AMBER and older entries: the text)."""
-    sources, raw = {}, {}
+    sources, alerts, excluded = {}, [], []
     for source in SOURCE_ORDER:
+        if source in disabled:
+            sources[source] = DISABLED
+            continue
         entries, status = read_snapshot(Path(data_dir) / SOURCE_FILES[source], source)
-        if status == MISSING and source in disabled:
-            entries, status = [], DISABLED
-        sources[source], raw[source] = status, entries
-    if any(status not in KNOWN_STATES for status in sources.values()):
+        if status == OK:
+            try:
+                picked, left_out = _source_alerts(source, entries, now)
+            except Exception as exc:     # a record of an unexpected shape never takes the other source with it
+                status = f"malformed: {type(exc).__name__}: {exc}"
+            else:
+                alerts.extend(picked)
+                excluded.extend(left_out)
+        sources[source] = status
+    if len(unknown_sources(sources)) == len(SOURCE_ORDER):
         return None, sources, []
-    alerts, excluded = [], []
-    for source in SOURCE_ORDER:
-        picked, words = [], {}
-        for entry in raw[source]:
-            if not isinstance(entry, dict):
-                continue
-            text = (entry.get("text") or "").strip()
-            detail_until, until = _validity(source, entry)
-            current = (entry.get("reminder") if detail_until is not None and detail_until > now
-                       else entry.get("reminder_stale")) if source == "nws" else ""
-            reminder = " ".join(str(current or "").split())
-            if not text and not reminder:
-                continue
-            key = _entry_key(source, entry)
-            if until is None:
-                excluded.append((source, key, "no authoritative expiration"))
-                continue
-            if until <= now:
-                excluded.append((source, key, f"expired {format_ts(until)}"))
-                continue
-            if text and (detail_until is None or detail_until <= now):
-                text = ""                       # the description is no longer current; a reminder may still be
-            if source == "nws" and text and nws_repeated_body(entry, words):
-                # NWS siblings (e.g. an Extreme Heat Warning and Watch with one text) are read once, by the first
-                # in snapshot order; the other reads once that has ended (each keeps its reminder).
-                excluded.append((source, key, "same text as an earlier alert"))
-                text = ""
-            if not text and not reminder:
-                continue
-            picked.append({"source": source, "key": key, "event": entry.get("event") or "",
-                           "text": text, "deadline": detail_until if text else None,
-                           "reminder": reminder, "until": until,
-                           "material": _material(source, entry, (entry.get("text") or "").strip())})
-        if source == "amber":
-            # Feed order is not meaningful; NWS order is the poller's deterministic severity order.
-            picked.sort(key=lambda a: (a["event"], a["key"]))
-        alerts.extend(picked)
     return alerts, sources, excluded
+
+
+def _source_alerts(source, entries, now):
+    picked, excluded, words = [], [], {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        text = (entry.get("text") or "").strip()
+        detail_until, until = _validity(source, entry)
+        current = (entry.get("reminder") if detail_until is not None and detail_until > now
+                   else entry.get("reminder_stale")) if source == "nws" else ""
+        reminder = " ".join(str(current or "").split())
+        if not text and not reminder:
+            continue
+        key = _entry_key(source, entry)
+        if until is None:
+            excluded.append((source, key, "no authoritative expiration"))
+            continue
+        if until <= now:
+            excluded.append((source, key, f"expired {format_ts(until)}"))
+            continue
+        if text and (detail_until is None or detail_until <= now):
+            text = ""                       # the description is no longer current; a reminder may still be
+        if source == "nws" and text and nws_repeated_body(entry, words):
+            # NWS siblings (e.g. an Extreme Heat Warning and Watch with one text) are read once, by the first
+            # in snapshot order; the other reads once that has ended (each keeps its reminder).
+            excluded.append((source, key, "same text as an earlier alert"))
+            text = ""
+        if not text and not reminder:
+            continue
+        picked.append({"source": source, "key": key, "event": entry.get("event") or "",
+                       "text": text, "deadline": detail_until if text else None,
+                       "reminder": reminder, "until": until,
+                       "material": _material(source, entry, (entry.get("text") or "").strip())})
+    if source == "amber":
+        # Feed order is not meaningful; NWS order is the poller's deterministic severity order.
+        picked.sort(key=lambda a: (a["event"], a["key"]))
+    return picked, excluded
 
 
 def nws_body_key(entry):
@@ -389,8 +409,9 @@ def playback_decision(state, identity, now: datetime, data_dir=None) -> Playback
 
     Fails closed: a missing/unknown record, an inactive or expired generation, a file that is not the one the
     record describes, or -- when ``data_dir`` is given -- source snapshots whose effective spoken content at
-    ``now`` is unknown or is no longer the content this generation was rendered from (a cancellation, update or
-    expiry committed by a poller and not yet republished) never authorizes playback."""
+    ``now`` is no longer the content this generation was rendered from (a cancellation, update or expiry
+    committed by a poller and not yet republished) never authorizes playback.  Items of a source that cannot be
+    read now are not checked against it: they stand until ``valid_until``, which bounds every item."""
     if not isinstance(state, dict) or state.get("schema") != SCHEMA_VERSION:
         return PlaybackDecision(False, "no combined Weather/AMBER alert state")
     generation = state.get("generation")
@@ -413,13 +434,16 @@ def playback_decision(state, identity, now: datetime, data_dir=None) -> Playback
         )
     if data_dir is not None:
         alerts, sources, _excluded = effective_alerts(data_dir, now, disabled=disabled_sources(state))
-        if alerts is None:
-            return PlaybackDecision(False, f"alert sources cannot be verified ({sources})")
-        if not items_current(state.get("items"), alerts):
+        items = state.get("items")
+        if not isinstance(items, list) or not items:
+            return PlaybackDecision(False, f"alert generation {generation} records nothing it says")
+        unknown = unknown_sources(sources)
+        checkable = [i for i in items if not (isinstance(i, dict) and i.get("source") in unknown)]
+        if checkable and not items_current(checkable, alerts or []):
             return PlaybackDecision(
                 False, f"alert sources changed since generation {generation} was published (replacement pending)"
             )
-        waiting = awaiting_announcement(state, alerts)
+        waiting = awaiting_announcement(state, alerts or [])
         if waiting:
             return PlaybackDecision(
                 False, f"alert sources changed since generation {generation} was published: "

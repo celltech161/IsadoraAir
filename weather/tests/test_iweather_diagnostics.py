@@ -107,8 +107,16 @@ class CoordinatorRecordTests(Harness):
                    last_error="source snapshot missing: {'nws': 'ok', 'amber': 'missing'}")
         fact = self.fact("wx_alert_state")
         self.assertEqual(fact.state, "needs_attention")
-        self.assertIn("no NWS or AMBER alert can start", fact.summary)
-        self.assertIn("turn AMBER alerts off", fact.summary)
+        self.assertIn("Nothing new can be announced", fact.summary)
+
+    def test_one_unreadable_source_is_named_and_the_other_said_to_carry_on(self):
+        for source, label in (("nws", "NWS"), ("amber", "AMBER")):
+            with self.subTest(source=source):
+                self.write(generation=1, active=False, sources={"nws": "ok", "amber": "ok", source: "missing"})
+                fact = self.fact("wx_alert_state")
+                self.assertEqual(fact.state, "needs_attention")
+                self.assertIn(f"The {label} alert snapshot cannot be read", fact.summary)
+                self.assertIn("the other source carries on", fact.summary)
 
     def test_pending_nudge_failure_is_attention_and_successful_retry_clears_it(self):
         fields = dict(generation=1, active=True, valid_until=self.iso(hours=1), published_at=self.iso(),

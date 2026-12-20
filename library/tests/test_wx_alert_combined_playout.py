@@ -340,13 +340,26 @@ class SourceAuthorityTests(WxAlertPlayoutFixture):
         self.nudge(engine)
         self.assertEqual(self.wx_rows(), [])
 
-    def test_unverifiable_sources_never_authorize(self):
-        self.announce(1)
+    def test_an_unreadable_source_does_not_hold_back_the_pending_announcement(self):
+        for lost in (("active_amber_alerts.json",),
+                     ("active_watches_warnings.json", "active_amber_alerts.json")):
+            with self.subTest(lost=lost):
+                self.announce(1)
+                engine = self.live_engine()
+                self.nudge(engine)
+                row = engine._next_queue_item()[0]
+                for name in lost:
+                    (self.data_dir / name).unlink()
+                self.assertIsNone(self.open_row(row)[1])
+
+    def test_the_healthy_source_still_withdraws_while_the_other_is_unreadable(self):
+        self.announce(1, content="Tornado warning.")
         engine = self.live_engine()
         self.nudge(engine)
         row = engine._next_queue_item()[0]
-        (self.data_dir / "active_amber_alerts.json").unlink()
-        self.assertIn("cannot be verified", self.open_row(row)[1])
+        wx_alert_support.write_sources(self.data_dir, [], [])        # NWS poller: cancelled
+        (self.data_dir / "active_amber_alerts.json").write_text("{broken")
+        self.assertIn("sources changed", self.open_row(row)[1])
 
     def test_an_irrelevant_snapshot_rewrite_keeps_authorization(self):
         self.announce(1, content="Tornado warning.")

@@ -1538,9 +1538,19 @@ def _check_wx_alert_state(data_dir: Path, now) -> DiagnosticFact:
     if state.get("last_error"):
         summary = f"The last alert coordinator pass failed: {state['last_error']} (retried every poll)."
         if "source snapshot missing" in str(state["last_error"]) or "unreadable" in str(state["last_error"]):
-            summary += (" While a source that is enabled has no readable snapshot, no NWS or AMBER alert can "
-                        "start: run its poller, or turn AMBER alerts off if this station does not use them.")
+            summary += (" Nothing new can be announced until a poller writes a readable snapshot; an "
+                        "announcement already published stays available until it expires.")
         return DiagnosticFact(state="needs_attention", summary=summary, **common)
+    recorded = state.get("sources") if isinstance(state.get("sources"), dict) else {}
+    unknown = [label for source, label in (("nws", "NWS"), ("amber", "AMBER"))
+               if recorded.get(source) not in (None, wx_alert_state.OK, wx_alert_state.DISABLED)]
+    if unknown:
+        return DiagnosticFact(
+            state="needs_attention",
+            summary=f"The {' and '.join(unknown)} alert snapshot cannot be read, so its new alerts, changes and "
+                    "cancellations are missed until it is restored; the other source carries on. Run its poller, "
+                    "or turn that source off if this station does not use it.",
+            **common)
     if not state.get("active"):
         if state.get("delivered_at"):
             summary = (f"Announcement generation {state.get('generation')} aired at {state['delivered_at']}; "

@@ -61,7 +61,6 @@ class CoordinatorHarness(unittest.TestCase):
         self.aired = {}             # published_at -> air start (the engine's played_at)
         patches = [
             patch.object(wx_alert, "SOURCE_DIR", self.tmp),
-            patch.object(wx_alert, "load_amber_alert_config", side_effect=lambda: self.amber_cfg),
             patch.object(wx_alert, "STATE_FILE", self.tmp / "wx_alert_state.json"),
             patch.object(wx_alert, "LOCKFILE", self.tmp / ".lock"),
             patch.object(wx_alert, "TMP_DIR", str(self.tmp / "render")),
@@ -69,7 +68,8 @@ class CoordinatorHarness(unittest.TestCase):
             patch.object(wx_alert, "render", side_effect=self._render),
             patch.object(wx_alert, "deliver", side_effect=self._deliver),
             patch.object(wx_alert, "fire_insert_urgent", side_effect=self._nudge),
-            patch.object(wx_alert, "load_weather_config", side_effect=lambda: self.weather_cfg),
+            patch.object(wx_alert, "load_weather_config", side_effect=lambda: {
+                "amber_enabled": self.amber_cfg["enabled"], **self.weather_cfg}),
             patch.object(wx_alert.delivery, "alert_aired_at", side_effect=lambda at: self.aired.get(at)),
         ]
         for p in patches:
@@ -261,17 +261,17 @@ class FailureAndConcurrencyTests(CoordinatorHarness):
         super().setUp()
         self.baseline()
 
-    def test_unreadable_source_snapshot_changes_nothing(self):
+    def test_an_unreadable_amber_snapshot_does_not_stop_an_nws_cancellation(self):
         self.sources([nws("TOP.TO.W.1", "Tornado text.")], [])
         self.run_pass()
         (self.tmp / "active_amber_alerts.json").write_text("{not json")
-        self.sources([], None)                                  # would otherwise deactivate
-        self.assertFalse(self.run_pass())
+        self.sources([], None)
+        self.assertFalse(self.run_pass())                         # reported
         state = self.state()
-        self.assertEqual((state["generation"], state["active"]), (1, True))
-        self.assertIn("source snapshot unreadable", state["last_error"])
+        self.assertEqual((state["generation"], state["active"]), (2, False))
+        self.assertTrue(state["sources"]["amber"].startswith("malformed"))
 
-    def test_a_lost_amber_snapshot_after_a_publication_changes_nothing_and_blocks_new_playback(self):
+    def test_a_lost_amber_snapshot_after_a_publication_keeps_both_until_their_deadlines(self):
         self.sources([nws("TOP.TO.W.1", "Tornado text.")], [amber("CAP-1", "Amber text.")])
         self.run_pass()
         before = self.state()
@@ -280,13 +280,13 @@ class FailureAndConcurrencyTests(CoordinatorHarness):
         after = self.state()
         self.assertEqual({k: after[k] for k in ("generation", "fingerprint", "active", "audio")},
                          {k: before[k] for k in ("generation", "fingerprint", "active", "audio")})
-        self.assertIn("source snapshot missing", after["last_error"])
-        self.assertFalse(self.engine_may_play().allowed)          # unverifiable -> never authorized
+        self.assertEqual(after["sources"], {"nws": "ok", "amber": "missing"})
+        self.assertTrue(self.engine_may_play().allowed)
+        self.assertFalse(self.engine_may_play(now=LATER + timedelta(seconds=1)).allowed)
         self.sources(None, [amber("CAP-1", "Amber text.")])       # restored, unchanged content
         self.run_pass()
         self.assertEqual(len(self.published), 1)                  # no replay
-        self.assertIsNone(self.state()["last_error"])
-        self.assertTrue(self.engine_may_play().allowed)
+        self.assertEqual(self.state()["sources"], {"nws": "ok", "amber": "ok"})
 
     def test_a_lost_nws_snapshot_never_withdraws_or_shrinks_the_announcement(self):
         self.sources([nws("TOP.TO.W.1", "Tornado text.")], [amber("CAP-1", "Amber text.")])
@@ -295,7 +295,8 @@ class FailureAndConcurrencyTests(CoordinatorHarness):
         self.run_pass()
         self.assertEqual(len(self.published), 1)                  # not republished as AMBER-only
         self.assertTrue(self.state()["active"])
-        self.assertFalse(self.engine_may_play().allowed)
+        self.assertTrue(self.engine_may_play().allowed)           # retained until its own deadline
+        self.assertFalse(self.engine_may_play(now=LATER + timedelta(seconds=1)).allowed)
 
     def test_publication_failure_keeps_the_previous_generation_and_retries_next_pass(self):
         self.sources([nws("TOP.TO.W.1", "First.")], [])
@@ -377,11 +378,11 @@ class FirstRunTests(CoordinatorHarness):
         self.assertEqual(self.published, [["New storm."]])         # iWeather: what aired before is not read again
         self.assertEqual((self.state()["active"], self.state()["generation"]), (True, 1))
 
-    def test_a_pre_upgrade_nws_snapshot_holds_the_first_run_until_the_nws_poll_rewrites_it(self):
+    def test_a_pre_upgrade_nws_snapshot_is_baselined_when_the_nws_poll_rewrites_it(self):
         legacy = [{"event": "Tornado Warning", "text": "Active at install.", "text_core": "Active at install."}]
         self.sources(legacy, [amber("CAP-1", "Amber at install.")])
         self.assertTrue(self.run_pass())                     # the AMBER poll ran first after installation
-        self.assertFalse((self.tmp / "wx_alert_state.json").exists())
+        self.assertEqual(self.state()["awaiting_baseline"], ["nws"])
         self.sources([nws("TOP.TO.W.1", "Active at install.")], None)
         self.run_pass()
         self.assertTrue(self.state()["baseline"])
@@ -518,17 +519,17 @@ class SourceStateInitializationTests(CoordinatorHarness):
         self.assertTrue(self.state()["baseline"])
         self.assertEqual(self.state()["sources"], {"nws": "ok", "amber": "ok"})
 
-    def test_nws_present_amber_missing_waits(self):
-        self.sources([nws("TOP.TO.W.1", "At install.")], None)
-        self.remove("amber")
-        self.assertTrue(self.run_pass())
-        self.assertFalse((self.tmp / "wx_alert_state.json").exists())
-
-    def test_amber_present_nws_missing_waits(self):
-        self.sources(None, [amber("CAP-1", "Amber at install.")])
-        self.remove("nws")
-        self.assertTrue(self.run_pass())
-        self.assertFalse((self.tmp / "wx_alert_state.json").exists())
+    def test_the_readable_source_is_baselined_without_waiting_for_the_other(self):
+        for missing, entries in (("amber", ([nws("TOP.TO.W.1", "At install.")], None)),
+                                 ("nws", (None, [amber("CAP-1", "Amber at install.")]))):
+            with self.subTest(missing=missing):
+                (self.tmp / "wx_alert_state.json").unlink(missing_ok=True)
+                self.sources(*entries)
+                self.remove(missing)
+                self.assertTrue(self.run_pass())
+                state = self.state()
+                self.assertEqual((state["baseline"], state["awaiting_baseline"]), (True, [missing]))
+                self.assertEqual(self.published, [])
 
     def test_explicitly_disabled_amber_is_an_authoritative_empty_source(self):
         self.amber_cfg = {"enabled": False}
@@ -544,18 +545,24 @@ class SourceStateInitializationTests(CoordinatorHarness):
     def test_a_late_second_source_never_replays_preexisting_alerts(self):
         self.sources([nws("TOP.TO.W.1", "At install.")], None)
         self.remove("amber")
-        self.run_pass()                                            # AMBER unknown: no baseline yet
+        self.run_pass()                                            # AMBER unknown
         self.sources(None, [amber("CAP-1", "Amber at install.")])
-        self.run_pass()                                            # now complete: silent baseline
+        self.run_pass()                                            # AMBER's own baseline, silent
         self.run_pass()
         self.assertEqual((self.published, self.nudges), ([], 0))
-        self.assertTrue(self.state()["baseline"])
+        self.assertEqual(self.state()["awaiting_baseline"], [])
+        self.sources(None, [amber("CAP-1", "Amber at install."), amber("CAP-2", "Second child.")])
+        self.run_pass()
+        self.assertEqual(self.published, [["Second child."]])
 
-    def test_a_malformed_snapshot_is_unknown(self):
-        self.sources([nws("TOP.TO.W.1", "At install.")], [])
+    def test_a_malformed_snapshot_is_reported_and_the_other_source_is_announced(self):
+        self.sources([], [])
+        self.run_pass()
         (self.tmp / "active_amber_alerts.json").write_text("[{broken")
+        self.sources([nws("TOP.TO.W.1", "New warning.")], None)
         self.assertFalse(self.run_pass())
-        self.assertFalse((self.tmp / "wx_alert_state.json").exists())
+        self.assertEqual(self.published, [["New warning."]])
+        self.assertTrue(self.engine_may_play().allowed)
 
     def test_first_genuine_change_after_a_complete_baseline_is_announced_once(self):
         self.sources([nws("TOP.TO.W.1", "At install.")], [amber("CAP-1", "Amber at install.")])
@@ -565,6 +572,99 @@ class SourceStateInitializationTests(CoordinatorHarness):
         self.run_pass()
         self.assertEqual(self.published, [["Second child."]])
         self.assertEqual(self.nudges, 2)                           # publication + one idempotent re-nudge
+
+
+class SourceIndependenceTests(CoordinatorHarness):
+    """iWeather Release C: trouble with either source never suppresses the other."""
+
+    def lose(self, source, how="missing"):
+        path = self.tmp / wx_alert_state.SOURCE_FILES[source]
+        if how == "missing":
+            path.unlink()
+        else:
+            path.write_text(how)
+
+    def both(self):
+        self.baseline()
+        self.sources([nws("TOP.TO.W.1", "Tornado text.")], [amber("CAP-1", "Amber text.")])
+        self.run_pass()
+        self.assertEqual(self.published, [["Tornado text.", "Amber text."]])
+
+    def test_either_source_failing_lets_the_other_announce_something_new(self):
+        for failed, healthy in (("nws", "amber"), ("amber", "nws")):
+            for how in ("missing", "[{broken", '["text"]', '[{"key": "x", "identifier": "x", "text": 7}]'):
+                with self.subTest(failed=failed, how=how):
+                    (self.tmp / "wx_alert_state.json").unlink(missing_ok=True)
+                    self.published.clear()
+                    self.baseline()
+                    self.lose(failed, how)
+                    entry = nws("TOP.SV.W.2", "Healthy news.") if healthy == "nws" else amber("CAP-9", "Healthy news.")
+                    self.sources(**{f"{healthy}_entries": [entry]})
+                    self.run_pass()
+                    self.assertEqual(self.published, [["Healthy news."]])
+                    self.assertTrue(self.engine_may_play().allowed)
+
+    def test_a_new_alert_is_announced_together_with_what_the_unreadable_source_still_had_pending(self):
+        self.both()
+        self.lose("nws")
+        self.sources(None, [amber("CAP-1", "Amber text."), amber("CAP-2", "Second child.")])
+        self.run_pass()
+        self.assertEqual(self.published[-1], ["Tornado text.", "Amber text.", "Second child."])
+        self.assertTrue(self.engine_may_play().allowed)
+
+    def test_a_cancellation_from_the_healthy_source_applies_while_the_other_is_unreadable(self):
+        self.both()
+        self.lose("amber", "[{broken")
+        self.sources([], None)
+        self.run_pass()
+        self.assertEqual(self.published[-1], ["Amber text."])
+        self.assertTrue(self.engine_may_play().allowed)
+
+    def test_retained_items_end_at_their_own_deadline(self):
+        self.baseline()
+        soon = NOW + timedelta(minutes=10)
+        self.sources([nws("TOP.TO.W.1", "Tornado text.", expires=soon)], [])
+        self.run_pass()
+        self.lose("nws")
+        self.run_pass()
+        self.assertTrue(self.engine_may_play().allowed)
+        self.run_pass(now=soon + timedelta(seconds=1))
+        self.assertFalse(self.state()["active"])
+
+    def test_with_both_unreadable_the_publication_stays_until_it_expires(self):
+        self.both()
+        before = self.state()
+        self.lose("nws")
+        self.lose("amber")
+        self.run_pass()
+        self.assertEqual(self.state()["generation"], before["generation"])
+        self.assertTrue(self.engine_may_play().allowed)
+        self.assertFalse(self.engine_may_play(now=LATER + timedelta(seconds=1)).allowed)
+
+    def test_recovery_reconciles_and_does_not_repeat_what_aired(self):
+        self.both()
+        self.aired[self.state()["published_at"]] = datetime.now(timezone.utc)
+        self.run_pass()
+        self.lose("nws")
+        self.sources(None, [])
+        self.run_pass()
+        self.sources([nws("TOP.TO.W.1", "Tornado text.")], None)  # back, unchanged
+        self.run_pass()
+        self.assertEqual(len(self.published), 1)
+
+    def test_a_source_switched_off_is_empty_at_once_whatever_its_snapshot_says(self):
+        for off, kept in (("nws", "Amber text."), ("amber", "Tornado text.")):
+            with self.subTest(off=off):
+                (self.tmp / "wx_alert_state.json").unlink(missing_ok=True)
+                self.published.clear()
+                self.weather_cfg, self.amber_cfg = {}, {"enabled": True}
+                self.both()
+                self.weather_cfg = {"nws_alerts_enabled": False} if off == "nws" else {}
+                self.amber_cfg = {"enabled": off != "amber"}
+                self.run_pass()
+                self.assertEqual(self.state()["sources"][off], "disabled")
+                self.assertEqual(self.published[-1], [kept])
+                self.assertTrue(self.engine_may_play().allowed)
 
 
 if __name__ == "__main__":

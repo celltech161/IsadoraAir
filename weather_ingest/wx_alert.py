@@ -63,7 +63,7 @@ from delivery import deliver
 import speech_audio
 import voices
 from voices import VoiceResolutionError, resolve_voice
-from wxconfig import load_amber_alert_config, load_weather_config, resolve_weather_data_dir
+from wxconfig import load_weather_config, resolve_weather_data_dir
 
 logging.basicConfig(
     level=logging.INFO,
@@ -113,33 +113,33 @@ def acquire_lock(path, wait_seconds=LOCK_WAIT_SECONDS):
 
 # ---------------- SOURCES ----------------
 #
-# Source states (isadoraair/wx_alert_state.py): only a readable snapshot (a
-# confirmed list, possibly empty) or an explicitly disabled AMBER source
-# (AmberAlertConfig.enabled=False) is known. A missing, malformed or
-# pre-r0137 snapshot is UNKNOWN: it never counts as "no alerts", the
-# first-run baseline waits for it, and an existing announcement state is
-# left as it is (the engine refuses to start an occurrence it cannot verify
-# against the current sources, and known expirations still apply).
+# Source states (isadoraair/wx_alert_state.py).  The two sources are
+# independent.  A source the operator switched off is known to be empty.  A
+# missing, malformed or pre-r0137 snapshot is UNKNOWN: it never counts as "no
+# alerts" and never holds up the other source.  What it had in a pending
+# announcement is kept until those items' own deadlines, its record of what
+# already aired is kept, and it is reconciled when it can be read again.
 
 SOURCE_DIR = DATA_DIR
+SOURCE_SWITCHES = {"nws": "nws_alerts_enabled", "amber": "amber_enabled"}
 
 
 def _disabled_sources():
-    """("amber",) when the AMBER snapshot is absent because AMBER is explicitly
-    disabled. Asked only when the snapshot is missing (the AMBER poller
-    writes a confirmed-empty [] while disabled)."""
-    if (Path(SOURCE_DIR) / wx_alert_state.SOURCE_FILES["amber"]).exists():
+    """The sources the operator has switched off.  Asked unless both snapshots
+    are confirmed-empty lists, when the answer changes nothing."""
+    if all(wx_alert_state.read_snapshot(Path(SOURCE_DIR) / wx_alert_state.SOURCE_FILES[s], s)
+           == ([], wx_alert_state.OK) for s in wx_alert_state.SOURCE_ORDER):
         return ()
     try:
-        cfg = load_amber_alert_config()
+        cfg = load_weather_config()
     except Exception as e:
-        log.error("Could not read AmberAlertConfig (%s); AMBER source state unknown.", e)
+        log.error("Could not read the Weather settings (%s); treating both alert sources as on.", e)
         return ()
-    return () if cfg.get("enabled") else ("amber",)
+    return tuple(s for s, key in SOURCE_SWITCHES.items() if cfg.get(key) is False)
 
 
 def effective_alerts(now, disabled=None):
-    """(alerts, sources, excluded); alerts is None while any source is unknown."""
+    """(alerts, sources, excluded); alerts is None only while no source is known."""
     if disabled is None:
         disabled = _disabled_sources()
     alerts, sources, excluded = wx_alert_state.effective_alerts(SOURCE_DIR, now, disabled=disabled)
@@ -251,6 +251,29 @@ def desired_items(state, alerts, now):
 
 def _pending(state):
     return bool(state and state.get("active") and not state.get("delivered_at"))
+
+
+def _retained(state, sources, now):
+    """The pending announcement's items from a source that cannot be read now:
+    kept, each until its own deadline, rather than dropped for want of a file."""
+    if not _pending(state):
+        return []
+    unknown = wx_alert_state.unknown_sources(sources)
+    return [i for i in state.get("items") or () if isinstance(i, dict) and i.get("source") in unknown
+            and (wx_alert_state.parse_ts(i.get("deadline")) or now) > now]
+
+
+def compose(state, alerts, sources, now):
+    """``desired_items`` from what is known, with the retained items in their
+    places: descriptions first (NWS before AMBER), then reminders."""
+    items = desired_items(state, alerts, now)
+    kept = _retained(state, sources, now)
+    if not kept:
+        return items
+    merged = items + kept
+    order = wx_alert_state.SOURCE_ORDER.index
+    return (sorted((i for i in merged if i["kind"] == wx_alert_state.FULL), key=lambda i: order(i["source"]))
+            + [i for i in merged if i["kind"] != wx_alert_state.FULL])
 
 # ---------------- RENDERING ----------------
 
@@ -410,14 +433,33 @@ def _record_delivery(state, alerts, now):
                   announced=_prune(announced, alerts, now)), True
 
 
-def _silent_baseline(state, alerts, now, base, *, generation, why):
-    """Take every alert in effect as already read (first run, or the upgrade from an r0165 record)."""
-    announced = {}
+def _with_announced(announced, alerts):
+    """``announced`` with every current full description recorded as read."""
     for alert in alerts:
-        if alert["text"]:
+        if alert["text"] and not _covered(alert, announced):
             announced.setdefault(_alert_id(alert), []).append(
                 {"material": alert["material"], "until": wx_alert_state.format_ts(alert["until"])})
-    _write(None, generation=generation, fingerprint="", items=[], active=False, baseline=True,
+    return announced
+
+
+def _finish_baseline(state, alerts, sources):
+    """A source that could not be read at the first run is taken as already
+    read the first time it can be, as the other was."""
+    waiting = state.get("awaiting_baseline") or []
+    arrived = [s for s in waiting if s not in wx_alert_state.unknown_sources(sources)]
+    if not arrived:
+        return state
+    log.info("First readable %s snapshot: its alerts in effect are recorded as already announced.",
+             " and ".join(arrived))
+    return _write(state, announced=_with_announced(_announced(state), [a for a in alerts if a["source"] in arrived]),
+                  awaiting_baseline=[s for s in waiting if s not in arrived])
+
+
+def _silent_baseline(state, alerts, now, base, *, generation, why):
+    """Take every alert in effect as already read (first run, or the upgrade from an r0165 record)."""
+    announced = _with_announced({}, alerts)
+    _write(None,
+           awaiting_baseline=sorted(wx_alert_state.unknown_sources(base["sources"])), generation=generation, fingerprint="", items=[], active=False, baseline=True,
            alerts=[], valid_until=None, published_at=None, audio=None, last_error=None,
            announced=announced, delivered_at=None, last_delivered_at=wx_alert_state.format_ts(now), **base)
     log.info("%s: the %d alert(s) in effect are recorded as already announced.", why, len(alerts))
@@ -429,22 +471,29 @@ def coordinate(now=None):
     fixed_now, now = now, now or wx_alert_state.now_utc()
     state, state_error = wx_alert_state.read_state(STATE_FILE, accept_legacy=True)
     alerts, sources, excluded = effective_alerts(now)
+    unreadable = {k: v for k, v in sources.items() if v.startswith("malformed")}
     if alerts is None:
-        unreadable = {k: v for k, v in sources.items() if v.startswith("malformed")}
         if unreadable:
             message = f"source snapshot unreadable: {unreadable}"
             log.error("%s -- the announcement state is left unchanged.", message)
             _note_error(state if state_error is None else None, message)
             return False
         # Missing (never produced, or lost) or pre-r0137: unknown, never empty.
-        # A first-run baseline waits for every source; an existing state is
+        # With neither source known nothing is decided: an existing state is
         # left unchanged (an upgrade-window LEGACY snapshot is rewritten by the
         # next NWS poll; a lost snapshot is reported).
-        log.info("Alert source state not yet known (%s); announcement state unchanged.", sources)
+        log.info("No alert source is known yet (%s); announcement state unchanged.", sources)
         if state is not None and state_error is None and wx_alert_state.MISSING in sources.values():
             _note_error(state, f"source snapshot missing: {sources}")
         return True
+    if wx_alert_state.unknown_sources(sources):
+        log.log(logging.ERROR if unreadable else logging.WARNING,
+                "An alert source cannot be read (%s); the other carries on.", sources)
+    decided = _decide(state, state_error, alerts, sources, excluded, now, fixed_now)
+    return decided and not unreadable
 
+
+def _decide(state, state_error, alerts, sources, excluded, now, fixed_now):
     base = {"sources": sources, "excluded": [list(x) for x in excluded]}
 
     if state is None and state_error == "missing":
@@ -462,7 +511,8 @@ def coordinate(now=None):
     if not delivery_known:
         state = _note_error(state, "announcement delivery unknown (asked again next pass)")
     generation = int(state.get("generation") or 0)
-    items = desired_items(state, alerts, now)
+    state = _finish_baseline(state, alerts, sources)
+    items = compose(state, alerts, sources, now)
     fingerprint = content_fingerprint(items)
     announced = _prune(_announced(state), alerts, now)
     if announced != _announced(state):
@@ -487,7 +537,8 @@ def coordinate(now=None):
         ):
             summary = _alert_summary(items)
             valid_until = _valid_until(items)
-            if summary != state.get("alerts") or valid_until != state.get("valid_until"):
+            if (summary != state.get("alerts") or valid_until != state.get("valid_until")
+                    or any(state.get(k) != v for k, v in base.items())):
                 state = _write(state, alerts=summary, valid_until=valid_until, items=items, **base)
             return _nudge(state, delivery_known)
         log.warning("Published wx_alert.flac no longer matches generation %d; republishing.", generation)
@@ -501,8 +552,8 @@ def _valid_until(items):
 
 def _still(state, fingerprint, base, now):
     """Do the current sources still ask for the content ``fingerprint``?"""
-    latest, _sources, _excluded = effective_alerts(now, disabled=_disabled(base))
-    return latest is not None and content_fingerprint(desired_items(state, latest, now)) == fingerprint
+    latest, sources, _excluded = effective_alerts(now, disabled=_disabled(base))
+    return latest is not None and content_fingerprint(compose(state, latest, sources, now)) == fingerprint
 
 
 def _publish(state, generation, items, fingerprint, base, now=None):
