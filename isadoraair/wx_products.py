@@ -156,6 +156,72 @@ def read_music_bed_status(data_dir):
     return record if isinstance(record, dict) else None
 
 
+# One render of a forecast at a time, and manual regeneration -----------------------------------------------------
+
+RENDER_LOCK_FILENAME = ".wx_forecast-{mode}.lock"
+#: A timer's run waits this long for the other render of its forecast; with its own render it stays within the
+#: poller's limit for rendering a product again (300 s).
+RENDER_WAIT_SECONDS = 120
+MANUAL_WAIT_SECONDS = 5          # only to get past a status request's momentary probe
+REGENERATION_DIRNAME = "regeneration"
+QUEUED, RENDERING, MIXING, PUBLISHING, DONE, FAILED = "queued", "rendering", "mixing", "publishing", "done", "failed"
+ACTIVE_STATES = (QUEUED, RENDERING, MIXING, PUBLISHING)
+
+
+@contextmanager
+def render_lock(data_dir, mode, wait_seconds=RENDER_WAIT_SECONDS, sleep=time.sleep):
+    """Exclusive while forecast ``mode`` is rendered and published.  Yields False when another render still holds it
+    after ``wait_seconds``.  Without a usable lock file the render goes ahead, as before there was one."""
+    try:
+        handle = open(Path(data_dir) / RENDER_LOCK_FILENAME.format(mode=mode), "a")
+    except OSError:
+        yield True
+        return
+    with handle:
+        deadline, held = time.monotonic() + wait_seconds, False
+        while not held:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = True
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    break
+                sleep(0.5)
+        yield held
+
+
+def render_in_progress(data_dir, mode):
+    try:
+        handle = open(Path(data_dir) / RENDER_LOCK_FILENAME.format(mode=mode), "r")
+    except OSError:
+        return False
+    with handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        return False
+
+
+def write_regeneration(data_dir, mode, record):
+    target = Path(data_dir) / REGENERATION_DIRNAME / f"{mode}.json"
+    target.parent.mkdir(exist_ok=True)
+    staged = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    try:
+        staged.write_text(json.dumps(record))
+        os.replace(staged, target)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def read_regeneration(data_dir, mode):
+    try:
+        record = json.loads((Path(data_dir) / REGENERATION_DIRNAME / f"{mode}.json").read_text())
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
 # One routine synthesis at a time -----------------------------------------------------------------------------------
 
 SLOT_FILENAME = ".routine_speech.lock"

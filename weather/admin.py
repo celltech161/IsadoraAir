@@ -577,7 +577,8 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                             "WxForecast) out of your rotations and playlists.",
         }),
         ("Forecast Music Bed", {
-            "fields": ["forecast_music_bed_enabled", "forecast_music_bed_path", "forecast_music_bed_gain_db"],
+            "fields": ["forecast_music_bed_enabled", "forecast_music_bed_path", "forecast_music_bed_gain_db",
+                       "forecast_regeneration"],
             "description": "Music under the two forecast recordings, mixed in when each is made: it starts one second "
                             "before the voice and fades out over three seconds after it. The temperature, NWS and "
                             "AMBER alerts and beeps never get one. If the file cannot be used, the forecast goes out "
@@ -603,7 +604,7 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                             "condition for a local weather station, which cannot see it.",
         }),
     ]
-    readonly_fields = ["setup_status", "nws_source_status", "amber_source_status", "identity_preview", "observation_summary", "announcer_summary", "nws_summary", "alert_areas_summary",
+    readonly_fields = ["setup_status", "forecast_regeneration", "nws_source_status", "amber_source_status", "identity_preview", "observation_summary", "announcer_summary", "nws_summary", "alert_areas_summary",
                        "alert_types_link", "weather_env_link"]
     autocomplete_fields = ["alert_sound_cart"]
 
@@ -806,6 +807,37 @@ class WeatherConfigAdmin(admin.ModelAdmin):
 
     change_form_template = "admin/weather/weatherconfig/change_form.html"
 
+    @admin.display(description="Regenerate now")
+    def forecast_regeneration(self, obj):
+        if obj is None or obj.pk is None:
+            return "(save the configuration first)"
+        rows = format_html_join(
+            "", '<div class="wx-regenerate" data-url="{}" style="margin-bottom:.5rem">'
+                '<button type="button" class="button">{}</button> <span role="status"></span></div>',
+            ((reverse("admin:weather_weatherconfig_regenerate", args=[mode]), button)
+             for mode, button in (("1day", "Regenerate Short Forecast"), ("3day", "Regenerate Three-Day Forecast"))))
+        return format_html(
+            '{}<p class="help">Renders and publishes the recording again with the <strong>saved</strong> settings, '
+            "with or without a music bed. It does not put anything on air.</p>", rows)
+
+    def regenerate_view(self, request, mode):
+        """POST starts a regeneration of one forecast; GET says how the last one is doing."""
+        from django.http import JsonResponse
+        from weather import forecast_regeneration
+
+        if not self.has_change_permission(request):
+            return JsonResponse({"error": "You do not have permission to regenerate forecasts."}, status=403)
+        if mode not in forecast_regeneration.MODES:
+            return JsonResponse({"error": "No such forecast."}, status=404)
+        if request.method == "GET":
+            return JsonResponse(forecast_regeneration.status(mode))
+        if request.method != "POST":
+            return JsonResponse({"error": "Use GET or POST."}, status=405)
+        try:
+            return JsonResponse(forecast_regeneration.launch(mode, username=request.user.get_username()), status=202)
+        except forecast_regeneration.Refused as exc:
+            return JsonResponse({"error": exc.message}, status=exc.status)
+
     def music_bed_browse_view(self, request):
         """Read-only directory listing for choosing the music bed (the FX Cart picker's own boundaries)."""
         from django.http import JsonResponse
@@ -821,6 +853,11 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                 "music-bed-browse/",
                 self.admin_site.admin_view(self.music_bed_browse_view),
                 name="weather_weatherconfig_music_bed_browse",
+            ),
+            path(
+                "regenerate-forecast/<str:mode>/",
+                self.admin_site.admin_view(self.regenerate_view),
+                name="weather_weatherconfig_regenerate",
             ),
             path(
                 "weather-data-settings/",

@@ -4,4 +4,59 @@
 {{ block.super }}
 {% url 'admin:weather_weatherconfig_music_bed_browse' as browse_url %}
 {% include "admin/library/includes/server_file_picker.html" with browse_url=browse_url input_id="id_forecast_music_bed_path" field_label="Music bed file" %}
+<script>
+(function () {
+  const token = document.querySelector('input[name="csrfmiddlewaretoken"]');
+  document.querySelectorAll('.wx-regenerate').forEach(row => {
+    const button = row.querySelector('button');
+    const out = row.querySelector('[role="status"]');
+    const url = row.dataset.url;
+    let timer = null;
+
+    function show(data) {
+      clearTimeout(timer);
+      button.disabled = !!data.active;
+      const words = {queued: 'Starting…', rendering: 'Rendering…', mixing: 'Mixing…', publishing: 'Publishing…',
+                     done: 'Done.', failed: 'Failed.'}[data.state];
+      out.replaceChildren(words ? words + ' ' + (data.message || '') : '');
+      if (data.finished_at && !data.active) {
+        out.append(' (' + new Date(data.finished_at * 1000).toLocaleString() + ')');
+      }
+      if (data.track_url) {
+        const link = document.createElement('a');
+        link.href = data.track_url;
+        link.textContent = 'Track page';
+        out.append(' ', link);
+      }
+      if (data.active) timer = setTimeout(refresh, 2000);
+    }
+
+    async function call(method) {
+      const response = await fetch(url, {method, credentials: 'same-origin', cache: 'no-store',
+                                         headers: {'X-CSRFToken': token ? token.value : ''}});
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        button.disabled = false;
+        out.textContent = data.error || ('Request failed (HTTP ' + response.status + ').');
+        return;
+      }
+      show(data);
+    }
+
+    function refresh() {
+      call('GET').catch(() => { timer = setTimeout(refresh, 5000); });
+    }
+
+    button.addEventListener('click', () => {
+      button.disabled = true;
+      out.textContent = 'Starting…';
+      call('POST').catch(() => {
+        button.disabled = false;
+        out.textContent = 'The server could not be reached.';
+      });
+    });
+    refresh();
+  });
+})();
+</script>
 {% endblock %}

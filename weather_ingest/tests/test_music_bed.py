@@ -169,7 +169,7 @@ class MixTests(Fixtures):
 
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg is not available")
-class ForecastRenderTests(Fixtures):
+class ForecastHarness(Fixtures):
     """wx_forecast.main() with a fixed announcement: what is published, what is reused, what is reported."""
 
     MODE = "3day"
@@ -218,6 +218,9 @@ class ForecastRenderTests(Fixtures):
     def status(self):
         return wx_products.read_music_bed_status(self.data)
 
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg is not available")
+class ForecastRenderTests(ForecastHarness):
     def test_without_a_bed_the_recording_and_its_identity_are_what_they_were(self):
         self.cfg["forecast_music_bed"]["enabled"] = False
         self.assertEqual(self.run_forecast(), 1 + 5)
@@ -284,6 +287,60 @@ class ForecastRenderTests(Fixtures):
                 patch.object(wx_forecast, "convert_to_flac", return_value=False):
             self.assertFalse(wx_forecast.main())
         self.assertEqual((self.published.read_bytes(), self.deliveries), (before, 1))
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg is not available")
+class ManualRegenerationTests(ForecastHarness):
+    """wx_forecast.py --manual, and the lock it shares with the timers."""
+
+    def manual(self, job="job-1"):
+        with patch.object(sys, "argv", ["wx_forecast.py", "--mode", self.MODE, "--voice", "auto", "--manual", job]):
+            return wx_forecast.main()
+
+    def progress(self):
+        return wx_products.read_regeneration(self.data, self.MODE)
+
+    def test_it_renders_although_nothing_changed_and_says_how_it_went(self):
+        self.run_forecast()
+        states = []
+        real = wx_products.write_regeneration
+        with patch.object(wx_products, "write_regeneration",
+                          side_effect=lambda d, m, r: (states.append(r["state"]), real(d, m, r))):
+            self.assertTrue(self.manual())
+        self.assertEqual(self.syntheses, 2)
+        self.assertEqual(states, ["rendering", "mixing", "publishing", "done"])
+        self.assertEqual((self.progress()["job"], self.progress()["message"]), ("job-1", "Published with the music bed."))
+
+    def test_voice_only_fallback_and_failure_are_reported(self):
+        self.asset.unlink()
+        self.assertTrue(self.manual())
+        self.assertIn("Published as voice only", self.progress()["message"])
+        with patch.object(wx_forecast, "deliver", side_effect=RuntimeError("disk full")):
+            self.assertFalse(self.manual("job-2"))
+        self.assertEqual((self.progress()["state"], self.progress()["job"]), ("failed", "job-2"))
+        self.assertIn("disk full", self.progress()["message"])
+
+    def test_an_unexpected_error_is_reported_too(self):
+        with patch.object(wx_forecast, "build_announcement", side_effect=KeyError("surprise")):
+            with self.assertRaises(KeyError):
+                self.manual()
+        self.assertEqual(self.progress()["state"], "failed")
+
+    def test_only_one_run_renders_a_forecast_at_a_time(self):
+        with wx_products.render_lock(self.data, self.MODE, 0) as held, \
+                patch.object(wx_products, "MANUAL_WAIT_SECONDS", 0), patch.object(wx_products, "RENDER_WAIT_SECONDS", 0):
+            self.assertTrue(held)
+            self.assertFalse(self.manual())
+            self.assertFalse(wx_forecast.main())                   # the timer's run
+            self.assertEqual((self.syntheses, self.deliveries), (0, 0))
+            self.assertIn("already being rendered", self.progress()["message"])
+        with wx_products.render_lock(self.data, "1day", 0):        # the other forecast does not block this one
+            self.assertTrue(wx_forecast.main())
+
+    def test_the_recorded_refresh_command_is_the_timer_s_not_the_manual_one(self):
+        with patch.object(wx_forecast.nws_alerts, "record_alert_words") as record:
+            self.manual()
+        self.assertEqual(record.call_args.args[4], ["wx_forecast.py", "--mode", "3day", "--voice", "auto"])
 
 
 class OnlyForecastsGetABedTests(unittest.TestCase):

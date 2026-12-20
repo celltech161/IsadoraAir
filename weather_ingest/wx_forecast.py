@@ -746,25 +746,68 @@ def parse_args():
         required=True,
         help="Persona slot key, or auto to use WeatherConfig.voice_schedule for the current hour.",
     )
+    parser.add_argument(
+        "--manual",
+        metavar="JOB",
+        default="",
+        help="An operator's regeneration from the admin: render even if unchanged and record progress as JOB.",
+    )
     return parser.parse_args()
+
+
+def progress_recorder(mode, job):
+    """``report(state, message)`` for a manual regeneration; does nothing for a timer's run."""
+    def report(state, message=""):
+        if not job:
+            return
+        try:
+            record = wx_products.read_regeneration(DATA_DIR, mode)
+            if not record or record.get("job") != job:
+                record = {"job": job, "requested_at": time.time()}
+            wx_products.write_regeneration(
+                DATA_DIR, mode, {**record, "state": state, "message": message[:300], "updated_at": time.time()})
+        except OSError as e:
+            log(f"Could not record the progress of the regeneration: {e}")
+    return report
 
 
 def main():
     """Returns True on success, False on any real synthesis-generation
     failure (voice resolution, unusable forecast data, canonical CLI,
-    FLAC conversion, or delivery)."""
+    FLAC conversion, or delivery), or when the same forecast is still
+    being rendered by another run."""
     args = parse_args()
+    report = progress_recorder(args.mode, args.manual)
+    wait = wx_products.MANUAL_WAIT_SECONDS if args.manual else wx_products.RENDER_WAIT_SECONDS
+    with wx_products.render_lock(DATA_DIR, args.mode, wait) as held:
+        if not held:
+            log("Another run is still rendering this forecast; this one does nothing.")
+            report(wx_products.FAILED, "This forecast was already being rendered, by its timer or another "
+                                       "request. Try again shortly.")
+            return False
+        try:
+            return _produce(args, report)
+        except Exception as e:
+            report(wx_products.FAILED, f"It stopped on an error: {e}")
+            raise
+
+
+def _produce(args, report):
+    """One render and publication of forecast ``args.mode``, under its lock."""
     mode = MODES[args.mode]
     product = mode["identity"]
     if wx_products.switched_off(CFG, product):
         log(f"{product.label} is turned off in the Weather settings. Nothing to do.")
         nws_alerts.forget_alert_words(DATA_DIR, f"wx_forecast-{args.mode}")
+        report(wx_products.FAILED, f"{product.label} is turned off under Audio Products.")
         return True
+    report(wx_products.RENDERING, "Preparing the words and speaking them.")
     try:
         voice_key, voice = resolve_voice(CFG, args.voice)
     except VoiceResolutionError as e:
         log(f"Voice resolution failed: {e}")
         notify(f"wx_forecast ({args.mode}) FAILED", f"Voice resolution failed: {e}")
+        report(wx_products.FAILED, f"No announcer voice is available: {e}")
         return False
     if args.voice == "auto":
         log(f"Voice auto-selected: {voice_key}")
@@ -786,21 +829,25 @@ def main():
                 f"broadcast artifact has been left untouched -- nothing was "
                 f"synthesized or published.",
             )
+            report(wx_products.FAILED, f"No usable forecast data ({e}). The previous recording stays.")
             return False
         log(f"Announcement: {announcement}")
 
         def remember_alert_words():
             try:
                 nws_alerts.record_alert_words(DATA_DIR, f"wx_forecast-{args.mode}", nws_alerts.DESCRIPTIONS,
-                                              ALERT_LINES, ["wx_forecast.py", *sys.argv[1:]], amber=AMBER_LINES)
+                                              ALERT_LINES,
+                                              ["wx_forecast.py", "--mode", args.mode, "--voice", args.voice],
+                                              amber=AMBER_LINES)
             except Exception as e:  # the next poll then has nothing to compare: the audio stays until its next render
                 log(f"Could not record the alert lines of the forecast: {e}")
 
         published = LIBRARY_ROOT / mode["category_code"] / mode["dest_filename"]
         bed = music_bed.configured(CFG)
         production = wx_products.bed_identity(bed) if bed else None
-        if wx_products.confirm_unchanged(DATA_DIR, product, published, announcement, voice.get("logical_voice"),
-                                         id3_title, production=production):
+        if not args.manual and wx_products.confirm_unchanged(
+                DATA_DIR, product, published, announcement, voice.get("logical_voice"), id3_title,
+                production=production):
             log("The published audio already says this; it stays.")
             remember_alert_words()
             return True
@@ -813,13 +860,18 @@ def main():
                 f"wx_forecast ({args.mode}) FAILED",
                 f"Synthesis failed ({synth_result.reason}).\nAnnouncement: {announcement}",
             )
+            report(wx_products.FAILED, f"Speech synthesis failed ({synth_result.reason}). "
+                                       "The previous recording stays.")
             return False
 
+        report(wx_products.MIXING, "Mixing with the music bed." if bed else "Encoding.")
         encoded, bed_problem = encode_recording(output_wav, output_flac, id3_title, mode["product"], voice, bed)
         if not encoded:
             notify(f"wx_forecast ({args.mode}) FAILED", "FLAC conversion failed.")
+            report(wx_products.FAILED, "The recording could not be encoded. The previous recording stays.")
             return False
 
+        report(wx_products.PUBLISHING, "Publishing to the library.")
         try:
             dest = deliver(
                 output_flac, mode["category_code"], mode["dest_filename"],
@@ -832,6 +884,7 @@ def main():
         except Exception as e:
             log(f"Delivery failed: {e}")
             notify(f"wx_forecast ({args.mode}) FAILED", f"Delivery failed: {e}")
+            report(wx_products.FAILED, f"Publication failed: {e}")
             return False
         remember_alert_words()
         try:
@@ -842,6 +895,8 @@ def main():
         except OSError as e:        # the next run then renders again
             log(f"Could not record what the published audio says: {e}")
 
+        report(wx_products.DONE, f"Published as voice only: {bed_problem}" if bed_problem else
+               ("Published with the music bed." if bed else "Published."))
         log("=== Completed successfully ===")
         return True
 
