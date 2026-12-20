@@ -35,7 +35,7 @@ _NWS_APPLY_FIELDS = ["nws_forecast_office", "nws_forecast_grid_x", "nws_forecast
                      "nws_alert_areas"]
 _WEATHER_CONFIG_AUDIT_FIELDS = (
     "station_lat", "station_lon", "sun_alt_threshold_deg", "nws_alert_zone", "nws_alert_areas",
-    "nws_alerts_enabled",
+    "nws_alerts_enabled", "forecast_music_bed_enabled", "forecast_music_bed_path", "forecast_music_bed_gain_db",
     "alerts_confirmed_at", "timed_reminders_enabled", "timed_reminder_interval_minutes", "critical_override_enabled",
     "nws_forecast_office", "nws_forecast_grid_x", "nws_forecast_grid_y",
     "nws_cloud_stations", "voice_schedule", "notify_email",
@@ -55,6 +55,9 @@ _WEATHER_CONFIG_APPLY_MODES = {
     "nws_alert_zone": "next_weather_ingest_cycle",
     "nws_alert_areas": "next_weather_ingest_cycle",
     "nws_alerts_enabled": "next_weather_ingest_cycle",
+    "forecast_music_bed_enabled": "next_weather_ingest_cycle",
+    "forecast_music_bed_path": "next_weather_ingest_cycle",
+    "forecast_music_bed_gain_db": "next_weather_ingest_cycle",
     "alerts_confirmed_at": "next_weather_ingest_cycle",
     "timed_reminders_enabled": "next_weather_ingest_cycle",
     "timed_reminder_interval_minutes": "next_weather_ingest_cycle",
@@ -573,6 +576,13 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                             "more and more out of date, until you also take its category (WxTemp, WxObs or "
                             "WxForecast) out of your rotations and playlists.",
         }),
+        ("Forecast Music Bed", {
+            "fields": ["forecast_music_bed_enabled", "forecast_music_bed_path", "forecast_music_bed_gain_db"],
+            "description": "Music under the two forecast recordings, mixed in when each is made: it starts one second "
+                            "before the voice and fades out over three seconds after it. The temperature, NWS and "
+                            "AMBER alerts and beeps never get one. If the file cannot be used, the forecast goes out "
+                            "as voice only and Weather Setup Status says why.",
+        }),
         ("Notifications", {
             "fields": ["notify_email"],
         }),
@@ -794,8 +804,24 @@ class WeatherConfigAdmin(admin.ModelAdmin):
         return format_html('<a href="{}">Which alert types are announced, reminded and beeped, and their order</a>',
                            reverse("admin:weather_weatheralerttype_changelist"))
 
+    change_form_template = "admin/weather/weatherconfig/change_form.html"
+
+    def music_bed_browse_view(self, request):
+        """Read-only directory listing for choosing the music bed (the FX Cart picker's own boundaries)."""
+        from django.http import JsonResponse
+        from library.services import fx_cart_browser as browser
+
+        if not self.has_change_permission(request):
+            return JsonResponse({"error": "You do not have permission to choose the music bed."}, status=403)
+        return browser.browse_response(request)
+
     def get_urls(self):
         return [
+            path(
+                "music-bed-browse/",
+                self.admin_site.admin_view(self.music_bed_browse_view),
+                name="weather_weatherconfig_music_bed_browse",
+            ),
             path(
                 "weather-data-settings/",
                 self.admin_site.admin_view(self.weather_env_view),

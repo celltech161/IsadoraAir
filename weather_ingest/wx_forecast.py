@@ -47,6 +47,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import conditions
+import music_bed
 from delivery import LIBRARY_ROOT, deliver
 import nws_alerts
 import observation_providers
@@ -714,6 +715,20 @@ def convert_to_flac(wav_file, flac_file, id3_title, product, voice=None):
         log(f"FFmpeg conversion failed: {e}")
         return False
 
+def encode_recording(wav_file, flac_file, id3_title, product, voice, bed):
+    """The finished recording: with the music bed when one is wanted and usable, else voice only.  Returns
+    ``(ok, problem)``; ``problem`` says why a wanted bed was left out."""
+    if bed is None:
+        return convert_to_flac(wav_file, flac_file, id3_title, product, voice), None
+    try:
+        music_bed.mix_flac(wav_file, bed, flac_file, speech_audio.gain_db_for(product, voice),
+                           {"artist": CFG.get("audio_artist") or "", "title": id3_title})
+        log(f"Mixed voice and music bed into {flac_file}")
+        return True, None
+    except music_bed.MusicBedError as e:
+        log(f"Music bed not used, rendering voice only: {e}")
+        return convert_to_flac(wav_file, flac_file, id3_title, product, voice), str(e)
+
 # ---------------- MAIN ----------------
 
 def parse_args():
@@ -782,8 +797,10 @@ def main():
                 log(f"Could not record the alert lines of the forecast: {e}")
 
         published = LIBRARY_ROOT / mode["category_code"] / mode["dest_filename"]
+        bed = music_bed.configured(CFG)
+        production = wx_products.bed_identity(bed) if bed else None
         if wx_products.confirm_unchanged(DATA_DIR, product, published, announcement, voice.get("logical_voice"),
-                                         id3_title):
+                                         id3_title, production=production):
             log("The published audio already says this; it stays.")
             remember_alert_words()
             return True
@@ -798,7 +815,8 @@ def main():
             )
             return False
 
-        if not convert_to_flac(output_wav, output_flac, id3_title, mode["product"], voice):
+        encoded, bed_problem = encode_recording(output_wav, output_flac, id3_title, mode["product"], voice, bed)
+        if not encoded:
             notify(f"wx_forecast ({args.mode}) FAILED", "FLAC conversion failed.")
             return False
 
@@ -817,7 +835,10 @@ def main():
             return False
         remember_alert_words()
         try:
-            wx_products.record_published(DATA_DIR, product, dest, announcement, voice.get("logical_voice"), id3_title)
+            if bed:
+                wx_products.record_music_bed_status(DATA_DIR, bed["path"], bed_problem)
+            wx_products.record_published(DATA_DIR, product, dest, announcement, voice.get("logical_voice"), id3_title,
+                                         production=wx_products.VOICE_ONLY_FALLBACK if bed_problem else production)
         except OSError as e:        # the next run then renders again
             log(f"Could not record what the published audio says: {e}")
 

@@ -225,6 +225,17 @@ class WeatherConfig(models.Model):
         default=True, verbose_name="Current conditions in the three-day forecast",
         help_text="Begin the three-day forecast with the current conditions when there are any.",
     )
+    forecast_music_bed_enabled = models.BooleanField(
+        "Forecast music bed", default=False,
+        help_text="Play music under the current conditions and one-day forecast (WxObs) and the three-day forecast "
+                  "(WxForecast). Nothing else gets a bed.")
+    forecast_music_bed_path = models.CharField(
+        "Music bed file", max_length=500, blank=True, default="",
+        help_text="One audio file of at least 10 seconds, shared by both forecasts. A shorter file than the "
+                  "forecast is repeated with a crossfade.")
+    forecast_music_bed_gain_db = models.FloatField(
+        "Music bed gain (dB)", default=-13.0, validators=[MinValueValidator(-40.0), MaxValueValidator(6.0)],
+        help_text="0 is the file's own level; negative is quieter. -40 to 6.")
     temperature_product_enabled = models.BooleanField(
         null=True, default=None, verbose_name="Current temperature",
         help_text="The short temperature announcement (category WxTemp).",

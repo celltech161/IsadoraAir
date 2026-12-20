@@ -370,6 +370,8 @@ class WeatherConfigForm(forms.ModelForm):
         # A form posted without it (scripts, older pages) keeps the stored interval.
         self.fields["timed_reminder_interval_minutes"].required = False
         self._set_up_iweather_fields()
+        self.fields["forecast_music_bed_gain_db"].required = False
+        self.fields["forecast_music_bed_path"].widget.attrs["size"] = 90
         self.fields["nws_alerts_enabled"].initial = "1" if self.instance.nws_alerts_enabled else "0"
         amber = AmberAlertConfig.objects.filter(pk=1).first()
         self.amber_was_enabled = bool(amber and amber.enabled)
@@ -462,11 +464,27 @@ class WeatherConfigForm(forms.ModelForm):
         value = self.cleaned_data.get("timed_reminder_interval_minutes")
         return self.instance.timed_reminder_interval_minutes if value is None else value
 
+    def clean_forecast_music_bed_path(self):
+        value = (self._kept_when_absent("forecast_music_bed_path") or "").strip()
+        if not value or value == self.instance.forecast_music_bed_path:
+            return value
+        from library.services import fx_cart_browser as browser
+        try:
+            return browser.validate_cart_path(value)
+        except browser.BrowseError as exc:
+            raise forms.ValidationError(str(exc)) from exc
+
+    def clean_forecast_music_bed_gain_db(self):
+        value = self.cleaned_data.get("forecast_music_bed_gain_db")
+        return self.instance.forecast_music_bed_gain_db if value is None else value
+
     def clean_nws_alert_zone(self):
         return (self.cleaned_data.get("nws_alert_zone") or "").strip().upper()
 
     def clean(self):
         cleaned = super().clean()
+        if cleaned.get("forecast_music_bed_enabled") and cleaned.get("forecast_music_bed_path") == "":
+            self.add_error("forecast_music_bed_path", "Choose the music file, or turn the music bed off.")
         if "nws_alert_zone" not in cleaned:
             return cleaned
         home = cleaned["nws_alert_zone"]

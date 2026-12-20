@@ -55,8 +55,11 @@ def _identity(path):
     return [info.st_size, info.st_mtime_ns]
 
 
-def _digest(text, voice, title):
-    return hashlib.sha256(json.dumps([text, voice, title]).encode()).hexdigest()
+def _digest(text, voice, title, production=None):
+    """``production`` is what the audio depends on besides its words (the music bed).  None, the usual case, leaves
+    the digest what it was before music beds."""
+    parts = [text, voice, title] if production is None else [text, voice, title, production]
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
 
 def read_record(data_dir, product):
@@ -78,20 +81,20 @@ def _write(data_dir, product, record):
         staged.unlink(missing_ok=True)
 
 
-def record_published(data_dir, product, published, text, voice, title, now=None):
+def record_published(data_dir, product, published, text, voice, title, now=None, production=None):
     """Remember what the file just published says.  ``published`` must be the final library path."""
     now = time.time() if now is None else now
-    _write(data_dir, product, {"words": _digest(text, voice, title), "file": _identity(published),
+    _write(data_dir, product, {"words": _digest(text, voice, title, production), "file": _identity(published),
                                "rendered_at": now, "confirmed_at": now})
 
 
-def confirm_unchanged(data_dir, product, published, text, voice, title, now=None):
+def confirm_unchanged(data_dir, product, published, text, voice, title, now=None, production=None):
     """True when the published file already says exactly this in this voice; its confirmation time is then renewed.
     False whenever anything is unknown or different, including a file something else has replaced."""
     now = time.time() if now is None else now
     record = read_record(data_dir, product)
     try:
-        if (record is None or record.get("words") != _digest(text, voice, title)
+        if (record is None or record.get("words") != _digest(text, voice, title, production)
                 or record.get("file") != _identity(published)
                 or not 0 <= now - record["rendered_at"] < MAX_REUSE_SECONDS):
             return False
@@ -110,6 +113,47 @@ def confirmed_at(data_dir, product, published):
         return float(record["confirmed_at"])
     except (OSError, KeyError, TypeError, ValueError):
         return None
+
+
+# Forecast music bed ------------------------------------------------------------------------------------------------
+
+#: Part of the reuse identity: raise it when the mix itself changes.
+BED_ALGORITHM = 1
+#: Recorded for audio that should have had a bed and went out without: it equals no wanted identity, so the next run
+#: renders again.
+VOICE_ONLY_FALLBACK = "voice-only fallback"
+BED_STATUS_FILENAME = "music_bed_status.json"
+
+
+def bed_identity(bed):
+    """The reuse identity of a wanted bed ``{"path", "gain_db"}``: a replaced file at the same path differs by its
+    size, times or inode, so nothing has to be hashed."""
+    try:
+        info = os.stat(bed["path"])
+        found = [info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino]
+    except OSError:
+        found = None
+    return {"algorithm": BED_ALGORITHM, "path": bed["path"], "gain_db": float(bed["gain_db"]), "file": found}
+
+
+def record_music_bed_status(data_dir, path, problem=None, now=None):
+    """Whether the last render that wanted a bed got one, for Weather Health."""
+    target = Path(data_dir) / BED_STATUS_FILENAME
+    staged = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    try:
+        staged.write_text(json.dumps({"ok": problem is None, "file": path, "problem": problem,
+                                      "at": time.time() if now is None else now}))
+        os.replace(staged, target)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def read_music_bed_status(data_dir):
+    try:
+        record = json.loads((Path(data_dir) / BED_STATUS_FILENAME).read_text())
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) else None
 
 
 # One routine synthesis at a time -----------------------------------------------------------------------------------

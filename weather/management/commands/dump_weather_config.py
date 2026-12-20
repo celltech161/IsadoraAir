@@ -50,6 +50,8 @@ class Command(BaseCommand):
             # forecast wording, even before that source's next poll.
             "nws_alerts_enabled": cfg.nws_alerts_enabled,
             "amber_enabled": AmberAlertConfig.objects.filter(pk=1, enabled=True).exists(),
+            "forecast_music_bed": {"enabled": cfg.forecast_music_bed_enabled, "path": cfg.forecast_music_bed_path,
+                                   "gain_db": cfg.forecast_music_bed_gain_db},
             "alert_types": alert_types.as_list(),
             "critical_override_enabled": cfg.critical_override_enabled,
             "timed_reminders_enabled": cfg.timed_reminders_enabled,

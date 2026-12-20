@@ -71,6 +71,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone as dt_timezone
@@ -231,6 +232,7 @@ def get_weather_diagnostics(now=None, data_dir=None, library_root=None) -> Weath
     facts.extend(_check_announcer_schedule(cfg))
     facts.append(_check_alert_fx_cart(cfg))
     facts.append(_check_notifications(cfg))
+    facts.append(_check_forecast_music_bed(cfg, data_dir))
     facts.append(_check_amber_config(amber_cfg))
 
     facts.append(_check_data_dir(data_dir))
@@ -1146,6 +1148,34 @@ def _record_until(entry, name):
     except ValueError:
         return None
     return parsed if parsed is not None and parsed.tzinfo is not None else None
+
+
+def _check_forecast_music_bed(cfg, data_dir: Path) -> DiagnosticFact:
+    """The forecasts' optional music bed: whether the next render can use it, and what the last one did."""
+    from isadoraair import wx_products
+
+    key = "forecast_music_bed"
+    if cfg is None or not cfg.forecast_music_bed_enabled:
+        return DiagnosticFact(key=key, state="optional_disabled", summary="Forecasts are voice only (no music bed).")
+    path = cfg.forecast_music_bed_path
+    evidence = {"file": os.path.basename(path), "gain_db": cfg.forecast_music_bed_gain_db}
+    if not path or not os.path.isfile(path) or not os.access(path, os.R_OK):
+        return DiagnosticFact(
+            key=key, state="degraded",
+            summary="The music bed file is missing or cannot be read, so forecasts go out as voice only. Choose "
+                    "another file or restore it.",
+            path=path or None, evidence=evidence)
+    status = wx_products.read_music_bed_status(data_dir)
+    if status and status.get("ok") is False and status.get("file") == path:
+        return DiagnosticFact(
+            key=key, state="degraded",
+            summary=f"The last forecast went out as voice only: {str(status.get('problem'))[:200]} The next render "
+                    "tries the music bed again.",
+            path=path, evidence=evidence)
+    return DiagnosticFact(
+        key=key, state="ready",
+        summary=f"Forecasts are mixed with {os.path.basename(path)} at {cfg.forecast_music_bed_gain_db:g} dB.",
+        path=path, evidence=evidence)
 
 
 def _amber_fetch_trouble(path: Path, now, cadence_minutes) -> str | None:

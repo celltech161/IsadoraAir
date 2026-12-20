@@ -2017,23 +2017,9 @@ class FXCartAdmin(admin.ModelAdmin):
         from django.http import JsonResponse
         from library.services import fx_cart_browser as browser
 
-        if request.method != "GET":
-            return JsonResponse({"error": "Use GET."}, status=405)
         if not (self.has_change_permission(request) or self.has_add_permission(request)):
             return JsonResponse({"error": "You do not have permission to choose FX Cart files."}, status=403)
-        try:
-            if "root" in request.GET:
-                result = browser.listing(request.GET.get("root"), request.GET.get("path", ""), request.GET.get("q", ""))
-            else:
-                result = browser.start_listing(request.GET.get("current", ""), request.GET.get("q", ""))
-        except browser.BrowseError as exc:
-            return JsonResponse({"error": str(exc)}, status=400)
-        except (FileNotFoundError, NotADirectoryError):
-            return JsonResponse({"error": "That folder does not exist or is not readable."}, status=404)
-        except PermissionError:
-            return JsonResponse({"error": "That folder cannot be read by the server."}, status=404)
-        result["roots"] = [{"key": key, "label": label} for key, label, _path in browser.roots()]
-        return JsonResponse(result)
+        return browser.browse_response(request)
 
     list_display = ["_badge", "name", "sort_order", "keyboard_shortcut",
                     "retrigger_mode", "gain_db", "enabled"]

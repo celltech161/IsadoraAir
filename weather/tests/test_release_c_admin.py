@@ -1,6 +1,10 @@
 """iWeather Release C: one administration for the two alert sources."""
 import json
+import re
+import shutil
+import tempfile
 from io import StringIO
+from pathlib import Path
 from unittest.mock import patch
 
 from django.contrib.auth.models import Permission, User
@@ -9,7 +13,9 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from isadoraair.tts.models import StationTTSVoice
+from isadoraair import wx_products
 from monitoring.models import SystemEvent
+from weather import diagnostics
 from weather.forms import WeatherConfigForm
 from weather.models import AmberAlertConfig, WeatherConfig, WeatherVoicePersona
 
@@ -113,3 +119,97 @@ class AlertSourceAdminTests(WeatherAdminCase):
                                      instance=WeatherConfig.objects.get(pk=1))
             form.is_valid()
             self.assertIs(form.cleaned_data["nws_alerts_enabled"], expected, posted)
+
+
+class MusicBedAdminTests(WeatherAdminCase):
+    def setUp(self):
+        super().setUp()
+        base = Path(tempfile.mkdtemp(prefix="isadoraair-musicbed-admin-"))
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        self.media, self.outside, self.data_dir = base / "media", base / "outside", base / "data"
+        for folder in (self.media, self.outside, self.data_dir):
+            folder.mkdir()
+        (self.media / "bed.wav").write_bytes(b"RIFF bed")
+        (self.outside / "secret.wav").write_bytes(b"RIFF no")
+        roots = override_settings(FX_CART_BROWSE_ROOTS=[("library", "Music Library", str(self.media))])
+        roots.enable()
+        self.addCleanup(roots.disable)
+        self.browse_url = reverse("admin:weather_weatherconfig_music_bed_browse")
+
+    def form(self, **data):
+        form = WeatherConfigForm(data={"nws_alert_zone": "KSC143", **data},
+                                 instance=WeatherConfig.objects.get(pk=1))
+        form.is_valid()
+        return form
+
+    def errors(self, form, field):
+        return " ".join(form.errors.get(field, []))
+
+    def test_the_section_follows_audio_products_with_the_server_picker(self):
+        body = self.page()
+        headings = re.findall(r"<h2[^>]*fieldset-heading[^>]*>\s*([^<]+?)\s*</h2>", body)
+        at = headings.index("Forecast Music Bed")
+        self.assertEqual(headings[at - 1:at + 2], ["Audio Products", "Forecast Music Bed", "Notifications"])
+        self.assertIn("(WxObs)", body)
+        self.assertIn("(WxForecast)", body)
+        self.assertIn(f'data-browse-url="{self.browse_url}"', body)
+        self.assertIn('data-input="id_forecast_music_bed_path"', body)
+
+    def test_defaults_are_off_and_minus_thirteen(self):
+        self.assertEqual((self.cfg.forecast_music_bed_enabled, self.cfg.forecast_music_bed_gain_db), (False, -13.0))
+
+    def test_a_chosen_file_is_saved_audited_and_kept_when_the_bed_is_turned_off(self):
+        self.post(forecast_music_bed_enabled="on", forecast_music_bed_path=str(self.media / "bed.wav"),
+                  forecast_music_bed_gain_db="-9")
+        event = SystemEvent.objects.filter(title="Weather configuration updated").latest("id")
+        self.assertIn("forecast_music_bed_path", event.detail["changed_fields"])
+        out = StringIO()
+        call_command("dump_weather_config", stdout=out)
+        self.assertEqual(json.loads(out.getvalue())["forecast_music_bed"],
+                         {"enabled": True, "path": str(self.media / "bed.wav"), "gain_db": -9.0})
+        self.post(forecast_music_bed_enabled=None)
+        self.assertEqual(
+            (self.cfg.forecast_music_bed_enabled, self.cfg.forecast_music_bed_path, self.cfg.forecast_music_bed_gain_db),
+            (False, str(self.media / "bed.wav"), -9.0))
+
+    def test_the_path_keeps_to_the_permitted_media_folders_and_the_gain_to_its_range(self):
+        for path, message in ((str(self.outside / "secret.wav"), "permitted media folder"),
+                              (str(self.media / "../outside/secret.wav"), "permitted media folder"),
+                              ("bed.wav", "absolute path"),
+                              (str(self.media / "absent.wav"), "No audio file exists")):
+            with self.subTest(path=path):
+                self.assertIn(message, self.errors(self.form(forecast_music_bed_path=path), "forecast_music_bed_path"))
+        self.assertIn("Choose the music file",
+                      self.errors(self.form(forecast_music_bed_enabled="on", forecast_music_bed_path=""),
+                                  "forecast_music_bed_path"))
+        for gain in ("-41", "7"):
+            self.assertTrue(self.errors(self.form(forecast_music_bed_gain_db=gain), "forecast_music_bed_gain_db"), gain)
+        self.assertEqual(self.errors(self.form(forecast_music_bed_gain_db="0"), "forecast_music_bed_gain_db"), "")
+
+    def test_browsing_needs_permission_to_change_the_weather_settings(self):
+        listing = self.client.get(self.browse_url, {"root": "library", "path": ""})
+        self.assertEqual(listing.status_code, 200)
+        self.assertEqual([f["name"] for f in listing.json()["files"]], ["bed.wav"])
+        self.assertEqual(self.client.get(self.browse_url, {"root": "library", "path": "../outside"}).status_code, 400)
+        self.assertEqual(self.client.post(self.browse_url).status_code, 405)
+        viewer = User.objects.create_user("viewer", password="pw", is_staff=True)
+        viewer.user_permissions.set(Permission.objects.filter(codename="view_weatherconfig"))
+        self.client.force_login(viewer)
+        self.assertEqual(self.client.get(self.browse_url, {"root": "library"}).status_code, 403)
+
+    def test_weather_health_says_what_the_bed_is_doing(self):
+        def fact():
+            return diagnostics._check_forecast_music_bed(WeatherConfig.objects.get(pk=1), self.data_dir)
+
+        self.assertEqual(fact().state, "optional_disabled")
+        bed = str(self.media / "bed.wav")
+        WeatherConfig.objects.update(forecast_music_bed_enabled=True, forecast_music_bed_path=bed)
+        self.assertEqual(fact().state, "ready")
+        wx_products.record_music_bed_status(self.data_dir, bed, "Mixing failed: bad stream")
+        self.assertEqual(fact().state, "degraded")
+        self.assertIn("Mixing failed: bad stream", fact().summary)
+        wx_products.record_music_bed_status(self.data_dir, bed)
+        self.assertEqual(fact().state, "ready")
+        WeatherConfig.objects.update(forecast_music_bed_path=str(self.media / "gone.wav"))
+        self.assertEqual(fact().state, "degraded")
+        self.assertIn("voice only", fact().summary)

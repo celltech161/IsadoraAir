@@ -51,6 +51,27 @@ MAX_PATH = 1024
 CART_PATH_MAX_LENGTH = FXCart._meta.get_field("filepath").max_length
 
 
+def browse_response(request):
+    """The picker's read-only JSON listing.  The calling admin view has already checked who may choose."""
+    from django.http import JsonResponse
+
+    if request.method != "GET":
+        return JsonResponse({"error": "Use GET."}, status=405)
+    try:
+        if "root" in request.GET:
+            result = listing(request.GET.get("root"), request.GET.get("path", ""), request.GET.get("q", ""))
+        else:
+            result = start_listing(request.GET.get("current", ""), request.GET.get("q", ""))
+    except BrowseError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+    except (FileNotFoundError, NotADirectoryError):
+        return JsonResponse({"error": "That folder does not exist or is not readable."}, status=404)
+    except PermissionError:
+        return JsonResponse({"error": "That folder cannot be read by the server."}, status=404)
+    result["roots"] = [{"key": key, "label": label} for key, label, _path in roots()]
+    return JsonResponse(result)
+
+
 class BrowseError(ValueError):
     """A request that names something outside the permitted roots, or nothing usable."""
 
