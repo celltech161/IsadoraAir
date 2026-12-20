@@ -987,6 +987,25 @@ class DiagnosticsFreshnessTests(TestCase):
         snap = self.snapshot()
         self.assertEqual(snap.get("generated_artifact:wx_forecast").state, "degraded")
 
+    def _overdue_state(self, category_code, filename, key, age_seconds):
+        self._generated_artifact(category_code, filename, age_seconds)
+        return self.snapshot().get(f"generated_artifact:{key}").state
+
+    def test_a_routine_product_hours_past_stale_needs_attention(self):
+        from weather.freshness import WX_TEMP_FRESHNESS_SECONDS
+        WeatherConfig.objects.filter(pk=1).update(temperature_product_enabled=True)
+        limit = WX_TEMP_FRESHNESS_SECONDS + 2 * 60 * 60
+        self.assertEqual(self._overdue_state("WxTemp", "current_temp.flac", "wx_temp", limit - 60), "degraded")
+        self._age_file(self.library_root / "WxTemp" / "current_temp.flac", limit + 60)
+        fact = self.snapshot().get("generated_artifact:wx_temp")
+        self.assertEqual(fact.state, "needs_attention")
+        self.assertIn("not being regenerated", fact.summary)
+
+    def test_a_product_switched_off_is_never_overdue(self):
+        WeatherConfig.objects.filter(pk=1).update(forecast_product_enabled=False)
+        self.assertEqual(self._overdue_state("WxForecast", "forecast.flac", "wx_forecast", 48 * 60 * 60),
+                         "optional_disabled")
+
     def test_wx_alert_has_no_freshness_threshold_applied(self):
         """Event-driven WxAlert must never be judged stale merely for
         being old -- its state is entirely applicability-driven (see
@@ -1248,6 +1267,18 @@ class WeatherDiagnosticsCommandTests(TestCase):
         keys = {f["key"] for f in payload["facts"]}
         self.assertIn("station_location", keys)
         self.assertIn("weather_data_dir", keys)
+
+    def test_footer_counts_degraded_items(self):
+        voice = make_voice()
+        WeatherVoicePersona.objects.create(slot="default", tts_voice=voice)
+        WeatherConfig.objects.create(pk=1, voice_schedule=[["default", 0, 23]], alert_sound_enabled=False)
+        with tempfile.TemporaryDirectory(prefix="isadoraair-wxdiag-cmd-") as tmp, \
+                tempfile.TemporaryDirectory(prefix="isadoraair-wxdiag-cmd-lib-") as lib, \
+                override_settings(WEATHER_DATA_DIR=tmp, LIBRARY_ROOT=lib):
+            out = StringIO()
+            call_command("weather_diagnostics", stdout=out)          # nothing generated yet: degraded, exit zero
+        self.assertIn("No items need attention.", out.getvalue())
+        self.assertRegex(out.getvalue(), r"\d+ item\(s\) are degraded")
 
     def test_needs_attention_present_causes_nonzero_exit(self):
         WeatherConfig.load()  # default persona, no voice -> needs_attention

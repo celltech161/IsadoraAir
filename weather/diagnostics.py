@@ -1319,6 +1319,10 @@ _ARTIFACT_FRESHNESS_SECONDS = {
     "wx_obs": WX_OBS_FRESHNESS_SECONDS,
     "wx_forecast": WX_FORECAST_FRESHNESS_SECONDS,
 }
+#: A routine product that is switched on and this far past its freshness threshold is no longer late, it is not being
+#: made.  Monitoring sends on a change of status and drops one inside the notification cooldown (60 minutes by
+#: default), so this has to come well after the "degraded" warning that precedes it.
+_NOT_BEING_MADE_SECONDS = 2 * 60 * 60
 
 
 def _apply_provenance_overlay(fact: DiagnosticFact, data_dir: Path, category_code: str, expected_path: Path) -> DiagnosticFact:
@@ -1433,6 +1437,7 @@ def _check_generated_artifact(
         fact = _check_wx_alert_artifact(key, expected_path, file_exists, track, timestamp, age, evidence, alert_applicability)
     else:
         fact = _check_routine_generated_artifact(key, suffix, filename, expected_path, file_exists, track, timestamp, age, evidence)
+        fact = _overdue_overlay(fact, age, _ARTIFACT_FRESHNESS_SECONDS.get(suffix))
 
     if file_exists:
         fact = _apply_provenance_overlay(fact, data_dir, category_code, expected_path)
@@ -1450,6 +1455,17 @@ _WHAT_IT_SAYS_INSTEAD = {
     "unavailable": (True, "It says that weather information is not available: there is neither a current temperature "
                           "nor a usable forecast."),
 }
+
+
+def _overdue_overlay(fact: DiagnosticFact, age, threshold) -> DiagnosticFact:
+    """Repeated failures of a scheduled job show only as audio that gets older; a script that cannot start sends
+    nothing itself.  Switched-off products never get here (see _product_off)."""
+    if fact.state != "degraded" or age is None or threshold is None or age <= threshold + _NOT_BEING_MADE_SECONDS:
+        return fact
+    return dataclasses.replace(
+        fact, state="needs_attention",
+        summary=f"{fact.summary} It is not being regenerated: check the scheduled job's journal, or switch the "
+                "product off in Weather Configuration.")
 
 
 def _check_routine_generated_artifact(key, suffix, filename, expected_path, file_exists, track, timestamp, age, evidence) -> DiagnosticFact:

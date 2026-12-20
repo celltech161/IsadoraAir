@@ -474,7 +474,7 @@ class ObservationHealthTests(StationCase):
         os.utime(path, (old, old))
         make_track(path, make_category("WxForecast"), ready2air=True)
         write_matching_provenance(self.data, "WxForecast", path)
-        self.assertEqual(self.fact("generated_artifact:wx_forecast").state, "degraded")
+        self.assertEqual(self.fact("generated_artifact:wx_forecast").state, "needs_attention")    # 30 hours old
         wx_products.record_published(self.data, wx_products.FORECAST, path, "Sunny.", "v", "t",
                                      now=self.NOW.timestamp() - 600)
         self.assertEqual(self.fact("generated_artifact:wx_forecast").state, "ready")

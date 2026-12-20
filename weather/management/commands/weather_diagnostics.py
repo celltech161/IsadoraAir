@@ -64,3 +64,6 @@ class Command(BaseCommand):
             self.stdout.write(f"\n{len(attention)} item(s) need attention.\n")
         else:
             self.stdout.write("\nNo items need attention.\n")
+        degraded = sum(1 for fact in snapshot.facts if fact.state == "degraded")
+        if degraded:
+            self.stdout.write(f"{degraded} item(s) are degraded (marked !! above).\n")
