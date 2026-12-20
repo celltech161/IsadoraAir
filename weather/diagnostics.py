@@ -274,6 +274,7 @@ def get_weather_diagnostics(now=None, data_dir=None, library_root=None) -> Weath
     facts.append(_check_wx_alert_state(data_dir, now))
     facts.append(_check_routine_alert_refresh(data_dir))
     facts.append(_check_rbds_weather_provenance(data_dir))
+    facts.append(_check_rbds_weather_radiotext(cfg))
 
     return WeatherDiagnosticsSnapshot(generated_at=_iso(now), facts=tuple(facts))
 
@@ -1753,3 +1754,50 @@ def _check_rbds_weather_provenance(data_dir: Path) -> DiagnosticFact:
                 f"Weather RadioText file(s).",
         evidence={"matching_row_count": len(candidates)},
     )
+
+
+def _check_rbds_weather_radiotext(cfg: WeatherConfig | None) -> DiagnosticFact:
+    """How Weather reaches RBDS RadioText: the combined iWeather message, the older separate temperature and wind
+    messages, or nothing.  Only a conflicting or ineffective arrangement is reported (degraded, a warning -- RadioText
+    is supplemental and the sources it draws on have their own facts); a station that uses neither is not applicable.
+    Never rewrites an RBDS message."""
+    from rbds.models import RBDSMessage
+
+    mode = cfg.rbds_weather_mode if cfg is not None else "off"
+    enabled = list(RBDSMessage.objects.filter(enabled=True))
+    combined = [m for m in enabled if m.source_type == "wx"]
+    separate = [m for m in enabled if m.source_type == "file" and Path(m.file_path).name in _CANONICAL_RDS_FILENAMES]
+    problems = []
+    if mode == "combined":
+        if not combined:
+            problems.append("Combined is selected but no enabled RBDS RT Rotation Message has the iWeather source, "
+                            "so nothing is sent.")
+        elif len(combined) > 1:
+            problems.append(f"{len(combined)} enabled RBDS messages have the iWeather source; one is enough and "
+                            "each repeats the same text.")
+        if separate:
+            problems.append("The separate temperature or wind messages are still enabled, so conditions are sent "
+                            "twice.")
+    else:
+        if combined:
+            problems.append("An RBDS message has the iWeather source but Weather RadioText is not set to Combined, "
+                            "so it sends nothing.")
+        if mode == "split" and not separate:
+            problems.append("Existing separate messages is selected but no enabled RBDS message reads rds_temp.txt "
+                            "or rds_wind.txt.")
+    evidence = {"mode": mode, "iweather_messages": [m.name for m in combined],
+                "separate_messages": [m.name for m in separate]}
+    if problems:
+        return DiagnosticFact(key="rbds_weather_radiotext", state="degraded", summary=" ".join(problems),
+                              detail="Weather Configuration, Weather RadioText (RBDS), and RBDS, RT Rotation Messages.",
+                              evidence=evidence)
+    if mode == "combined":
+        return DiagnosticFact(key="rbds_weather_radiotext", state="ready",
+                              summary="Combined weather RadioText is set up: one RBDS message carries it.",
+                              evidence=evidence)
+    if separate:
+        return DiagnosticFact(key="rbds_weather_radiotext", state="ready",
+                              summary=f"Weather RadioText is sent by {len(separate)} separate RBDS message(s).",
+                              evidence=evidence)
+    return DiagnosticFact(key="rbds_weather_radiotext", state="not_applicable",
+                          summary="This station does not send Weather on RBDS RadioText.", evidence=evidence)

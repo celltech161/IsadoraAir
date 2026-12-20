@@ -358,7 +358,10 @@ class RBDSMessageAdmin(admin.ModelAdmin):
         ("Basic", {"fields": ["name", "enabled", "sort_order", "display_seconds"]}),
         ("Content Source", {
             "fields": ["source_type", "text", "file_path", "source_url", "poll_interval_seconds"],
-            "description": "Fill in only the field matching Source Type above.",
+            "description": "Fill in only the field matching Source Type above. iWeather needs no text or file: it "
+                            "sends current conditions, or the eligible weather and public alerts while there are "
+                            "any, one line per alert, each for the Display Seconds above. Turn it on under Weather "
+                            "Configuration, Weather RadioText (RBDS), which also shows what it would send.",
         }),
         ("RT+ Tagging", {"fields": ["rt_plus_delimiter"]}),
         ("Date Range", {"fields": ["start_date", "end_date"]}),

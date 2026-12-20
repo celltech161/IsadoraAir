@@ -459,23 +459,24 @@ class WeatherVoicePersonaAdmin(admin.ModelAdmin):
 class WeatherAlertTypeAdmin(SortableAdminMixin, admin.ModelAdmin):
     """The station's NWS alert types in announcement priority order (drag to reorder)."""
 
-    list_display = ["name", "announce", "reminder", "beep", "critical"]
-    list_editable = ["announce", "reminder", "beep", "critical"]
-    list_filter = ["announce", "reminder", "beep", "critical"]
+    list_display = ["name", "announce", "reminder", "beep", "critical", "radiotext"]
+    list_editable = ["announce", "reminder", "beep", "critical", "radiotext"]
+    list_filter = ["announce", "reminder", "beep", "critical", "radiotext"]
     search_fields = ["name"]
-    fields = ["name", "announce", "reminder", "beep", "critical"]
+    fields = ["name", "announce", "reminder", "beep", "critical", "radiotext"]
 
     def changelist_view(self, request, extra_context=None):
         alert_types.seed()
         extra_context = {**(extra_context or {}), "subtitle": (
             "Order is announcement priority, after the home county (see Critical hazards first under Weather "
             "Configuration). An NWS type that is not listed is announced and reminded if it is a Watch or "
-            "Warning, and beeps if it matches the beep trigger list under Weather Configuration.")}
+            "Warning, and beeps if it matches the beep trigger list under Weather Configuration. RadioText: blank "
+            "follows the default (Warnings that are announced or reminded); yes or no decides for that type.")}
         return super().changelist_view(request, extra_context)
 
     def save_model(self, request, obj, form, change):
         super().save_model(request, obj, form, change)
-        changed = list(form.changed_data) if change else ["name", "announce", "reminder", "beep", "critical"]
+        changed = list(form.changed_data) if change else ["name", "announce", "reminder", "beep", "critical", "radiotext"]
         emit_config_change_event(
             category="weather", title=f"Weather alert type {obj.name} {'updated' if change else 'added'}",
             action="update" if change else "create", object_type="weather.WeatherAlertType", object_id=obj.pk,
@@ -587,6 +588,14 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                             "AMBER alerts and beeps never get one. If the file cannot be used, the forecast goes out "
                             "as voice only and Weather Setup Status says why.",
         }),
+        ("Weather RadioText (RBDS)", {
+            "fields": ["rbds_weather_mode", "rbds_amber_enabled", "rbds_radiotext_status"],
+            "description": "Current conditions, replaced by the eligible alerts while there are any, as RadioText "
+                            "on the RBDS rotation. Choose Combined, then add an RT Rotation Message with Source "
+                            "Type iWeather (RBDS) for where it goes in the rotation and how long it stays. Which "
+                            "alert types qualify is the RadioText column of Weather Alert Types. Existing RBDS "
+                            "messages are never changed from here.",
+        }),
         ("Notifications", {
             "fields": ["notify_email"],
         }),
@@ -607,7 +616,7 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                             "condition for a local weather station, which cannot see it.",
         }),
     ]
-    readonly_fields = ["setup_status", "forecast_regeneration", "nws_source_status", "amber_source_status", "identity_preview", "observation_summary", "announcer_summary", "nws_summary", "alert_areas_summary",
+    readonly_fields = ["setup_status", "forecast_regeneration", "rbds_radiotext_status", "nws_source_status", "amber_source_status", "identity_preview", "observation_summary", "announcer_summary", "nws_summary", "alert_areas_summary",
                        "alert_types_link", "weather_env_link"]
     autocomplete_fields = ["alert_sound_cart"]
 
@@ -809,6 +818,32 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                            reverse("admin:weather_weatheralerttype_changelist"))
 
     change_form_template = "admin/weather/weatherconfig/change_form.html"
+
+    @admin.display(description="What it sends now")
+    def rbds_radiotext_status(self, obj):
+        from weather import rbds_source
+        facts = get_weather_diagnostics()
+        fact = facts.get("rbds_weather_radiotext")
+        preview = rbds_source.preview()
+        arrangement = {"combined": "Combined weather RadioText (this page)",
+                       "split": "The existing separate temperature and wind messages",
+                       "off": "Nothing from this page"}[preview["mode"]]
+        lines = format_html_join(
+            "", "<li><code>{}</code> <small>({} characters)</small></li>",
+            ((line, len(line)) for line in preview["lines"])) if preview["lines"] else format_html(
+            "<li><em>Nothing to say right now (no current observation and no eligible alert), so the message "
+            "would be skipped.</em></li>")
+        sources = format_html_join(
+            ", ", "{}: {}", (({"nws": "NWS alerts", "amber": "AMBER alerts"}[name], state)
+                              for name, state in preview["sources"].items()))
+        notes = format_html_join("", "<li>{}</li>", ((p,) for p in preview["problems"]))
+        return format_html(
+            "<div><strong>Arrangement:</strong> {}</div><div><strong>Preview</strong> (what Combined would send "
+            "now{}):<ul>{}</ul></div><div><strong>Alert sources:</strong> {}</div>{}{}",
+            arrangement, "" if preview["mode"] == "combined" else "; it is not selected", lines,
+            sources or "not read",
+            format_html("<ul>{}</ul>", notes) if preview["problems"] else "",
+            format_html("<div><strong>Check:</strong> {}</div>", fact.summary) if fact is not None else "")
 
     @admin.display(description="Regenerate now")
     def forecast_regeneration(self, obj):
