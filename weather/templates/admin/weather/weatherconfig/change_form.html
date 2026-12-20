@@ -4,6 +4,72 @@
 {{ block.super }}
 {% url 'admin:weather_weatherconfig_music_bed_browse' as browse_url %}
 {% include "admin/library/includes/server_file_picker.html" with browse_url=browse_url input_id="id_forecast_music_bed_path" field_label="Music bed file" %}
+{% url 'admin:weather_weatherconfig_music_bed_upload' as bed_upload_url %}
+<div id="wxBedUpload" hidden data-url="{{ bed_upload_url }}"
+     style="margin:0.5rem 0 1rem; padding:0.75rem; border:2px dashed #6b7280; border-radius:8px; max-width:720px;
+            text-align:center; background:#1f2937; color:#e5e7eb; font-size:0.9rem;">
+  <div><strong>Drag an audio file here</strong> to upload it as the music bed, or
+    <button type="button" class="button" id="wxBedPick">Upload file…</button></div>
+  <div style="opacity:0.75; font-size:0.85em; margin-top:0.25rem;">
+    MP3, MP2, FLAC, WAV, M4A, ALAC, OGG or AIFF, at least 10 seconds, up to 200 MB. It is kept in the station's music
+    bed folder, not in the music library. The file's path fills in above once it has been checked; Save to keep it.
+  </div>
+  <input type="file" id="wxBedFile" hidden accept=".mp3,.mp2,.flac,.wav,.m4a,.alac,.ogg,.oga,.aiff,.aif">
+  <div id="wxBedStatus" role="status" style="margin-top:0.4rem;"></div>
+</div>
+<script>
+(function () {
+  const zone = document.getElementById('wxBedUpload');
+  const input = document.getElementById('id_forecast_music_bed_path');
+  if (!zone || !input || !window.fetch) return;
+  const token = document.querySelector('input[name="csrfmiddlewaretoken"]');
+  const status = document.getElementById('wxBedStatus');
+  const file = document.getElementById('wxBedFile');
+  const pick = document.getElementById('wxBedPick');
+  const row = input.closest('.form-row, .fieldBox, div');
+  row.insertAdjacentElement('afterend', zone);
+  zone.hidden = false;
+  let busy = false;
+
+  function say(text, colour) { status.textContent = text; status.style.color = colour || '#e5e7eb'; }
+  function size(n) { return n < 1048576 ? (n / 1024).toFixed(0) + ' KB' : (n / 1048576).toFixed(1) + ' MB'; }
+
+  async function upload(chosen) {
+    if (busy) return;
+    busy = true; pick.disabled = true;
+    say('Uploading ' + chosen.name + ' (' + size(chosen.size) + ') and checking it…');
+    const body = new FormData();
+    body.append('file', chosen);
+    try {
+      const response = await fetch(zone.dataset.url, {method: 'POST', credentials: 'same-origin',
+                                   headers: {'X-CSRFToken': token ? token.value : ''}, body});
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data.error) {
+        say('Not uploaded: ' + (data.error || ('the request failed (HTTP ' + response.status + ').')), '#f87171');
+        return;
+      }
+      input.value = data.path;
+      input.dispatchEvent(new Event('change', {bubbles: true}));
+      say('Uploaded ' + data.name + ' (' + size(data.size_bytes) + ', ' + data.duration_seconds + ' s). ' +
+          'Its path is filled in above: tick Forecast music bed if it is off, and Save.', '#86efac');
+    } catch (error) {
+      say('Not uploaded: the server could not be reached.', '#f87171');
+    } finally {
+      busy = false; pick.disabled = false;
+    }
+  }
+
+  pick.addEventListener('click', () => file.click());
+  file.addEventListener('change', () => { if (file.files.length) { upload(file.files[0]); file.value = ''; } });
+  zone.addEventListener('dragover', e => { e.preventDefault(); zone.style.borderColor = '#60a5fa'; });
+  zone.addEventListener('dragleave', () => { zone.style.borderColor = '#6b7280'; });
+  zone.addEventListener('drop', e => {
+    e.preventDefault(); zone.style.borderColor = '#6b7280';
+    if (e.dataTransfer.files.length) upload(e.dataTransfer.files[0]);
+    else say('That drop had no file. Drag one from your file manager.', '#fbbf24');
+  });
+})();
+</script>
 <script>
 (function () {
   const token = document.querySelector('input[name="csrfmiddlewaretoken"]');

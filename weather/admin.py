@@ -1,4 +1,5 @@
 import copy
+import logging
 from pathlib import Path
 
 from adminsortable2.admin import SortableAdminMixin
@@ -588,6 +589,9 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                             "AMBER alerts and beeps never get one. If the file cannot be used, the forecast goes out "
                             "as voice only and Weather Setup Status says why.",
         }),
+        ("Notifications", {
+            "fields": ["notify_email"],
+        }),
         ("Weather RadioText (RBDS)", {
             "fields": ["rbds_weather_mode", "rbds_amber_enabled", "rbds_radiotext_status"],
             "description": "Current conditions, replaced by the eligible alerts while there are any, as RadioText "
@@ -595,9 +599,6 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                             "Type iWeather (RBDS) for where it goes in the rotation and how long it stays. Which "
                             "alert types qualify is the RadioText column of Weather Alert Types. Existing RBDS "
                             "messages are never changed from here.",
-        }),
-        ("Notifications", {
-            "fields": ["notify_email"],
         }),
         ("Weather data storage", {
             "fields": ["weather_env_link"],
@@ -885,8 +886,35 @@ class WeatherConfigAdmin(admin.ModelAdmin):
             return JsonResponse({"error": "You do not have permission to choose the music bed."}, status=403)
         return browser.browse_response(request)
 
+    def music_bed_upload_view(self, request):
+        """POST one audio file: stored in the station's music bed folder, never in the library.  Returns the path to
+        fill in; the choice is saved with the rest of the form."""
+        from django.http import JsonResponse
+        from weather import music_bed_files
+
+        if not self.has_change_permission(request):
+            return JsonResponse({"error": "You do not have permission to upload a music bed."}, status=403)
+        if request.method != "POST":
+            return JsonResponse({"error": "Use POST."}, status=405)
+        upload = request.FILES.get("file")
+        if upload is None:
+            return JsonResponse({"error": "No file was sent."}, status=400)
+        try:
+            stored = music_bed_files.store(upload)
+        except music_bed_files.Refused as exc:
+            return JsonResponse({"error": exc.message}, status=exc.status)
+        logging.getLogger(__name__).info(
+            "Music bed %s (%d bytes, %.1f s) uploaded by %s.", stored["path"], stored["size_bytes"],
+            stored["duration_seconds"], request.user.get_username())
+        return JsonResponse({"ok": True, **stored})
+
     def get_urls(self):
         return [
+            path(
+                "music-bed-upload/",
+                self.admin_site.admin_view(self.music_bed_upload_view),
+                name="weather_weatherconfig_music_bed_upload",
+            ),
             path(
                 "music-bed-browse/",
                 self.admin_site.admin_view(self.music_bed_browse_view),
