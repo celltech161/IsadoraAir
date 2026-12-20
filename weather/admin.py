@@ -817,7 +817,7 @@ class WeatherConfigAdmin(admin.ModelAdmin):
             ((reverse("admin:weather_weatherconfig_regenerate", args=[mode]), button)
              for mode, button in (("1day", "Regenerate Short Forecast"), ("3day", "Regenerate Three-Day Forecast"))))
         return format_html(
-            '{}<p class="help">Renders and publishes the recording again with the <strong>saved</strong> settings, '
+            '{}<p>Renders and publishes the recording again with the <strong>saved</strong> settings, '
             "with or without a music bed. It does not put anything on air.</p>", rows)
 
     def regenerate_view(self, request, mode):
