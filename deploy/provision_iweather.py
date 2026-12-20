@@ -12,9 +12,15 @@ Without ``--apply`` nothing is changed, whatever else is given.  With it, only t
     --units           the wx-*.service and wx-*.timer units that are missing (never enabled by this step)
     --replace-units   also the installed ones that differ from the shipped templates
     --limits          the CPU limit and priority given by --cpu-quota/--nice, for the speech services of this station
-    --enable LIST     start these timers: alerts, beep, temperature, conditions, forecast (comma separated)
+    --music-bed-dir   the folder uploaded forecast music beds are kept in (optional; the Admin also creates it)
+    --enable LIST     start these timers: alerts, beep, temperature, conditions, forecast (comma separated);
+                      conditions-day and forecast-day start only the day-named timer, for a station whose one
+                      day-named timer (--voice auto) makes the recording at every hour
 
-Nothing is enabled because it exists, and nothing is ever disabled, deleted or downloaded unasked.  Which products a
+Nothing is enabled because it exists, and nothing is ever disabled, deleted or downloaded unasked.  A unit or timer
+that differs from the shipped one only in a schedule, in limits, or in its description is a local choice (or a cosmetic
+leftover): it is reported as such and --replace-units leaves it alone.  Only a unit that runs something else than this
+installation's weather_ingest is reported as wrong, and replaced when asked (the old one is kept as *.before-iweather).  Which products a
 station makes is chosen in the Admin (Weather Configuration, Audio Products); ``--enable`` refuses a product that is
 not On there.  Details: docs/IWEATHER_PROVISIONING.md.
 
@@ -44,9 +50,19 @@ FEATURES = {
     "temperature": (("wx-current-temp",), "temperature"),
     "conditions": (("wx-forecast-1day-day", "wx-forecast-1day-night"), "conditions"),
     "forecast": (("wx-forecast-3day-day", "wx-forecast-3day-night"), "forecast"),
+    # One day-named timer with --voice auto can make the recording at every hour (an hourly OnCalendar in a drop-in).
+    "conditions-day": (("wx-forecast-1day-day",), "conditions"),
+    "forecast-day": (("wx-forecast-3day-day",), "forecast"),
 }
 UNITS = (POLLER, BEEP, *SPEECH)
 TTS_LAUNCHER = "/usr/local/bin/isadoraair-tts"
+MUSIC_BED_DIR = "/srv/isadoraair/carts/weather-beds"
+#: Unit settings that are a station's own choice.  Differences in only these (and Description) never make a unit wrong.
+SCHEDULE_KEYS = {"OnCalendar", "OnBootSec", "OnStartupSec", "OnUnitActiveSec", "OnUnitInactiveSec",
+                 "RandomizedDelaySec", "AccuracySec", "Persistent", "FixedRandomDelay"}
+LIMIT_KEYS = {"CPUQuota", "CPUWeight", "Nice", "MemoryMax", "MemoryHigh", "IOWeight", "TimeoutStartSec",
+              "TimeoutSec", "Environment", "EnvironmentFile"}
+COSMETIC_KEYS = {"Description", "Documentation"}
 LIMITS_DROP_IN = "50-iweather-limits.conf"
 OK, MISSING, DIFFERENT, NOTE = "ok", "missing", "different", "note"
 
@@ -65,6 +81,7 @@ class Host:
     station_file: Path = Path("/etc/isadoraair/iweather.json")
     updater_files: tuple = (Path("/etc/isadoraair/station.json"), Path("/etc/isadoraair/updater-station.json"))
     tts_launcher: Path = Path(TTS_LAUNCHER)
+    music_bed_dir: Path = Path(MUSIC_BED_DIR)
     commands: list = field(default_factory=list)
 
     def run(self, argv, as_user=False, capture=False):
@@ -123,6 +140,65 @@ def settings(host):
         return None
 
 
+# What differs ---------------------------------------------------------------------------------------------------------
+
+def _settings(text):
+    """{(section, key): [values]} of a unit file, comments and blank lines left out."""
+    found, section = {}, ""
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line[0] in "#;":
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line
+        elif "=" in line:
+            key, value = line.split("=", 1)
+            found.setdefault((section, key.strip()), []).append(value.strip())
+    return found
+
+
+def compare(installed, shipped):
+    """How an installed unit differs from its shipped template: (kind, keys) with kind 'same', 'cosmetic' (only the
+    description), 'local' (only schedules, limits or description) or 'other' (anything else, such as ExecStart, the
+    account or the working directory); ``keys`` are the settings that differ."""
+    have, want = _settings(installed), _settings(shipped)
+    differing = sorted({key for key in have.keys() | want.keys() if have.get(key) != want.get(key)}, key=str)
+    names = {key for _section, key in differing}
+    if not differing:
+        return "same", []
+    if names <= COSMETIC_KEYS:
+        return "cosmetic", sorted(names)
+    if names <= COSMETIC_KEYS | SCHEDULE_KEYS | LIMIT_KEYS:
+        return "local", sorted(names - COSMETIC_KEYS)
+    return "other", sorted(names)
+
+
+def drop_ins(host, unit):
+    """The station's own override files for a unit: {file name: text}."""
+    found = {}
+    try:
+        for path in sorted((host.unit_dir / f"{unit}.d").glob("*.conf")):
+            found[path.name] = path.read_text()
+    except OSError:
+        pass
+    return found
+
+
+def _drop_in_words(files, weather_root):
+    """(wrong?, words) for a unit's override files: what they set, and whether one runs something outside weather_root."""
+    parts, wrong = [], False
+    for name, text in files.items():
+        settings_ = _settings(text)
+        keys = sorted({key for _section, key in settings_})
+        shown = [f"{key}={'; '.join(v for v in values if v)}" for (_s, key), values in sorted(settings_.items())
+                 if key in SCHEDULE_KEYS]
+        parts.append(f"{name} ({', '.join(shown or keys)})")
+        for (_s, key), values in settings_.items():
+            if key == "ExecStart" and any(v and str(weather_root) not in v for v in values):
+                wrong = True
+    return wrong, "; ".join(parts)
+
+
 # What is there -------------------------------------------------------------------------------------------------------
 
 def inspect(host):
@@ -176,15 +252,43 @@ def inspect(host):
             installed = host.unit_dir / unit
             if not installed.exists():
                 add(MISSING, unit, "not installed (--units).")
-            elif installed.read_text() == render(host, unit):
+                continue
+            text, shipped = installed.read_text(), render(host, unit)
+            kind, keys = compare(text, shipped)
+            if text == shipped or kind == "same":
                 add(OK, unit, "as shipped")
-            elif unit.endswith(".service") and str(host.weather_root) not in installed.read_text():
+            elif unit.endswith(".service") and str(host.weather_root) not in text:
                 add(DIFFERENT, unit, f"does not run {host.weather_root} (--replace-units).")
+            elif kind == "cosmetic":
+                add(NOTE, unit, "as shipped except its description, which is out of date. Harmless; "
+                                "--replace-units refreshes it.")
+            elif kind == "local":
+                add(NOTE, unit, f"a local choice ({', '.join(keys)}); kept as it is, and not replaced by "
+                                "--replace-units.")
             else:
-                add(DIFFERENT, unit, "differs from the shipped template, perhaps on purpose. Compare before "
-                                     "--replace-units.")
+                add(DIFFERENT, unit, f"differs from the shipped template in {', '.join(keys)}, perhaps on purpose. "
+                                     "Compare before --replace-units.")
+            files = drop_ins(host, unit)
+            if files:
+                wrong, words = _drop_in_words(files, host.weather_root)
+                if wrong:
+                    add(DIFFERENT, f"{unit} overrides", f"{words}: runs something outside {host.weather_root}. "
+                                                        "Correct the override by hand; this tool never edits one.")
+                else:
+                    add(NOTE, f"{unit} overrides", f"local settings in {words}; never changed by this tool.")
         enabled = host.run(["systemctl", "is-enabled", f"{name}.timer"], capture=True).stdout.strip()
         add(NOTE, f"{name}.timer", f"is {enabled or 'not installed'}")
+
+    if host.music_bed_dir.is_dir():
+        owner = pwd.getpwnam(host.user).pw_uid
+        if host.music_bed_dir.stat().st_uid != owner:
+            add(DIFFERENT, "music bed folder", f"{host.music_bed_dir} does not belong to {host.user}, so uploads "
+                                               "cannot be saved there (--music-bed-dir).")
+        else:
+            add(OK, "music bed folder", str(host.music_bed_dir))
+    else:
+        add(NOTE, "music bed folder", f"{host.music_bed_dir} does not exist yet. It is optional: the Admin creates "
+                                      "it at the first upload, or use --music-bed-dir.")
 
     for path in host.updater_files:
         try:
@@ -223,6 +327,19 @@ def make_venv(host):
     return f"{host.weather_root}/venv has the packages of {requirements.name}."
 
 
+def make_music_bed_dir(host):
+    where = host.music_bed_dir
+    if where.parent.name != "carts" or not where.parent.is_dir():
+        raise Refused(f"{where.parent} does not exist. The FX Cart folder belongs to the station's content restore "
+                      "(deploy/restore/40); this tool does not create it.")
+    if where.is_dir():
+        return f"{where} was already there and was not changed."
+    where.mkdir(mode=0o755)
+    os.chown(where, pwd.getpwnam(host.user).pw_uid, grp.getgrnam(host.group).gr_gid)
+    return (f"{where} belongs to {host.user}:{host.group}. It is inside the FX Cart folder, so every backup and "
+            "restore of station content already includes it.")
+
+
 def make_station_file(host):
     if host.station_file.exists():
         return f"{host.station_file} is already there and was not changed."
@@ -244,12 +361,15 @@ def _install(host, path, text):
 
 
 def install_units(host, replace):
-    done = []
+    done, kept = [], []
     for unit in (f"{name}.{kind}" for name in UNITS for kind in ("service", "timer")):
         path, text = host.unit_dir / unit, render(host, unit)
         if path.is_symlink():
             raise Refused(f"{path} is a symbolic link (a masked unit?); resolve that first.")
         if path.exists() and (not replace or path.read_text() == text):
+            continue
+        if path.exists() and compare(path.read_text(), text)[0] == "local":
+            kept.append(unit)                       # a deliberate schedule or limit is never overwritten
             continue
         if path.exists():
             _install(host, path.with_name(f"{unit}.before-iweather"), path.read_text())
@@ -257,7 +377,10 @@ def install_units(host, replace):
         done.append(unit)
     if done:
         host.run(["systemctl", "daemon-reload"])
-    return f"Installed: {', '.join(done) or 'nothing; all units were there'}. No timer was enabled."
+    said = f"Installed: {', '.join(done) or 'nothing; all units were there'}. No timer was enabled."
+    if kept:
+        said += f" Kept as the station's own (a local schedule or limits): {', '.join(kept)}."
+    return said
 
 
 def set_limits(host, cpu_quota, nice):
@@ -319,7 +442,7 @@ def parser():
     p.add_argument("--root", type=Path, default=Path("/opt/isadoraair"),
                    help="the installed application (default: /opt/isadoraair)")
     p.add_argument("--user", help="service account (default: the one isadoraair-gunicorn.service runs as)")
-    for step in ("data-dir", "venv", "station-file", "units", "replace-units", "limits"):
+    for step in ("data-dir", "venv", "station-file", "units", "replace-units", "limits", "music-bed-dir"):
         p.add_argument(f"--{step}", action="store_true")
     p.add_argument("--cpu-quota", type=_between(25, 1600), metavar="PERCENT", help="100 is one whole core")
     p.add_argument("--nice", type=_between(0, 19), metavar="N")
@@ -339,6 +462,8 @@ def steps(args):
         chosen.append(("units", lambda host: install_units(host, args.replace_units)))
     if args.limits:
         chosen.append(("limits", lambda host: set_limits(host, args.cpu_quota, args.nice)))
+    if args.music_bed_dir:
+        chosen.append(("music bed folder", make_music_bed_dir))
     if args.enable:
         chosen.append(("timers", lambda host: enable(host, args.enable)))
     return chosen

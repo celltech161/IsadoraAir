@@ -10,7 +10,7 @@ The legacy producer/engine incompatibility is established by the installed archi
 
 ## Scope and proposed settings
 
-Move spoken NWS alert production, timed reminders and the optional FX Cart beep to native iWeather. Retire the legacy alert monitor and its weather-alert RadioText writer. Use neutral station RadioText until separately approved native combined RBDS is available.
+Move spoken NWS alert production, timed reminders and the optional FX Cart beep to native iWeather. Retire the legacy alert monitor and its weather-alert RadioText writer. Use neutral station RadioText until separately approved native combined RBDS is available (it now is, from iWeather Release D: [IWEATHER_RBDS_RADIOTEXT.md](IWEATHER_RBDS_RADIOTEXT.md), [WRJE plan](iweather_release_d/WRJE_INSTALLATION_PLAN.md)).
 
 Keep the legacy hourly forecast generator and its guarded delivery running on the existing operational schedule. Preserve Track 51519, Weather/wrje_weather_report.mp3, its category, path, rotations and schedule. Capture these read-only before any changes and compare afterward. Leave native current temperature and forecast timers off at WRJE until the later observation-provider integration.
 

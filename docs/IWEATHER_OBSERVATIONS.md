@@ -234,3 +234,10 @@ On the computer, `journalctl -u wx-update-local-data.service -n 50` shows the la
   nor the migration may be reversed by hand. Correct a problem on the installed release: change the setting, turn the
   product off and take it out of the rotations, or disable its timer. If that is not enough, the correction is a new
   release.
+
+
+## RadioText
+
+The combined RadioText of [IWEATHER_RBDS_RADIOTEXT.md](IWEATHER_RBDS_RADIOTEXT.md) uses exactly this: the effective
+provider's current observation, the fallback and its locality when the gateway cannot be used, and nothing when no
+observation is current (the message is then skipped, or shows an alert). It adds no request and no value of its own.

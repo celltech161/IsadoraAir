@@ -18,7 +18,7 @@
 #   - The severe-alert trigger no longer runs wx_alert_statement.py
 #     (which built an ogremote urgent_pa mix -- not ported, doesn't
 #     exist on this box). It now runs wx_alert.py, which delivers a
-#     fresh Piper clip straight into the WxAlert category and fires
+#     fresh spoken clip straight into the WxAlert category and fires
 #     engine.py's insert_urgent command so it plays at the very next
 #     track boundary, live-verified working.
 #

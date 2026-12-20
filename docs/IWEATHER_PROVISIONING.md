@@ -16,9 +16,10 @@ or is refused. It never disables or deletes anything, and never enables a timer 
 | `--venv` | creates `weather_ingest/venv` if needed and installs `requirements.txt` (uses the internet) |
 | `--station-file` | creates an empty `/etc/isadoraair/iweather.json`, root and service group only |
 | `--units` | installs the `wx-*` services and timers that are missing |
-| `--replace-units` | also replaces installed ones that differ; each earlier file is kept as `*.before-iweather` |
+| `--replace-units` | also replaces installed ones that run the wrong thing or differ in other ways; each earlier file is kept as `*.before-iweather`. A unit that differs **only** in a schedule, limits or its description is the station's own and is left alone (see below) |
 | `--limits --cpu-quota N --nice N` | limits for the routine speech services of this station |
-| `--enable LIST` | starts timers: `alerts`, `beep`, `temperature`, `conditions`, `forecast` |
+| `--music-bed-dir` | creates `/srv/isadoraair/carts/weather-beds/` for uploaded forecast music beds, owned by the service account (optional: the Admin creates it at the first upload). See [IWEATHER_MUSIC_BED.md](IWEATHER_MUSIC_BED.md) |
+| `--enable LIST` | starts timers: `alerts`, `beep`, `temperature`, `conditions`, `forecast`, and `conditions-day`, `forecast-day` (only the day-named timer; see "One timer for every hour") |
 
 `--enable` refuses when the data directory, Python environment, speech launcher or units are not ready, and when the
 product is not **On** in the Admin. The tool never disables a timer; turning a product off in the Admin is enough, but
@@ -26,6 +27,19 @@ also remove its category from the rotations. Speech itself is installed with `de
 it.
 
 The service account is the one `isadoraair-gunicorn.service` runs as. Another can be given with `--user`, never root.
+
+## What each line of the report means
+
+| State | Meaning |
+|---|---|
+| `ok` | as shipped |
+| `missing` | not there; a named step makes it |
+| `different` | a unit that **runs something other than this installation's** `weather_ingest`, an override file that does, or a unit that differs from the template in other settings (`ExecStart`, the account, the working directory...). Compare, then correct |
+| `note` | information, or a **local choice**: a schedule (`OnCalendar`, `RandomizedDelaySec`, ...), limits (`CPUQuota`, `Nice`, ...) or a stale `Description`, in the unit or in a `*.d/*.conf` override. Never replaced; override files are never edited |
+
+Whether the poller is needed for a physical weather station: it is not. A station with no gateway has nothing to
+provision for one; the NWS observation and the NWS and AMBER alerts need only the data directory, the Python
+environment and the poller timer.
 
 ## New installation
 
@@ -60,6 +74,45 @@ sudo python3 /opt/isadoraair/deploy/provision_iweather.py --apply --data-dir --v
   [WEATHER_INGEST_MONOREPO.md](WEATHER_INGEST_MONOREPO.md).
 
 The Update Center does not install or change `wx-*` units. After a release that changes their templates, use this tool.
+
+The `Description=` lines of five shipped service templates still say "Piper TTS" although speech is chosen in the Admin
+(Kokoro by default). They are left as they are on purpose: a template change in an ordinary release would be an
+`UNKNOWN_MANAGED_UNIT` manual blocker for the Update Center. It is cosmetic and affects nothing. A station that wants the
+wording changed edits the installed unit, or adds a `Description=` override, and the tool reports it as a note; a later
+release that carries unit changes through the protected policy can correct the templates.
+
+## One timer for every hour (WRJE)
+
+`wx_forecast.py --voice auto` picks the announcer for the current hour from the Admin's schedule, so **one** day-named
+timer per forecast can make the recording at every hour; the night-named timers are not needed. WRJE's arrangement keeps
+both day-named timers enabled with an hourly override, and the night-named timers disabled:
+
+```ini
+# /etc/systemd/system/wx-forecast-1day-day.timer.d/10-hourly.conf   (and the same for wx-forecast-3day-day.timer.d)
+[Timer]
+OnCalendar=
+OnCalendar=*-*-* *:00:00
+RandomizedDelaySec=0
+AccuracySec=1s
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo python3 /opt/isadoraair/deploy/provision_iweather.py --apply --enable conditions-day,forecast-day
+```
+
+`--enable ...-day` starts only the day-named timers. The report shows the override file as a `note`, and
+`--replace-units` leaves it and the timers alone. The empty `OnCalendar=` line clears the shipped schedule; without it
+the hourly time is added to the shipped ones.
+
+## Local maintenance the tool does not do
+
+* **The updater's `render_values.weather_root`** (protected, root-owned): see
+  [iweather_release_d/WRJE_UPDATER_WEATHER_ROOT.md](iweather_release_d/WRJE_UPDATER_WEATHER_ROOT.md). The report names it
+  when it differs; the tool never edits it.
+* **Old directories** (`/home/.../weather-ingest`), legacy scripts and the retired weather-alert monitor are never removed
+  by this tool or by an update. They are kept for recovery until the operator decides otherwise; do not restore the
+  retired alert monitor (it publishes a file the engine does not accept).
 
 ## CPU limits
 

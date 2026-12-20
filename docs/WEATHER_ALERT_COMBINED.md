@@ -472,3 +472,11 @@ Alerts are polled, reconciled and coordinated whether or not `latest_weather.jso
    The AMBER poll timer/service are station-installed (not in `deploy/`); check KOGR and WRJE separately.
 3. After installation, inspect the existing `wx_alert_state.json` and Weather Diagnostics' `wx_alert_state`
    fact. An unchanged silent baseline can legitimately survive the first coordinator pass.
+
+
+## RadioText
+
+NWS and AMBER alerts can also appear on RBDS RadioText, from the same snapshots, validity and switches as the
+announcements: [IWEATHER_RBDS_RADIOTEXT.md](IWEATHER_RBDS_RADIOTEXT.md). It adds a per-type RadioText choice and a
+separate AMBER RadioText switch, both off or blank until chosen. An unreadable snapshot is unknown there as here: it
+never counts as "no alerts".
