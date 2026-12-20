@@ -179,6 +179,13 @@ def _entry_deadline(source, entry):
     return min(candidates) if candidates else None
 
 
+def amber_forecast_until(entries, now):
+    """When the first of those lines stops being true, or None with no line."""
+    ends = [_entry_deadline("amber", e) for e in (entries if isinstance(entries, list) else ())
+            if isinstance(e, dict) and str(e.get("text_core") or "").strip()]
+    return min((end for end in ends if end is not None and end > now), default=None)
+
+
 def amber_forecast_lines(entries, now):
     """What a forecast says of the AMBER-family alerts at ``now``: ``text_core`` of each still in effect, in feed
     order.  The announcement's rule applies: nothing past its expiry, nothing without one."""
@@ -419,14 +426,16 @@ class PlaybackDecision:
     generation: int | None = None
 
 
-def playback_decision(state, identity, now: datetime, data_dir=None) -> PlaybackDecision:
+def playback_decision(state, identity, now: datetime, data_dir=None, disabled=()) -> PlaybackDecision:
     """May the CURRENT published announcement begin playback now?  Database- and network-free.
 
     Fails closed: a missing/unknown record, an inactive or expired generation, a file that is not the one the
     record describes, or -- when ``data_dir`` is given -- source snapshots whose effective spoken content at
     ``now`` is no longer the content this generation was rendered from (a cancellation, update or expiry
     committed by a poller and not yet republished) never authorizes playback.  Items of a source that cannot be
-    read now are not checked against it: they stand until ``valid_until``, which bounds every item."""
+    read now are not checked against it: they stand until ``valid_until``, which bounds every item.  ``disabled``
+    names sources switched off now; a generation that says anything from one is refused, whatever its snapshot
+    holds and before the coordinator has replaced it."""
     if not isinstance(state, dict) or state.get("schema") != SCHEMA_VERSION:
         return PlaybackDecision(False, "no combined Weather/AMBER alert state")
     generation = state.get("generation")
@@ -448,7 +457,8 @@ def playback_decision(state, identity, now: datetime, data_dir=None) -> Playback
             False, f"published alert audio is not the audio of generation {generation} (publication pending)"
         )
     if data_dir is not None:
-        alerts, sources, _excluded = effective_alerts(data_dir, now, disabled=disabled_sources(state))
+        alerts, sources, _excluded = effective_alerts(
+            data_dir, now, disabled=set(disabled_sources(state)) | set(disabled))
         items = state.get("items")
         if not isinstance(items, list) or not items:
             return PlaybackDecision(False, f"alert generation {generation} records nothing it says")

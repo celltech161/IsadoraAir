@@ -47,6 +47,25 @@ def read_state():
     return wx_alert_state.read_state(state_path())
 
 
+def switched_off_sources():
+    """The alert sources the operator has switched off, asked at air time so that switching one off does not wait
+    for the next poll, or depend on the coordinator managing to publish a replacement.  Settings that cannot be
+    read add nothing: what the published record says still applies."""
+    from weather.models import AmberAlertConfig, WeatherConfig
+
+    off = []
+    try:
+        weather = (WeatherConfig.objects.filter(pk=1)
+                   .only("nws_alerts_enabled", "alert_confirmation_required", "alerts_confirmed_at").first())
+        if weather is not None and not weather.alerts_enabled:
+            off.append("nws")
+        if AmberAlertConfig.objects.filter(pk=1, enabled=False).exists():
+            off.append("amber")
+    except Exception as exc:
+        print(f"  WxAlert: could not read the alert source switches ({exc})")
+    return tuple(off)
+
+
 def audio_track():
     """The canonical wx_alert.flac Track if it is Ready to Air, else None."""
     return (
@@ -71,7 +90,8 @@ def current_decision(now=None):
     if state is None:
         return wx_alert_state.PlaybackDecision(False, f"combined alert state {error}"), None
     identity = wx_alert_state.audio_identity(audio_path())
-    return wx_alert_state.playback_decision(state, identity, now or timezone.now(), data_dir()), state
+    return wx_alert_state.playback_decision(state, identity, now or timezone.now(), data_dir(),
+                                            disabled=switched_off_sources()), state
 
 
 def generation_delivery(track_id, published_at, *, exclude_pk=None):
@@ -135,7 +155,7 @@ def authorize_open(log_item, scope, live_occurrence_ids=()):
     if fresh.filepath != str(path):
         return f"not the canonical announcement Track ({fresh.filepath})"
     decision = wx_alert_state.playback_decision(state, wx_alert_state.audio_identity(path), timezone.now(),
-                                                data_dir())
+                                                data_dir(), disabled=switched_off_sources())
     if not decision.allowed:
         return decision.reason
     claimed_at = getattr(log_item, "playback_claimed_at", None)

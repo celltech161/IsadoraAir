@@ -52,6 +52,12 @@ def make_track(filepath, category, ready2air=True):
     )
 
 
+def write_amber_poll_ok(data_dir):
+    """What amber_poll.py records beside a set it has just retrieved."""
+    write_json(Path(data_dir) / "amber_fetch_status.json",
+               {"ok": True, "checked_at": NOW.isoformat(), "failing_since": None, "error": None})
+
+
 def write_json(path, obj):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(obj))
@@ -593,6 +599,7 @@ class DiagnosticsAmberDataTests(TestCase):
         self.assertEqual(snap.get("amber_alerts_data").state, "needs_attention")
 
     def test_enabled_valid_active_list_is_ready(self):
+        write_amber_poll_ok(self.data_dir)
         AmberAlertConfig.objects.create(pk=1, enabled=True)
         write_json(self.data_dir / "active_amber_alerts.json", [
             {"identifier": "x1", "event": "Child Abduction Emergency", "text": "...", "text_core": "..."},
@@ -619,9 +626,34 @@ class DiagnosticsAmberOutageTests(TestCase):
     def fact(self, status=None, expires_in=(60,)):
         write_json(self.path, [{"identifier": str(m), "event": "Child Abduction Emergency",
                                 "expires": self.ago(-m)} for m in expires_in])
-        if status is not None:
-            write_json(self.path.with_name("amber_fetch_status.json"), status)
+        healthy = {"ok": True, "checked_at": self.ago(1), "failing_since": None, "error": None}
+        write_json(self.path.with_name("amber_fetch_status.json"), healthy if status is None else status)
         return weather_diagnostics._check_amber_alerts_data(self.cfg, self.path, self.now)
+
+    def test_absent_invalid_and_stale_evidence_are_degraded(self):
+        self.fact()
+        status = self.path.with_name("amber_fetch_status.json")
+        status.unlink()
+        fact = weather_diagnostics._check_amber_alerts_data(self.cfg, self.path, self.now)
+        self.assertEqual((fact.state, fact.count), ("degraded", 1))
+        self.assertIn("no record of a retrieval", fact.summary)
+        self.assertIn("cannot be told", fact.summary)
+        good = {"ok": True, "checked_at": self.ago(1), "failing_since": None, "error": None}
+        for name, text, expected in (
+            ("not JSON", "{", "cannot be read"),
+            ("a list", "[]", "not valid"),
+            ("no outcome", json.dumps({**good, "ok": "yes"}), "not valid"),
+            ("no time", json.dumps({**good, "checked_at": None}), "not valid"),
+            ("time without a zone", json.dumps({**good, "checked_at": "2026-01-01T00:00:00"}), "not valid"),
+            ("failed, since when unsaid", json.dumps({**good, "ok": False}), "not valid"),
+            ("from the future", json.dumps({**good, "checked_at": self.ago(-90)}), "dated in the future"),
+            ("stale", json.dumps({**good, "checked_at": self.ago(90)}), "has not reported"),
+        ):
+            with self.subTest(name):
+                status.write_text(text)
+                fact = weather_diagnostics._check_amber_alerts_data(self.cfg, self.path, self.now)
+                self.assertEqual(fact.state, "degraded")
+                self.assertIn(expected, fact.summary)
 
     def test_expired_entries_are_not_active(self):
         fact = self.fact(expires_in=(-5, 60))
@@ -641,7 +673,7 @@ class DiagnosticsAmberOutageTests(TestCase):
         self.assertEqual(fact.state, "degraded")
         self.assertIn("not reported for 45 min", fact.summary)
         self.assertEqual(self.fact({"ok": True, "checked_at": self.ago(2)}).state, "ready")
-        self.assertEqual(self.fact({"nonsense": 1}).state, "ready")
+        self.assertEqual(self.fact({"nonsense": 1}).state, "degraded")
 
 
 class DiagnosticsGeneratedArtifactTests(TestCase):
@@ -768,6 +800,7 @@ class DiagnosticsWxAlertApplicabilityTests(TestCase):
         AmberAlertConfig.objects.create(pk=1, enabled=enabled)
         if entries is not None:
             write_json(self.data_dir / "active_amber_alerts.json", entries)
+            write_amber_poll_ok(self.data_dir)
 
     def _make_artifact(self, ready2air=True):
         path = self.library_root / "WxAlert" / "wx_alert.flac"

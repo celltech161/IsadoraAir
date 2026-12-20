@@ -778,6 +778,12 @@ def beep_active(entries, now):
     return any(e.get("beep") is True and in_effect(e, now) for e in entries)
 
 
+def outputs_enabled(config):
+    """Whether the station's settings let NWS alerts be announced, reminded, beeped or worded.  Every reader asks
+    this: the snapshot may have been written while they were on, and NWS may be unreachable since."""
+    return config.get("nws_alerts_enabled") is not False and config.get("alerts_enabled") is not False
+
+
 def beep_due(data_dir, now):
     """Is an alert whose type fires the beep in effect now?"""
     return beep_active(read_records(data_dir), now)
@@ -864,15 +870,18 @@ def routine_lines(kind, entries, now):
             for e in effective_entries(entries, now) if _text(e.get("text_core"))]
 
 
-def record_alert_words(data_dir, product, kind, lines, argv, *, amber=()):
+def record_alert_words(data_dir, product, kind, lines, argv, *, amber=(), amber_until=None):
     """After ``product`` delivered audio containing ``lines`` (NWS) and ``amber`` (AMBER-family), record them with
-    the command that renders it again."""
+    the command that renders it again.  ``amber_until`` is when the first AMBER line expires, kept so that the
+    audio is still found outdated once that passes and the snapshot cannot be read."""
     if kind not in (HEADLINES, DESCRIPTIONS) or not argv or argv[0] not in ROUTINE_SCRIPTS:
         raise ValueError(f"not a routine product: {product} {argv}")
     directory = Path(data_dir) / ALERT_WORDS_DIRNAME
     directory.mkdir(parents=True, exist_ok=True)
     wx_alert_state.write_state(directory / f"{product}.json",
                                {"product": product, "kind": kind, "lines": list(lines), "amber": list(amber),
+                                "amber_until": (wx_alert_state.format_ts(amber_until)
+                                                if amber and amber_until is not None else None),
                                 "argv": list(argv)})
 
 
@@ -881,13 +890,25 @@ def forget_alert_words(data_dir, product):
     path = Path(data_dir) / ALERT_WORDS_DIRNAME / f"{product}.json"
     record, _error = wx_alert_state.read_state(path)
     if record and (record.get("lines") or record.get("amber")):
-        wx_alert_state.write_state(path, {**record, "lines": [], "amber": []})
+        wx_alert_state.write_state(path, {**record, "lines": [], "amber": [], "amber_until": None})
 
 
-def stale_routine_products(data_dir, now):
-    """``[(product, argv)]``: products whose delivered audio speaks NWS or AMBER lines that are no longer current.
-    Audio that spoke no alert of a source is not rendered again for that source.  An AMBER snapshot that cannot be
-    read proves nothing, so it causes no render."""
+def _amber_outdated(record, spoken, enabled, snapshot, status, now):
+    """Whether recorded AMBER wording must go: its source is switched off, the snapshot now says something else, or
+    -- when the snapshot cannot be read -- the recorded expiry has passed.  An unreadable snapshot alone proves
+    nothing."""
+    if not enabled:
+        return True
+    if status == wx_alert_state.OK:
+        return spoken != wx_alert_state.amber_forecast_lines(snapshot, now)
+    until = wx_alert_state.parse_ts(record.get("amber_until"))
+    return until is not None and until <= now
+
+
+def stale_routine_products(data_dir, now, *, nws_enabled=True, amber_enabled=True):
+    """``[(product, argv)]``: products whose delivered audio speaks NWS or AMBER lines that are no longer current,
+    including any from a source the station has since switched off.  Audio that spoke no alert of a source is not
+    rendered again for that source."""
     directory = Path(data_dir) / ALERT_WORDS_DIRNAME
     if not directory.is_dir():
         return []
@@ -905,9 +926,8 @@ def stale_routine_products(data_dir, now):
         if not isinstance(argv, list) or not argv or argv[0] not in ROUTINE_SCRIPTS or not all(
                 isinstance(a, str) for a in argv):
             continue
-        if ((lines and lines != routine_lines(record["kind"], entries, now))
-                or (spoken_amber and amber_status == wx_alert_state.OK
-                    and spoken_amber != wx_alert_state.amber_forecast_lines(amber, now))):
+        if ((lines and lines != (routine_lines(record["kind"], entries, now) if nws_enabled else []))
+                or (spoken_amber and _amber_outdated(record, spoken_amber, amber_enabled, amber, amber_status, now))):
             stale.append((str(record.get("product") or path.stem), argv))
     return stale
 

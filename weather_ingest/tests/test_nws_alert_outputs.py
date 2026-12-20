@@ -98,6 +98,50 @@ class ExpiryDuringOutageTests(ExpiryHarness):
         self.assertEqual(self.outputs(), (False, "", ""))
 
 
+class SwitchedOffDuringOutageTests(ExpiryHarness):
+    """Switched off is not the same as unavailable: every output stops although NWS cannot be asked and the snapshot
+    still holds the alert."""
+
+    def switch_off(self):
+        self.cfg = {"nws_alerts_enabled": False, "alerts_enabled": False}
+        for target, name, value in ((update_local_wx_data, "ALERTS_ENABLED", False),
+                                    (wx_forecast, "CFG", {**wx_forecast.CFG, **self.cfg})):
+            p = patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def beep_runs(self, **cfg):
+        fire = Mock()
+        with patch.object(wx_alert_beep, "DATA_DIR", self.tmp), patch.object(wx_alert_beep, "datetime", Clock), \
+                patch.object(wx_alert_beep, "_load_state", return_value={"last_played_iso": None}), \
+                patch.object(wx_alert_beep, "_save_state"), \
+                patch.object(wx_alert_beep, "load_weather_config", return_value={
+                    "alert_sound_enabled": True, "alert_sound_cart_id": 1, "alert_sound_interval_seconds": 600,
+                    **cfg}), \
+                patch.object(wx_alert_beep.subprocess, "run", fire):
+            wx_alert_beep.main()
+        return fire.call_count
+
+    def test_beep_reminder_forecast_and_plain_files_stop_although_retrieval_fails(self):
+        self.cycle(feature(expires=NOW + timedelta(hours=3)))
+        self.assertEqual(self.beep_runs(), 1)
+        self.assertIn("Weather alert:", current_temp.build_announcement(None)[0])
+        self.switch_off()
+        self.at(NOW + timedelta(minutes=5))
+        self.assertEqual(self.beep_runs(**self.cfg), 0)                # at once, before any poll
+        self.assertNotIn("alert", current_temp.build_announcement(None, alerts_enabled=False)[0].lower())
+        self.assertEqual(current_temp.ALERT_LINES, [])
+        self.assertEqual(wx_forecast._build_alert_block(), "")
+        self.outage()
+        self.assertFalse((self.tmp / "alert.txt").exists())
+        self.assertEqual((self.tmp / "warn.txt").read_text(), "")
+        self.assertTrue(self.snapshot()[0]["text"])                    # what was retrieved is not thrown away
+
+    def test_the_beep_also_stops_for_areas_not_yet_confirmed(self):
+        self.cycle(feature(expires=NOW + timedelta(hours=3)))
+        self.assertEqual(self.beep_runs(alerts_enabled=False), 0)
+
+
 class BeepProgramTests(ExpiryHarness):
     """The beep program itself; its interval and event selection are unchanged."""
 

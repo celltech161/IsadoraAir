@@ -216,7 +216,7 @@ class ForecastHarness(Fixtures):
         return round(seconds_of(self.published))
 
     def status(self):
-        return wx_products.read_music_bed_status(self.data)
+        return wx_products.read_music_bed_status(self.data, self.MODE)
 
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg is not available")
@@ -336,6 +336,29 @@ class ManualRegenerationTests(ForecastHarness):
             self.assertIn("already being rendered", self.progress()["message"])
         with wx_products.render_lock(self.data, "1day", 0):        # the other forecast does not block this one
             self.assertTrue(wx_forecast.main())
+
+    def test_a_lock_that_cannot_be_established_renders_and_publishes_nothing(self):
+        self.run_forecast()
+        before = self.published.read_bytes()
+        lock = self.data / wx_products.RENDER_LOCK_FILENAME.format(mode=self.MODE)
+        lock.unlink()
+        lock.mkdir()                                                   # cannot be opened for writing
+        with self.assertRaises(wx_products.RenderLockUnavailable):
+            with wx_products.render_lock(self.data, self.MODE, 0):
+                self.fail("rendered without a lock")
+        self.assertFalse(self.manual())
+        self.assertFalse(wx_forecast.main())                           # the timer's run
+        self.assertEqual((self.syntheses, self.deliveries), (1, 1))
+        self.assertEqual(self.published.read_bytes(), before)
+        self.assertEqual(self.progress()["state"], "failed")
+        self.assertIn("previous recording stays", self.progress()["message"])
+        self.assertIn("cannot be opened", wx_forecast.notify.call_args.args[1])
+
+    def test_a_lock_that_cannot_be_taken_fails_closed_too(self):
+        with patch.object(wx_products.fcntl, "flock", side_effect=OSError(37, "No locks available")):
+            self.assertFalse(wx_forecast.main())
+        self.assertEqual((self.syntheses, self.deliveries), (0, 0))
+        self.assertIn("No locks available", wx_forecast.notify.call_args.args[1])
 
     def test_the_recorded_refresh_command_is_the_timer_s_not_the_manual_one(self):
         with patch.object(wx_forecast.nws_alerts, "record_alert_words") as record:

@@ -175,7 +175,7 @@ def outlook_text():
     return wx_forecast.present_period_text()
 
 
-def build_announcement(observation, where=""):
+def build_announcement(observation, where="", alerts_enabled=True):
     """``(text, source kind)``: the temperature, else the forecast for now, else that neither is available; always
     with the alert reminders.  ``where`` names the place of a reading that is not the station's own."""
     text, source = temperature_text(observation, where), "derived_local"
@@ -185,7 +185,11 @@ def build_announcement(observation, where=""):
         text, source = outlook_text(), FORECAST
     if not text:
         text, source = NOTHING_AVAILABLE, UNAVAILABLE
-    alert_text = get_alert_summary()
+    global ALERT_LINES
+    if alerts_enabled:
+        alert_text = get_alert_summary()
+    else:                                   # switched off: whatever the snapshot still holds is not said
+        ALERT_LINES, alert_text = [], ""
     return f"{text}{' Weather alert: ' if alert_text else ''}{alert_text}", source
 
 
@@ -254,7 +258,7 @@ def main():
             observation = observation_providers.current_observation(cfg, DATA_DIR, now, log=log.warning)
             stand_in = observation_providers.is_fallback(cfg, observation)
             where = conditions.place(cfg.get("announcement") or {}, True) if stand_in else ""
-            announcement, source_kind = build_announcement(observation, where)
+            announcement, source_kind = build_announcement(observation, where, nws_alerts.outputs_enabled(cfg))
             if source_kind == UNAVAILABLE:          # Weather Health shows it for as long as it airs; no e-mail per run
                 log.error("There is neither a current temperature nor a usable forecast; that is what is announced.")
             log.info("Announcement: %s", announcement)

@@ -13,6 +13,7 @@ Django call or touches production weather storage."""
 import importlib
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -190,6 +191,14 @@ class PostprocessingArgumentsTests(unittest.TestCase):
 class ForecastVoiceAutoTests(unittest.TestCase):
     """--voice auto must work correctly after the unit-template change
     (Part 2/Part 4's explicit requirement)."""
+
+    def setUp(self):
+        # A real data directory: without one the render lock cannot be established and nothing is rendered.
+        data = tempfile.TemporaryDirectory(prefix="isadoraair-voice-auto-")
+        self.addCleanup(data.cleanup)
+        p = patch.object(wx_forecast, "DATA_DIR", Path(data.name))
+        p.start()
+        self.addCleanup(p.stop)
 
     def test_voice_argument_accepts_auto(self):
         parser_choices = None

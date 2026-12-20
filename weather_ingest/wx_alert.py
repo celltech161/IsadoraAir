@@ -121,7 +121,7 @@ def acquire_lock(path, wait_seconds=LOCK_WAIT_SECONDS):
 # already aired is kept, and it is reconciled when it can be read again.
 
 SOURCE_DIR = DATA_DIR
-SOURCE_SWITCHES = {"nws": "nws_alerts_enabled", "amber": "amber_enabled"}
+SOURCE_SWITCHES = {"nws": ("nws_alerts_enabled", "alerts_enabled"), "amber": ("amber_enabled",)}
 
 
 def _disabled_sources():
@@ -135,7 +135,7 @@ def _disabled_sources():
     except Exception as e:
         log.error("Could not read the Weather settings (%s); treating both alert sources as on.", e)
         return ()
-    return tuple(s for s, key in SOURCE_SWITCHES.items() if cfg.get(key) is False)
+    return tuple(s for s, keys in SOURCE_SWITCHES.items() if any(cfg.get(k) is False for k in keys))
 
 
 def effective_alerts(now, disabled=None):

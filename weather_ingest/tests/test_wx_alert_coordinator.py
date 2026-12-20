@@ -574,6 +574,22 @@ class SourceStateInitializationTests(CoordinatorHarness):
         self.assertEqual(self.nudges, 2)                           # publication + one idempotent re-nudge
 
 
+class SwitchedOffSourceTests(CoordinatorHarness):
+    def test_nws_off_is_honoured_over_the_snapshot_left_on_disk(self):
+        for switch in ({"nws_alerts_enabled": False}, {"alerts_enabled": False}):
+            with self.subTest(switch=switch):
+                (self.tmp / "wx_alert_state.json").unlink(missing_ok=True)
+                self.published.clear()
+                self.weather_cfg = {}
+                self.baseline()
+                self.sources([nws("TOP.TO.W.1", "Tornado.")], [amber("CAP-1", "Child.")])
+                self.run_pass()
+                self.weather_cfg = switch
+                self.run_pass()
+                self.assertEqual([p for p in self.published[-1] if "Tornado" in p], [])
+                self.assertEqual(self.state()["sources"]["nws"], "disabled")
+
+
 class SourceIndependenceTests(CoordinatorHarness):
     """iWeather Release C: trouble with either source never suppresses the other."""
 

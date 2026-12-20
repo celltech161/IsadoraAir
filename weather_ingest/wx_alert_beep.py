@@ -116,8 +116,9 @@ def main():
         return
 
     # From the alert snapshot, expiry-aware: the beep stops when the last
-    # alert whose type fires it ends, even while NWS is unreachable.
-    if not nws_alerts.beep_due(DATA_DIR, datetime.now(timezone.utc)):
+    # alert whose type fires it ends, even while NWS is unreachable -- and at
+    # once when NWS alerts are switched off, whatever the snapshot still holds.
+    if not nws_alerts.outputs_enabled(cfg) or not nws_alerts.beep_due(DATA_DIR, datetime.now(timezone.utc)):
         _save_state({"last_played_iso": None})
         return
 

@@ -82,9 +82,9 @@ RDS_FILE_2 = DATA_DIR / "rds_wind.txt"
 # (recorded, previous snapshot kept) -- never an empty, successful answer.
 ALERT_COVERAGE = nws_alerts.nws_counties.resolve_coverage(
     CFG.get("nws_alert_areas_configured"), CFG.get("nws_alert_zone"))
-# iWeather: False only on a new station whose alert areas are not confirmed yet -- alerts are then polled and
-# recorded, but no record carries spoken text, a reminder, a headline or the beep.
-ALERTS_ENABLED = CFG.get("alerts_enabled", True) is not False
+# False while the operator has NWS alerts switched off, or on a new station whose alert areas are not confirmed yet --
+# alerts are then polled and recorded, but no record carries spoken text, a reminder, a headline or the beep.
+ALERTS_ENABLED = nws_alerts.outputs_enabled(CFG)
 # The station's alert types in priority order (see isadoraair/nws_alert_types.py for unlisted types).
 ALERT_TYPES = CFG.get("alert_types") if isinstance(CFG.get("alert_types"), list) else []
 CRITICAL_FIRST = CFG.get("critical_override_enabled") is True
@@ -920,8 +920,9 @@ def _refresh_routine_products(now=None):
         Path(DATA_DIR) / nws_alerts.wx_alert_state.ROUTINE_REFRESH_STATUS_FILENAME)
     previous = (status or {}).get("failures")
     previous = previous if isinstance(previous, dict) else {}
+    switches = {"nws_enabled": ALERTS_ENABLED, "amber_enabled": CFG.get("amber_enabled") is not False}
     try:
-        stale = nws_alerts.stale_routine_products(DATA_DIR, now or datetime.now(timezone.utc))
+        stale = nws_alerts.stale_routine_products(DATA_DIR, now or datetime.now(timezone.utc), **switches)
     except Exception as e:
         log.error("Could not check routine audio for outdated alert words: %s", e)
         _record_routine_refresh({"check": str(e)})
@@ -945,7 +946,7 @@ def _refresh_routine_products(now=None):
             log.error("Could not render %s again: %s", product, e)
             failures[product] = f"could not run regeneration: {e}"
     try:
-        remaining = dict(nws_alerts.stale_routine_products(DATA_DIR, now or datetime.now(timezone.utc)))
+        remaining = dict(nws_alerts.stale_routine_products(DATA_DIR, now or datetime.now(timezone.utc), **switches))
         # Zero exit can mean a producer was already running or publication's
         # alert-word record failed. Only current delivered words prove recovery.
         failures = {product: failures.get(product, "current alert wording has not yet been published")
@@ -1325,8 +1326,9 @@ def _keep_alerts(previous, codes, now):
 def _write_plain_outputs(records, now):
     """warn.txt and alert.txt for older readers, derived from the snapshot. Returns whether the reminder lines
     changed."""
-    headlines = nws_alerts.current_headlines(records, now)
-    severe_active = nws_alerts.beep_active(records, now)   # Weather Alert Beep only -- see the alert types
+    # Switched off means no alert text or beep marker, even from records kept through a failed retrieval.
+    headlines = nws_alerts.current_headlines(records, now) if ALERTS_ENABLED else []
+    severe_active = ALERTS_ENABLED and nws_alerts.beep_active(records, now)   # Weather Alert Beep only
     safe_write_text(ALERT_DESCRIPTION, ", ".join(headlines) + "\n" if headlines else "")
     if severe_active:
         safe_write_text(ALERT_STATUS, "Alert Active\n")

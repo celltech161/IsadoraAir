@@ -27,8 +27,8 @@ class Harness(PollerHarness):
         nws_alerts.record_alert_words(self.tmp, product, kind, lines, argv)
         return lines
 
-    def products(self, now=NOW):
-        return nws_alerts.stale_routine_products(self.tmp, now)
+    def products(self, now=NOW, **switches):
+        return nws_alerts.stale_routine_products(self.tmp, now, **switches)
 
 
 class StaleTests(Harness):
@@ -75,9 +75,10 @@ class AmberWordsTests(Harness):
     def amber(self, *entries):
         (self.tmp / "active_amber_alerts.json").write_text(json.dumps(list(entries)))
 
-    def forecast(self, amber=("A child is missing.",)):
+    def forecast(self, amber=("A child is missing.",), minutes=20):
         nws_alerts.record_alert_words(self.tmp, "wx_forecast-1day", nws_alerts.DESCRIPTIONS, [],
-                                      ["wx_forecast.py", "--mode", "1day"], amber=list(amber))
+                                      ["wx_forecast.py", "--mode", "1day"], amber=list(amber),
+                                      amber_until=NOW + timedelta(minutes=minutes))
 
     def entry(self, minutes=20):
         return {"identifier": "CAP-1", "text_core": "A child is missing.",
@@ -95,6 +96,33 @@ class AmberWordsTests(Harness):
         self.forecast()
         self.amber()
         self.assertEqual(len(self.products()), 1)
+
+    def test_recorded_expiry_applies_when_the_snapshot_is_missing_or_malformed(self):
+        self.cycle()
+        self.forecast()
+        for broken in (None, "{", '{"not": "a list"}'):
+            with self.subTest(snapshot=broken):
+                path = self.tmp / "active_amber_alerts.json"
+                path.unlink(missing_ok=True)
+                if broken is not None:
+                    path.write_text(broken)
+                self.assertEqual(self.products(NOW + timedelta(minutes=19)), [])
+                self.assertEqual(len(self.products(NOW + timedelta(minutes=20))), 1)
+
+    def test_a_readable_snapshot_that_extends_the_same_words_is_not_stale(self):
+        self.cycle()
+        self.forecast(minutes=20)
+        self.amber(self.entry(minutes=90))
+        self.assertEqual(self.products(NOW + timedelta(minutes=45)), [])
+
+    def test_switching_amber_off_needs_no_snapshot_at_all(self):
+        self.cycle()
+        self.forecast(minutes=600)
+        (self.tmp / "active_amber_alerts.json").unlink(missing_ok=True)
+        self.assertEqual(self.products(), [])
+        self.assertEqual(len(self.products(amber_enabled=False)), 1)
+        self.amber(self.entry(minutes=600))                          # the old set still on disk
+        self.assertEqual(len(self.products(amber_enabled=False)), 1)
 
     def test_an_unreadable_snapshot_renders_nothing(self):
         self.cycle()
@@ -115,6 +143,34 @@ class AmberWordsTests(Harness):
         nws_alerts.forget_alert_words(self.tmp, "wx_forecast-1day")
         self.amber()
         self.assertEqual(self.products(), [])
+
+
+class SwitchedOffPollerTests(Harness):
+    """The poll after an operator switches a source off renders the audio that spoke it, even while NWS fails."""
+
+    def switched_off_cycle(self, **patches):
+        for name, value in patches.items():
+            p = patch.object(update_local_wx_data, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.renders.clear()
+        self.feed(status_code=503)
+        update_local_wx_data.update_wx_alerts()
+        return [c[1:] for c, _kw in self.renders]
+
+    def test_nws_off(self):
+        self.cycle(feature())
+        self.record("wx_forecast-1day", nws_alerts.DESCRIPTIONS, ["wx_forecast.py", "--mode", "1day"])
+        self.assertEqual(self.switched_off_cycle(ALERTS_ENABLED=False),
+                         [[str(update_local_wx_data.BASE_DIR / "wx_forecast.py"), "--mode", "1day"]])
+
+    def test_amber_off(self):
+        self.cycle()
+        nws_alerts.record_alert_words(self.tmp, "wx_forecast-3day", nws_alerts.DESCRIPTIONS, [],
+                                      ["wx_forecast.py", "--mode", "3day"], amber=["A child is missing."],
+                                      amber_until=NOW + timedelta(hours=5))
+        self.assertEqual(self.switched_off_cycle(CFG={**update_local_wx_data.CFG, "amber_enabled": False}),
+                         [[str(update_local_wx_data.BASE_DIR / "wx_forecast.py"), "--mode", "3day"]])
 
 
 class PollerTests(Harness):

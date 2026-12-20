@@ -232,7 +232,7 @@ def get_weather_diagnostics(now=None, data_dir=None, library_root=None) -> Weath
     facts.extend(_check_announcer_schedule(cfg))
     facts.append(_check_alert_fx_cart(cfg))
     facts.append(_check_notifications(cfg))
-    facts.append(_check_forecast_music_bed(cfg, data_dir))
+    facts.extend(_check_forecast_music_bed(cfg, data_dir, mode) for mode in MUSIC_BED_PRODUCTS)
     facts.append(_check_amber_config(amber_cfg))
 
     facts.append(_check_data_dir(data_dir))
@@ -1150,51 +1150,77 @@ def _record_until(entry, name):
     return parsed if parsed is not None and parsed.tzinfo is not None else None
 
 
-def _check_forecast_music_bed(cfg, data_dir: Path) -> DiagnosticFact:
-    """The forecasts' optional music bed: whether the next render can use it, and what the last one did."""
-    from isadoraair import wx_products
+#: The two recordings that may carry a music bed, by wx_forecast.py's mode.
+MUSIC_BED_PRODUCTS = {"1day": wx_products.CONDITIONS, "3day": wx_products.FORECAST}
 
-    key = "forecast_music_bed"
+
+def _check_forecast_music_bed(cfg, data_dir: Path, mode: str) -> DiagnosticFact:
+    """One forecast's optional music bed: whether its next render can use it, and what its last one did."""
+    product = MUSIC_BED_PRODUCTS[mode]
+    name = product.category
+    key = f"forecast_music_bed:{mode}"
     if cfg is None or not cfg.forecast_music_bed_enabled:
-        return DiagnosticFact(key=key, state="optional_disabled", summary="Forecasts are voice only (no music bed).")
+        return DiagnosticFact(key=key, state="optional_disabled", summary=f"{name} is voice only (no music bed).")
+    if getattr(cfg, product.setting) is False:
+        return DiagnosticFact(key=key, state="optional_disabled",
+                              summary=f"{name} is turned off under Audio Products.")
     path = cfg.forecast_music_bed_path
     evidence = {"file": os.path.basename(path), "gain_db": cfg.forecast_music_bed_gain_db}
     if not path or not os.path.isfile(path) or not os.access(path, os.R_OK):
         return DiagnosticFact(
             key=key, state="degraded",
-            summary="The music bed file is missing or cannot be read, so forecasts go out as voice only. Choose "
-                    "another file or restore it.",
+            summary=f"The music bed file is missing or cannot be read, so {name} goes out as voice only. "
+                    "Choose another file or restore it.",
             path=path or None, evidence=evidence)
-    status = wx_products.read_music_bed_status(data_dir)
+    status = wx_products.read_music_bed_status(data_dir, mode)
     if status and status.get("ok") is False and status.get("file") == path:
         return DiagnosticFact(
             key=key, state="degraded",
-            summary=f"The last forecast went out as voice only: {str(status.get('problem'))[:200]} The next render "
-                    "tries the music bed again.",
+            summary=f"The last {name} recording went out as voice only: {str(status.get('problem'))[:200]} Its next "
+                    "render tries the music bed again.",
             path=path, evidence=evidence)
     return DiagnosticFact(
         key=key, state="ready",
-        summary=f"Forecasts are mixed with {os.path.basename(path)} at {cfg.forecast_music_bed_gain_db:g} dB.",
+        summary=f"{name} is mixed with {os.path.basename(path)} at {cfg.forecast_music_bed_gain_db:g} dB.",
         path=path, evidence=evidence)
 
 
-def _amber_fetch_trouble(path: Path, now, cadence_minutes) -> str | None:
-    """Why the AMBER set is not being refreshed, from amber_poll.py's own record; None when it is, or when there is
-    no readable record to say."""
+_AMBER_UNSEEN = "new alerts and cancellations are not being seen."
+_AMBER_UNCONFIRMED = "whether new alerts and cancellations are being seen cannot be told."
+
+
+def _amber_fetch_trouble(path: Path, now, cadence_minutes) -> tuple[str, str] | None:
+    """``(what is wrong, what follows from it)`` with the AMBER poller's own record of its last attempt; None only
+    when that record shows the set is being refreshed (or has been failing too briefly to matter)."""
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
-        checked_at = _parse_aware_timestamp(record["checked_at"])
-        silent = _age_seconds(now, checked_at)
+    except FileNotFoundError:
+        return "The AMBER poller has left no record of a retrieval.", _AMBER_UNCONFIRMED
+    except (OSError, ValueError):
+        return "The AMBER poller's status record cannot be read.", _AMBER_UNCONFIRMED
+    invalid = "The AMBER poller's status record is not valid.", _AMBER_UNCONFIRMED
+    if not isinstance(record, dict) or not isinstance(record.get("ok"), bool):
+        return invalid
+    checked_at = _parse_aware_timestamp(record.get("checked_at"))
+    if checked_at is None:
+        return invalid
+    try:
         limit = max(CURRENT_DERIVED_FRESHNESS_SECONDS, 3 * 60 * int(cadence_minutes or 0))
-        if silent > limit:
-            return f"The AMBER poller has not reported for {silent / 60:.0f} min."
-        if record["ok"] is False:
-            failing = _age_seconds(now, _parse_aware_timestamp(record["failing_since"]))
-            if failing >= CURRENT_DERIVED_FRESHNESS_SECONDS:
-                return (f"AMBER retrieval has been failing for {failing / 60:.0f} min "
-                        f"({str(record.get('error') or 'error')[:200]}).")
-    except Exception:
-        return None
+    except (TypeError, ValueError):
+        limit = CURRENT_DERIVED_FRESHNESS_SECONDS
+    if (checked_at - now).total_seconds() > limit:
+        return "The AMBER poller's status record is dated in the future.", _AMBER_UNCONFIRMED
+    silent = _age_seconds(now, checked_at)
+    if silent > limit:
+        return f"The AMBER poller has not reported for {silent / 60:.0f} min.", _AMBER_UNSEEN
+    if not record["ok"]:
+        since = _parse_aware_timestamp(record.get("failing_since"))
+        if since is None:
+            return invalid
+        failing = _age_seconds(now, since)
+        if failing >= CURRENT_DERIVED_FRESHNESS_SECONDS:
+            return (f"AMBER retrieval has been failing for {failing / 60:.0f} min "
+                    f"({str(record.get('error') or 'error')[:200]}).", _AMBER_UNSEEN)
     return None
 
 
@@ -1227,10 +1253,10 @@ def _check_amber_alerts_data(amber_cfg: AmberAlertConfig | None, path: Path, now
     trouble = _amber_fetch_trouble(path.with_name(wx_alert_state.AMBER_FETCH_STATUS_FILENAME), now,
                                    amber_cfg.poll_cadence_minutes)
     if trouble:
+        why, follows = trouble
         return DiagnosticFact(
             state="degraded",
-            summary=f"{trouble} {len(current)} unexpired AMBER-family alert(s) are kept until they expire; new "
-                    "alerts and cancellations are not being seen.",
+            summary=f"{why} {len(current)} unexpired AMBER-family alert(s) are kept until they expire; {follows}",
             **common)
     return DiagnosticFact(
         state="ready",

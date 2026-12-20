@@ -199,17 +199,30 @@ class MusicBedAdminTests(WeatherAdminCase):
 
     def test_weather_health_says_what_the_bed_is_doing(self):
         def fact():
-            return diagnostics._check_forecast_music_bed(WeatherConfig.objects.get(pk=1), self.data_dir)
+            return diagnostics._check_forecast_music_bed(WeatherConfig.objects.get(pk=1), self.data_dir, "1day")
 
         self.assertEqual(fact().state, "optional_disabled")
         bed = str(self.media / "bed.wav")
         WeatherConfig.objects.update(forecast_music_bed_enabled=True, forecast_music_bed_path=bed)
         self.assertEqual(fact().state, "ready")
-        wx_products.record_music_bed_status(self.data_dir, bed, "Mixing failed: bad stream")
+        wx_products.record_music_bed_status(self.data_dir, "1day", bed, "Mixing failed: bad stream")
         self.assertEqual(fact().state, "degraded")
         self.assertIn("Mixing failed: bad stream", fact().summary)
-        wx_products.record_music_bed_status(self.data_dir, bed)
+        wx_products.record_music_bed_status(self.data_dir, "1day", bed)
         self.assertEqual(fact().state, "ready")
         WeatherConfig.objects.update(forecast_music_bed_path=str(self.media / "gone.wav"))
         self.assertEqual(fact().state, "degraded")
         self.assertIn("voice only", fact().summary)
+
+    def test_one_forecast_s_bed_failure_is_not_hidden_by_the_other_s_success(self):
+        def facts():
+            cfg = WeatherConfig.objects.get(pk=1)
+            return [diagnostics._check_forecast_music_bed(cfg, self.data_dir, m).state for m in ("1day", "3day")]
+
+        bed = str(self.media / "bed.wav")
+        WeatherConfig.objects.update(forecast_music_bed_enabled=True, forecast_music_bed_path=bed)
+        wx_products.record_music_bed_status(self.data_dir, "1day", bed, "Mixing failed")
+        wx_products.record_music_bed_status(self.data_dir, "3day", bed)
+        self.assertEqual(facts(), ["degraded", "ready"])
+        WeatherConfig.objects.update(conditions_product_enabled=False)
+        self.assertEqual(facts(), ["optional_disabled", "ready"])

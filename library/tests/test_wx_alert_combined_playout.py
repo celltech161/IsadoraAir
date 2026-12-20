@@ -102,6 +102,59 @@ class WxAlertPlayoutFixture(TwoHourFixture):
         row.played_at = played
 
 
+class SwitchedOffAtAirTimeTests(WxAlertPlayoutFixture):
+    """An operator's switch holds before the next poll or coordinator pass, whatever is published and on disk."""
+
+    def weather(self, **fields):
+        from weather.models import WeatherConfig
+
+        WeatherConfig.objects.update_or_create(pk=1, defaults=fields)
+
+    def test_nws_off_refuses_the_published_announcement_and_on_again_allows_it(self):
+        self.announce(1)
+        engine = self.live_engine()
+        self.nudge(engine)
+        row, = self.wx_rows()
+        self.weather(nws_alerts_enabled=False)
+        track, reason = self.open_row(row)
+        self.assertIsNone(track)
+        self.assertIn("sources changed", reason)
+        self.assertFalse(wx_alert_playout.current_decision()[0].allowed)
+        self.weather(nws_alerts_enabled=True)
+        self.assertIsNone(self.open_row(row)[1])
+
+    def test_nws_off_holds_while_the_snapshot_cannot_be_read(self):
+        self.announce(1)
+        (self.data_dir / "active_watches_warnings.json").write_text("{")
+        self.weather(nws_alerts_enabled=True)
+        self.assertTrue(wx_alert_playout.current_decision()[0].allowed)     # unavailable: what was published stands
+        self.weather(nws_alerts_enabled=False)
+        self.assertFalse(wx_alert_playout.current_decision()[0].allowed)    # switched off: it does not
+
+    def test_nothing_queues_while_it_is_off(self):
+        self.announce(1)
+        self.weather(nws_alerts_enabled=False)
+        self.nudge(self.live_engine())
+        self.assertEqual(self.wx_rows(), [])
+
+    def test_amber_off_refuses_an_announcement_that_says_amber(self):
+        from weather.models import AmberAlertConfig
+
+        expires = wx_alert_state.format_ts(timezone.now() + timedelta(hours=1))
+        self.announce(1)
+        entry = {"identifier": "CAP-1", "event": "Child Abduction Emergency", "text": "Child.", "text_core": "Child.",
+                 "expires": expires}
+        wx_alert_support.write_sources(self.data_dir, [], [entry])
+        alerts, _sources, _excluded = wx_alert_state.effective_alerts(self.data_dir, timezone.now())
+        state, _error = wx_alert_playout.read_state()
+        wx_alert_state.write_state(wx_alert_playout.state_path(),
+                                   {**state, "items": wx_alert_state.full_items(alerts)})
+        AmberAlertConfig.objects.update_or_create(pk=1, defaults={"enabled": True})
+        self.assertTrue(wx_alert_playout.current_decision()[0].allowed)
+        AmberAlertConfig.objects.update(enabled=False)
+        self.assertFalse(wx_alert_playout.current_decision()[0].allowed)
+
+
 class SynchronizationTests(WxAlertPlayoutFixture):
     def test_repeated_nudges_leave_exactly_one_pending_occurrence(self):
         self.announce(1)

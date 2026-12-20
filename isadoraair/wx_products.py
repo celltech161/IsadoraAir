@@ -122,7 +122,7 @@ BED_ALGORITHM = 1
 #: Recorded for audio that should have had a bed and went out without: it equals no wanted identity, so the next run
 #: renders again.
 VOICE_ONLY_FALLBACK = "voice-only fallback"
-BED_STATUS_FILENAME = "music_bed_status.json"
+BED_STATUS_FILENAME = "music_bed_status_{mode}.json"
 
 
 def bed_identity(bed):
@@ -136,9 +136,10 @@ def bed_identity(bed):
     return {"algorithm": BED_ALGORITHM, "path": bed["path"], "gain_db": float(bed["gain_db"]), "file": found}
 
 
-def record_music_bed_status(data_dir, path, problem=None, now=None):
-    """Whether the last render that wanted a bed got one, for Weather Health."""
-    target = Path(data_dir) / BED_STATUS_FILENAME
+def record_music_bed_status(data_dir, mode, path, problem=None, now=None):
+    """Whether forecast ``mode``'s last render that wanted a bed got one, for Weather Health.  One record for each
+    forecast, so that one succeeding never hides the other's failure."""
+    target = Path(data_dir) / BED_STATUS_FILENAME.format(mode=mode)
     staged = target.with_name(f"{target.name}.{os.getpid()}.tmp")
     try:
         staged.write_text(json.dumps({"ok": problem is None, "file": path, "problem": problem,
@@ -148,9 +149,9 @@ def record_music_bed_status(data_dir, path, problem=None, now=None):
         staged.unlink(missing_ok=True)
 
 
-def read_music_bed_status(data_dir):
+def read_music_bed_status(data_dir, mode):
     try:
-        record = json.loads((Path(data_dir) / BED_STATUS_FILENAME).read_text())
+        record = json.loads((Path(data_dir) / BED_STATUS_FILENAME.format(mode=mode)).read_text())
     except (OSError, ValueError):
         return None
     return record if isinstance(record, dict) else None
@@ -168,15 +169,20 @@ QUEUED, RENDERING, MIXING, PUBLISHING, DONE, FAILED = "queued", "rendering", "mi
 ACTIVE_STATES = (QUEUED, RENDERING, MIXING, PUBLISHING)
 
 
+class RenderLockUnavailable(RuntimeError):
+    """The forecast's render lock cannot be established, so nothing may be rendered or published."""
+
+
 @contextmanager
 def render_lock(data_dir, mode, wait_seconds=RENDER_WAIT_SECONDS, sleep=time.sleep):
     """Exclusive while forecast ``mode`` is rendered and published.  Yields False when another render still holds it
-    after ``wait_seconds``.  Without a usable lock file the render goes ahead, as before there was one."""
+    after ``wait_seconds``.  Fails closed: a lock file that cannot be opened or locked raises RenderLockUnavailable,
+    because two renders of one forecast share their working files and their destination."""
+    path = Path(data_dir) / RENDER_LOCK_FILENAME.format(mode=mode)
     try:
-        handle = open(Path(data_dir) / RENDER_LOCK_FILENAME.format(mode=mode), "a")
-    except OSError:
-        yield True
-        return
+        handle = open(path, "a")
+    except OSError as e:
+        raise RenderLockUnavailable(f"the render lock {path} cannot be opened: {e.strerror or e}") from e
     with handle:
         deadline, held = time.monotonic() + wait_seconds, False
         while not held:
@@ -187,10 +193,13 @@ def render_lock(data_dir, mode, wait_seconds=RENDER_WAIT_SECONDS, sleep=time.sle
                 if time.monotonic() >= deadline:
                     break
                 sleep(0.5)
+            except OSError as e:
+                raise RenderLockUnavailable(f"the render lock {path} cannot be locked: {e.strerror or e}") from e
         yield held
 
 
 def render_in_progress(data_dir, mode):
+    """Whether a render holds the lock now.  Advisory (status and early refusal); render_lock is what decides."""
     try:
         handle = open(Path(data_dir) / RENDER_LOCK_FILENAME.format(mode=mode), "r")
     except OSError:
@@ -200,6 +209,8 @@ def render_in_progress(data_dir, mode):
             fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
             return True
+        except OSError:
+            return False
         return False
 
 

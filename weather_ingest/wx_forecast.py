@@ -591,6 +591,7 @@ _ALERT_CONNECTORS = ("And,", "Also,", "In addition,")
 
 ALERT_LINES = []          # the alert descriptions the forecast being built speaks (recorded after delivery)
 AMBER_LINES = []          # and its AMBER-family descriptions
+AMBER_UNTIL = None        # when the first of those expires
 
 def _build_alert_block():
     """Read active watches/warnings and format the description-only
@@ -600,7 +601,7 @@ def _build_alert_block():
     every entry's own end is applied here."""
     global ALERT_LINES
     ALERT_LINES = []
-    if CFG.get("nws_alerts_enabled") is False or not os.path.exists(WATCHWARN_FILE):
+    if not nws_alerts.outputs_enabled(CFG) or not os.path.exists(WATCHWARN_FILE):
         return ""
     try:
         with open(WATCHWARN_FILE) as f:
@@ -641,8 +642,8 @@ def _build_amber_block():
     there are no active alerts -- most days, this is the case. The
     snapshot outlives an IPAWS outage, so every entry's expiry is
     applied here."""
-    global AMBER_LINES
-    AMBER_LINES = []
+    global AMBER_LINES, AMBER_UNTIL
+    AMBER_LINES, AMBER_UNTIL = [], None
     if CFG.get("amber_enabled") is False or not os.path.exists(AMBER_FILE):
         return ""
     try:
@@ -652,8 +653,9 @@ def _build_amber_block():
         log(f"Could not read {AMBER_FILE}: {e}")
         return ""
 
-    cores = wx_alert_state.amber_forecast_lines(entries, datetime.now(timezone.utc))
-    AMBER_LINES = list(cores)
+    now = datetime.now(timezone.utc)
+    cores = wx_alert_state.amber_forecast_lines(entries, now)
+    AMBER_LINES, AMBER_UNTIL = list(cores), wx_alert_state.amber_forecast_until(entries, now)
 
     if not cores:
         return ""
@@ -779,17 +781,24 @@ def main():
     args = parse_args()
     report = progress_recorder(args.mode, args.manual)
     wait = wx_products.MANUAL_WAIT_SECONDS if args.manual else wx_products.RENDER_WAIT_SECONDS
-    with wx_products.render_lock(DATA_DIR, args.mode, wait) as held:
-        if not held:
-            log("Another run is still rendering this forecast; this one does nothing.")
-            report(wx_products.FAILED, "This forecast was already being rendered, by its timer or another "
-                                       "request. Try again shortly.")
-            return False
-        try:
-            return _produce(args, report)
-        except Exception as e:
-            report(wx_products.FAILED, f"It stopped on an error: {e}")
-            raise
+    try:
+        with wx_products.render_lock(DATA_DIR, args.mode, wait) as held:
+            if not held:
+                log("Another run is still rendering this forecast; this one does nothing.")
+                report(wx_products.FAILED, "This forecast was already being rendered, by its timer or another "
+                                           "request. Try again shortly.")
+                return False
+            try:
+                return _produce(args, report)
+            except Exception as e:
+                report(wx_products.FAILED, f"It stopped on an error: {e}")
+                raise
+    except wx_products.RenderLockUnavailable as e:
+        log(f"Nothing rendered or published: {e}")
+        notify(f"wx_forecast ({args.mode}) FAILED",
+               f"Nothing was rendered or published, and the previous recording stays: {e}")
+        report(wx_products.FAILED, f"Nothing was rendered; the previous recording stays: {e}")
+        return False
 
 
 def _produce(args, report):
@@ -838,7 +847,7 @@ def _produce(args, report):
                 nws_alerts.record_alert_words(DATA_DIR, f"wx_forecast-{args.mode}", nws_alerts.DESCRIPTIONS,
                                               ALERT_LINES,
                                               ["wx_forecast.py", "--mode", args.mode, "--voice", args.voice],
-                                              amber=AMBER_LINES)
+                                              amber=AMBER_LINES, amber_until=AMBER_UNTIL)
             except Exception as e:  # the next poll then has nothing to compare: the audio stays until its next render
                 log(f"Could not record the alert lines of the forecast: {e}")
 
@@ -889,7 +898,7 @@ def _produce(args, report):
         remember_alert_words()
         try:
             if bed:
-                wx_products.record_music_bed_status(DATA_DIR, bed["path"], bed_problem)
+                wx_products.record_music_bed_status(DATA_DIR, args.mode, bed["path"], bed_problem)
             wx_products.record_published(DATA_DIR, product, dest, announcement, voice.get("logical_voice"), id3_title,
                                          production=wx_products.VOICE_ONLY_FALLBACK if bed_problem else production)
         except OSError as e:        # the next run then renders again
