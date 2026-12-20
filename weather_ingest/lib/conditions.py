@@ -6,9 +6,11 @@ nothing is ever said about the data itself.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
-from isadoraair import wx_observations as wx
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from isadoraair import wx_observations as wx            # noqa: E402
 
 #: The sky is worked out by the five-minute poller; older than this it no longer describes the present.
 SKY_MAX_AGE_SECONDS = 30 * 60

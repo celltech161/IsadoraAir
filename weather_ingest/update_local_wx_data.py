@@ -44,6 +44,9 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+# The application root, from where this file is: the units run it with no PYTHONPATH and no Django, and nothing
+# below may depend on which import happens to come first.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import nws_alerts
 import observation_providers
