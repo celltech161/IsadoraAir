@@ -641,6 +641,17 @@ class SourceIndependenceTests(CoordinatorHarness):
         self.assertTrue(self.engine_may_play().allowed)
         self.assertFalse(self.engine_may_play(now=LATER + timedelta(seconds=1)).allowed)
 
+    def test_an_amber_alert_expiring_during_an_outage_is_not_announced_again(self):
+        self.baseline()
+        soon = NOW + timedelta(minutes=10)
+        self.sources([], [amber("CAP-1", "Amber text.", expires=soon)])
+        self.run_pass()
+        after = soon + timedelta(minutes=1)                        # the snapshot was never refreshed
+        self.run_pass(now=after)
+        self.run_pass(now=after + timedelta(hours=1))
+        self.assertEqual((len(self.published), self.state()["active"]), (1, False))
+        self.assertFalse(self.engine_may_play(now=after).allowed)
+
     def test_recovery_reconciles_and_does_not_repeat_what_aired(self):
         self.both()
         self.aired[self.state()["published_at"]] = datetime.now(timezone.utc)

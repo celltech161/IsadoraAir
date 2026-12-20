@@ -71,6 +71,52 @@ class StaleTests(Harness):
         self.assertEqual(self.products(), [])
 
 
+class AmberWordsTests(Harness):
+    def amber(self, *entries):
+        (self.tmp / "active_amber_alerts.json").write_text(json.dumps(list(entries)))
+
+    def forecast(self, amber=("A child is missing.",)):
+        nws_alerts.record_alert_words(self.tmp, "wx_forecast-1day", nws_alerts.DESCRIPTIONS, [],
+                                      ["wx_forecast.py", "--mode", "1day"], amber=list(amber))
+
+    def entry(self, minutes=20):
+        return {"identifier": "CAP-1", "text_core": "A child is missing.",
+                "expires": (NOW + timedelta(minutes=minutes)).isoformat()}
+
+    def test_an_expiry_during_an_outage_makes_the_forecast_stale(self):
+        self.cycle()
+        self.amber(self.entry())                     # the snapshot is never rewritten: IPAWS is unreachable
+        self.forecast()
+        self.assertEqual(self.products(NOW + timedelta(minutes=19)), [])
+        self.assertEqual([p for p, _a in self.products(NOW + timedelta(minutes=21))], ["wx_forecast-1day"])
+
+    def test_a_cancellation_or_switching_amber_off_makes_it_stale(self):
+        self.cycle()
+        self.forecast()
+        self.amber()
+        self.assertEqual(len(self.products()), 1)
+
+    def test_an_unreadable_snapshot_renders_nothing(self):
+        self.cycle()
+        self.forecast()
+        self.assertEqual(self.products(), [])
+        (self.tmp / "active_amber_alerts.json").write_text("{")
+        self.assertEqual(self.products(), [])
+
+    def test_audio_that_said_nothing_about_amber_is_left_to_its_schedule(self):
+        self.cycle()
+        self.forecast(amber=())
+        self.amber(self.entry())
+        self.assertEqual(self.products(), [])
+
+    def test_turning_the_product_off_forgets_the_amber_words(self):
+        self.cycle()
+        self.forecast()
+        nws_alerts.forget_alert_words(self.tmp, "wx_forecast-1day")
+        self.amber()
+        self.assertEqual(self.products(), [])
+
+
 class PollerTests(Harness):
     def test_the_poll_renders_stale_products_once_and_not_the_temperature_twice(self):
         self.cycle(feature())

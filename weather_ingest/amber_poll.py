@@ -40,11 +40,13 @@ import fcntl
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+sys.path.insert(1, str(Path(__file__).resolve().parent.parent))     # isadoraair.wx_alert_state
 from ipaws import (  # noqa: E402
     CapFetchError,
     CapParseError,
@@ -58,6 +60,7 @@ from ipaws import (  # noqa: E402
     unclassified_feed_entries,
 )
 from wxconfig import load_amber_alert_config, resolve_weather_data_dir  # noqa: E402
+from isadoraair import wx_alert_state  # noqa: E402
 
 logging.basicConfig(
     level=logging.INFO,
@@ -105,6 +108,25 @@ def _safe_write_json(path, data):
 class SnapshotUnavailable(RuntimeError):
     """This cycle could not establish the complete active set (feed or CAP
     retrieval failure). The previous snapshot stays authoritative."""
+
+
+def _record_fetch(ok, error=None):
+    """Whether this cycle established the AMBER set.  Evidence for Weather Health only: nothing that airs reads it."""
+    path = Path(ACTIVE_FILE).with_name(wx_alert_state.AMBER_FETCH_STATUS_FILENAME)
+    now = wx_alert_state.format_ts(wx_alert_state.now_utc())
+    failing_since = None
+    if not ok:
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            failing_since = record.get("failing_since") if record.get("ok") is False else None
+        except (OSError, ValueError, AttributeError):
+            pass
+        failing_since = failing_since or now
+    text = re.sub(r"https?://\S+", "<address>", f"{type(error).__name__}: {error}")[:200] if error else None
+    try:
+        _safe_write_json(path, {"ok": ok, "checked_at": now, "failing_since": failing_since, "error": text})
+    except OSError as exc:
+        log.warning("Could not record the AMBER fetch status: %s", exc)
 
 
 def _statefips_prefixes_from(same_codes):
@@ -258,17 +280,21 @@ def _refresh_snapshot():
     cfg = load_amber_alert_config()
     if not cfg.get("enabled"):
         _safe_write_json(ACTIVE_FILE, [])
+        _record_fetch(True)
         log.info("AmberAlertConfig disabled; active AMBER set confirmed empty.")
         return "disabled"
     try:
         active = _build_active_entries(cfg, _previous_identifiers())
     except SnapshotUnavailable as exc:
         log.warning("AMBER retrieval incomplete (%s); previous snapshot kept.", exc)
+        _record_fetch(False, exc)
         return "unavailable"
     except Exception as exc:  # feed transport/parse failure -- not a cancellation
         log.warning("AMBER feed retrieval failed (%s); previous snapshot kept.", exc)
+        _record_fetch(False, exc)
         return "unavailable"
     _safe_write_json(ACTIVE_FILE, active)
+    _record_fetch(True)
     return "updated"
 
 

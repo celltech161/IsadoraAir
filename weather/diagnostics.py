@@ -1148,6 +1148,26 @@ def _record_until(entry, name):
     return parsed if parsed is not None and parsed.tzinfo is not None else None
 
 
+def _amber_fetch_trouble(path: Path, now, cadence_minutes) -> str | None:
+    """Why the AMBER set is not being refreshed, from amber_poll.py's own record; None when it is, or when there is
+    no readable record to say."""
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        checked_at = _parse_aware_timestamp(record["checked_at"])
+        silent = _age_seconds(now, checked_at)
+        limit = max(CURRENT_DERIVED_FRESHNESS_SECONDS, 3 * 60 * int(cadence_minutes or 0))
+        if silent > limit:
+            return f"The AMBER poller has not reported for {silent / 60:.0f} min."
+        if record["ok"] is False:
+            failing = _age_seconds(now, _parse_aware_timestamp(record["failing_since"]))
+            if failing >= CURRENT_DERIVED_FRESHNESS_SECONDS:
+                return (f"AMBER retrieval has been failing for {failing / 60:.0f} min "
+                        f"({str(record.get('error') or 'error')[:200]}).")
+    except Exception:
+        return None
+    return None
+
+
 def _check_amber_alerts_data(amber_cfg: AmberAlertConfig | None, path: Path, now) -> DiagnosticFact:
     key = "amber_alerts_data"
     # No row (never configured) behaves exactly like an explicit
@@ -1166,14 +1186,26 @@ def _check_amber_alerts_data(amber_cfg: AmberAlertConfig | None, path: Path, now
         return DiagnosticFact(key=key, state="needs_attention", summary="AMBER-family alert snapshot exists but failed to parse.", detail=error, path=str(path), evidence={"exists": True})
     if not isinstance(data, list):
         return DiagnosticFact(key=key, state="needs_attention", summary="AMBER-family alert snapshot is not a list.", path=str(path), evidence={"exists": True})
-    events = [e.get("event") for e in data if isinstance(e, dict) and e.get("event")]
+    from isadoraair import wx_alert_state
+    current = [e for e in data if isinstance(e, dict)
+               and (wx_alert_state.parse_ts(e.get("expires")) is None or wx_alert_state.parse_ts(e["expires"]) > now)]
+    events = [e.get("event") for e in current if e.get("event")]
     timestamp, age = _mtime_evidence(path, now)
+    common = dict(key=key, path=str(path), count=len(current), timestamp=timestamp, age_seconds=age,
+                  evidence={"events": events, "timestamp_source": "file_mtime", "exists": True,
+                            "expired": len(data) - len(current)})
+    trouble = _amber_fetch_trouble(path.with_name(wx_alert_state.AMBER_FETCH_STATUS_FILENAME), now,
+                                   amber_cfg.poll_cadence_minutes)
+    if trouble:
+        return DiagnosticFact(
+            state="degraded",
+            summary=f"{trouble} {len(current)} unexpired AMBER-family alert(s) are kept until they expire; new "
+                    "alerts and cancellations are not being seen.",
+            **common)
     return DiagnosticFact(
-        key=key, state="ready",
-        summary=f"{len(data)} active AMBER-family alert(s)." if data else "No active AMBER-family alerts.",
-        path=str(path), count=len(data), timestamp=timestamp, age_seconds=age,
-        evidence={"events": events, "timestamp_source": "file_mtime", "exists": True},
-    )
+        state="ready",
+        summary=f"{len(current)} active AMBER-family alert(s)." if current else "No active AMBER-family alerts.",
+        **common)
 
 
 # ---------------------------------

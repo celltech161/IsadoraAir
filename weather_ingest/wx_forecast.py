@@ -56,7 +56,7 @@ import voices
 from voices import VoiceResolutionError, resolve_voice, station_now
 from wxconfig import load_weather_config, resolve_weather_data_dir
 
-from isadoraair import wx_announcement, wx_products
+from isadoraair import wx_alert_state, wx_announcement, wx_products
 from isadoraair.wx_station_config import PRODUCT as NWS_CLIENT
 
 # ---------------- CONFIGURATION ----------------
@@ -589,6 +589,7 @@ _ALERT_CONNECTORS = ("And,", "Also,", "In addition,")
 
 
 ALERT_LINES = []          # the alert descriptions the forecast being built speaks (recorded after delivery)
+AMBER_LINES = []          # and its AMBER-family descriptions
 
 def _build_alert_block():
     """Read active watches/warnings and format the description-only
@@ -596,7 +597,9 @@ def _build_alert_block():
     forecast body. Returns "" (no block, no transition phrase) if
     there are no active alerts. The snapshot outlives an NWS outage, so
     every entry's own end is applied here."""
-    if not os.path.exists(WATCHWARN_FILE):
+    global ALERT_LINES
+    ALERT_LINES = []
+    if CFG.get("nws_alerts_enabled") is False or not os.path.exists(WATCHWARN_FILE):
         return ""
     try:
         with open(WATCHWARN_FILE) as f:
@@ -605,7 +608,6 @@ def _build_alert_block():
         log(f"Could not read {WATCHWARN_FILE}: {e}")
         return ""
 
-    global ALERT_LINES
     cores = []
     if isinstance(entries, list):
         cores = nws_alerts.routine_lines(nws_alerts.DESCRIPTIONS, [e for e in entries if isinstance(e, dict)],
@@ -635,8 +637,12 @@ def _build_amber_block():
     ready block. Runs after the NWS block so listeners hear the more
     common weather content first and the (rarer, higher-attention)
     AMBER content just before the signoff. Returns "" (no block) when
-    there are no active alerts -- most days, this is the case."""
-    if not os.path.exists(AMBER_FILE):
+    there are no active alerts -- most days, this is the case. The
+    snapshot outlives an IPAWS outage, so every entry's expiry is
+    applied here."""
+    global AMBER_LINES
+    AMBER_LINES = []
+    if CFG.get("amber_enabled") is False or not os.path.exists(AMBER_FILE):
         return ""
     try:
         with open(AMBER_FILE) as f:
@@ -645,13 +651,8 @@ def _build_amber_block():
         log(f"Could not read {AMBER_FILE}: {e}")
         return ""
 
-    cores = []
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        core = (entry.get("text_core") or "").strip()
-        if core:
-            cores.append(core)
+    cores = wx_alert_state.amber_forecast_lines(entries, datetime.now(timezone.utc))
+    AMBER_LINES = list(cores)
 
     if not cores:
         return ""
@@ -776,7 +777,7 @@ def main():
         def remember_alert_words():
             try:
                 nws_alerts.record_alert_words(DATA_DIR, f"wx_forecast-{args.mode}", nws_alerts.DESCRIPTIONS,
-                                              ALERT_LINES, ["wx_forecast.py", *sys.argv[1:]])
+                                              ALERT_LINES, ["wx_forecast.py", *sys.argv[1:]], amber=AMBER_LINES)
             except Exception as e:  # the next poll then has nothing to compare: the audio stays until its next render
                 log(f"Could not record the alert lines of the forecast: {e}")
 

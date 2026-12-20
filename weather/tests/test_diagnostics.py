@@ -17,9 +17,11 @@ from django.contrib.auth.models import User
 from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from isadoraair.tts.models import StationTTSVoice
 from library.models import Artist, Category, CategoryKind, FXCart, Track
+from weather import diagnostics as weather_diagnostics
 from weather import provenance as provenance_mod
 from weather.diagnostics import FORECAST_CACHE_WARN_HOURS, get_weather_diagnostics
 from weather.models import AmberAlertConfig, WeatherConfig, WeatherVoicePersona
@@ -599,6 +601,47 @@ class DiagnosticsAmberDataTests(TestCase):
         fact = snap.get("amber_alerts_data")
         self.assertEqual(fact.state, "ready")
         self.assertEqual(fact.count, 1)
+
+
+class DiagnosticsAmberOutageTests(TestCase):
+    """iWeather Release C: an IPAWS outage is reported, and expired entries stop counting as active."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="isadoraair-wxdiag-amber-")
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "active_amber_alerts.json"
+        self.now = timezone.now()
+        self.cfg = AmberAlertConfig.objects.create(pk=1, enabled=True, poll_cadence_minutes=5)
+
+    def ago(self, minutes):
+        return (self.now - timedelta(minutes=minutes)).isoformat()
+
+    def fact(self, status=None, expires_in=(60,)):
+        write_json(self.path, [{"identifier": str(m), "event": "Child Abduction Emergency",
+                                "expires": self.ago(-m)} for m in expires_in])
+        if status is not None:
+            write_json(self.path.with_name("amber_fetch_status.json"), status)
+        return weather_diagnostics._check_amber_alerts_data(self.cfg, self.path, self.now)
+
+    def test_expired_entries_are_not_active(self):
+        fact = self.fact(expires_in=(-5, 60))
+        self.assertEqual((fact.state, fact.count, fact.evidence["expired"]), ("ready", 1, 1))
+
+    def test_a_lasting_failure_is_degraded_and_a_brief_one_is_not(self):
+        brief = {"ok": False, "checked_at": self.ago(1), "failing_since": self.ago(6), "error": "Timeout: slow"}
+        self.assertEqual(self.fact(brief).state, "ready")
+        lasting = dict(brief, failing_since=self.ago(40))
+        fact = self.fact(lasting)
+        self.assertEqual((fact.state, fact.count), ("degraded", 1))
+        self.assertIn("failing for 40 min (Timeout: slow)", fact.summary)
+        self.assertIn("kept until they expire", fact.summary)
+
+    def test_a_silent_poller_is_degraded_and_a_healthy_one_ready(self):
+        fact = self.fact({"ok": True, "checked_at": self.ago(45), "failing_since": None, "error": None})
+        self.assertEqual(fact.state, "degraded")
+        self.assertIn("not reported for 45 min", fact.summary)
+        self.assertEqual(self.fact({"ok": True, "checked_at": self.ago(2)}).state, "ready")
+        self.assertEqual(self.fact({"nonsense": 1}).state, "ready")
 
 
 class DiagnosticsGeneratedArtifactTests(TestCase):

@@ -21,10 +21,12 @@ a private temp file (see _ForecastCacheTestCase), so behavior here is
 correct regardless of which file imports wx_forecast first."""
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -187,6 +189,46 @@ class LastKnownGoodPreservationTests(_ForecastCacheTestCase):
         mock_deliver.assert_not_called()
         mock_notify.assert_called_once()
         self.assertIn("FAILED", mock_notify.call_args[0][0])
+
+
+
+class AmberWordingTests(unittest.TestCase):
+    """iWeather Release C: the snapshot outlives an IPAWS outage, so the forecast applies each entry's expiry."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="isadoraair-wxforecast-amber-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.path = self.tmp / "active_amber_alerts.json"
+        p = patch.object(wx_forecast, "AMBER_FILE", self.path)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def write(self, *minutes):
+        now = datetime.now(timezone.utc)
+        self.path.write_text(json.dumps([
+            {"identifier": str(m), "text_core": f"Alert ending {m}. Call 911.",
+             **({"expires": (now + timedelta(minutes=m)).isoformat()} if m is not None else {})}
+            for m in minutes]))
+
+    def block(self, **cfg):
+        with patch.dict(wx_forecast.CFG, cfg):
+            return wx_forecast._build_amber_block()
+
+    def test_only_unexpired_alerts_are_spoken_and_recorded(self):
+        self.write(-1, 60, None)
+        spoken = self.block()
+        self.assertEqual(spoken, "The following AMBER-family alert is currently active. Alert ending 60. Call 911.")
+        self.assertEqual(wx_forecast.AMBER_LINES, ["Alert ending 60. Call 911."])
+
+    def test_nothing_is_said_once_all_have_expired_or_amber_is_off(self):
+        self.write(-60, -1)
+        self.assertEqual((self.block(), wx_forecast.AMBER_LINES), ("", []))
+        self.write(60)
+        self.assertEqual((self.block(amber_enabled=False), wx_forecast.AMBER_LINES), ("", []))
+
+    def test_nws_wording_stops_as_soon_as_nws_alerts_are_off(self):
+        with patch.dict(wx_forecast.CFG, {"nws_alerts_enabled": False}):
+            self.assertEqual((wx_forecast._build_alert_block(), wx_forecast.ALERT_LINES), ("", []))
 
 
 if __name__ == "__main__":

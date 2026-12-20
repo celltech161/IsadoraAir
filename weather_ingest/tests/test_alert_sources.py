@@ -289,6 +289,25 @@ class AmberSnapshotTests(AmberHarness):
             self.assertEqual(self.poll(), before)
         self.assertEqual(self.coordinator.call_count, 2)
 
+    def fetch_status(self):
+        return json.loads((self.tmp / "amber_fetch_status.json").read_text())
+
+    def test_the_fetch_status_records_an_outage_from_its_start_until_recovery(self):
+        self.caps = {"l1": cap("CAP-1")}
+        self.poll()
+        self.assertEqual((self.fetch_status()["ok"], self.fetch_status()["failing_since"]), (True, None))
+        down = requests.ConnectionError("cannot reach https://example.invalid/feed?key=secret")
+        with patch.object(amber_poll, "fetch_feed_entries", side_effect=down):
+            self.poll()
+            first = self.fetch_status()
+            self.poll()
+        self.assertEqual((first["ok"], first["failing_since"]), (False, first["checked_at"]))
+        self.assertEqual(self.fetch_status()["failing_since"], first["failing_since"])
+        self.assertNotIn("secret", first["error"])
+        self.assertNotIn("example.invalid", first["error"])
+        self.poll()
+        self.assertEqual((self.fetch_status()["ok"], self.fetch_status()["error"]), (True, None))
+
     def test_disabled_amber_writes_a_confirmed_empty_set(self):
         self.caps = {"l1": cap("CAP-1")}
         self.poll()

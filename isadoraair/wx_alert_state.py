@@ -58,6 +58,7 @@ from pathlib import Path
 SCHEMA_VERSION = 2
 ROUTINE_REFRESH_STATUS_FILENAME = "routine_alert_refresh.json"
 LEGACY_SCHEMA_VERSION = 1
+AMBER_FETCH_STATUS_FILENAME = "amber_fetch_status.json"   # amber_poll.py's last attempt, for Weather Health
 STATE_FILENAME = "wx_alert_state.json"
 CATEGORY_CODE = "WxAlert"
 AUDIO_FILENAME = "wx_alert.flac"
@@ -176,6 +177,20 @@ def _entry_deadline(source, entry):
     candidates = [parse_ts(entry.get(name)) for name in names]
     candidates = [c for c in candidates if c is not None]
     return min(candidates) if candidates else None
+
+
+def amber_forecast_lines(entries, now):
+    """What a forecast says of the AMBER-family alerts at ``now``: ``text_core`` of each still in effect, in feed
+    order.  The announcement's rule applies: nothing past its expiry, nothing without one."""
+    lines = []
+    for entry in entries if isinstance(entries, list) else ():
+        if not isinstance(entry, dict):
+            continue
+        until = _entry_deadline("amber", entry)
+        core = str(entry.get("text_core") or "").strip()
+        if core and until is not None and until > now:
+            lines.append(core)
+    return lines
 
 
 def _validity(source, entry):

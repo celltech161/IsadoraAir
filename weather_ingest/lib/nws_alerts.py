@@ -864,39 +864,50 @@ def routine_lines(kind, entries, now):
             for e in effective_entries(entries, now) if _text(e.get("text_core"))]
 
 
-def record_alert_words(data_dir, product, kind, lines, argv):
-    """After ``product`` delivered audio containing ``lines``, record them with the command that renders it again."""
+def record_alert_words(data_dir, product, kind, lines, argv, *, amber=()):
+    """After ``product`` delivered audio containing ``lines`` (NWS) and ``amber`` (AMBER-family), record them with
+    the command that renders it again."""
     if kind not in (HEADLINES, DESCRIPTIONS) or not argv or argv[0] not in ROUTINE_SCRIPTS:
         raise ValueError(f"not a routine product: {product} {argv}")
     directory = Path(data_dir) / ALERT_WORDS_DIRNAME
     directory.mkdir(parents=True, exist_ok=True)
     wx_alert_state.write_state(directory / f"{product}.json",
-                               {"product": product, "kind": kind, "lines": list(lines), "argv": list(argv)})
+                               {"product": product, "kind": kind, "lines": list(lines), "amber": list(amber),
+                                "argv": list(argv)})
 
 
 def forget_alert_words(data_dir, product):
     """``product`` was turned off: its last audio is no longer this station's concern, so it is not rendered again."""
     path = Path(data_dir) / ALERT_WORDS_DIRNAME / f"{product}.json"
     record, _error = wx_alert_state.read_state(path)
-    if record and record.get("lines"):
-        wx_alert_state.write_state(path, {**record, "lines": []})
+    if record and (record.get("lines") or record.get("amber")):
+        wx_alert_state.write_state(path, {**record, "lines": [], "amber": []})
 
 
 def stale_routine_products(data_dir, now):
-    """``[(product, argv)]``: products whose delivered audio speaks alert lines that are no longer current."""
+    """``[(product, argv)]``: products whose delivered audio speaks NWS or AMBER lines that are no longer current.
+    Audio that spoke no alert of a source is not rendered again for that source.  An AMBER snapshot that cannot be
+    read proves nothing, so it causes no render."""
     directory = Path(data_dir) / ALERT_WORDS_DIRNAME
     if not directory.is_dir():
         return []
     entries, stale = read_records(data_dir), []
+    amber, amber_status = wx_alert_state.read_snapshot(
+        Path(data_dir) / wx_alert_state.SOURCE_FILES["amber"], "amber")
     for path in sorted(directory.glob("*.json")):
         record, _error = wx_alert_state.read_state(path)
-        if not record or not record.get("lines") or record.get("kind") not in (HEADLINES, DESCRIPTIONS):
+        if not record or record.get("kind") not in (HEADLINES, DESCRIPTIONS):
+            continue
+        lines, spoken_amber = record.get("lines"), record.get("amber")
+        if not lines and not spoken_amber:
             continue
         argv = record.get("argv")
         if not isinstance(argv, list) or not argv or argv[0] not in ROUTINE_SCRIPTS or not all(
                 isinstance(a, str) for a in argv):
             continue
-        if record["lines"] != routine_lines(record["kind"], entries, now):
+        if ((lines and lines != routine_lines(record["kind"], entries, now))
+                or (spoken_amber and amber_status == wx_alert_state.OK
+                    and spoken_amber != wx_alert_state.amber_forecast_lines(amber, now))):
             stale.append((str(record.get("product") or path.stem), argv))
     return stale
 
