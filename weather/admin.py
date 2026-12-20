@@ -36,7 +36,7 @@ _NWS_APPLY_FIELDS = ["nws_forecast_office", "nws_forecast_grid_x", "nws_forecast
 _WEATHER_CONFIG_AUDIT_FIELDS = (
     "station_lat", "station_lon", "sun_alt_threshold_deg", "nws_alert_zone", "nws_alert_areas",
     "nws_alerts_enabled", "forecast_music_bed_enabled", "forecast_music_bed_path", "forecast_music_bed_gain_db",
-    "alerts_confirmed_at", "timed_reminders_enabled", "timed_reminder_interval_minutes", "critical_override_enabled",
+    "rbds_weather_mode", "rbds_amber_enabled", "alerts_confirmed_at", "timed_reminders_enabled", "timed_reminder_interval_minutes", "critical_override_enabled",
     "nws_forecast_office", "nws_forecast_grid_x", "nws_forecast_grid_y",
     "nws_cloud_stations", "voice_schedule", "notify_email",
     "alert_sound_enabled", "alert_sound_cart",
@@ -58,6 +58,9 @@ _WEATHER_CONFIG_APPLY_MODES = {
     "forecast_music_bed_enabled": "next_weather_ingest_cycle",
     "forecast_music_bed_path": "next_weather_ingest_cycle",
     "forecast_music_bed_gain_db": "next_weather_ingest_cycle",
+    # The RBDS engine reads these itself, about every five seconds; nothing is restarted.
+    "rbds_weather_mode": "next_rbds_rotation_tick",
+    "rbds_amber_enabled": "next_rbds_rotation_tick",
     "alerts_confirmed_at": "next_weather_ingest_cycle",
     "timed_reminders_enabled": "next_weather_ingest_cycle",
     "timed_reminder_interval_minutes": "next_weather_ingest_cycle",

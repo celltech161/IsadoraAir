@@ -17,7 +17,8 @@ from django.utils.html import format_html, format_html_join
 
 from isadoraair import nws_counties, wx_announcement, wx_observations, wx_products
 
-from .models import AmberAlertConfig, WeatherConfig, WeatherVoicePersona, normalize_alert_sound_trigger_events
+from .models import (RBDS_WEATHER_MODE_CHOICES, AmberAlertConfig, WeatherConfig, WeatherVoicePersona,
+                     normalize_alert_sound_trigger_events)
 from .persona_readiness import check_persona_slots
 from .voice_schedule import ScheduleError, compress_from_hours, expand_to_hours
 
@@ -341,6 +342,15 @@ class WeatherConfigForm(forms.ModelForm):
         label="AMBER-family alerts",
         help_text="The same switch as on the AMBER Alert Configuration page, where event codes and SAME area "
                   "codes are set.")
+    rbds_weather_mode = forms.ChoiceField(
+        label="Weather RadioText", required=False, choices=RBDS_WEATHER_MODE_CHOICES,
+        help_text="Combined needs an RBDS RT Rotation Message whose Source Type is iWeather (RBDS, RT Rotation "
+                  "Messages); its display seconds and position in the rotation decide when it is on the air. "
+                  "Nothing in RBDS changes by itself.")
+    rbds_amber_enabled = OnOffField(
+        label="AMBER-family alerts on RadioText",
+        help_text="Send AMBER, Blue and Missing Person alerts in the combined RadioText too. Needs the AMBER "
+                  "switch above on. Spoken AMBER announcements do not depend on this.")
     confirm_alert_areas = forms.BooleanField(
         label="Turn on automatic alerts for these areas",
         required=False,
@@ -373,6 +383,7 @@ class WeatherConfigForm(forms.ModelForm):
         self.fields["forecast_music_bed_gain_db"].required = False
         self.fields["forecast_music_bed_path"].widget.attrs["size"] = 90
         self.fields["nws_alerts_enabled"].initial = "1" if self.instance.nws_alerts_enabled else "0"
+        self.fields["rbds_amber_enabled"].initial = "1" if self.instance.rbds_amber_enabled else "0"
         amber = AmberAlertConfig.objects.filter(pk=1).first()
         self.amber_was_enabled = bool(amber and amber.enabled)
         if "amber_alerts_enabled" in self.fields:
@@ -409,6 +420,13 @@ class WeatherConfigForm(forms.ModelForm):
     def clean_nws_alerts_enabled(self):
         value = self.cleaned_data.get("nws_alerts_enabled")
         return value == "1" if value else self.instance.nws_alerts_enabled
+
+    def clean_rbds_weather_mode(self):
+        return self._kept_when_absent("rbds_weather_mode") or self.instance.rbds_weather_mode
+
+    def clean_rbds_amber_enabled(self):
+        value = self.cleaned_data.get("rbds_amber_enabled")
+        return value == "1" if value else self.instance.rbds_amber_enabled
 
     def clean_amber_alerts_enabled(self):
         """True or False as chosen; None when the form was posted without it (nothing changes)."""

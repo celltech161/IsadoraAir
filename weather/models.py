@@ -66,6 +66,15 @@ def normalize_alert_sound_trigger_events(raw):
     return raw
 
 
+#: What Weather puts on RBDS RadioText.  "split" is the arrangement most stations already have (RBDS messages that
+#: read rds_temp.txt and rds_wind.txt); choosing it, like "off", adds nothing.  "combined" lets an RBDS message of
+#: source type "iWeather" send current conditions, or the eligible alerts while there are any.
+RBDS_WEATHER_MODE_CHOICES = [
+    ("off", "Off: no combined weather RadioText"),
+    ("split", "Existing separate temperature and wind messages"),
+    ("combined", "Combined: conditions, replaced by eligible alerts"),
+]
+
 DEFAULT_AMBER_EVENT_CODES = "BLU,CAE,MEP"
 
 DEFAULT_AMBER_SAME_CODES = ",".join([
@@ -236,6 +245,15 @@ class WeatherConfig(models.Model):
     forecast_music_bed_gain_db = models.FloatField(
         "Music bed gain (dB)", default=-13.0, validators=[MinValueValidator(-40.0), MaxValueValidator(6.0)],
         help_text="0 is the file's own level; negative is quieter. -40 to 6.")
+    rbds_weather_mode = models.CharField(
+        "Weather RadioText", max_length=8, choices=RBDS_WEATHER_MODE_CHOICES, default="off",
+        help_text="Off and Existing separate messages send nothing from here. Combined sends current conditions, "
+                  "and eligible alerts in their place while there are any, through an RBDS RT Rotation Message "
+                  "whose Source Type is iWeather. Nothing in RBDS changes until you add that message.")
+    rbds_amber_enabled = models.BooleanField(
+        "AMBER-family alerts on RadioText", default=False,
+        help_text="Also send AMBER, Blue and Missing Person alerts in the combined RadioText. Needs the AMBER "
+                  "master switch on; spoken AMBER announcements do not depend on this.")
     temperature_product_enabled = models.BooleanField(
         null=True, default=None, verbose_name="Current temperature",
         help_text="The short temperature announcement (category WxTemp).",
@@ -601,6 +619,10 @@ class WeatherAlertType(models.Model):
         default=False, help_text="Fire the Alert FX Cart repeatedly while the alert is in effect.")
     critical = models.BooleanField(
         default=False, help_text="With Critical hazards first on, announced ahead of the home county's other alerts.")
+    radiotext = models.BooleanField(
+        null=True, blank=True, default=None, verbose_name="RadioText",
+        help_text="Show this alert in the combined RBDS RadioText. Default: Warnings that are announced or "
+                  "reminded; yes or no overrides that for this type.")
 
     class Meta:
         ordering = ["position", "name"]

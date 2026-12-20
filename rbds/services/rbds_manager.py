@@ -8,6 +8,7 @@ shape -- there's no subprocess here, this process itself holds the one
 persistent connection)."""
 import datetime
 import json
+import logging
 import socket
 import time
 from pathlib import Path
@@ -273,13 +274,12 @@ class RBDSManager:
         today = datetime.date.today()
         messages = list(RBDSMessage.objects.filter(enabled=True).order_by("sort_order"))
         active_messages = [m for m in messages if m.is_active_today(today)]
-        active_promo_tuples = [(m.name, m.display_seconds) for m in active_messages]
-        messages_by_name = {m.name: m for m in active_messages}
+        active_promo_tuples, messages_by_name, slot_texts = self._rotation_slots(active_messages)
 
         rt_source, rt_source_name = self._rt_rotation.advance(active_promo_tuples)
 
         rt_text, rt_artist, rt_title = self._resolve_rt_content(
-            config, now_playing, rt_source, rt_source_name, messages_by_name,
+            config, now_playing, rt_source, rt_source_name, messages_by_name, slot_texts,
         )
 
         # rt_changed drives the RT A/B toggle bit as a ONE-SHOT EDGE
@@ -661,7 +661,36 @@ class RBDSManager:
 
     RT_PLUS_SEPARATOR = " - "
 
-    def _resolve_rt_content(self, config, now_playing, rt_source, rt_source_name, messages_by_name):
+    WX_SLOT_SEPARATOR = "\x00"
+
+    def _rotation_slots(self, active_messages):
+        """``(promo tuples, messages by slot name, slot texts)`` for the RT rotation.  Each ordinary message is one slot.
+        An iWeather message is one slot per line it has now (current conditions, or one per eligible alert), each shown
+        for the message's display seconds by the same rotation; with nothing to say it has no slot, so it is skipped
+        rather than shown empty.  Texts are rebuilt on every call, so an alert that has ended is gone at once."""
+        promos, by_name, texts = [], {}, {}
+        for message in active_messages:
+            if message.source_type != "wx":
+                promos.append((message.name, message.display_seconds))
+                by_name[message.name] = message
+                continue
+            for index, line in enumerate(self._weather_lines()):
+                slot = f"{message.name}{self.WX_SLOT_SEPARATOR}{index}"
+                promos.append((slot, message.display_seconds))
+                by_name[slot] = message
+                texts[slot] = line
+        return promos, by_name, texts
+
+    def _weather_lines(self):
+        try:
+            from weather import rbds_source
+            return rbds_source.current().lines
+        except Exception:
+            # No Weather RadioText is better than a stale one.  The rotation simply has no weather slot this tick.
+            logging.getLogger(__name__).exception("iWeather RadioText is unavailable.")
+            return ()
+
+    def _resolve_rt_content(self, config, now_playing, rt_source, rt_source_name, messages_by_name, slot_texts=None):
         """Returns (rt_text, artist_or_none, title_or_none). artist/title
         are only returned non-None when RT+ tagging is actually going to
         be used for this content -- in that case rt_text is built via a
@@ -678,6 +707,10 @@ class RBDSManager:
             message = messages_by_name.get(rt_source_name)
             if message is None:
                 return "", None, None
+            if slot_texts and rt_source_name in slot_texts:
+                # An iWeather line is complete as built (64 characters at most, whole words): never split on a
+                # delimiter and never cut.
+                return normalize_text(slot_texts[rt_source_name])[:64], None, None
             raw_text = normalize_text(self._resolve_message_text(message))
             # Normalize the delimiter too, not just raw_text (2026-08-02
             # fix) -- an admin could configure a smart-dash/quote

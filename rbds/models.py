@@ -19,6 +19,7 @@ SOURCE_TYPE_CHOICES = [
     ("static", "Static text"),
     ("file", "Local file"),
     ("url", "URL"),
+    ("wx", "iWeather (conditions and public alerts)"),
 ]
 # Short-PS operating mode (IsadoraAir roadmap [P1] 2.3C, 2026-08-18) --
 # controls ONLY the ordinary 8-character PS service. Long PS is a

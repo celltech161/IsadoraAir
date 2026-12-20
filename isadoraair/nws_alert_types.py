@@ -73,6 +73,13 @@ def beeps(name, triggers):
     return any(isinstance(t, str) and t.strip() and t.strip().lower() in event for t in triggers)
 
 
+def default_radiotext(name, announce, reminder):
+    """Whether an event type is on RadioText when the station has not chosen: a Warning the station announces or
+    reminds of.  A type it switched off for both stays off, and watches, advisories and statements are the
+    operator's choice (RadioText is a few seconds of one line, not a second announcement channel)."""
+    return bool(name) and name.endswith("Warning") and bool(announce or reminder)
+
+
 def _seed_rank(name):
     if name in SEED_PRIORITY:
         return (0, SEED_PRIORITY.index(name), name)
