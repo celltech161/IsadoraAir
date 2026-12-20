@@ -4,8 +4,9 @@ iWeather supplements independent EAS equipment. It is not a replacement for cert
 
 ## Result
 
-Complete as an engineering candidate, ready for independent review. Not merged, not numbered, not installed
-anywhere. No production service, configuration or checkout was changed, and WRJE was not accessed.
+Corrected candidate, ready for targeted re-review. Not merged, not numbered, not installed anywhere. No production
+service, configuration or checkout was changed (journals, unit files, monitoring records and Weather diagnostics on
+KOGR were read), and WRJE was not accessed.
 
 | Item | Outcome |
 |---|---|
@@ -14,8 +15,50 @@ anywhere. No production service, configuration or checkout was changed, and WRJE
 | C3 AMBER expiry and outage | Expiry is applied wherever AMBER wording is used; a failing IPAWS poll shows in Weather Health. |
 | C4 Forecast music bed | Optional, off by default, the two forecast recordings only, one FFmpeg pass. |
 | C5 Regeneration and reuse | Two buttons in the admin; reuse identity includes the bed. |
+| R1 Release B import regression | The weather jobs find the application from their own location. |
 
-Base: canonical main `b09efd12d0ab65bc5ce91afa07af474c85d9ff52` (r0167 published), verified before branching.
+Base: canonical main `b09efd1a7f7b5275f02c7fccc19070795ffe40e8` (r0167 published). The first version of these documents gave a
+wrong full SHA here: the characters after `b09efd1` had not been read from git.
+
+## Corrections after the review of `cbd4a1c`
+
+| Item | Correction |
+|---|---|
+| B1 NWS switch | Temperature reminder, FX Cart beep, urgent announcement, routine forecast wording and the poller's text files all honor it, whatever snapshot is left on disk; the engine also refuses a published announcement from a switched-off source. Switching it off marks routine audio that carries alert words for re-rendering. |
+| B2 AMBER expiry | The wording record keeps the earliest AMBER expiry. Past it, the recording is rendered again even if the snapshot is missing or malformed. Switching AMBER off does the same without needing IPAWS. |
+| B3 Render lock | A lock that cannot be opened or taken stops the render, keeps the published recording and reports it. |
+| AMBER Health | Absent, unreadable or future-dated poll status says it cannot be told; stale or failing says alerts are not being seen. |
+| Music bed Health | One check and one status record each for WxObs and WxForecast. |
+
+## Release B regression: the weather jobs could not start
+
+`current_temp.py` and `wx_forecast.py` import `lib/conditions.py`, which imports `isadoraair`, before anything had
+put the application root on the path. All five announcement units failed with `ModuleNotFoundError` from
+2026-12-19 08:45 (127 failures in KOGR's journals by 2026-12-20). The test runner always has the root on the path,
+so the tests passed. In this candidate, before the fix, the real admin regeneration failed the same way.
+
+- **Fix:** `lib/conditions.py`, `current_temp.py`, `wx_forecast.py` and `update_local_wx_data.py` set the root from
+  their own location. The last one worked only because of its import order.
+- **Audit:** every script and library under `weather_ingest` is now loaded first and alone by the new test.
+- **Test:** `weather_ingest/tests/test_standalone_entry_points.py` runs the jobs as their units do: a new interpreter,
+  a virtualenv without Django, no `PYTHONPATH`, the unit's working directory, a copy of the application elsewhere.
+  Django's commands and the speech command are stand-ins. It failed on the unfixed code.
+
+### Health and notifications during the incident
+
+- Old audio was "degraded". The diagnostics footer counts only "needs attention", so it said nothing needed attention.
+- Weather Health went ok to warning at 2026-12-19 09:00, naming only the temperature recording, and stayed there
+  until 10:01 the next day. Monitoring sends only on a change of status, so the forecasts going stale added nothing.
+- Notifications were enabled, with one recipient, and no delivery failure was recorded, so one warning email was
+  very likely sent. A successful send is not logged: check the inbox to confirm it.
+- The jobs sent nothing themselves: the import fails before they can. No monitoring check watches their units.
+
+**Changed:** a switched-on routine product two hours past its freshness threshold is now "needs attention", which
+monitoring sends as critical (temperature 2 h 30 min, one-day forecast 5 h, three-day 6 h). The command also counts
+degraded items. A product that is meant to be idle should be switched off in Weather Configuration.
+
+Not changed, and still true: if Weather Health is already critical for another reason, or the notification cooldown
+is set near two hours or more, the escalation may send no second email.
 
 ## Migrations and restarts
 
@@ -51,6 +94,9 @@ Both only add columns. No stored value is rewritten, so disabled states and sett
    than 15 minutes (or three polling intervals, if that is more).
 6. A forecast that is already being rendered is not rendered a second time alongside it: a timer's run waits up to
    2 minutes for the lock, then does nothing.
+7. A forecast is not rendered if the lock cannot be established, for instance with the data directory missing.
+8. A switched-off NWS source removes NWS wording everywhere, even while NWS cannot be reached.
+9. A switched-on routine product long past fresh is critical in monitoring, where it was a warning.
 
 With the bed off, the forecast is encoded exactly as before and its reuse identity is unchanged.
 
@@ -73,7 +119,9 @@ Trade-offs to accept:
 - When a source first appears, or first reappears with no announced history, what it holds sets its baseline.
 - If re-rendering a forecast fails, the last good recording stays on air, which may still carry AMBER wording that has
   since expired. It is retried at the next poll and reported.
-- Current temperature and the beep follow the NWS switch at the next poll, within about 5 minutes.
+- The beep follows the NWS switch at its next run; current temperature at its next announcement.
+- Switching NWS back on during an NWS outage restores alert words at the next successful poll, not before: records
+  composed while it was off carry no text.
 - No cross-poll identity ledger was added, and malformed CAP sequences were not formally verified.
 
 ## Music bed
@@ -88,8 +136,8 @@ Trade-offs to accept:
 | Failure | voice-only recording is published, Weather Health says why, and later runs try the bed again |
 | Reuse | switch, gain, mixing version, and the file's size, mtime, ctime and inode. No content hashing. |
 
-The bed lies under everything in those two recordings, **including NWS or AMBER wording a forecast appends**. The
-alert announcement itself (WxAlert) never gets one.
+The bed lies under everything in those two recordings, including NWS or AMBER wording a forecast appends
+(confirmed by the operator). Urgent announcements (WxAlert) are voice only.
 
 `processors/usd239min.py` was read for its mixing approach and not modified.
 
@@ -113,7 +161,8 @@ A Category's next-start threshold override moves this. With the long bed:
 | Next start (of 43.58 s) | 40.83 | 41.68 | 42.53 | 42.73 |
 
 These depend on the bed's material and gain. The override applies at the next publication. This candidate changes no
-Category setting.
+Category setting. Operator decision: keep the current settings, audition a bed after installation, then consider
+-44 dB.
 
 ## Manual regeneration
 
@@ -125,29 +174,36 @@ install a timer or change a rotation.
 
 ## Qualification
 
-All on the isolated runner and its disposable database, at the head of the branch unless noted.
+All on the isolated runner and its disposable database, on the corrected code.
 
 | Run | Result |
 |---|---|
-| `weather` | 492 tests, OK |
-| `weather_ingest.tests` | 593 tests, OK |
+| `weather` | 497 tests, OK |
+| `weather_ingest.tests`, including the standalone tests | 609 tests, OK |
+| Library publication, analysis, D4-P, cue markers, FX, alert playout, GStreamer, continuity; road conditions | 961 tests, OK |
+| `monitoring` | 624 tests, 4 errors, see below |
+| Update Center contracts (r0163 to r0167), planner, manifest, provisioning, runtime and env modules | 297 tests, 1 failure, see below |
 | `makemigrations --check` | no changes |
-| Library publication, analysis, D4-P, cue markers, FX, alert playout, GStreamer, continuity; road conditions (at `9e69531`) | 957 tests, OK |
-| `monitoring` (at `9e69531`) | 624 tests, 4 errors, see below |
-| Update Center and provisioning/runtime/env modules (at `9e69531`) | 281 tests, 1 failure, 2 errors, see below |
-| r0163, r0164, r0166, r0167 contract tests after the test update | 35 tests, OK |
 
 The 4 monitoring errors (`test_validation_service_check`: a browser binary and `systemd-run` are not available inside
 the sandbox) and the failure in `test_env_config` (a real systemd round trip) happen identically on unmodified
-`b09efd1`. The 2 errors were the r0166 and r0167 migration contract tests not knowing about the two new migrations;
-they, r0163 and r0164 now list them as later migrations.
+`b09efd1`. The full suite was not run; it is left for release preparation.
 
-The full suite was not run; it is left for release preparation.
+**One real regeneration, end to end**, in a throwaway copy: the admin POST (refused without its CSRF token), the
+detached subprocess, Kokoro synthesis, mixing with a synthetic bed, guarded publication, D4-P, and the Track page.
 
-The admin page was rendered by the real Django admin in an isolated test, then driven in headless Chromium with the
-server endpoints stubbed: both switches and statuses, the bed section, the file picker, and the regenerate button
-through queued, rendering, mixing and done. No page errors. The endpoints themselves are covered by Django tests.
-No end-to-end regeneration was run from a live web server.
+| | Short | Three-day |
+|---|---|---|
+| States | queued, rendering, mixing, publishing, done | the same |
+| Time | 8.4 s | 9.4 s |
+| Result | 12.10 s, 44.1 kHz stereo FLAC, trusted waveform, Track page 200 | 15.84 s, the same |
+
+The current-temperature and both forecast jobs then ran by their unit command lines with no `PYTHONPATH` and exited 0.
+Differences from a station: the speech launcher and Kokoro runtime and model paths pointed into the copy, shim
+virtualenv interpreters, a disposable database, a cached fictional forecast, no network.
+
+The admin page was also rendered by the real Django admin and driven in headless Chromium with the server endpoints
+stubbed: both switches and statuses, the bed section, the file picker and the regenerate button. No page errors.
 
 ## Performance
 
@@ -184,16 +240,42 @@ See the trade-offs above, plus:
 Operator installs through Update Center once released. No artificial alerts.
 
 1. Both migrations applied; Gunicorn, Engine and Monitoring restarted; audio playing.
-2. Weather configuration shows both switches On with sensible status for each; Weather Health unchanged.
+2. Weather configuration shows both switches On with sensible status for each; Weather Health has no new items.
 3. Press each Regenerate button with the bed off; each finishes "Done" and its Track page shows the same Track.
 4. Choose a bed, enable it, regenerate the short forecast, listen to the recording: intro, balance, outro.
-5. Let it air once in rotation and listen to the transition into the next item; decide on a threshold override.
+5. Let it air once in rotation and listen to the transition into the next item; consider -44 dB.
 6. Point the bed at a missing file path only if wanted as a test: regeneration should publish voice only and say why.
 7. At the next real alert, confirm the announcement, reminders, beep and alert text as before.
+8. Remove the temporary drop-ins, below.
+
+### Removing the temporary `PYTHONPATH` drop-ins
+
+While they are in place a station run does not exercise the import fix. So remove them once steps 1 to 7 are done,
+and then check each job. Operator commands:
+
+```bash
+sudo rm /etc/systemd/system/{wx-current-temp,wx-forecast-1day-day,wx-forecast-1day-night,wx-forecast-3day-day,wx-forecast-3day-night}.service.d/90-iweather-import-path.conf
+```
+
+```bash
+sudo systemctl daemon-reload
+```
+
+```bash
+sudo systemctl start wx-current-temp wx-forecast-1day-day wx-forecast-3day-day
+```
+
+```bash
+journalctl --since "-5 min" -u 'wx-current-temp' -u 'wx-forecast-*' --no-pager
+```
+
+Each run ends without a traceback. The night units run the same scripts; check them after their next timer. To back
+out, put the two lines `[Service]` and `Environment=PYTHONPATH=/opt/isadoraair` back in each file and reload.
 
 ## WRJE acceptance plan
 
-Separately authorized; not part of this work.
+Separately authorized; not part of this work. WRJE runs the same r0167 code, so any announcement unit it runs from
+these two scripts is likely failing now. It was not checked.
 
 1. Same install and restart checks. The legacy hourly product is unaffected.
 2. Confirm which alert sources are meant to be on; set the switches once and check they stay after a reboot.
@@ -202,9 +284,5 @@ Separately authorized; not part of this work.
 
 ## Decisions for the operator
 
-1. **Next-start threshold for WxObs and WxForecast** once a bed is in use. Recommended: try -44 dB, which gives the
-   outro about 2 s before the next item starts. Leaving the default is safe.
-2. **Bed under appended alert wording** in forecasts. Implemented as yes; the other choice is voice only for any
-   forecast that carries an alert.
-3. **Which bed and gain.** Start at -13 dB and judge by ear.
-4. **When to take the Engine restart.**
+1. **Which bed and gain.** Start at -13 dB and judge by ear.
+2. **When to take the Engine restart.**

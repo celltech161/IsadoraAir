@@ -3,9 +3,9 @@
 | | |
 |---|---|
 | Branch | `engineering/iweather-release-c`, https://github.com/celltech161/IsadoraAir/tree/engineering/iweather-release-c |
-| Start | canonical main `b09efd12d0ab65bc5ce91afa07af474c85d9ff52` (r0167) |
+| Start | canonical main `b09efd1a7f7b5275f02c7fccc19070795ffe40e8` (r0167) |
 | Candidate | the branch head. Its commit and tree are given in the handoff message, since a file cannot contain its own commit. |
-| Compare | https://github.com/celltech161/IsadoraAir/compare/b09efd12d0ab65bc5ce91afa07af474c85d9ff52...engineering/iweather-release-c |
+| Compare | https://github.com/celltech161/IsadoraAir/compare/b09efd1a7f7b5275f02c7fccc19070795ffe40e8...engineering/iweather-release-c |
 
 Only the head was qualified. The commits are ordered for reading; intermediate ones were not all tested alone.
 
@@ -20,7 +20,13 @@ Only the head was qualified. The commits are ordered for reading; intermediate o
 | `9e69531` | Regenerate a forecast from the admin without blocking the web service |
 | `873ba21` | Test the earlier release contracts with the two new migrations |
 | `9be85a8` | Align the note under the regeneration buttons with the field |
-| head | iWeather: Release C documents |
+| `cbd4a1c` | iWeather: Release C documents (the head first reviewed) |
+| `4a28adf` | Honor switched-off and expired alerts everywhere; fail closed on the render lock |
+| `5c512fc` | The weather jobs find the application from their own location |
+| `ea6a080` | A routine product that is not being made needs attention |
+| head | Documents for the corrections |
+
+For targeted re-review: `git diff cbd4a1c...engineering/iweather-release-c`.
 
 ## Where to look
 
@@ -36,7 +42,9 @@ Only the head was qualified. The commits are ordered for reading; intermediate o
 | `weather/forecast_regeneration.py` | the command and environment launched from the web service; stale detection |
 | `weather/admin.py`, `weather/forms.py` | permissions (Weather versus AMBER change), absent fields meaning no change, the views |
 | `library/templates/admin/library/includes/server_file_picker.html`, `library/services/fx_cart_browser.py` | the picker moved out of FX Carts without changing its behavior |
-| `weather/diagnostics.py` | AMBER fetch trouble, the bed check |
+| `weather/diagnostics.py` | AMBER fetch trouble, the bed checks, the long-stale escalation |
+| `library/services/wx_alert_playout.py` | the engine's read of the two switches |
+| `weather_ingest/lib/conditions.py` and the three scripts that import the application | the application root |
 
 Publication (`weather/publication.py`, `library/services/media_publication.py`), D4-P analysis, the engine's deck and
 transition code, TTS and `speech_audio.py` are unchanged.
@@ -48,6 +56,8 @@ transition code, TTS and `speech_audio.py` are unchanged.
 2. Can a switched-off source still be announced, reminded, beeped or worded?
 3. Can two renders of one forecast publish over each other?
 4. Can a voice-only fallback be mistaken for a current mixed recording?
+5. Can any weather job still depend on import order, `PYTHONPATH` or a station path to start?
+6. Can the escalation call a healthy schedule broken? Timer gaps are at most 2 h (one-day) and 3 h (three-day).
 
 ## Tests
 
@@ -57,7 +67,8 @@ production/tests/run_with_validation_service.sh <venv>/bin/python -B manage.py t
 ```
 
 New: `weather/tests/test_release_c_admin.py`, `weather/tests/test_forecast_regeneration.py`,
-`weather_ingest/tests/test_music_bed.py` (real FFmpeg).
+`weather_ingest/tests/test_music_bed.py` (real FFmpeg),
+`weather_ingest/tests/test_standalone_entry_points.py` (subprocesses, no Django or `PYTHONPATH`).
 
 Results, performance, limitations, restarts, acceptance plans and open decisions are in
 [ENGINEERING_REPORT.md](ENGINEERING_REPORT.md).
