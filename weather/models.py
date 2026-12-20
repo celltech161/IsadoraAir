@@ -119,6 +119,10 @@ class WeatherConfig(models.Model):
                    "[\"KSC143\", \"KSC169\", \"KSZ049\"]. NULL means only the home county above, exactly "
                    "as before this field existed. See alert_coverage().",
     )
+    nws_alerts_enabled = models.BooleanField(
+        "NWS alerts", default=True,
+        help_text="Off: NWS alerts are still polled and shown in Weather Setup Status, but nothing is announced, "
+                  "reminded, beeped or sent as alert text. AMBER alerts have their own switch.")
     alert_confirmation_required = models.BooleanField(
         default=False,
         help_text="Set on a newly installed station: automatic alerts (spoken announcements, reminders, the "
@@ -310,8 +314,13 @@ class WeatherConfig(models.Model):
 
     @property
     def alerts_enabled(self):
-        """Automatic alerts are on: an existing station always; a new one once its alert areas were confirmed."""
-        return not self.alert_confirmation_required or self.alerts_confirmed_at is not None
+        """NWS alerts are announced: the operator has not turned them off, and the areas are not waiting for a new
+        station's confirmation."""
+        return self.nws_alerts_enabled and not self.alert_areas_unconfirmed
+
+    @property
+    def alert_areas_unconfirmed(self):
+        return self.alert_confirmation_required and self.alerts_confirmed_at is None
 
     def spoken_identity(self):
         """The settings spoken wording is built from (isadoraair/wx_announcement.py)."""

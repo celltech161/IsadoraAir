@@ -6,7 +6,8 @@ from django.core.management.base import BaseCommand
 from isadoraair import wx_products, wx_station_config
 from library.models import StationTimeConfig
 from weather import alert_types, identity
-from weather.models import WeatherConfig, WeatherVoicePersona, normalize_alert_sound_trigger_events
+from weather.models import (AmberAlertConfig, WeatherConfig, WeatherVoicePersona,
+                            normalize_alert_sound_trigger_events)
 
 
 class Command(BaseCommand):
@@ -45,6 +46,10 @@ class Command(BaseCommand):
             # alerts are then polled and recorded, but nothing is announced, reminded, beeped or
             # sent as alert text.
             "alerts_enabled": cfg.alerts_enabled,
+            # The two sources' own switches. Off is authoritative at once for the spoken announcement and for
+            # forecast wording, even before that source's next poll.
+            "nws_alerts_enabled": cfg.nws_alerts_enabled,
+            "amber_enabled": AmberAlertConfig.objects.filter(pk=1, enabled=True).exists(),
             "alert_types": alert_types.as_list(),
             "critical_override_enabled": cfg.critical_override_enabled,
             "timed_reminders_enabled": cfg.timed_reminders_enabled,

@@ -17,9 +17,21 @@ from django.utils.html import format_html, format_html_join
 
 from isadoraair import nws_counties, wx_announcement, wx_observations, wx_products
 
-from .models import WeatherConfig, WeatherVoicePersona, normalize_alert_sound_trigger_events
+from .models import AmberAlertConfig, WeatherConfig, WeatherVoicePersona, normalize_alert_sound_trigger_events
 from .persona_readiness import check_persona_slots
 from .voice_schedule import ScheduleError, compress_from_hours, expand_to_hours
+
+
+class OnOffField(forms.ChoiceField):
+    """An On/Off selection.  Unlike a checkbox, a form posted without it (a page left open from before an update, a
+    script) is told apart from "Off" and changes nothing.  ``on`` is what a checked checkbox posts."""
+
+    def __init__(self, **kwargs):
+        super().__init__(required=False, choices=(("1", "On"), ("0", "Off")), **kwargs)
+
+    def to_python(self, value):
+        value = super().to_python(value)
+        return "1" if value == "on" else value
 
 
 class CountyInput(forms.TextInput):
@@ -321,6 +333,14 @@ class WeatherConfigForm(forms.ModelForm):
                    "are issued by county, so choose the county for those. Removing an area ends alerts that "
                    "covered only that area.",
     )
+    nws_alerts_enabled = OnOffField(
+        label="NWS weather alerts",
+        help_text="Off: NWS alerts are still polled and shown in Weather Setup Status, but nothing is announced, "
+                  "reminded, beeped or sent as alert text. Takes effect within about 5 minutes.")
+    amber_alerts_enabled = OnOffField(
+        label="AMBER-family alerts",
+        help_text="The same switch as on the AMBER Alert Configuration page, where event codes and SAME area "
+                  "codes are set.")
     confirm_alert_areas = forms.BooleanField(
         label="Turn on automatic alerts for these areas",
         required=False,
@@ -350,6 +370,11 @@ class WeatherConfigForm(forms.ModelForm):
         # A form posted without it (scripts, older pages) keeps the stored interval.
         self.fields["timed_reminder_interval_minutes"].required = False
         self._set_up_iweather_fields()
+        self.fields["nws_alerts_enabled"].initial = "1" if self.instance.nws_alerts_enabled else "0"
+        amber = AmberAlertConfig.objects.filter(pk=1).first()
+        self.amber_was_enabled = bool(amber and amber.enabled)
+        if "amber_alerts_enabled" in self.fields:
+            self.fields["amber_alerts_enabled"].initial = "1" if self.amber_was_enabled else "0"
         if not (self.instance.alert_confirmation_required and self.instance.alerts_confirmed_at is None):
             del self.fields["confirm_alert_areas"]
         if not self.is_bound and self.instance is not None and self.instance.pk:
@@ -378,6 +403,15 @@ class WeatherConfigForm(forms.ModelForm):
         if self.add_prefix(name) not in self.data:
             return getattr(self.instance, name)
         return self.cleaned_data.get(name)
+
+    def clean_nws_alerts_enabled(self):
+        value = self.cleaned_data.get("nws_alerts_enabled")
+        return value == "1" if value else self.instance.nws_alerts_enabled
+
+    def clean_amber_alerts_enabled(self):
+        """True or False as chosen; None when the form was posted without it (nothing changes)."""
+        value = self.cleaned_data.get("amber_alerts_enabled")
+        return value == "1" if value else None
 
     def clean_observation_provider(self):
         value = self._kept_when_absent("observation_provider")

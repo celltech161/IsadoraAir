@@ -1,3 +1,4 @@
+import copy
 from pathlib import Path
 
 from adminsortable2.admin import SortableAdminMixin
@@ -34,6 +35,7 @@ _NWS_APPLY_FIELDS = ["nws_forecast_office", "nws_forecast_grid_x", "nws_forecast
                      "nws_alert_areas"]
 _WEATHER_CONFIG_AUDIT_FIELDS = (
     "station_lat", "station_lon", "sun_alt_threshold_deg", "nws_alert_zone", "nws_alert_areas",
+    "nws_alerts_enabled",
     "alerts_confirmed_at", "timed_reminders_enabled", "timed_reminder_interval_minutes", "critical_override_enabled",
     "nws_forecast_office", "nws_forecast_grid_x", "nws_forecast_grid_y",
     "nws_cloud_stations", "voice_schedule", "notify_email",
@@ -52,6 +54,7 @@ _WEATHER_CONFIG_APPLY_MODES = {
     "sun_alt_threshold_deg": "next_weather_ingest_cycle",
     "nws_alert_zone": "next_weather_ingest_cycle",
     "nws_alert_areas": "next_weather_ingest_cycle",
+    "nws_alerts_enabled": "next_weather_ingest_cycle",
     "alerts_confirmed_at": "next_weather_ingest_cycle",
     "timed_reminders_enabled": "next_weather_ingest_cycle",
     "timed_reminder_interval_minutes": "next_weather_ingest_cycle",
@@ -373,6 +376,21 @@ def _weather_schedule_reference_status():
     return "ok", set(hour_to_slot.values())
 
 
+def _audit_amber_change(request, action, before, obj):
+    _audit_weather_config_change(
+        request=request,
+        action=action,
+        before=before,
+        after=_amber_config_snapshot(obj),
+        fields=_AMBER_CONFIG_AUDIT_FIELDS,
+        title="AMBER alert configuration updated",
+        object_type="weather.AmberAlertConfig",
+        object_name="AMBER Alert Configuration",
+        apply_modes=_AMBER_CONFIG_APPLY_MODES,
+        private_fields=_AMBER_PRIVATE_AUDIT_FIELDS,
+    )
+
+
 @admin.register(WeatherVoicePersona)
 class WeatherVoicePersonaAdmin(admin.ModelAdmin):
     """r0053 (Pass D): `slot` is treated as a stable identity once a
@@ -493,6 +511,12 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                             "every page load -- reload the page to recheck. This panel never "
                             "changes anything; the ordinary form below is unaffected by it.",
         }),
+        ("Alert Sources", {
+            "fields": ["nws_alerts_enabled", "nws_source_status", "amber_alerts_enabled", "amber_source_status"],
+            "description": "iWeather announces alerts from two independent sources. Either can be off, and trouble "
+                            "with one does not stop the other. iWeather supplements the station's EAS equipment and "
+                            "does not replace it.",
+        }),
         ("Station and On-Air Identity", {
             "fields": ["spoken_station_name", "spoken_frequency", "spoken_locality", "time_of_day_greeting",
                        "forecast_intro", "forecast_signoff", "identity_preview", "station_lat", "station_lon"],
@@ -569,7 +593,7 @@ class WeatherConfigAdmin(admin.ModelAdmin):
                             "condition for a local weather station, which cannot see it.",
         }),
     ]
-    readonly_fields = ["setup_status", "identity_preview", "observation_summary", "announcer_summary", "nws_summary", "alert_areas_summary",
+    readonly_fields = ["setup_status", "nws_source_status", "amber_source_status", "identity_preview", "observation_summary", "announcer_summary", "nws_summary", "alert_areas_summary",
                        "alert_types_link", "weather_env_link"]
     autocomplete_fields = ["alert_sound_cart"]
 
@@ -578,9 +602,34 @@ class WeatherConfigAdmin(admin.ModelAdmin):
         alert_types.seed()
         if identity.seed() and obj is not None:
             obj.refresh_from_db()
-        gated = obj is not None and obj.alert_confirmation_required and obj.alerts_confirmed_at is None
+        gated = obj is not None and obj.alert_areas_unconfirmed
         return [(name, {**options, "fields": [f for f in options["fields"] if gated or f != "confirm_alert_areas"]})
                 for name, options in self.fieldsets]
+
+    def get_form(self, request, obj=None, change=False, **kwargs):
+        form = super().get_form(request, obj, change=change, **kwargs)
+        if not request.user.has_perm("weather.change_amberalertconfig") and "amber_alerts_enabled" in form.base_fields:
+            form.base_fields = dict(form.base_fields)
+            form.base_fields["amber_alerts_enabled"] = copy.copy(form.base_fields["amber_alerts_enabled"])
+            form.base_fields["amber_alerts_enabled"].disabled = True
+        return form
+
+    def _source_status(self, keys):
+        facts = get_weather_diagnostics()
+        found = [facts.get(key) for key in keys]
+        return format_html_join("", "<div>{}</div>", ((fact.summary,) for fact in found if fact is not None))
+
+    @admin.display(description="NWS status")
+    def nws_source_status(self, obj):
+        return self._source_status(("nws_alert_coverage", "watch_warnings"))
+
+    @admin.display(description="AMBER status")
+    def amber_source_status(self, obj):
+        config = AmberAlertConfig.objects.filter(pk=1).first() or AmberAlertConfig.load()
+        return format_html(
+            '{}<p><a href="{}">AMBER event codes, SAME area codes and wording</a></p>',
+            self._source_status(("amber_alerts_config", "amber_alerts_data")),
+            reverse("admin:weather_amberalertconfig_change", args=[config.pk]))
 
     def has_add_permission(self, request):
         return not WeatherConfig.objects.exists()
@@ -609,7 +658,20 @@ class WeatherConfigAdmin(admin.ModelAdmin):
             apply_modes=_WEATHER_CONFIG_APPLY_MODES,
             private_fields=_WEATHER_PRIVATE_AUDIT_FIELDS,
         )
+        self._save_amber_switch(request, form)
         _warn_about_rotations(request, obj)
+
+    def _save_amber_switch(self, request, form):
+        """The AMBER switch is stored only in AmberAlertConfig; this page is a second place to set it."""
+        enabled = getattr(form, "cleaned_data", {}).get("amber_alerts_enabled")
+        if (enabled is None or enabled == form.amber_was_enabled
+                or not request.user.has_perm("weather.change_amberalertconfig")):
+            return
+        config = AmberAlertConfig.load()
+        before = _persisted_amber_config_snapshot(config)
+        config.enabled = enabled
+        config.save(update_fields=["enabled"])
+        _audit_amber_change(request, "update", before, config)
 
     @admin.display(description="")
     def setup_status(self, obj):
@@ -704,7 +766,10 @@ class WeatherConfigAdmin(admin.ModelAdmin):
         if obj is None or obj.pk is None:
             return "(save the configuration first)"
         codes, source, problems = obj.alert_coverage()
-        if not obj.alerts_enabled:
+        if not obj.nws_alerts_enabled:
+            gate = format_html('<p class="errornote">NWS alerts are turned off (Alert Sources, above). They are '
+                               'polled, but nothing is announced, reminded, beeped or sent as alert text.</p>')
+        elif obj.alert_areas_unconfirmed:
             gate = format_html('<p class="errornote">Automatic alerts are off on this new station until the alert '
                                'areas are confirmed below. Alerts are polled and shown in Weather Setup Status, but '
                                'nothing is announced, reminded, beeped or sent as alert text.</p>')
@@ -1074,7 +1139,8 @@ class AmberAlertConfigAdmin(admin.ModelAdmin):
     fieldsets = [
         ("Master Switch", {
             "fields": ["enabled"],
-            "description": "OFF by default. Nothing polls, speaks, or inserts until this is on. "
+            "description": "Part of iWeather: the same switch is under Alert Sources in Weather Configuration, "
+                            "beside NWS alerts. OFF by default. Nothing polls, speaks, or inserts until this is on. "
                             "Read the CAP event-code and area-filter settings below before you flip it.",
         }),
         ("IPAWS Feed", {
@@ -1109,15 +1175,4 @@ class AmberAlertConfigAdmin(admin.ModelAdmin):
     def save_model(self, request, obj, form, change):
         before = _persisted_amber_config_snapshot(obj) if change else None
         super().save_model(request, obj, form, change)
-        _audit_weather_config_change(
-            request=request,
-            action="update" if change else "create",
-            before=before,
-            after=_amber_config_snapshot(obj),
-            fields=_AMBER_CONFIG_AUDIT_FIELDS,
-            title="AMBER alert configuration updated",
-            object_type="weather.AmberAlertConfig",
-            object_name="AMBER Alert Configuration",
-            apply_modes=_AMBER_CONFIG_APPLY_MODES,
-            private_fields=_AMBER_PRIVATE_AUDIT_FIELDS,
-        )
+        _audit_amber_change(request, "update" if change else "create", before, obj)

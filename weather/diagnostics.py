@@ -407,7 +407,10 @@ def _check_nws_alert_coverage(cfg: WeatherConfig | None, status_path: Path, now)
                                                                  CURRENT_DERIVED_FRESHNESS_SECONDS)):
             state = "degraded"
     evidence["alerts_enabled"] = cfg.alerts_enabled
-    if not cfg.alerts_enabled:
+    if not cfg.nws_alerts_enabled:
+        summary += (" NWS alerts are turned off in the Weather settings: they are polled and recorded, but nothing "
+                    "is announced, reminded, beeped or sent as alert text.")
+    elif cfg.alert_areas_unconfirmed:
         state = "degraded" if state == "ready" else state
         summary += (" Automatic alerts are off until an operator confirms these areas in the Weather settings: "
                     "alerts are polled and recorded, but nothing is announced, reminded, beeped or sent as alert "
