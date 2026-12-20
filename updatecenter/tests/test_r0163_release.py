@@ -54,9 +54,12 @@ LATER_MIGRATIONS = (("library", "0109_mediapublicationreceipt"), ("library", "01
                     ("weather", "0010_weatherconfig_iweather_alerts"),
                     ("weather", "0011_iweather_observations_identity"),
                     ("weather", "0012_weatherconfig_nws_alerts_enabled"),
-                    ("weather", "0013_weatherconfig_forecast_music_bed"))
+                    ("weather", "0013_weatherconfig_forecast_music_bed"),
+                    ("weather", "0014_weatherconfig_rbds_weather_radiotext"),
+                    ("rbds", "0017_alter_rbdsmessage_source_type"))
 # Apps whose current leaf is a later release's migration are held at their state before it.
-LATER_BASELINE_MIGRATIONS = (("weather", "0009_weatherconfig_alert_sound_trigger_events_and_more"),)
+LATER_BASELINE_MIGRATIONS = (("weather", "0009_weatherconfig_alert_sound_trigger_events_and_more"),
+                             ("rbds", "0016_rename_dynamic_ps_mode_4"))
 LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)
 RESTARTS = ("isadoraair-gunicorn", "isadoraair-engine", "isadoraair-encoders")
 RECORDER = "isadoraair-manual-aircheck.service"
@@ -223,7 +226,7 @@ class R0163MigrationContractTests(TransactionTestCase):
             # The probe describes the whole checkout, which may be newer than r0163. Everything it plans beyond
             # r0163's own migrations must be exactly the later releases' migrations; r0163's contract is then
             # verified on its own entries.
-            self.assertEqual(tuple(entry["ref"] for entry in probe["plan"]), MIGRATIONS + LATER_REFS)
+            self.assertEqual(sorted(entry["ref"] for entry in probe["plan"]), sorted(MIGRATIONS + LATER_REFS))
             probe = dict(probe, plan=[entry for entry in probe["plan"] if entry["ref"] in MIGRATIONS],
                          nodes={ref: parents for ref, parents in probe["nodes"].items() if ref not in LATER_REFS})
             self.assertEqual(tuple(entry["ref"] for entry in probe["plan"]), MIGRATIONS)

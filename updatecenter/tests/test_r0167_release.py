@@ -68,10 +68,12 @@ RELEASE_FILES = {
 }
 MIGRATIONS = ("weather.0011_iweather_observations_identity",)
 OPERATIONS = (["AddField"] * 16,)
-BASELINE_MIGRATIONS = (("weather", "0010_weatherconfig_iweather_alerts"),)
+BASELINE_MIGRATIONS = (("weather", "0010_weatherconfig_iweather_alerts"), ("rbds", "0016_rename_dynamic_ps_mode_4"))
 # Migrations introduced by later releases. They are not part of r0167's contract and are not applied at its baseline.
 LATER_MIGRATIONS = (("weather", "0012_weatherconfig_nws_alerts_enabled"),
-                    ("weather", "0013_weatherconfig_forecast_music_bed"))
+                    ("weather", "0013_weatherconfig_forecast_music_bed"),
+                    ("weather", "0014_weatherconfig_rbds_weather_radiotext"),
+                    ("rbds", "0017_alter_rbdsmessage_source_type"))
 LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)
 RESTARTS = ("isadoraair-gunicorn", "isadoraair-monitoring")
 NOT_RESTARTED = (
@@ -323,7 +325,7 @@ class R0167MigrationContractTests(TransactionTestCase):
             probe = _strict_probe(json.dumps(raw).encode(), review_context=True)
             self.assertEqual(probe["manifest_sha256"], hashlib.sha256((ROOT / MANIFEST).read_bytes()).hexdigest())
             # The probe describes the whole checkout, which may be newer than r0167 (as in r0166's test).
-            self.assertEqual(tuple(entry["ref"] for entry in probe["plan"]), MIGRATIONS + LATER_REFS)
+            self.assertEqual(sorted(entry["ref"] for entry in probe["plan"]), sorted(MIGRATIONS + LATER_REFS))
             self.assertEqual({operation["classification"] for entry in probe["plan"]
                               for operation in entry["operations"]}, {"additive"})
             probe = dict(probe, plan=[entry for entry in probe["plan"] if entry["ref"] in MIGRATIONS],

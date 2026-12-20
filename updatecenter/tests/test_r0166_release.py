@@ -60,11 +60,14 @@ RELEASE_FILES = {
 MIGRATIONS = ("library.0110_category_analysis_backend", "weather.0010_weatherconfig_iweather_alerts")
 OPERATIONS = (["AddField"], ["AddField"] * 7 + ["AlterField", "CreateModel"])
 BASELINE_MIGRATIONS = (("library", "0109_mediapublicationreceipt"),
-                       ("weather", "0009_weatherconfig_alert_sound_trigger_events_and_more"))
+                       ("weather", "0009_weatherconfig_alert_sound_trigger_events_and_more"),
+                       ("rbds", "0016_rename_dynamic_ps_mode_4"))
 # Migrations introduced by later releases. They are not part of r0166's contract and are not applied at its baseline.
 LATER_MIGRATIONS = (("weather", "0011_iweather_observations_identity"),
                     ("weather", "0012_weatherconfig_nws_alerts_enabled"),
-                    ("weather", "0013_weatherconfig_forecast_music_bed"))
+                    ("weather", "0013_weatherconfig_forecast_music_bed"),
+                    ("weather", "0014_weatherconfig_rbds_weather_radiotext"),
+                    ("rbds", "0017_alter_rbdsmessage_source_type"))
 LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)
 RESTARTS = ("isadoraair-gunicorn", "isadoraair-engine", "isadoraair-monitoring")
 NOT_RESTARTED = (
@@ -249,7 +252,7 @@ class R0166MigrationContractTests(TransactionTestCase):
             # The probe describes the whole checkout, which may be newer than r0166. Everything it plans beyond
             # r0166's own migrations must be exactly the later releases' migrations, additive like these; r0166's
             # contract is then verified on its own entries.
-            self.assertEqual(tuple(entry["ref"] for entry in probe["plan"]), MIGRATIONS + LATER_REFS)
+            self.assertEqual(sorted(entry["ref"] for entry in probe["plan"]), sorted(MIGRATIONS + LATER_REFS))
             self.assertEqual({operation["classification"] for entry in probe["plan"]
                               for operation in entry["operations"]}, {"additive"})
             probe = dict(probe, plan=[entry for entry in probe["plan"] if entry["ref"] in MIGRATIONS],

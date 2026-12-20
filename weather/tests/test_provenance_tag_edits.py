@@ -21,10 +21,12 @@ CATEGORY, NAME = "WxTemp", "current_temp.flac"
 
 @override_settings(SECURE_SSL_REDIRECT=False)
 class TagEditProvenanceTests(PublicationTestCase):
-    serialized_rollback = True                       # the seeded capabilities the Track Detail endpoints check
-
     def setUp(self):
         super().setUp()
+        # Who may edit a Track is the authorization layer's own business (tested there); here it always allows.
+        allow = patch.object(library_views, "authorize", return_value=True)
+        allow.start()
+        self.addCleanup(allow.stop)
         self.user = User.objects.create_superuser("wx-track-editor", "e@example.invalid", "pw")
         self.client.force_login(self.user)
         # As the producers make it: ffmpeg-encoded FLAC carrying its title and artist.
