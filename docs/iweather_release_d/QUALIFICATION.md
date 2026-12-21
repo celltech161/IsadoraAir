@@ -2,22 +2,50 @@
 
 Run at the candidate with `production/tests/run_with_validation_service.sh` (disposable database, sandbox), niced and in concurrent parts. The full ~7,100-test suite is reserved for release preparation.
 
-## Results
+## Three kinds of evidence (kept apart)
+
+**1. Recorded production evidence (2026-12-21, KOGR on r0168; observed by the operator, not produced here).** An active Winter Weather Advisory, `KTOP.WW.Y.0006`: announce off, remind on, beeps off, critical off; empty description and text; reminder and stale reminder present; the coordinator's record inactive with no alerts or items, sources AMBER ok / NWS ok, no error; no `WxAlert` file or Track; timed reminders not in use. Weather Health check 26 `generated_artifact:wx_alert` went critical ("An alert is active but wx_alert.flac has never been generated"). This evidence shows the false positive (B3) and that the forecasts omitted the reminder (B4); it shows the coordinator correctly announced nothing. It is **not** evidence of an urgent announcement, a beep, RadioText of an alert, or a forecast speaking a reminder.
+
+**2. Simulated regression qualification (this branch).** Reconstructed, sanitized fixtures built from the evidence above (the advisory's fields, empty state, no file) and simulated time; nothing injected into live station data, nothing rendered, published or inserted. Results below.
+
+**3. Outstanding natural-event acceptance (after installation, not claimed).** An urgent announcement and beep for a real warning; RadioText showing a real alert; a forecast airing a real reminder and dropping it when the advisory ends; Weather Health staying quiet through a real reminder-only advisory. See the installation plans.
+
+## Corrective findings: reproduced first, then fixed
+
+| Finding | Reproduction before the fix | After |
+|---|---|---|
+| B1 RadioText cut at 64 | 49,946 of 49,950 generated lines (events x the 150 longest bundled place names x 3 deadlines) broken or cut | 0 broken (`test_radiotext_fit`, 13 tests; plus the existing RadioText suites) |
+| B2 WRJE procedure | n/a (document); static check against the repository: the old text named `/usr/local/libexec/isadoraair-updater` and `isadoraair-updater.service` | the embedded scripts run against disposable files with stand-in `systemctl`/`updaterctl`, and the facts are checked against shipped source (11 tests) |
+| B3 Health false positive | the KOGR fixture on the unfixed `weather/diagnostics.py`: 3 tests failed (`needs_attention` for a reminder-only advisory) | `test_wx_alert_requirement` (35) passes; scenarios: reminder-only (timed off), timed on not due / due / failed, upcoming, published and waiting, delivered, baseline, in progress, stalled, older file, missing file/Track/unready Track, provenance mismatch, failed nudge and recovery, independent NWS/AMBER, cancellation/expiry, read-only |
+| B4 forecast omission | the KOGR advisory on the unfixed `nws_alerts`/`wx_forecast`: WxObs lacked the reminder | `test_forecast_reminders` (22): all four Announce/Reminder combinations, WxTemp, both forecast products, timed reminders, multiple alerts/segments, duplicates, cancellation/expiry/disablement, stale wording, AMBER, record compatibility, the bounded refresh |
+
+## Results (focused; the full suite is reserved for release preparation)
+
+Run at the candidate with `production/tests/run_with_validation_service.sh` (disposable database, sandbox), niced and in at most three concurrent parts.
 
 | Run | Result |
 |---|---|
-| `weather` (22 modules, run in two halves) | 313 + 237 = 550 tests OK |
+| `weather` (23 modules, two halves) | 342 + 243 = 585 OK |
+| `weather_ingest` (all 32 modules + the 2 new) + `isadoraair.tests.test_iweather_provisioning` + `test_wrje_updater_procedure` | 693 OK |
 | `rbds` | 527 OK |
-| `weather_ingest` + `isadoraair.tests.test_iweather_provisioning` + library write-metadata/media suites (`test_authz_category_track_enforcement`, `test_library_bulk_edit_r0125`, `test_media_publication`, `test_fx_cart_browser`) | 805 OK |
-| `updatecenter` r0163, r0164, r0166 (+ iweather migrations) | 25 OK |
-| `updatecenter` r0167, r0168, probe, manifest, planner | 136 OK |
-| `updatecenter` r0123, r0138-r0149, r0154 migration classes | 5 + 18 OK |
-| `updatecenter` r0154, r0158, r0159, schema health, security contract, probe integration | 63 OK, 2 pre-existing errors (r0158/r0159 contract tests; identical on the unmodified r0168 baseline) |
+| `updatecenter` r0163, r0164, r0166, iweather migrations | 25 OK |
+| `updatecenter` r0167, r0168, manifest, planner, probe, probe history, wire validation, manifest bridge | 209 OK |
+| `updatecenter` r0154, probe integration, gen7 heterogeneous probe | 22 OK, 1 error (inherited, below) |
 | `manage.py check`; `makemigrations --check --dry-run` | no issues; no changes |
-| Browser check (`browser_check.py`, real Chromium) | PASSED |
+| Not rerun (no change since the first Release D qualification): the browser check (no template or script changed), the library write-metadata/media suites, r0123/r0138-r0149 migration classes | see the first qualification below |
+
+First Release D qualification (before the corrections, same method): weather 550, rbds 527, weather_ingest+provisioning+library 805, update-center groups 25 + 136 + 5 + 18 + 63, Chromium browser check passed.
+
+### Inherited failures (identical on the unmodified r0168 baseline `8225731`; DEFERRED)
+* `R0158MigrationContractTests` and `R0159MigrationContractTests` (`InvalidMigrationPlan`: the baseline does not hold later apps at earlier states).
+* `Gen7HeterogeneousProbeCompatibilityTests.test_legacy_current_probe_accepted_then_real_target_probe_stops_at_manual_review` (`ValueError: Cannot query "Group object (1)": Must be "Group" instance` while migrating `authz` backwards): confirmed in a temporary worktree of `8225731`, since removed.
+* A single invocation that mixes the r0163 contract class with the gen7 class makes r0163's migration-executor test fail with `InvalidMigrationPlan` (the failed gen7 setUp leaves the database mid-migration); each group passes in its own invocation, as above.
 
 ## Intentionally changed test expectations
-Only the earlier-release contract tests (r0163, r0164, r0166, r0167, r0168): the two new migrations are listed as "later migrations", `rbds.0016` joins the r0167/r0168 baselines, and plan-order assertions compare sorted refs. No expectation about behaviour was weakened. The provenance tests no longer rely on `serialized_rollback` and stand in for the authorization layer.
+* Earlier-release contract tests (r0163, r0164, r0166, r0167, r0168): the two new migrations are "later migrations", `rbds.0016` joins the r0167/r0168 baselines, plan-order assertions compare sorted refs. No behaviour expectation weakened.
+* Provenance tests no longer rely on `serialized_rollback`.
+* B3: `test_diagnostics`, `test_flac_diagnostics` and `test_nws_fetch_visibility` used placeholder alerts (no key, no expiration, no coordinator record) and a station whose alert areas were unconfirmed; the coordinator would never announce those, so the fixtures are now realistic records (a current warning, a coordinator record, confirmed alert areas). Every assertion about the outcome is kept; "ready" now requires a published record, as it must.
+* B4: `test_nws_alert_outputs`: after the NWS message of an announced-and-reminded alert expires, the forecast says the stale-source reminder instead of nothing. The negative control "the forecast ignores the end" still detects its mutation.
 
 ## D3 acceptance table
 

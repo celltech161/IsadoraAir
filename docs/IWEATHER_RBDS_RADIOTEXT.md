@@ -25,7 +25,7 @@ Weather Configuration, **Weather RadioText (RBDS)**:
 
 | Setting | Meaning |
 |---|---|
-| Weather RadioText | **Off:** nothing from iWeather. **Existing separate messages:** the station's own temperature and wind messages that read `rds_temp.txt` / `rds_wind.txt` (the arrangement before Release D); iWeather adds nothing, and only the diagnostic check looks at it. **Combined:** conditions, replaced by alerts while there are any. |
+| Weather RadioText | **Off (the default after an upgrade):** the new combined iWeather source sends nothing. It does **not** turn off, edit or hide any RBDS message the station already has: an existing file-based message (the split temperature and wind messages that read `rds_temp.txt` / `rds_wind.txt`, a static weather message) keeps working, and is stopped only by disabling it in RBDS administration. **Existing separate messages:** the station's own temperature and wind messages that read `rds_temp.txt` / `rds_wind.txt` (the arrangement before Release D); iWeather adds nothing, and only the diagnostic check looks at it. **Combined:** conditions, replaced by alerts while there are any. |
 | AMBER-family alerts on RadioText | Also send AMBER, Blue and Missing Person alerts. Needs the AMBER switch under Alert Sources on. Spoken AMBER announcements do not depend on it. Off by default. |
 
 The page shows what Combined would send **right now**, with character counts, the state of both alert sources, and the
@@ -41,7 +41,9 @@ decides for that type.
   alerts are switched off or the areas are still unconfirmed.
 
 Nothing is changed by an upgrade. A station starts at **Off**, with every RadioText column blank, and no RBDS message is
-added, edited or removed for it.
+added, edited or removed for it: the station's existing RBDS arrangement, including any file-based weather messages, is
+untouched and stays operational. Choosing Combined later is a separate, deliberate step that includes disabling the old
+messages yourself (see "Putting it on the air").
 
 ## What the text looks like
 
@@ -50,9 +52,13 @@ the line would not fit; a missing value is left out, never replaced by a zero). 
 locality when that is 12 characters or fewer, otherwise the station's identifier.
 
 An alert: `Tornado Warning: Buchanan MO until 2:30 PM`. Each line holds the whole hazard, its places and its end in the
-station's time zone: "noon", "midnight", or a weekday if the end is more than 12 hours away. When the places do not fit
-they are counted ("3 counties", "Buchanan MO +2 counties") rather than cut; long event names are abbreviated
-("T-Storm"). A line is never cut at 64 characters.
+station's time zone: "noon", "midnight", or a weekday (or a date) if the end is more than 12 hours away. The 64-character
+limit is applied to the text exactly as RBDS will send it, and **a line is never cut**: wording is chosen until one fits,
+in this order. The full place names; compact place names (Saint, Mount, Fort, compass words, "and" as "&"); the first
+place with a count ("Prince of Wales-Hyder AK +2 counties"); the NWS area identifiers ("AKC198"); a count alone
+("2 areas"); each tried with the hazard as named, then with an approved abbreviation ("T-Storm", "Warn", "Haz"). If even
+that cannot fit, the hazard and its deadline remain and the places are left out ("Winter Weather Advisory until 3 PM").
+The hazard and its deadline are never shortened to a fragment.
 
 AMBER: `AMBER Alert (KBI) until 9 PM`, `Blue Alert`, `Missing Person Alert`.
 

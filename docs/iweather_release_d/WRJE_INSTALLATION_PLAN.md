@@ -15,7 +15,9 @@ services inactive. RadioText is an **interim static-only** arrangement.
 ## Before installing
 
 1. Read [WRJE_UPDATER_WEATHER_ROOT.md](WRJE_UPDATER_WEATHER_ROOT.md) and decide when to do it. It is independent of this
-   release and may be done before or after.
+   release and may be done before or after. It is written for WRJE's Phase D supervisor (protected runtime generation 16):
+   it finds the active slot first and restarts only through `updater-bootstrapd.service`. It is the operator's, over SSH, and
+   is not run by the release or by Claude.
 2. Confirm the hourly override files exist on both day-named timers
    ([IWEATHER_PROVISIONING.md](../IWEATHER_PROVISIONING.md), "One timer for every hour"), and record `systemctl list-timers 'wx-*'`.
 3. Keep EAS equipment and independent weather monitoring running throughout.
@@ -23,11 +25,12 @@ services inactive. RadioText is an **interim static-only** arrangement.
 ## Installation
 
 The release's own requirement list applies: two additive migrations, then Gunicorn, Monitoring and RBDS restarts; no
-audio-engine restart, no systemd, nginx or dependency change. An RBDS restart interrupts RDS output for a few seconds.
+audio-engine restart (re-derived after the corrections: no engine-side module changed), no systemd, nginx or dependency
+change. An RBDS restart interrupts RDS output for a few seconds.
 
 ## After installation (no change yet)
 
-WRJE is at **Off**; the interim static messages continue. Open Weather Configuration, **Weather RadioText (RBDS)**:
+WRJE is at **Off**. Off means only that the new combined iWeather RadioText source is off: the interim static messages (and any other existing RBDS message) are not changed by the upgrade and continue until you disable them in RBDS administration. Open Weather Configuration, **Weather RadioText (RBDS)**:
 
 * the preview shows the conditions line for the NWS observation (KSTJ) with the fallback wording appropriate to a
   station with no gateway, and the alert sources' state;
@@ -47,6 +50,15 @@ WRJE is at **Off**; the interim static messages continue. Open Weather Configura
    from the native snapshots, with each warning ending at its own time.
 
 **Rollback:** disable the iWeather message, re-enable the static one, set the mode to Off. Immediate; no restart.
+
+## What the corrections change at WRJE (after installation)
+
+* Weather Health judges `generated_artifact:wx_alert` by whether an announcement is **required**, not whether an alert
+  is active; with timed reminders on at WRJE (every 15 minutes) a due reminder is required and gets one bounded
+  allowance (about ten minutes) before it is critical.
+* WxObs and WxForecast (hourly) speak the short reminder of an alert whose type is reminded but not announced, at their
+  next hourly render; an ended alert's reminder is removed by the bounded refresh.
+* RadioText wording for long place names (WRJE's three counties) fits by abbreviation or count, never cut.
 
 ## Natural acceptance
 

@@ -351,12 +351,45 @@ readings are recorded in the state's `announced` (pruned once each alert has end
   audio. Normal pending, already-delivered and duplicate-prevention outcomes follow the existing authority.
 * The engine refuses a pending generation while a current alert with new content is missing from it; the poll that
   committed it runs the coordinator, which replaces the generation.
-* **KOGR's rotation reminders** (the temperature announcement's alert reminders and the forecasts' descriptions) are
-  unchanged.
+* **Announce and Reminder per alert type** decide what each product says (below). Beep and RadioText eligibility are
+  independent of both.
 * **Timed reminders** (`timed_reminders_enabled`, `timed_reminder_interval_minutes`, default 30, 10-240), for stations
   without Weather rotation slots: a reminder of every NWS alert in effect once the interval since the last alert that
   actually aired has passed. A pending reminder stays due; it never replaces an announcement that has not aired; an
   initial or changed alert does not wait for the interval. AMBER alerts are never reminded. Off by default.
+
+#### What Announce and Reminder do, per product
+
+All four are subject to the NWS master switch, the coverage confirmation of a new station, validity (message and event
+ends, the 24-hour ceiling) and announcement safety.
+
+| Announce | Reminder | WxAlert (urgent) | WxTemp | WxObs and WxForecast |
+|---|---|---|---|---|
+| off | off | nothing | nothing | nothing |
+| off | on | no full announcement; a timed reminder only when timed reminders are on and due | short reminder | short reminder |
+| on | off | full announcement when new or changed; no timed reminder | no alert wording | current full description |
+| on | on | full announcement, and timed reminders when on and due | short reminder | full description while current; after its NWS message expires the stale-source reminder ("According to the last update from the National Weather Service ..."); never both for one alert |
+
+A reminder-only alert (Announce off, Reminder on) therefore needs **no** `wx_alert.flac`: it is carried by the routine
+products. Two segments of one event with different deadlines or areas are separate lines; identical lines are spoken once.
+
+#### How Weather Health tells an active alert from an announcement that needs an artifact
+
+`generated_artifact:wx_alert` asks the coordinator's own decision (`isadoraair/wx_alert_decision.py`, shared with
+`weather_ingest/wx_alert.py`, read-only) whether an announcement is required **now**, not whether an alert is active:
+
+* nothing in effect, or alerts in effect that need no announcement now (reminder-only, already announced, recorded at the
+  baseline, timed reminders off or not yet due): *not applicable*, with the reason in the summary;
+* an announcement required and published (the coordinator's record, fingerprint and file identity agree): *ready* when
+  the file and a Ready-to-Air Track exist, otherwise *needs attention*;
+* required and not yet published: *degraded* for one bounded allowance (one poll cycle, 300 s, plus one coordinator
+  run, 330 s, from when it became due), then *needs attention*; at once when the coordinator recorded a failure or the
+  published file is missing or was replaced;
+* a source that cannot be read, is stale or unconfirmed, or an unreadable coordinator record: *degraded* (unknown is
+  never "no alerts").
+
+An older playable file never satisfies a newly required announcement. Provenance, Track readiness and a failed delivery
+stay critical. Diagnostics write, render, publish and acknowledge nothing.
 
 ### Routine audio with alert words
 
@@ -367,7 +400,12 @@ After every NWS poll, a product whose recorded lines are no longer what it would
 expired, description changed -- is rendered again at once (synchronously, 300 s limit; retried after the next poll on
 failure). When regeneration succeeds the target is one poll (5 minutes) plus a render. A product that spoke no alert
 is never re-rendered by this; new
-alerts reach the forecasts at their next scheduled render, and the temperature keeps its headline-change trigger.
+alerts reach the forecasts at their next scheduled (or manual) render, and the temperature keeps its headline-change
+trigger. A forecast's record also lists the short **reminders** it spoke (`reminders`, optional; an older record has
+none): it is rendered again once one of them is no longer current -- cancelled, expired, replaced by a description or by
+the stale-source wording, or its source or type switched off -- but a newly current reminder does **not** render a
+forecast; it appears at the next scheduled or manual regeneration. One selection (`nws_alerts.forecast_lines`) both
+renders the forecast and decides whether a recorded one is outdated.
 
 If a render fails, guarded publication retains the last-known-good audio. That audio can temporarily continue to
 contain outdated warning wording. The poller retries stale products on subsequent cycles and records unresolved
