@@ -14,7 +14,9 @@ Rules:
   RadioText, and its source is switched on.  A snapshot that is missing or unreadable is *unknown*: it contributes
   nothing and never counts as "no alerts"; what is already known from the other source carries on.
 * Nothing is cut to fit 64 characters.  A line is built from whole parts: when it is too long the wording is
-  abbreviated, then the places are counted ("3 counties"), but the hazard and its end are always complete.
+  abbreviated, then the place is named more compactly, then given by its NWS identifier ("AKZ325"), and only then
+  counted ("3 counties"); the hazard and its end are always complete.  Length is that of the *normalized* text, the
+  text the RBDS transmission path actually sends, and the line returned is that normalized text.
 * An observation that is not current is not shown (``current_observation`` already refuses it).  Nothing is
   invented for a missing value.
 
@@ -25,20 +27,30 @@ warnings can never hide them; the rest is counted in a last "N more alerts" line
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from isadoraair import nws_alert_types, nws_counties, wx_alert_state
 from isadoraair import wx_observations as wx
+from rbds.services.charset import normalize_text     # pure Python; the RBDS transmission path normalizes the same way
 
 MAX_LENGTH = 64
 MAX_ALERT_LINES = 5            # alert lines in one rotation, not counting the "more alerts" line
 SOURCES = ("nws", "amber")
 
-#: Long words in event names, shortened only when a line would not fit.
+#: Long words in event names, shortened only when a line would not fit.  The first group is the established
+#: wording; the second is used only when the first still leaves no room.  None of these can be read as another hazard
+#: ("Warn" is never "Watch").
 _ABBREVIATIONS = (("Thunderstorm", "T-Storm"), ("Statement", "Stmt"), ("Hurricane Force", "Hurricane-Force"),
                   ("Advisory", "Advsry"))
+_DEEPER_ABBREVIATIONS = (("Warning", "Warn"), ("Hazardous", "Haz"), ("Telephone", "Tel"))
+#: Words in place names, shortened only when a line would not fit.
+_PLACE_ABBREVIATIONS = {"Saint": "St", "Sainte": "Ste", "Mount": "Mt", "Fort": "Ft", "Northeast": "NE",
+                        "Northwest": "NW", "Southeast": "SE", "Southwest": "SW", "North": "N", "South": "S",
+                        "East": "E", "West": "W", "and": "&"}
+_PLACE_WORDS = re.compile(r"\b(?:" + "|".join(sorted(_PLACE_ABBREVIATIONS, key=len, reverse=True)) + r")\b")
 _AMBER_LABELS = {"CAE": "AMBER Alert", "BLU": "Blue Alert", "MEP": "Missing Person Alert"}
 _WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -92,37 +104,59 @@ def _place(code):
     return name, entry[1]
 
 
+def _compact(text):
+    """A place name with its long words shortened ("Saint" -> "St", compass points -> "N", "SE")."""
+    return _PLACE_WORDS.sub(lambda match: _PLACE_ABBREVIATIONS[match.group(0)], text)
+
+
 def place_options(codes):
-    """Ways to say where, from the whole list to a count.  Uncatalogued codes are counted, never dropped silently.
-    The first code is the home area and is named first."""
+    """Ways to say where, most complete first: the named places, the same with shortened words, the first place and
+    a count of the rest, the NWS identifiers, and last a count.  Uncatalogued codes are counted, never dropped
+    silently.  The first code is the home area and is named first."""
     named = [p for p in (_place(code) for code in codes) if p]
     unnamed = len(codes) - len(named)
-    if not codes or unnamed or not named:
-        total = len(codes)
-        return [f"{total} area{'s' if total != 1 else ''}"] if total else []
-    groups = {}
-    for name, state in named:
-        groups.setdefault(state, []).append(name)
-    grouped = " & ".join(f"{', '.join(names)} {state}" for state, names in groups.items())
-    options = [grouped]
+    total = len(codes)
+    if not codes:
+        return []
+    if unnamed or not named:
+        return [f"{total} area{'s' if total != 1 else ''}"]
+    kind = "counties" if all(len(code) > 2 and code[2] == "C" for code in codes) else "areas"
+
+    def grouped(shorten):
+        groups = {}
+        for name, state in named:
+            groups.setdefault(state, []).append(_compact(name) if shorten else name)
+        return " & ".join(f"{', '.join(names)} {state}" for state, names in groups.items())
+
+    options = [grouped(False), grouped(True)]
     if len(named) > 1:
-        options.append(f"{named[0][0]} {named[0][1]} +{len(named) - 1} counties")
-        options.append(f"{len(named)} counties")
-    return options
+        first, state = named[0]
+        options.append(f"{first} {state} +{len(named) - 1} {kind}")
+        options.append(f"{_compact(first)} {state} +{len(named) - 1} {kind}")
+    options.append(", ".join(codes))                                  # the NWS identifiers, e.g. "AKZ325"
+    if len(named) > 1:
+        options.append(f"{len(named)} {kind}")
+    return list(dict.fromkeys(options))
 
 
-def _abbreviate(event):
-    for word, short in _ABBREVIATIONS:
+def _abbreviate(event, deeper=False):
+    for word, short in _ABBREVIATIONS + (_DEEPER_ABBREVIATIONS if deeper else ()):
         event = event.replace(word, short)
     return event
 
 
+def _event_options(event):
+    return list(dict.fromkeys((event, _abbreviate(event), _abbreviate(event, deeper=True))))
+
+
 def _fit(candidates):
-    """The first candidate that fits.  The last is always short enough for a whole hazard and end."""
+    """The first candidate whose *normalized* text fits, as that normalized text, or None.  Nothing is ever cut: a
+    candidate either fits whole or is not used."""
     for text in candidates:
-        if len(text) <= MAX_LENGTH:
-            return text
-    return candidates[-1][:MAX_LENGTH]       # unreachable for real event names; never longer than the limit
+        normalized = normalize_text(text)
+        if len(normalized) <= MAX_LENGTH:
+            return normalized
+    return None
 
 
 # ---------------- alert lines ----------------
@@ -136,10 +170,10 @@ def nws_line(entry, now, tz, codes=()):
     areas = [c for c in (entry.get("areas") or ()) if isinstance(c, str)]
     areas.sort(key=lambda c: (not codes or c != codes[0], c))              # the home area first
     until = f" until {format_end(end, now, tz)}"
-    candidates = []
-    for name in dict.fromkeys((event, _abbreviate(event))):
-        for where in place_options(areas) or [""]:
-            candidates.append(f"{name}: {where}{until}" if where else f"{name}{until}")
+    names, places = _event_options(event), place_options(areas)
+    candidates = [f"{name}: {where}{until}" for name in names for where in places]
+    candidates += [f"{name}{until}" for name in names]                     # no place at all, but the whole hazard
+    candidates.append(f"Weather Alert{until}")                              # an event name no abbreviation can fit
     return _fit(candidates)
 
 
@@ -152,7 +186,7 @@ def amber_line(entry, now, tz):
     label = _AMBER_LABELS.get(code) or " ".join(str(entry.get("event") or "").split()) or "Public alert"
     sender = " ".join(str(entry.get("sender_name") or "").split())
     until = f" until {format_end(end, now, tz)}"
-    candidates = ([f"{label} ({sender}){until}"] if sender else []) + [f"{label}{until}"]
+    candidates = ([f"{label} ({sender}){until}"] if sender else []) + [f"{label}{until}", f"Public Alert{until}"]
     return _fit(candidates)
 
 
@@ -258,7 +292,7 @@ def conditions_line(observation, *, place="", sky=""):
     if sky:
         tries += [("", wind, False) for wind in winds]
     for sky_part, wind, humid in tries:
-        text = build(sky_part, wind, humid)
+        text = normalize_text(build(sky_part, wind, humid))
         if text and len(text) <= MAX_LENGTH:
             return text
     return ""
