@@ -20,7 +20,8 @@ from isadoraair import wx_alert_state as ws
 #: The timed reminder interval when the setting is not a positive whole number of minutes.
 DEFAULT_TIMED_INTERVAL = timedelta(minutes=30)
 
-#: How long an announcement that has become due may take to appear, as measured by evidence in the code that makes
+#: How long an announcement that has become due may take to appear, measured from when it became due (the coordinator
+#: records the first pass that found it required, ``required_since``; see ``_anchor``), as set by the code that makes
 #: it: the pollers run every 5 minutes (``update_local_wx_data.py``, the cron cadence its comments and the production
 #: journals show), the coordinator they run is stopped after ``COORDINATOR_TIMEOUT_SECONDS`` (330) and a cycle still
 #: running makes the next one skip.  Within one cycle plus one coordinator run a missing generation is normal; past it
@@ -103,6 +104,30 @@ def compose(state, alerts, sources, now, interval_for):
             + [i for i in merged if i["kind"] != ws.FULL])
 
 
+# ---------------- the baseline policy (first run, and a source's first readable pass) ----------------
+
+def with_announced(announced, alerts):
+    """``announced`` with every current full description recorded as read."""
+    for alert in alerts:
+        if alert["text"] and not ws.covered(alert, announced):
+            announced.setdefault(ws.alert_id(alert), []).append(
+                {"material": alert["material"], "until": ws.format_ts(alert["until"])})
+    return announced
+
+
+def finish_baseline(state, alerts, sources):
+    """``(announced, still_waiting, arrived)``: a source that could not be read at the first run (``awaiting_baseline``)
+    is taken as already read the first time it can be, as the other was.  The coordinator records the result; Weather
+    Health applies it to what it assesses, so both judge the same alerts as already announced."""
+    waiting = list((state or {}).get("awaiting_baseline") or [])
+    unknown = ws.unknown_sources(sources)
+    arrived = [source for source in waiting if source not in unknown]
+    if not arrived:
+        return announced(state), waiting, []
+    return (with_announced(announced(state), [a for a in alerts if a["source"] in arrived]),
+            [source for source in waiting if source not in arrived], arrived)
+
+
 # ---------------- whether an announcement is required (Weather Health) ----------------
 
 NO_ALERTS = "no_alerts"            # nothing is in effect
@@ -127,38 +152,43 @@ class Assessment:
     recorded: bool = False             # REQUIRED: the coordinator's record of a published generation says exactly this
     published: bool = False            # REQUIRED: ... and the audio file it describes is in place, unchanged
     due_at: datetime | None = None     # REQUIRED and not published: when it became due, if the evidence says
+    due_how: str | None = None         # ... and by what evidence: observed / due / polled
     last_error: str | None = None      # the coordinator's own record of a failed pass
     unknown: tuple = ()                # sources whose content cannot be established
     detail: str = ""
 
 
-def _anchor(items, state, now, interval_for, sent):
-    """When the required announcement became due, or None when no evidence says.  A new or changed NWS description
-    is due from the time NWS sent it (``sent``: ``{(source, key): datetime}``); a timed reminder from the end of the
-    interval; evidence missing for any full description leaves the time unknown."""
-    anchors = []
-    for entry in items:
-        if entry.get("kind") == ws.FULL:
-            moment = sent.get((entry.get("source"), entry.get("key")))
-            if moment is None:
-                return None
-            anchors.append(min(moment, now))
-    if anchors:
-        return max(anchors)
-    interval = interval_for()
-    last = ws.parse_ts((state or {}).get("last_delivered_at"))
-    if interval is not None and last is not None:
-        return min(last + interval, now)
-    return None
+def _anchor(items, state, now, interval_for, polled):
+    """``(when, how)``: when the required announcement became due, from evidence that no later poll can extend.
+
+    * ``observed``: the coordinator recorded ``required_since`` the first time a pass found something required and not
+      published, and keeps it until a generation is published or nothing is required (it survives any number of polls,
+      retries and changes of content in between).  It is the one evidence that holds for AMBER (its feed carries no
+      issue time) and for an alert NWS issued long before this station found it.
+    * ``due``: a timed reminder, from the end of its interval, before a pass has recorded it.
+    * ``polled``: no pass has recorded it yet; the newest poll that could have brought it.  A coordinator that cannot
+      even write its first record is reported by its recorded error where it records one.
+    Otherwise ``(None, None)``: no evidence, no allowance."""
+    since = ws.parse_ts((state or {}).get("required_since"))
+    if since is not None:
+        return min(since, now), "observed"
+    if all(entry.get("kind") == ws.REMINDER for entry in items):
+        interval = interval_for()
+        last = ws.parse_ts((state or {}).get("last_delivered_at"))
+        if interval is not None and last is not None:
+            return min(last + interval, now), "due"
+    moments = [polled[source] for source in {entry.get("source") for entry in items} if polled.get(source)]
+    if moments:
+        return min(max(moments), now), "polled"
+    return None, None
 
 
-def assess(state, state_error, alerts, sources, now, interval_for, audio=None, sent=None):
+def assess(state, state_error, alerts, sources, now, interval_for, audio=None, polled=None):
     """Is an announcement required now, and has it been published?  ``state``/``state_error`` from
     ``wx_alert_state.read_state(path, accept_legacy=True)``; ``alerts``/``sources`` from
     ``wx_alert_state.effective_alerts`` (None alerts: no source is known); ``audio`` the published file's
-    ``audio_identity`` (or None); ``sent`` maps ``(source, key)`` to when the source issued the alert's newest
-    message.  Read-only."""
-    sent = sent or {}
+    ``audio_identity`` (or None); ``polled`` maps a source to when its snapshot was last committed.  Read-only."""
+    polled = polled or {}
     unknown = tuple(sorted(ws.unknown_sources(sources)))
     if state_error not in (None, "missing", "legacy"):
         return Assessment(UNKNOWN, ("coordinator_record_unreadable",), unknown=unknown,
@@ -175,6 +205,11 @@ def assess(state, state_error, alerts, sources, now, interval_for, audio=None, s
             return Assessment(NO_ALERTS)
         return Assessment(NONE_REQUIRED, (REASON_BASELINE_PENDING,))
 
+    # The coordinator's pass takes the alerts of a source that has just become readable as already announced before it
+    # decides; so does this assessment.
+    if state.get("awaiting_baseline"):
+        said, waiting, _arrived = finish_baseline(state, alerts, sources)
+        state = {**state, "announced": said, "awaiting_baseline": waiting}
     items = compose(state, alerts, sources, now, interval_for)
     if items:
         fingerprint = ws.content_fingerprint(items)
@@ -182,9 +217,9 @@ def assess(state, state_error, alerts, sources, now, interval_for, audio=None, s
         recorded = bool(pending(state) and state.get("fingerprint") == fingerprint)
         published = bool(recorded and audio is not None
                          and (audio.get("size"), audio.get("mtime_ns")) == (expected.get("size"), expected.get("mtime_ns")))
-        due = None if recorded else _anchor(items, state, now, interval_for, sent)
+        due, how = (None, None) if recorded else _anchor(items, state, now, interval_for, polled)
         return Assessment(REQUIRED, items=tuple(items), recorded=recorded, published=published, due_at=due,
-                          last_error=last_error, unknown=unknown)
+                          due_how=how, last_error=last_error, unknown=unknown)
 
     if unknown:
         return Assessment(UNKNOWN, ("source_unknown",), unknown=unknown, last_error=last_error)

@@ -891,6 +891,74 @@ class TimedReminders(CoordinatorHarness):
         self.assertEqual(self.published[-1], ["Child taken."])
 
 
+class RequiredSinceTests(CoordinatorHarness):
+    """Weather Health's bounded allowance is measured from ``required_since``: the first pass that found something
+    required and not published.  It is not renewed by polls, retries or changed content, and ends with publication or
+    with nothing required."""
+
+    def setUp(self):
+        super().setUp()
+        self.baseline()
+
+    def test_it_is_recorded_by_the_first_pass_and_cleared_by_publication(self):
+        self.sources([nws("TOP.TO.W.1", "Tornado text.")], [])
+        self.run_pass(now=NOW + timedelta(minutes=1))
+        self.assertIsNone(self.state()["required_since"])               # published in that pass
+        self.assertEqual(len(self.published), 1)
+
+    def test_it_survives_failed_passes_and_changed_content_without_being_renewed(self):
+        self.sources([nws("TOP.TO.W.1", "First.")], [])
+        self.publish_error = RuntimeError("publish_weather_asset exited 1")
+        first = NOW + timedelta(minutes=1)
+        self.assertFalse(self.run_pass(now=first))
+        recorded = self.state()["required_since"]
+        self.assertEqual(wx_alert_state.parse_ts(recorded), wx_alert_state.parse_ts(first.isoformat()))
+        self.assertIn("publication not confirmed", self.state()["last_error"])       # an explicit failure, at once
+        self.sources([nws("TOP.TO.W.1", "First, changed.")], [amber("CAP-1", "Amber text.")])
+        for minutes in (6, 11, 16):                                      # polled again and again, still failing
+            self.assertFalse(self.run_pass(now=NOW + timedelta(minutes=minutes)))
+            self.assertEqual(self.state()["required_since"], recorded)
+        self.publish_error = None
+        self.assertTrue(self.run_pass(now=NOW + timedelta(minutes=21)))
+        self.assertIsNone(self.state()["required_since"])
+
+    def test_it_is_cleared_when_nothing_is_required_any_more(self):
+        self.sources([nws("TOP.TO.W.1", "Tornado text.")], [])
+        self.publish_error = RuntimeError("down")
+        self.assertFalse(self.run_pass(now=NOW + timedelta(minutes=1)))
+        self.assertIsNotNone(self.state()["required_since"])
+        self.sources([], [])                                              # cancelled before it could be published
+        self.assertTrue(self.run_pass(now=NOW + timedelta(minutes=6)))
+        self.assertIsNone(self.state()["required_since"])
+
+    def test_a_republication_after_the_file_is_lost_starts_a_new_window(self):
+        self.sources([nws("TOP.TO.W.1", "Tornado text.")], [])
+        self.run_pass(now=NOW + timedelta(minutes=1))
+        self.dest.unlink()
+        self.publish_error = RuntimeError("down")
+        self.assertFalse(self.run_pass(now=NOW + timedelta(minutes=30)))
+        self.assertEqual(wx_alert_state.parse_ts(self.state()["required_since"]),
+                         wx_alert_state.parse_ts((NOW + timedelta(minutes=30)).isoformat()))
+
+    def test_an_unexpected_coordinator_failure_is_recorded_for_health(self):
+        self.sources([nws("TOP.TO.W.1", "Tornado text.")], [])
+        with patch.object(wx_alert, "coordinate", side_effect=RuntimeError("boom")):
+            self.assertFalse(wx_alert.main())
+        self.assertIn("RuntimeError", self.state()["last_error"])
+        self.assertTrue(self.run_pass())                                  # and the next pass clears it
+        self.assertIsNone(self.state()["last_error"])
+
+    def test_an_older_record_without_it_still_works(self):
+        self.sources([nws("TOP.TO.W.1", "Tornado text.")], [])
+        self.run_pass()
+        state = self.state()
+        state.pop("required_since", None)
+        state.pop("schema", None)
+        wx_alert_state.write_state(self.tmp / "wx_alert_state.json", state)
+        self.assertTrue(self.run_pass())
+        self.assertEqual(len(self.published), 1)
+
+
 class UpgradeTests(CoordinatorHarness):
     def test_an_r0165_record_is_replaced_silently(self):
         self.sources([record("TOP.TO.W.1", "Take cover.")], [])

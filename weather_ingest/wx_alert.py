@@ -328,10 +328,10 @@ def render(alerts):
 
 # ---------------- STATE ----------------
 
-def _write(state, **changes):
+def _write(state, _at=None, **changes):
     new = dict(state or {})
     new.update(changes)
-    new["updated_at"] = wx_alert_state.format_ts(wx_alert_state.now_utc())
+    new["updated_at"] = wx_alert_state.format_ts(_at or wx_alert_state.now_utc())
     wx_alert_state.write_state(STATE_FILE, new)
     return new
 
@@ -397,24 +397,19 @@ def _record_delivery(state, alerts, now):
 
 def _with_announced(announced, alerts):
     """``announced`` with every current full description recorded as read."""
-    for alert in alerts:
-        if alert["text"] and not _covered(alert, announced):
-            announced.setdefault(_alert_id(alert), []).append(
-                {"material": alert["material"], "until": wx_alert_state.format_ts(alert["until"])})
-    return announced
+    return wx_alert_decision.with_announced(announced, alerts)
 
 
 def _finish_baseline(state, alerts, sources):
     """A source that could not be read at the first run is taken as already
-    read the first time it can be, as the other was."""
-    waiting = state.get("awaiting_baseline") or []
-    arrived = [s for s in waiting if s not in wx_alert_state.unknown_sources(sources)]
+    read the first time it can be, as the other was (the policy Weather Health shares:
+    ``wx_alert_decision.finish_baseline``)."""
+    announced, waiting, arrived = wx_alert_decision.finish_baseline(state, alerts, sources)
     if not arrived:
         return state
     log.info("First readable %s snapshot: its alerts in effect are recorded as already announced.",
              " and ".join(arrived))
-    return _write(state, announced=_with_announced(_announced(state), [a for a in alerts if a["source"] in arrived]),
-                  awaiting_baseline=[s for s in waiting if s not in arrived])
+    return _write(state, announced=announced, awaiting_baseline=waiting)
 
 
 def _silent_baseline(state, alerts, now, base, *, generation, why):
@@ -481,6 +476,8 @@ def _decide(state, state_error, alerts, sources, excluded, now, fixed_now):
         state = _write(state, announced=announced)
 
     if not items:
+        if state.get("required_since"):
+            state = _write(state, _at=now, required_since=None)             # nothing is required any more
         if state.get("active"):
             _write(state, generation=generation + 1, fingerprint="", items=[], active=False, baseline=False,
                    alerts=[], valid_until=None, published_at=None, audio=None, delivered_at=None,
@@ -505,6 +502,11 @@ def _decide(state, state_error, alerts, sources, excluded, now, fixed_now):
             return _nudge(state, delivery_known)
         log.warning("Published wx_alert.flac no longer matches generation %d; republishing.", generation)
 
+    if not state.get("required_since"):
+        # The first pass to find something required and not published: when it became due, for Weather Health's
+        # bounded allowance.  Kept (not renewed) through polls, retries and changes of content until a generation is
+        # published or nothing is required.
+        state = _write(state, _at=now, required_since=wx_alert_state.format_ts(now))
     return _publish(state, generation, items, fingerprint, base, fixed_now) and delivery_known
 
 
@@ -553,7 +555,7 @@ def _publish(state, generation, items, fingerprint, base, now=None):
         published_state = _write(state, generation=new_generation, fingerprint=fingerprint, items=items, active=True,
                baseline=False, alerts=_alert_summary(items), valid_until=_valid_until(items),
                published_at=wx_alert_state.format_ts(wx_alert_state.now_utc()), delivered_at=None,
-               audio=identity, last_error=None, **base)
+               audio=identity, last_error=None, required_since=None, **base)
     except OSError:
         log.exception("Announcement audio was published, but its state write failed; the next cycle will recheck it.")
         return False
@@ -594,9 +596,15 @@ def main():
     ok = True
     try:
         ok = coordinate()
-    except Exception:
+    except Exception as e:
         log.exception("Fatal error in the alert coordinator")
         ok = False
+        try:                                  # an explicit failure, for Weather Health (the lock is held)
+            state, state_error = wx_alert_state.read_state(STATE_FILE, accept_legacy=True)
+            if state is not None and state_error is None:
+                _note_error(state, f"alert coordinator failed unexpectedly ({type(e).__name__}); retried next cycle.")
+        except Exception:
+            log.exception("Could not record the coordinator failure")
     finally:
         # TMP_DIR is exclusive to this script -- /tmp is tmpfs
         # (RAM-backed) on this box.

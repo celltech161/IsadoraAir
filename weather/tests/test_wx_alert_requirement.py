@@ -13,6 +13,7 @@ import os
 import tempfile
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 from django.test import TestCase
 
@@ -78,14 +79,26 @@ class Fixture(TestCase):
         self.nws([])
 
     # ---- the records the coordinator reads and writes ----
-    def nws(self, entries):
-        write_json(self.data / "active_watches_warnings.json", entries)
+    def nws(self, entries, polled=timedelta(seconds=10)):
+        self._snapshot("active_watches_warnings.json", entries, polled)
 
-    def amber(self, entries=None, enabled=True):
+    def amber(self, entries=None, enabled=True, polled=timedelta(seconds=10)):
         AmberAlertConfig.objects.update_or_create(pk=1, defaults={"enabled": enabled})
         if entries is not None:
-            write_json(self.data / "active_amber_alerts.json", entries)
+            self._snapshot("active_amber_alerts.json", entries, polled)
             write_amber_poll_ok(self.data)
+
+    def _snapshot(self, name, entries, polled):
+        """A snapshot as the poller commits it: written ``polled`` before NOW."""
+        path = self.data / name
+        write_json(path, entries)
+        stamp = (NOW - polled).timestamp()
+        os.utime(path, (stamp, stamp))
+
+    def mark_required(self, ago):
+        """The coordinator's record of the first pass that found something required (``required_since``)."""
+        state, _error = ws.read_state(ws.state_path(self.data))
+        ws.write_state(ws.state_path(self.data), {**state, "required_since": iso(NOW - ago)})
 
     def record_defaults(self):
         return {"active": False, "announced": {}, "last_delivered_at": iso(NOW - timedelta(minutes=10)),
@@ -198,36 +211,48 @@ class TimedReminderTests(Fixture):
 
 class UrgentAnnouncementTests(Fixture):
     def test_a_new_warning_being_rendered_is_not_critical_yet(self):
-        self.nws([warning_entry(sent=iso(NOW - timedelta(seconds=90)))])
-        self.record()
+        self.nws([warning_entry()])
+        self.record(required_since=iso(NOW - timedelta(seconds=90)))
         fact = self.fact()
         self.assertEqual(fact.state, "degraded", fact.summary)
-        self.assertIn("being prepared", fact.summary)
+        self.assertIn("is being prepared", fact.summary)
+        self.assertEqual(fact.evidence["announcement"]["due_evidence"], "observed")
 
     def test_a_new_warning_that_is_still_not_published_after_a_cycle_is_critical(self):
-        self.nws([warning_entry(sent=iso(NOW - timedelta(minutes=12)))])
-        self.record()
+        self.nws([warning_entry()])
+        self.record(required_since=iso(NOW - timedelta(minutes=12)))
         fact = self.fact()
         self.assertEqual(fact.state, "needs_attention", fact.summary)
 
     def test_an_allowance_never_hides_a_failure_that_the_coordinator_recorded(self):
-        self.nws([warning_entry(sent=iso(NOW - timedelta(seconds=20)))])
-        self.record(last_error="publication not confirmed: disk full")
+        self.nws([warning_entry()])
+        self.record(last_error="publication not confirmed: disk full", required_since=iso(NOW - timedelta(seconds=20)))
         fact = self.fact()
         self.assertEqual(fact.state, "needs_attention")
         self.assertIn("disk full", fact.summary)
 
-    def test_a_future_issue_time_is_not_a_longer_allowance(self):
-        self.nws([warning_entry(sent=iso(NOW + timedelta(days=1)))])
-        self.record()
+    def test_a_future_onset_is_not_a_longer_allowance(self):
+        self.nws([warning_entry()])
+        self.record(required_since=iso(NOW + timedelta(days=1)))
         self.assertEqual(self.fact().state, "degraded")                  # capped at now: the same bounded allowance
-
-    def test_a_missing_issue_time_leaves_no_allowance(self):
-        entry = warning_entry()
-        del entry["sent"]
-        self.nws([entry])
+        self.nws([warning_entry()], polled=timedelta(minutes=-5))        # a snapshot dated in the future likewise
         self.record()
-        self.assertEqual(self.fact().state, "needs_attention")
+        self.assertEqual(self.fact().state, "degraded")
+
+    def test_without_any_evidence_of_when_it_became_due_there_is_no_allowance(self):
+        self.nws([warning_entry()])
+        (self.data / "active_watches_warnings.json").chmod(0o644)
+        self.record()
+        real_stat = os.stat
+
+        def without_snapshots(path, *args, **kwargs):
+            if str(path).endswith(("active_watches_warnings.json", "active_amber_alerts.json")):
+                raise OSError("no evidence")
+            return real_stat(path, *args, **kwargs)
+
+        with patch("weather.diagnostics.os.stat", side_effect=without_snapshots):
+            fact = self.fact()
+        self.assertEqual(fact.state, "needs_attention")
 
     def test_a_published_announcement_waiting_to_air_is_ready(self):
         self.nws([warning_entry()])
@@ -236,11 +261,12 @@ class UrgentAnnouncementTests(Fixture):
         self.assertEqual(fact.state, "ready", fact.summary)
 
     def test_an_older_playable_file_does_not_satisfy_a_newly_required_announcement(self):
-        old = warning_entry(key="KTOP.TO.W.0000", sent=iso(NOW - timedelta(hours=1)),
+        old = warning_entry(key="KTOP.TO.W.0000",
                             text="An earlier warning text.", material={"event": "Tornado Warning", "text": "old"})
         self.nws([old])
         self.publish()
-        self.nws([old, warning_entry(sent=iso(NOW - timedelta(minutes=12)))])
+        self.nws([old, warning_entry()])
+        self.mark_required(timedelta(minutes=12))
         fact = self.fact()
         self.assertEqual(fact.state, "needs_attention", fact.summary)
         self.assertIn("does not say it", fact.summary)
@@ -308,10 +334,10 @@ class AlreadyHandledTests(Fixture):
         self.nws([entry])
         announced = self.read_announced(entry)
         changed = warning_entry(text=FULL_TEXT + " The warning now includes golf-ball hail.",
-                                material={"event": "Tornado Warning", "text": "changed"},
-                                sent=iso(NOW - timedelta(minutes=15)))
+                                material={"event": "Tornado Warning", "text": "changed"})
         self.nws([changed])
-        self.record(delivered_at=iso(NOW - timedelta(minutes=30)), announced=announced)
+        self.record(delivered_at=iso(NOW - timedelta(minutes=30)), announced=announced,
+                    required_since=iso(NOW - timedelta(minutes=15)))
         self.assertEqual(self.fact().state, "needs_attention")
 
 
@@ -356,9 +382,9 @@ class SourceIndependenceTests(Fixture):
         self.amber([{"identifier": "KS-1", "event_code": "CAE", "event": "Child Abduction Emergency",
                      "sender_name": "KBI", "text": "Missing child.", "text_core": "Missing child.",
                      "expires": iso(NOW + timedelta(hours=2)), "areas": ["Ottawa"]}])
-        self.record(sources={"nws": "ok", "amber": "ok"})
+        self.record(sources={"nws": "ok", "amber": "ok"}, required_since=iso(NOW - timedelta(minutes=12)))
         fact = self.fact()
-        self.assertEqual(fact.state, "needs_attention", fact.summary)         # no issue time for AMBER: no allowance
+        self.assertEqual(fact.state, "needs_attention", fact.summary)
 
     def test_a_failing_amber_retrieval_does_not_hide_a_published_nws_announcement(self):
         self.amber([], enabled=True)
@@ -390,10 +416,172 @@ class SourceIndependenceTests(Fixture):
         self.assertEqual(self.fact().state, "not_applicable")
 
 
+AMBER_ALERT = {"identifier": "KS-1", "event_code": "CAE", "event": "Child Abduction Emergency",
+               "sender_name": "KBI", "text": "A child is missing.", "text_core": "A child is missing.",
+               "expires": iso(NOW + timedelta(hours=2)), "areas": ["Ottawa"]}
+
+
+class FirstReadableSourceBaselineTests(Fixture):
+    """B3.1: a source that could not be read at the first run (``awaiting_baseline``) is taken as already read the
+    first time it can be.  Health applies the coordinator's own policy (``wx_alert_decision.finish_baseline``)."""
+
+    def coordinator_would_announce(self, state):
+        """What the real coordinator's own baseline step leaves to announce from these records."""
+        from weather_ingest.tests.test_speech_paths import wx_alert
+        alerts, sources, _x = ws.effective_alerts(self.data, NOW, disabled=() if self.amber_on else ("amber",))
+        with patch.object(wx_alert, "_write", side_effect=lambda st, **changes: {**st, **changes}):
+            after = wx_alert._finish_baseline(state, alerts, sources)
+        return decision.compose(after, alerts, sources, NOW, lambda: None), after["awaiting_baseline"]
+
+    amber_on = False
+
+    def test_a_previously_unavailable_nws_source_becoming_readable_with_active_alerts_needs_no_announcement(self):
+        self.nws([warning_entry()])
+        state = self.record(awaiting_baseline=["nws"], baseline=True, sources={"nws": "missing", "amber": "disabled"})
+        required, waiting = self.coordinator_would_announce(state)
+        self.assertEqual((required, waiting), ([], []))                  # the coordinator reads it as already announced
+        fact = self.fact()
+        self.assertEqual(fact.state, "not_applicable", fact.summary)
+        self.assertIn("first run or upgrade", fact.summary)
+
+    def test_a_previously_unavailable_amber_source_becoming_readable_with_active_alerts_needs_no_announcement(self):
+        self.amber_on = True
+        self.amber([AMBER_ALERT])
+        state = self.record(awaiting_baseline=["amber"], baseline=True,
+                            sources={"nws": "ok", "amber": "missing"})
+        required, waiting = self.coordinator_would_announce(state)
+        self.assertEqual((required, waiting), ([], []))
+        fact = self.fact()
+        self.assertEqual(fact.state, "not_applicable", fact.summary)
+
+    def test_a_source_still_unreadable_stays_unknown_and_is_not_baselined(self):
+        self.nws([warning_entry()])
+        (self.data / "active_watches_warnings.json").unlink()
+        self.amber([], enabled=True)
+        self.record(awaiting_baseline=["nws"], baseline=True, sources={"nws": "missing", "amber": "ok"})
+        fact = self.fact()
+        self.assertEqual(fact.state, "degraded", fact.summary)
+        self.assertEqual(fact.evidence["announcement"]["verdict"], decision.UNKNOWN)
+
+    def test_a_later_alert_after_the_baseline_is_still_required(self):
+        self.nws([warning_entry(), warning_entry(key="KTOP.TO.W.0002", text=FULL_TEXT + " More.",
+                                                 text_core=FULL_TEXT + " More.", description="A second, different body.",
+                                                 material={"event": "Tornado Warning", "text": "second"})])
+        first = [a for a in ws.effective_alerts(self.data, NOW, disabled=("amber",))[0]
+                 if a["key"] == "KTOP.TO.W.0001"]
+        state = self.record(awaiting_baseline=["nws"], baseline=True, required_since=iso(NOW - timedelta(minutes=2)))
+        # the baseline covers what was in the source when it first became readable; this entry is newer
+        said = decision.with_announced({}, first)
+        self.record(awaiting_baseline=[], announced=said, required_since=iso(NOW - timedelta(minutes=2)))
+        fact = self.fact()
+        self.assertEqual(fact.evidence["announcement"]["verdict"], decision.REQUIRED, fact.summary)
+        self.assertEqual(fact.state, "degraded")
+
+    def test_the_other_source_is_independent_of_the_waiting_one(self):
+        """NWS waits for its baseline (and is readable: baselined); AMBER, not waiting, has a new alert: required."""
+        self.nws([warning_entry()])
+        self.amber([AMBER_ALERT])
+        self.record(awaiting_baseline=["nws"], baseline=True, sources={"nws": "missing", "amber": "ok"},
+                    required_since=iso(NOW - timedelta(minutes=2)))
+        fact = self.fact()
+        self.assertEqual(fact.evidence["announcement"]["verdict"], decision.REQUIRED, fact.summary)
+        items = fact.evidence["announcement"]["items"]
+        # What is asked for in full is AMBER's alert; the baselined NWS warning appears only as its reminder.
+        self.assertEqual([i for i in items if i.startswith("full:")], ["full:amber:Child Abduction Emergency"])
+
+    def test_the_assessment_does_not_write_the_baseline(self):
+        self.nws([warning_entry()])
+        state = self.record(awaiting_baseline=["nws"], baseline=True)
+        before = (self.data / "wx_alert_state.json").read_bytes()
+        self.fact()
+        self.assertEqual((self.data / "wx_alert_state.json").read_bytes(), before)
+
+
+class GenerationAllowanceTests(Fixture):
+    """B3.2: one bounded allowance from when the coordinator first found the announcement required."""
+
+    def amber_required(self, **record):
+        self.amber([AMBER_ALERT])
+        self.record(sources={"nws": "ok", "amber": "ok"}, **record)
+
+    def test_a_newly_discovered_amber_alert_is_being_prepared_inside_the_allowance(self):
+        self.amber_required(required_since=iso(NOW - timedelta(minutes=2)))
+        fact = self.fact()
+        self.assertEqual(fact.state, "degraded", fact.summary)
+        self.assertIn("is being prepared", fact.summary)
+
+    def test_a_newly_discovered_amber_alert_not_yet_seen_by_the_coordinator_is_allowed_from_its_poll(self):
+        self.amber([AMBER_ALERT], polled=timedelta(seconds=40))
+        self.record(sources={"nws": "ok", "amber": "ok"})
+        fact = self.fact()
+        self.assertEqual((fact.state, fact.evidence["announcement"]["due_evidence"]), ("degraded", "polled"))
+
+    def test_an_nws_alert_issued_long_ago_but_just_discovered_is_allowed_from_its_discovery(self):
+        entry = warning_entry(sent=iso(NOW - timedelta(hours=6)))
+        self.nws([entry])
+        self.record(required_since=iso(NOW - timedelta(seconds=45)))
+        self.assertEqual(self.fact().state, "degraded")
+
+    def test_a_generation_that_never_completes_is_critical_beyond_the_allowance(self):
+        grace = decision.GENERATION_GRACE
+        self.nws([warning_entry()])
+        self.record(required_since=iso(NOW - grace + timedelta(seconds=5)))
+        self.assertEqual(self.fact().state, "degraded")
+        self.record(required_since=iso(NOW - grace - timedelta(seconds=5)))
+        self.assertEqual(self.fact().state, "needs_attention")
+        self.amber_required(required_since=iso(NOW - grace - timedelta(minutes=5)))
+        self.assertEqual(self.fact().state, "needs_attention")
+
+    def test_repeated_polling_and_a_refreshed_snapshot_never_extend_it(self):
+        grace = decision.GENERATION_GRACE
+        self.nws([warning_entry()], polled=timedelta(seconds=2))         # polled again just now, and again, and again
+        self.record(required_since=iso(NOW - grace - timedelta(minutes=3)))
+        self.assertEqual(self.fact().state, "needs_attention")
+        self.amber([AMBER_ALERT], polled=timedelta(seconds=1))
+        self.record(sources={"nws": "ok", "amber": "ok"}, required_since=iso(NOW - grace - timedelta(minutes=3)))
+        self.assertEqual(self.fact().state, "needs_attention")
+
+    def test_a_changed_requirement_keeps_the_original_onset(self):
+        """The coordinator keeps ``required_since`` while nothing has been published, whatever the content."""
+        grace = decision.GENERATION_GRACE
+        self.nws([warning_entry(), warning_entry(key="KTOP.TO.W.0009", text=FULL_TEXT + " Again.",
+                                                 text_core=FULL_TEXT + " Again.",
+                                                 material={"event": "Tornado Warning", "text": "again"})])
+        self.record(fingerprint="an-older-content", required_since=iso(NOW - grace - timedelta(seconds=30)))
+        self.assertEqual(self.fact().state, "needs_attention")
+
+    def test_an_explicit_failure_is_critical_at_once_inside_the_allowance(self):
+        for failure in ("synthesis failed", "publication not confirmed: disk full",
+                        "published audio identity no longer matches the destination",
+                        "Engine synchronization nudge failed (refused); retried next cycle."):
+            self.nws([warning_entry()])
+            self.record(required_since=iso(NOW - timedelta(seconds=15)), last_error=failure)
+            fact = self.fact()
+            self.assertEqual(fact.state, "needs_attention", failure)
+            self.assertIn(failure.split(":")[0].split(" (")[0], fact.summary)
+        self.amber_required(required_since=iso(NOW - timedelta(seconds=15)), last_error="synthesis failed")
+        self.assertEqual(self.fact().state, "needs_attention")
+
+    def test_the_two_sources_are_judged_independently(self):
+        """AMBER announcement required and observed 2 min ago while NWS cannot be read: still being prepared, and an
+        NWS outage never ends or extends the AMBER allowance."""
+        self.amber([AMBER_ALERT])
+        (self.data / "active_watches_warnings.json").unlink()
+        self.record(sources={"nws": "missing", "amber": "ok"}, required_since=iso(NOW - timedelta(minutes=2)))
+        self.assertEqual(self.fact().state, "degraded")
+        self.record(sources={"nws": "missing", "amber": "ok"}, required_since=iso(NOW - timedelta(minutes=20)))
+        self.assertEqual(self.fact().state, "needs_attention")
+
+    def test_a_published_generation_needs_no_allowance_whatever_the_onset(self):
+        self.nws([warning_entry()])
+        self.publish(required_since=iso(NOW - timedelta(hours=1)))
+        self.assertEqual(self.fact().state, "ready")
+
+
 class ReadOnlyTests(Fixture):
     def test_assessing_changes_nothing_on_disk_or_in_the_coordinator_record(self):
-        self.nws([warning_entry(sent=iso(NOW - timedelta(minutes=12)))])
-        self.record()
+        self.nws([warning_entry()])
+        self.record(required_since=iso(NOW - timedelta(minutes=12)))
 
         def listing():
             return sorted((str(p.relative_to(root)), p.stat().st_mtime_ns, p.stat().st_size)

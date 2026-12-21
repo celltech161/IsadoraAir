@@ -851,7 +851,9 @@ class DiagnosticsWxAlertApplicabilityTests(TestCase):
         write_coordinator_record(self.data_dir, audio_path=self.published_artifact, amber=amber)
 
     def _record_without_publication(self, amber=False):
-        write_coordinator_record(self.data_dir, amber=amber)
+        # the coordinator first found it required 12 minutes ago and has published nothing for it
+        write_coordinator_record(self.data_dir, amber=amber,
+                                 required_since=(NOW - timedelta(minutes=12)).isoformat())
 
     def test_no_active_alerts_and_artifact_absent_is_not_applicable(self):
         self._write_watch_warnings([])  # confirmed zero; AMBER left unconfigured (disabled)

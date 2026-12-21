@@ -1297,17 +1297,18 @@ def _assess_announcement(cfg, amber_cfg, data_dir: Path, library_root: Path, now
         if sources.get(source) == wx_alert_state.OK and not _source_confirmed(fact):
             sources[source] = f"unconfirmed: {fact.summary}"
     state, state_error = wx_alert_state.read_state(wx_alert_state.state_path(data_dir), accept_legacy=True)
-    entries, status = wx_alert_state.read_snapshot(data_dir / wx_alert_state.SOURCE_FILES["nws"], "nws")
-    sent = {}
-    for entry in entries if status == wx_alert_state.OK else ():
-        moment = wx_alert_state.parse_ts(entry.get("sent")) if isinstance(entry, dict) else None
-        if moment is not None and entry.get("key"):
-            sent[("nws", str(entry["key"]))] = moment
+    polled = {}                     # when each source's snapshot was last committed (the poll that could bring an alert)
+    for source in ("nws", "amber"):
+        try:
+            stamp = os.stat(data_dir / wx_alert_state.SOURCE_FILES[source]).st_mtime
+        except OSError:
+            continue
+        polled[source] = datetime.fromtimestamp(stamp, dt_timezone.utc)
     enabled = cfg.timed_reminders_enabled if cfg is not None else False
     minutes = cfg.timed_reminder_interval_minutes if cfg is not None else None
     return decision.assess(
         state, state_error, alerts, sources, now, lambda: decision.timed_interval(enabled, minutes),
-        audio=wx_alert_state.audio_identity(wx_alert_state.audio_path(library_root)), sent=sent)
+        audio=wx_alert_state.audio_identity(wx_alert_state.audio_path(library_root)), polled=polled)
 
 
 # Per-suffix routine-artifact freshness thresholds (weather.freshness)
@@ -1532,6 +1533,7 @@ def _check_wx_alert_artifact(key, expected_path, file_exists, track, timestamp, 
                                  "items": [f"{i.get('kind')}:{i.get('source')}:{i.get('event') or i.get('key')}"
                                            for i in announcement.items],
                                  "due_at": announcement.due_at.isoformat() if announcement.due_at else None,
+                                 "due_evidence": announcement.due_how,
                                  "coordinator_error": announcement.last_error}}
     path = str(expected_path) if file_exists else None
     history = " Historical wx_alert.flac is present." if present else " wx_alert.flac has never been generated."

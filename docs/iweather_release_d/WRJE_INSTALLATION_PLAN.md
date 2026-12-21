@@ -55,7 +55,7 @@ WRJE is at **Off**. Off means only that the new combined iWeather RadioText sour
 
 * Weather Health judges `generated_artifact:wx_alert` by whether an announcement is **required**, not whether an alert
   is active; with timed reminders on at WRJE (every 15 minutes) a due reminder is required and gets one bounded
-  allowance (about ten minutes) before it is critical.
+  allowance (about ten minutes from the coordinator's first pass that found it required) before it is critical.
 * WxObs and WxForecast (hourly) speak the short reminder of an alert whose type is reminded but not announced, at their
   next hourly render; an ended alert's reminder is removed by the bounded refresh.
 * RadioText wording for long place names (WRJE's three counties) fits by abbreviation or count, never cut.

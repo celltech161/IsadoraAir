@@ -25,7 +25,8 @@ Only the head was qualified.
 | `663548a` | B2: WRJE updater `weather_root` procedure for the Phase D supervisor and active slot |
 | `fa8778b` | B3: Weather Health asks the coordinator's decision, not "is an alert active" |
 | `38a2524` | B4: forecasts carry the short reminder of an alert with no description |
-| head | Corrected documents and qualification record |
+| `c3643ab` | Corrected documents and qualification record (reviewed) |
+| head | B3.1/B3.2: first-readable baseline shared with Health; non-renewing `required_since` allowance |
 
 ## Requirement to code to tests
 
@@ -42,7 +43,7 @@ Only the head was qualified.
 | D4 provisioning report | `deploy/provision_iweather.py` | `isadoraair/tests/test_iweather_provisioning.py` (17) |
 | B1 RadioText fit | `isadoraair/wx_radiotext.py` (`_fit`, `place_options`, `_event_options`) | `weather_ingest/tests/test_radiotext_fit.py` (13) |
 | B2 WRJE updater procedure | `docs/iweather_release_d/WRJE_UPDATER_WEATHER_ROOT.md` (embedded scripts) | `isadoraair/tests/test_wrje_updater_procedure.py` (11) |
-| B3 Health applicability | `isadoraair/wx_alert_decision.py`, `weather/diagnostics.py` (`_assess_announcement`, `_check_wx_alert_artifact`), `weather_ingest/wx_alert.py` (delegates) | `weather/tests/test_wx_alert_requirement.py` (35); `test_diagnostics`, `test_flac_diagnostics`, `test_nws_fetch_visibility` (fixtures made realistic) |
+| B3 / B3.1 / B3.2 Health applicability | `isadoraair/wx_alert_decision.py`, `weather/diagnostics.py` (`_assess_announcement`, `_check_wx_alert_artifact`), `weather_ingest/wx_alert.py` (delegates) | `weather/tests/test_wx_alert_requirement.py` (50); `weather_ingest/tests/test_wx_alert_coordinator.py` `RequiredSinceTests` (5); `test_diagnostics`, `test_flac_diagnostics`, `test_nws_fetch_visibility` (fixtures made realistic) |
 | B4 forecast reminders | `weather_ingest/lib/nws_alerts.py` (`forecast_lines`, `routine_reminders`, `record_alert_words`, `stale_routine_products`), `weather_ingest/wx_forecast.py` | `weather_ingest/tests/test_forecast_reminders.py` (22); `test_nws_alert_outputs` (one expectation changed on purpose) |
 
 ## Review for
@@ -55,7 +56,7 @@ Only the head was qualified.
 - `provision_iweather.py`: `--replace-units` cannot replace a station-local schedule/limit.
 - B1: the fit measures the *normalized* text (`rbds.services.charset.normalize_text`) and returns it; no candidate is ever sliced; the hazard and deadline are in every candidate; priority/segment logic untouched.
 - B2: nothing in the document names `/usr/local/libexec/isadoraair-updater` or restarts `isadoraair-updater.service`; the edit touches one value; recovery restores the backup and restarts through the supervisor; no secret is printed.
-- B3: `wx_alert_decision.desired_items/compose` are the coordinator's old functions moved unchanged (the coordinator suite passes unmodified); `assess` writes nothing; a recorded `last_error` and a vanished published file are critical at once; the bounded allowance cannot apply without an onset time; an unknown source is never an all-clear; the engine does not import the module.
+- B3: `wx_alert_decision.desired_items/compose` are the coordinator's old functions moved unchanged (the coordinator suite passes unmodified); `assess` writes nothing; a recorded `last_error` and a vanished published file are critical at once; the allowance is measured from the coordinator's `required_since` (recorded at the first pass that found it required, never renewed by polls, retries or changed content) and cannot apply without evidence of an onset; `finish_baseline` is shared by the coordinator and Health; an unknown source is never an all-clear; the engine does not import the module.
 - B4: the selection never speaks a reminder and a description for one alert; the reminders list in the record is optional; a newly current reminder does not trigger a render; cancellation, expiry, source/type switch-off and replacement by a description do.
 
 ## Questions

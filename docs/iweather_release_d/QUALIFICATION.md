@@ -10,6 +10,21 @@ Run at the candidate with `production/tests/run_with_validation_service.sh` (dis
 
 **3. Outstanding natural-event acceptance (after installation, not claimed).** An urgent announcement and beep for a real warning; RadioText showing a real alert; a forecast airing a real reminder and dropping it when the advisory ends; Weather Health staying quiet through a real reminder-only advisory. See the installation plans.
 
+## Final targeted correction (B3.1, B3.2)
+
+Reproduced first: with the baseline step removed from the shared assessment, the three `FirstReadableSourceBaselineTests` cases for a previously unavailable NWS or AMBER source fail (critical or wrongly "required"), and pass with it. The allowance tests fail on the earlier c3643ab behaviour for a newly discovered AMBER alert and an NWS alert with an old issue time (no allowance, so critical during normal generation).
+
+| Run | Result |
+|---|---|
+| `weather` (all 23 modules, two halves) | 342 + 258 = 600 OK (`test_wx_alert_requirement` now 50) |
+| `weather_ingest` (all) + provisioning + WRJE procedure | 699 OK (`test_wx_alert_coordinator` now 72, incl. `RequiredSinceTests`) |
+| `manage.py check`; `makemigrations --check --dry-run` | no issues; no changes (the new state field is a JSON key, not a model field) |
+| `rbds`, update-center contract groups | not rerun: nothing they cover changed since the previous qualification (527 OK; 25 + 209 OK; inherited failures unchanged) |
+
+Intentionally changed expectations: in `test_diagnostics` the "required but artifact missing" fixture now carries the coordinator's `required_since` (12 minutes ago), because the allowance is measured from it rather than from the NWS issue time; the `test_wx_alert_requirement` tests that used `sent` use `required_since` or the snapshot's poll time. No assertion about the outcome was weakened.
+
+Remaining limitation: a coordinator that cannot complete its first write after something becomes required (a lock timeout or an external kill before it) leaves only the poll time as evidence; while polls keep committing, Health shows it as being prepared for one window per poll rather than critical. An unexpected exception inside a pass, and every explicit failure (synthesis, publication, audio identity, delivery nudge), is recorded and critical at once.
+
 ## Corrective findings: reproduced first, then fixed
 
 | Finding | Reproduction before the fix | After |

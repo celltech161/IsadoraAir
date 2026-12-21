@@ -382,9 +382,15 @@ products. Two segments of one event with different deadlines or areas are separa
   baseline, timed reminders off or not yet due): *not applicable*, with the reason in the summary;
 * an announcement required and published (the coordinator's record, fingerprint and file identity agree): *ready* when
   the file and a Ready-to-Air Track exist, otherwise *needs attention*;
-* required and not yet published: *degraded* for one bounded allowance (one poll cycle, 300 s, plus one coordinator
-  run, 330 s, from when it became due), then *needs attention*; at once when the coordinator recorded a failure or the
-  published file is missing or was replaced;
+* required and not yet published: *degraded* for one bounded, non-renewing allowance (one poll cycle, 300 s, plus one
+  coordinator run, 330 s) from `required_since` -- the first coordinator pass that found it required, kept through polls,
+  retries and changed content until a generation is published or nothing is required (`wx_alert_state.json`, additive and
+  optional) -- then *needs attention*; at once when the coordinator recorded a failure or the published file is missing or
+  was replaced. Before a pass has recorded it, the allowance runs from the newest poll that could have brought the alert;
+  a timed reminder from its due time;
+* a source that could not be read at the first run (`awaiting_baseline`) is baselined by the coordinator the first time it
+  can be; Health applies the same shared policy (`wx_alert_decision.finish_baseline`), so that source's alerts are not
+  "required" while the other source stays independent;
 * a source that cannot be read, is stale or unconfirmed, or an unreadable coordinator record: *degraded* (unknown is
   never "no alerts").
 
