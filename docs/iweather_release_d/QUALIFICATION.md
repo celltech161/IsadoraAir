@@ -23,7 +23,7 @@ Reproduced first: with the baseline step removed from the shared assessment, the
 
 Intentionally changed expectations: in `test_diagnostics` the "required but artifact missing" fixture now carries the coordinator's `required_since` (12 minutes ago), because the allowance is measured from it rather than from the NWS issue time; the `test_wx_alert_requirement` tests that used `sent` use `required_since` or the snapshot's poll time. No assertion about the outcome was weakened.
 
-Remaining limitation: a coordinator that cannot complete its first write after something becomes required (a lock timeout or an external kill before it) leaves only the poll time as evidence; while polls keep committing, Health shows it as being prepared for one window per poll rather than critical. An unexpected exception inside a pass, and every explicit failure (synthesis, publication, audio identity, delivery nudge), is recorded and critical at once.
+Remaining limitation (closed in r0169 by the coordinator outcome records; see `docs/releases/r0169.md`): before that, a coordinator failing before its first write was visible only as a poll time.
 
 ## Corrective findings: reproduced first, then fixed
 

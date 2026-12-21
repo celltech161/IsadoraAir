@@ -52,7 +52,7 @@ import nws_alerts
 import observation_providers
 from wxconfig import load_weather_config, resolve_weather_data_dir
 
-from isadoraair import wx_observations, wx_products
+from isadoraair import wx_alert_coordination, wx_observations, wx_products
 from isadoraair.wx_station_config import PRODUCT as NWS_CLIENT
 
 # ---------------- LOGGING ----------------
@@ -886,19 +886,8 @@ def _run_alert_coordinator():
     if not os.path.exists(WX_ALERT_SCRIPT):
         log.warning("%s not found - combined alert state not synchronized.", WX_ALERT_SCRIPT)
         return
-    try:
-        result = subprocess.run([sys.executable, WX_ALERT_SCRIPT], check=False,
-                                timeout=COORDINATOR_TIMEOUT_SECONDS)
-        if result.returncode != 0:
-            log.error(
-                "wx_alert.py (alert coordinator) exited %d -- it retries next cycle; the "
-                "previously published announcement state is unchanged.",
-                result.returncode,
-            )
-    except subprocess.TimeoutExpired:
-        log.error("wx_alert.py (alert coordinator) timed out after %ss.", COORDINATOR_TIMEOUT_SECONDS)
-    except Exception as e:
-        log.error("Failed to run wx_alert.py (alert coordinator): %s", e)
+    wx_alert_coordination.run(WX_ALERT_SCRIPT, COORDINATOR_TIMEOUT_SECONDS, DATA_DIR, "nws", log)
+
 
 ROUTINE_RENDER_TIMEOUT_SECONDS = 300
 

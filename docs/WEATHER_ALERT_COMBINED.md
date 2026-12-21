@@ -387,7 +387,10 @@ products. Two segments of one event with different deadlines or areas are separa
   retries and changed content until a generation is published or nothing is required (`wx_alert_state.json`, additive and
   optional) -- then *needs attention*; at once when the coordinator recorded a failure or the published file is missing or
   was replaced. Before a pass has recorded it, the allowance runs from the newest poll that could have brought the alert;
-  a timed reminder from its due time;
+  a timed reminder from its due time. A run of the coordinator that fails before recording anything (cannot be launched,
+  exits nonzero, or is stopped at its timeout) is recorded by the poller that started it (`wx_alert_coordination_nws.json`,
+  `wx_alert_coordination_amber.json`, one writer each, atomic, evidence only). While the newest run of either poller
+  failed, a required announcement is *needs attention* at once; the next successful run overwrites the failure;
 * a source that could not be read at the first run (`awaiting_baseline`) is baselined by the coordinator the first time it
   can be; Health applies the same shared policy (`wx_alert_decision.finish_baseline`), so that source's alerts are not
   "required" while the other source stays independent;

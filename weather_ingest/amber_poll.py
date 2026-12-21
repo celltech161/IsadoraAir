@@ -60,7 +60,7 @@ from ipaws import (  # noqa: E402
     unclassified_feed_entries,
 )
 from wxconfig import load_amber_alert_config, resolve_weather_data_dir  # noqa: E402
-from isadoraair import wx_alert_state  # noqa: E402
+from isadoraair import wx_alert_coordination, wx_alert_state  # noqa: E402
 
 logging.basicConfig(
     level=logging.INFO,
@@ -249,15 +249,7 @@ def _run_alert_coordinator():
     if not os.path.exists(COORDINATOR_SCRIPT):
         log.warning("%s not found; combined alert state not synchronized.", COORDINATOR_SCRIPT)
         return
-    try:
-        result = subprocess.run([sys.executable, COORDINATOR_SCRIPT], check=False,
-                                timeout=COORDINATOR_TIMEOUT_SECONDS)
-        if result.returncode != 0:
-            log.error("Alert coordinator (wx_alert.py) exited %d; it retries next cycle.", result.returncode)
-    except subprocess.TimeoutExpired:
-        log.error("Alert coordinator (wx_alert.py) timed out after %ss.", COORDINATOR_TIMEOUT_SECONDS)
-    except Exception as e:
-        log.error("Failed to run the alert coordinator: %s", e)
+    wx_alert_coordination.run(COORDINATOR_SCRIPT, COORDINATOR_TIMEOUT_SECONDS, Path(ACTIVE_FILE).parent, "amber", log)
 
 
 def _previous_identifiers():

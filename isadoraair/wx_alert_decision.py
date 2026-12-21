@@ -154,6 +154,7 @@ class Assessment:
     due_at: datetime | None = None     # REQUIRED and not published: when it became due, if the evidence says
     due_how: str | None = None         # ... and by what evidence: observed / due / polled
     last_error: str | None = None      # the coordinator's own record of a failed pass
+    coordination: dict | None = None   # the poller's record that the coordinator's newest run failed (see wx_alert_coordination)
     unknown: tuple = ()                # sources whose content cannot be established
     detail: str = ""
 
@@ -183,11 +184,12 @@ def _anchor(items, state, now, interval_for, polled):
     return None, None
 
 
-def assess(state, state_error, alerts, sources, now, interval_for, audio=None, polled=None):
+def assess(state, state_error, alerts, sources, now, interval_for, audio=None, polled=None, coordination=None):
     """Is an announcement required now, and has it been published?  ``state``/``state_error`` from
     ``wx_alert_state.read_state(path, accept_legacy=True)``; ``alerts``/``sources`` from
     ``wx_alert_state.effective_alerts`` (None alerts: no source is known); ``audio`` the published file's
-    ``audio_identity`` (or None); ``polled`` maps a source to when its snapshot was last committed.  Read-only."""
+    ``audio_identity`` (or None); ``polled`` maps a source to when its snapshot was last committed; ``coordination`` is
+    ``wx_alert_coordination.failure`` (the newest run of the coordinator, by either poller, failed) or None.  Read-only."""
     polled = polled or {}
     unknown = tuple(sorted(ws.unknown_sources(sources)))
     if state_error not in (None, "missing", "legacy"):
@@ -219,7 +221,7 @@ def assess(state, state_error, alerts, sources, now, interval_for, audio=None, p
                          and (audio.get("size"), audio.get("mtime_ns")) == (expected.get("size"), expected.get("mtime_ns")))
         due, how = (None, None) if recorded else _anchor(items, state, now, interval_for, polled)
         return Assessment(REQUIRED, items=tuple(items), recorded=recorded, published=published, due_at=due,
-                          due_how=how, last_error=last_error, unknown=unknown)
+                          due_how=how, last_error=last_error, coordination=coordination, unknown=unknown)
 
     if unknown:
         return Assessment(UNKNOWN, ("source_unknown",), unknown=unknown, last_error=last_error)

@@ -1306,9 +1306,11 @@ def _assess_announcement(cfg, amber_cfg, data_dir: Path, library_root: Path, now
         polled[source] = datetime.fromtimestamp(stamp, dt_timezone.utc)
     enabled = cfg.timed_reminders_enabled if cfg is not None else False
     minutes = cfg.timed_reminder_interval_minutes if cfg is not None else None
+    from isadoraair import wx_alert_coordination
     return decision.assess(
         state, state_error, alerts, sources, now, lambda: decision.timed_interval(enabled, minutes),
-        audio=wx_alert_state.audio_identity(wx_alert_state.audio_path(library_root)), polled=polled)
+        audio=wx_alert_state.audio_identity(wx_alert_state.audio_path(library_root)), polled=polled,
+        coordination=wx_alert_coordination.failure(wx_alert_coordination.read_outcomes(data_dir), now))
 
 
 # Per-suffix routine-artifact freshness thresholds (weather.freshness)
@@ -1534,7 +1536,8 @@ def _check_wx_alert_artifact(key, expected_path, file_exists, track, timestamp, 
                                            for i in announcement.items],
                                  "due_at": announcement.due_at.isoformat() if announcement.due_at else None,
                                  "due_evidence": announcement.due_how,
-                                 "coordinator_error": announcement.last_error}}
+                                 "coordinator_error": announcement.last_error,
+                                 "coordinator_run": announcement.coordination}}
     path = str(expected_path) if file_exists else None
     history = " Historical wx_alert.flac is present." if present else " wx_alert.flac has never been generated."
 
@@ -1598,6 +1601,15 @@ def _check_wx_alert_artifact(key, expected_path, file_exists, track, timestamp, 
             key=key, state="needs_attention",
             summary="An announcement is required but wx_alert.flac has not been published: the coordinator's last pass failed "
                     f"({announcement.last_error}); it retries every poll." + older,
+            path=path, timestamp=timestamp, age_seconds=age, evidence=evidence,
+        )
+    if announcement.coordination:
+        run = announcement.coordination
+        return DiagnosticFact(
+            key=key, state="needs_attention",
+            summary=f"An announcement is required but wx_alert.flac has not been published: the alert coordinator's "
+                    f"newest run ({run['outcome']}{': ' + run['error'] if run.get('error') else ''}) failed, and has "
+                    f"been failing since {run['since']}; check the weather and AMBER pollers' journals." + older,
             path=path, timestamp=timestamp, age_seconds=age, evidence=evidence,
         )
     due_for = (now - announcement.due_at).total_seconds() if announcement.due_at is not None else None
@@ -1694,6 +1706,15 @@ def _check_wx_alert_state(data_dir: Path, now) -> DiagnosticFact:
             summary += (" Nothing new can be announced until a poller writes a readable snapshot; an "
                         "announcement already published stays available until it expires.")
         return DiagnosticFact(state="needs_attention", summary=summary, **common)
+    from isadoraair import wx_alert_coordination
+    run = wx_alert_coordination.failure(wx_alert_coordination.read_outcomes(data_dir), now)
+    if run:
+        evidence["coordinator_run"] = run
+        return DiagnosticFact(
+            state="degraded",
+            summary=f"The alert coordinator's newest run ({run['outcome']}{': ' + run['error'] if run.get('error') else ''}) "
+                    f"failed and has been failing since {run['since']}; it is retried every poll. Nothing new can be "
+                    "announced until a run succeeds.", **common)
     recorded = state.get("sources") if isinstance(state.get("sources"), dict) else {}
     unknown = [label for source, label in (("nws", "NWS"), ("amber", "AMBER"))
                if recorded.get(source) not in (None, wx_alert_state.OK, wx_alert_state.DISABLED)]
