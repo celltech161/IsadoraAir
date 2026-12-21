@@ -32,9 +32,9 @@ change the constant here (and this comment) rather than reinventing a
 second policy elsewhere.
 
 WxAlert (event-driven) deliberately has NO freshness threshold here --
-its "not_applicable when nothing is currently active" semantics are
+its "not_applicable when no announcement is required" semantics are
 entirely handled by diagnostics.py's own
-_classify_alert_applicability(), never by an age comparison. The
+_assess_announcement(), never by an age comparison. The
 six-hour forecast-cache boundary (wx_forecast.py's own pre-existing
 warning, made authoritative in this same pass) also stays a separate,
 already-named constant in diagnostics.py

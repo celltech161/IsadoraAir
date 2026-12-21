@@ -9,9 +9,12 @@ from weather.diagnostics import GENERATED_ARTIFACTS, get_weather_diagnostics
 
 from .test_diagnostics import (
     NOW,
+    confirm_alert_coverage,
+    current_warning,
     make_category,
     make_track,
     use_gateway_station,
+    write_coordinator_record,
     write_json,
     write_matching_provenance,
 )
@@ -62,9 +65,10 @@ class FlacDiagnosticsTests(TestCase):
 
     def test_a_legacy_mp3_alone_does_not_make_an_active_alert_ready(self):
         category = make_category("WxAlert")
-        write_json(self.data_dir / "active_watches_warnings.json",
-                   [{"event": "Tornado Warning", "text": "...", "text_core": "..."}])
+        confirm_alert_coverage()
+        write_json(self.data_dir / "active_watches_warnings.json", [current_warning()])
         self._audio("WxAlert", "wx_alert.mp3", category)
+        write_coordinator_record(self.data_dir)        # the coordinator has published nothing for it
         fact = self.snapshot().get("generated_artifact:wx_alert")
         self.assertNotEqual(fact.state, "ready")
         self.assertIn("wx_alert.flac", fact.summary)
@@ -79,9 +83,10 @@ class FlacDiagnosticsTests(TestCase):
 
     def test_alert_flac_is_ready_when_an_alert_is_active_and_it_is_published(self):
         category = make_category("WxAlert")
-        write_json(self.data_dir / "active_watches_warnings.json",
-                   [{"event": "Tornado Warning", "text": "...", "text_core": "..."}])
+        confirm_alert_coverage()
+        write_json(self.data_dir / "active_watches_warnings.json", [current_warning()])
         path = self._audio("WxAlert", "wx_alert.flac", category)
         write_matching_provenance(self.data_dir, "WxAlert", path, alert_family="nws_watch_warning")
+        write_coordinator_record(self.data_dir, audio_path=path)
         fact = self.snapshot().get("generated_artifact:wx_alert")
         self.assertEqual(fact.state, "ready")

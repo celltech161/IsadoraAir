@@ -34,6 +34,7 @@ class FetchVisibilityBase(TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.data_dir = Path(self.tmp)
         WeatherConfig.load()
+        WeatherConfig.objects.filter(pk=1).update(alert_confirmation_required=False)   # alert areas confirmed
 
     def write_snapshot(self, entries, age_seconds):
         path = self.data_dir / "active_watches_warnings.json"

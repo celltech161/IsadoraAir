@@ -258,12 +258,12 @@ def get_weather_diagnostics(now=None, data_dir=None, library_root=None) -> Weath
     facts.append(amber_data_fact)
 
     # WxAlert/wx_alert.flac is shared by both source types and, being
-    # event-driven, needs to know whether an alert is CURRENTLY active
-    # before file/Track presence can be interpreted at all -- see
-    # _classify_alert_applicability() and _check_generated_artifact().
-    alert_applicability = _classify_alert_applicability(watch_fact, amber_data_fact)
+    # event-driven, exists only for an announcement the coordinator actually
+    # requires -- an active alert is not by itself one.  See
+    # _assess_announcement() and _check_generated_artifact().
+    announcement = _assess_announcement(cfg, amber_cfg, data_dir, library_root, now, watch_fact, amber_data_fact)
     for suffix, category_code, filename, event_driven in GENERATED_ARTIFACTS:
-        applicability = alert_applicability if event_driven else None
+        applicability = announcement if event_driven else None
         if products.get(category_code) == OFF:
             facts.append(_product_off(cfg, suffix, category_code, filename, library_root))
             continue
@@ -1114,13 +1114,10 @@ def _check_watch_warnings_snapshot(path: Path, now) -> DiagnosticFact:
     # successful update_local_wx_data.py cycle (5-minute cadence, same
     # as the other CURRENT_DERIVED_FRESHNESS_SECONDS-governed files) --
     # a stale snapshot must downgrade to `degraded` so
-    # _confirmed_active_count() (which only trusts a `ready` state)
-    # stops treating it as trustworthy current-alert evidence. This is
-    # what makes a stale EMPTY snapshot correctly fall through to
-    # `unknown` applicability below instead of a confident `no_active`
-    # -- see _classify_alert_applicability()'s own docstring; no change
-    # was needed there, since it already refuses to trust anything
-    # short of `ready`.
+    # _source_confirmed() stops treating it as trustworthy current-alert
+    # evidence. This is what makes a stale EMPTY snapshot correctly fall
+    # through to an unknown verdict in _assess_announcement() instead of
+    # a confident "no alerts".
     state, summary = _freshness_overlay(
         "ready",
         f"{len(data)} active watch/warning(s)." if data else "No active watches/warnings.",
@@ -1269,51 +1266,54 @@ def _check_amber_alerts_data(amber_cfg: AmberAlertConfig | None, path: Path, now
 # Generated Weather artifacts
 # ---------------------------------
 
-def _confirmed_active_count(fact: DiagnosticFact, disabled_counts_as_zero: bool) -> int | None:
-    """Extracts a TRUSTED active-count from an already-collected source
-    fact (`watch_warnings` or `amber_alerts_data`), for
-    _classify_alert_applicability() below. Returns None ("we cannot
-    trust this source right now") unless the fact's own state proves a
-    real count -- `degraded`/`needs_attention` never count as zero,
-    since a missing/malformed snapshot tells us nothing about whether
-    an alert is actually active. `disabled_counts_as_zero` is AMBER-
-    only: `optional_disabled` (master switch off, or never configured)
-    confidently means zero AMBER alerts, by construction -- the poller
-    never runs at all."""
-    if fact.state == "ready":
-        return fact.count if fact.count is not None else 0
-    if disabled_counts_as_zero and fact.state == "optional_disabled":
-        return 0
-    return None
+def _source_confirmed(fact: DiagnosticFact) -> bool:
+    """May this source's snapshot be taken as the truth about what is in effect?  Ready, switched off, or fresh with
+    only some descriptions lapsed (which is not doubt about what is in effect)."""
+    if fact.state in ("ready", "optional_disabled"):
+        return True
+    lapsed = (fact.evidence or {}).get("without_current_message")
+    return bool(fact.state == "degraded" and lapsed and fact.age_seconds is not None
+                and not is_stale(fact.age_seconds, CURRENT_DERIVED_FRESHNESS_SECONDS))
 
 
-def _classify_alert_applicability(watch_fact: DiagnosticFact, amber_data_fact: DiagnosticFact) -> str:
-    """Combines the already-collected watch/warning and AMBER-family
-    active-alert evidence into one verdict for the shared, event-driven
-    WxAlert/wx_alert.flac artifact -- never re-reads or reinterprets the
-    source files itself (see _check_generated_artifact()). One of:
+def _assess_announcement(cfg, amber_cfg, data_dir: Path, library_root: Path, now, watch_fact, amber_data_fact):
+    """Is a spoken WxAlert announcement REQUIRED now, and has it been published?  The one decision is the
+    coordinator's own (``isadoraair.wx_alert_decision``), applied read-only to the same records the coordinator
+    reads: an active alert is not by itself an announcement (a reminder-only advisory, an alert already read, a
+    baseline alert and a timed reminder that is not yet due need none).  Writes nothing, renders nothing, acknowledges
+    nothing."""
+    from isadoraair import wx_alert_decision as decision, wx_alert_state
 
-      "active"    -- either source confidently shows count > 0
-      "no_active" -- BOTH sources confidently show count == 0
-      "unknown"   -- neither of the above could be established (a
-                     source is missing/malformed/not-yet-run) -- must
-                     never be reported as `not_applicable`, since that
-                     would claim more certainty than the evidence has.
-    """
-    watch_count = _confirmed_active_count(watch_fact, disabled_counts_as_zero=False)
-    amber_count = _confirmed_active_count(amber_data_fact, disabled_counts_as_zero=True)
-
-    if (watch_count is not None and watch_count > 0) or (amber_count is not None and amber_count > 0):
-        return "active"
-    if watch_count == 0 and amber_count == 0:
-        return "no_active"
-    return "unknown"
+    disabled = []
+    if cfg is not None and not cfg.alerts_enabled:            # the master switch, or alert areas not yet confirmed
+        disabled.append("nws")
+    if amber_cfg is None or not amber_cfg.enabled:
+        disabled.append("amber")
+    alerts, sources, _excluded = wx_alert_state.effective_alerts(data_dir, now, disabled=tuple(disabled))
+    # A snapshot that exists is evidence of absence only while its source is demonstrably alive: a stale one (the
+    # poller has stopped), a failing retrieval or a rejected record leaves what is in effect UNKNOWN, never "none".
+    # (A snapshot only some of whose descriptions have lapsed is fresh and stays trusted.)
+    for source, fact in (("nws", watch_fact), ("amber", amber_data_fact)):
+        if sources.get(source) == wx_alert_state.OK and not _source_confirmed(fact):
+            sources[source] = f"unconfirmed: {fact.summary}"
+    state, state_error = wx_alert_state.read_state(wx_alert_state.state_path(data_dir), accept_legacy=True)
+    entries, status = wx_alert_state.read_snapshot(data_dir / wx_alert_state.SOURCE_FILES["nws"], "nws")
+    sent = {}
+    for entry in entries if status == wx_alert_state.OK else ():
+        moment = wx_alert_state.parse_ts(entry.get("sent")) if isinstance(entry, dict) else None
+        if moment is not None and entry.get("key"):
+            sent[("nws", str(entry["key"]))] = moment
+    enabled = cfg.timed_reminders_enabled if cfg is not None else False
+    minutes = cfg.timed_reminder_interval_minutes if cfg is not None else None
+    return decision.assess(
+        state, state_error, alerts, sources, now, lambda: decision.timed_interval(enabled, minutes),
+        audio=wx_alert_state.audio_identity(wx_alert_state.audio_path(library_root)), sent=sent)
 
 
 # Per-suffix routine-artifact freshness thresholds (weather.freshness)
 # -- wx_alert intentionally has NO entry here. It is event-driven; its
-# "not_applicable when nothing is currently active" semantics are
-# entirely owned by _classify_alert_applicability()/
+# "not_applicable when no announcement is required" semantics are
+# entirely owned by _assess_announcement()/
 # _check_wx_alert_artifact() below, never by an age comparison.
 _ARTIFACT_FRESHNESS_SECONDS = {
     "wx_temp": WX_TEMP_FRESHNESS_SECONDS,
@@ -1391,7 +1391,7 @@ def _apply_provenance_overlay(fact: DiagnosticFact, data_dir: Path, category_cod
 
 def _check_generated_artifact(
     suffix, category_code, filename, event_driven, library_root: Path, data_dir: Path, now,
-    alert_applicability: str | None = None,
+    announcement=None,
 ) -> DiagnosticFact:
     """Inspects file-vs-Track agreement WITHOUT mutating anything --
     never creates a Track, never calls sync_track_file, never
@@ -1400,10 +1400,10 @@ def _check_generated_artifact(
     (file without a Track, or vice versa) is itself useful evidence of
     something interrupted between those two steps.
 
-    `alert_applicability` (only meaningful when `event_driven`) is
-    _classify_alert_applicability()'s verdict, computed once from the
-    already-collected watch/warning + AMBER-data facts -- this function
-    never independently decides whether an alert is active.
+    `announcement` (only meaningful when `event_driven`) is
+    _assess_announcement()'s verdict -- the coordinator's own decision of
+    whether an announcement is required -- computed once; this function
+    never decides that itself.
 
     Two P1 2.4 Pass G overlays are applied uniformly to whichever fact
     the logic below produces, for BOTH event-driven and routine
@@ -1435,7 +1435,7 @@ def _check_generated_artifact(
         evidence["track_id"] = track.id
 
     if event_driven:
-        fact = _check_wx_alert_artifact(key, expected_path, file_exists, track, timestamp, age, evidence, alert_applicability)
+        fact = _check_wx_alert_artifact(key, expected_path, file_exists, track, timestamp, age, evidence, announcement, now)
     else:
         fact = _check_routine_generated_artifact(key, suffix, filename, expected_path, file_exists, track, timestamp, age, evidence)
         fact = _overdue_overlay(fact, age, _ARTIFACT_FRESHNESS_SECONDS.get(suffix))
@@ -1506,67 +1506,113 @@ def _check_routine_generated_artifact(key, suffix, filename, expected_path, file
     )
 
 
-def _check_wx_alert_artifact(key, expected_path, file_exists, track, timestamp, age, evidence, applicability) -> DiagnosticFact:
-    """WxAlert/wx_alert.flac is the urgent spoken watch/warning and
-    AMBER-family statement (one combined announcement built by the
-    coordinator weather_ingest/wx_alert.py) -- NOT the FX "alert beep" tracked separately by
-    `alert_fx_cart`. It is shared by both source types and, being
-    event-driven, a file/Track surviving from a past alert must not be
-    read as a currently `ready` artifact once that alert has ended --
-    see _classify_alert_applicability()."""
-    evidence = {**evidence, "track_ready_to_air": track.ready2air if track is not None else None}
+_REASON_WORDS = {
+    "reminder_only": "reminder-only alerts are carried by the routine weather announcements",
+    "already_announced": "already announced",
+    "baseline": "recorded as already announced at first run or upgrade",
+    "timed_reminders_off": "timed reminders are off",
+    "timed_reminder_not_due": "the next timed reminder is not yet due",
+    "baseline_pending": "the next coordinator pass records them as already announced",
+}
 
-    if applicability == "unknown":
+
+def _check_wx_alert_artifact(key, expected_path, file_exists, track, timestamp, age, evidence, announcement, now) -> DiagnosticFact:
+    """WxAlert/wx_alert.flac is the urgent spoken watch/warning and AMBER-family statement (one combined
+    announcement built by the coordinator weather_ingest/wx_alert.py) -- NOT the FX "alert beep" tracked separately
+    by `alert_fx_cart`, and NOT the short reminders the routine weather products carry.  It is shared by both source
+    types and event-driven: it exists only for an announcement the coordinator REQUIRES (``wx_alert_decision``), so
+    an active alert alone never asks for it, and a file or Track surviving from an earlier one is not read as a
+    current artifact.  Read-only."""
+    from isadoraair import wx_alert_decision as decision
+
+    present = file_exists or track is not None
+    evidence = {**evidence, "track_ready_to_air": track.ready2air if track is not None else None,
+                "announcement": {"verdict": announcement.verdict, "reasons": list(announcement.reasons),
+                                 "recorded": announcement.recorded, "published": announcement.published, "unknown_sources": list(announcement.unknown),
+                                 "items": [f"{i.get('kind')}:{i.get('source')}:{i.get('event') or i.get('key')}"
+                                           for i in announcement.items],
+                                 "due_at": announcement.due_at.isoformat() if announcement.due_at else None,
+                                 "coordinator_error": announcement.last_error}}
+    path = str(expected_path) if file_exists else None
+    history = " Historical wx_alert.flac is present." if present else " wx_alert.flac has never been generated."
+
+    if announcement.verdict == decision.UNKNOWN:
         return DiagnosticFact(
             key=key, state="degraded",
             summary="Current alert-artifact applicability cannot be established from source evidence.",
-            detail="Watch/warning and/or AMBER-family source evidence is missing, malformed, or not yet "
-                   "produced -- cannot confirm whether a Weather/AMBER alert is presently active.",
-            path=str(expected_path) if file_exists else None,
-            timestamp=timestamp, age_seconds=age, evidence=evidence,
+            detail=announcement.detail or "Watch/warning and/or AMBER-family source evidence is missing, malformed, "
+                   "or not yet produced -- cannot confirm whether an announcement is presently required.",
+            path=path, timestamp=timestamp, age_seconds=age, evidence=evidence,
         )
 
-    if applicability == "no_active":
-        if file_exists or track is not None:
-            summary = "No active Weather/AMBER alert; historical wx_alert.flac is present."
+    if announcement.verdict == decision.NO_ALERTS:
+        return DiagnosticFact(
+            key=key, state="not_applicable",
+            summary="No active Weather/AMBER alert; no announcement is required." + history,
+            path=path, timestamp=timestamp, age_seconds=age, evidence=evidence,
+        )
+
+    if announcement.verdict == decision.NONE_REQUIRED:
+        why = "; ".join(_REASON_WORDS.get(reason, reason) for reason in announcement.reasons)
+        return DiagnosticFact(
+            key=key, state="not_applicable",
+            summary="Active alert(s) need no urgent announcement" + (f" ({why})" if why else "")
+                    + "; no wx_alert.flac is required." + history,
+            path=path, timestamp=timestamp, age_seconds=age, evidence=evidence,
+        )
+
+    # An announcement is required.
+    if announcement.recorded and not announcement.published:
+        return DiagnosticFact(
+            key=key, state="needs_attention",
+            summary="An announcement is required and the coordinator published it, but wx_alert.flac is now missing "
+                    "or is not the file it published.",
+            path=path, timestamp=timestamp, age_seconds=age, evidence=evidence)
+    if announcement.published:
+        if announcement.last_error:
+            return DiagnosticFact(
+                key=key, state="needs_attention",
+                summary="An announcement is published but its delivery is not confirmed: the coordinator's last pass "
+                        f"reported {announcement.last_error}; it retries every poll.",
+                path=path, timestamp=timestamp, age_seconds=age, evidence=evidence)
+        if file_exists and track is not None and track.ready2air:
+            return DiagnosticFact(
+                key=key, state="ready",
+                summary="An announcement is waiting to air: wx_alert.flac is published with its Track Ready to Air.",
+                path=str(expected_path), timestamp=timestamp, age_seconds=age, evidence=evidence,
+            )
+        if file_exists and track is None:
+            summary = "An announcement is required but wx_alert.flac has no matching Track -- delivery may have been interrupted."
+        elif not file_exists:
+            summary = "An announcement is required but wx_alert.flac is missing on disk (a Track still references it)."
         else:
-            summary = "No active Weather/AMBER alert; wx_alert.flac has never been generated."
-        return DiagnosticFact(
-            key=key, state="not_applicable", summary=summary,
-            path=str(expected_path) if file_exists else None,
-            timestamp=timestamp, age_seconds=age, evidence=evidence,
-        )
+            summary = "An announcement is required but wx_alert.flac's Track is not marked Ready to Air."
+        return DiagnosticFact(key=key, state="needs_attention", summary=summary, path=path,
+                              timestamp=timestamp, age_seconds=age, evidence=evidence)
 
-    # applicability == "active"
-    if file_exists and track is not None and track.ready2air:
-        return DiagnosticFact(
-            key=key, state="ready",
-            summary="An alert is active and wx_alert.flac is present with its Track Ready to Air.",
-            path=str(expected_path), timestamp=timestamp, age_seconds=age, evidence=evidence,
-        )
-    if not file_exists and track is None:
+    older = " The wx_alert.flac that exists does not say it." if file_exists else ""
+    if announcement.last_error:
         return DiagnosticFact(
             key=key, state="needs_attention",
-            summary="An alert is active but wx_alert.flac has never been generated.",
-            evidence=evidence,
+            summary="An announcement is required but wx_alert.flac has not been published: the coordinator's last pass failed "
+                    f"({announcement.last_error}); it retries every poll." + older,
+            path=path, timestamp=timestamp, age_seconds=age, evidence=evidence,
         )
-    if file_exists and track is None:
+    due_for = (now - announcement.due_at).total_seconds() if announcement.due_at is not None else None
+    grace = decision.GENERATION_GRACE.total_seconds()
+    if due_for is not None and due_for <= grace:
         return DiagnosticFact(
-            key=key, state="needs_attention",
-            summary="An alert is active but wx_alert.flac has no matching Track -- delivery may have been interrupted.",
-            path=str(expected_path), timestamp=timestamp, age_seconds=age, evidence=evidence,
+            key=key, state="degraded",
+            summary=f"An announcement became due {int(due_for)} s ago and wx_alert.flac is being prepared (allowed up to "
+                    f"{int(grace)} s: one poll cycle and one coordinator run)." + older,
+            path=path, timestamp=timestamp, age_seconds=age, evidence=evidence,
         )
-    if not file_exists and track is not None:
-        return DiagnosticFact(
-            key=key, state="needs_attention",
-            summary="An alert is active but wx_alert.flac is missing on disk (a Track still references it).",
-            evidence=evidence,
-        )
-    # file_exists and track is not None and not track.ready2air
+    since = f" for {int(due_for // 60)} min" if due_for is not None else ""
     return DiagnosticFact(
         key=key, state="needs_attention",
-        summary="An alert is active but wx_alert.flac's Track is not marked Ready to Air.",
-        path=str(expected_path), timestamp=timestamp, age_seconds=age, evidence=evidence,
+        summary=f"An announcement is required and wx_alert.flac has not been published for it{since}: check the weather and AMBER "
+                "pollers' journals and the alert coordinator." + older,
+        path=path, timestamp=timestamp, age_seconds=age, evidence=evidence,
     )
 
 

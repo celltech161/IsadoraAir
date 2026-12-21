@@ -56,7 +56,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
-from isadoraair import wx_alert_state
+from isadoraair import wx_alert_decision, wx_alert_state
 from isadoraair.engine_commands import enqueue_engine_command
 import delivery
 from delivery import deliver
@@ -179,9 +179,7 @@ _covered = wx_alert_state.covered
 
 
 def _announced(state):
-    value = (state or {}).get("announced")
-    return {k: [r for r in v if isinstance(r, dict)] for k, v in value.items()
-            if isinstance(k, str) and isinstance(v, list)} if isinstance(value, dict) else {}
+    return wx_alert_decision.announced(state)
 
 
 def _prune(announced, alerts, now):
@@ -205,11 +203,7 @@ def _prune(announced, alerts, now):
 
 
 def _item(alert, kind):
-    deadline = wx_alert_state.item_deadline(alert, kind)
-    return {**wx_alert_state.item(alert, kind), "event": alert["event"],
-            "material": alert["material"] if kind == wx_alert_state.FULL else None,
-            "until": wx_alert_state.format_ts(alert["until"]),
-            "deadline": wx_alert_state.format_ts(deadline)}
+    return wx_alert_decision.item(alert, kind)
 
 
 def _timed_interval():
@@ -226,54 +220,22 @@ def _timed_interval():
 
 
 def desired_items(state, alerts, now):
-    """What the announcement should say now ([] = nothing to air)."""
-    announced = _announced(state)
-    new = [i for i, a in enumerate(alerts) if a["text"] and not _covered(a, announced)]
-    if new:
-        # What is new first (in priority order), then the alerts already read, by their reminders.
-        return ([_item(alerts[i], wx_alert_state.FULL) for i in new]
-                + [_item(a, wx_alert_state.REMINDER) for i, a in enumerate(alerts)
-                   if i not in new and a["source"] == "nws" and a["reminder"]])
-    reminders = [_item(a, wx_alert_state.REMINDER) for a in alerts if a["source"] == "nws" and a["reminder"]]
-    if not reminders:
-        return []
-    interval = _timed_interval()
-    if interval is None:
-        return []
-    pending = _pending(state)
-    if pending and all(i.get("kind") == wx_alert_state.REMINDER for i in state.get("items") or ()):
-        return reminders                       # a reminder that has not aired yet stays due
-    last = wx_alert_state.parse_ts((state or {}).get("last_delivered_at"))
-    if pending or (last is not None and now < last + interval):
-        return []
-    return reminders
+    """What the announcement should say now ([] = nothing to air).  Decided by ``isadoraair.wx_alert_decision``,
+    the one rule Weather Health also asks."""
+    return wx_alert_decision.desired_items(state, alerts, now, _timed_interval)
 
 
 def _pending(state):
-    return bool(state and state.get("active") and not state.get("delivered_at"))
+    return wx_alert_decision.pending(state)
 
 
 def _retained(state, sources, now):
-    """The pending announcement's items from a source that cannot be read now:
-    kept, each until its own deadline, rather than dropped for want of a file."""
-    if not _pending(state):
-        return []
-    unknown = wx_alert_state.unknown_sources(sources)
-    return [i for i in state.get("items") or () if isinstance(i, dict) and i.get("source") in unknown
-            and (wx_alert_state.parse_ts(i.get("deadline")) or now) > now]
+    return wx_alert_decision.retained(state, sources, now)
 
 
 def compose(state, alerts, sources, now):
-    """``desired_items`` from what is known, with the retained items in their
-    places: descriptions first (NWS before AMBER), then reminders."""
-    items = desired_items(state, alerts, now)
-    kept = _retained(state, sources, now)
-    if not kept:
-        return items
-    merged = items + kept
-    order = wx_alert_state.SOURCE_ORDER.index
-    return (sorted((i for i in merged if i["kind"] == wx_alert_state.FULL), key=lambda i: order(i["source"]))
-            + [i for i in merged if i["kind"] != wx_alert_state.FULL])
+    """``desired_items`` from what is known, with the retained items in their places."""
+    return wx_alert_decision.compose(state, alerts, sources, now, _timed_interval)
 
 # ---------------- RENDERING ----------------
 

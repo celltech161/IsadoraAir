@@ -78,6 +78,42 @@ def write_matching_provenance(data_dir, category_code, final_path, **overrides):
     return provenance_mod.write_provenance(data_dir, **kwargs)
 
 
+def confirm_alert_coverage():
+    """A station whose alert areas are confirmed (a new one announces no NWS alert until they are)."""
+    WeatherConfig.load()
+    WeatherConfig.objects.filter(pk=1).update(alert_confirmation_required=False)
+
+
+def current_warning(**changes):
+    """A Tornado Warning as the NWS poller records one at NOW: full description, current for an hour."""
+    iso = lambda moment: moment.isoformat()
+    text = "The National Weather Service has issued a Tornado Warning for Ottawa County until 1 PM. Take cover now."
+    entry = {"key": "KTOP.TO.W.0001", "event": "Tornado Warning", "text": text, "text_core": text, "description": text,
+             "reminder": "A Tornado Warning is in effect for Ottawa County until 1 PM.", "reminder_stale": "",
+             "sent": iso(NOW - timedelta(minutes=30)), "ends": iso(NOW + timedelta(hours=1)),
+             "expires": iso(NOW + timedelta(hours=1)), "valid_until": iso(NOW + timedelta(hours=1)),
+             "detail_until": iso(NOW + timedelta(hours=1)), "material": {"event": "Tornado Warning", "text": text}}
+    entry.update(changes)
+    return entry
+
+
+def write_coordinator_record(data_dir, audio_path=None, amber=False, timed=False, **fields):
+    """The alert coordinator's record (wx_alert_state.json).  With ``audio_path`` it is the record of a generation
+    published for the alerts in ``data_dir`` now; without, one that has published nothing for them."""
+    from isadoraair import wx_alert_decision, wx_alert_state
+    state = {"generation": 3, "fingerprint": "", "items": [], "active": False, "baseline": False, "announced": {},
+             "delivered_at": None, "last_delivered_at": (NOW - timedelta(minutes=10)).isoformat(), "audio": None,
+             "last_error": None, "sources": {"nws": "ok", "amber": "ok" if amber else "disabled"}, "excluded": []}
+    if audio_path is not None:
+        alerts, sources, _excluded = wx_alert_state.effective_alerts(data_dir, NOW, disabled=() if amber else ("amber",))
+        items = wx_alert_decision.compose({}, alerts, sources, NOW, lambda: wx_alert_decision.timed_interval(timed, 30))
+        state.update(fingerprint=wx_alert_state.content_fingerprint(items), items=items, active=True,
+                     audio=wx_alert_state.audio_identity(audio_path),
+                     published_at=(NOW - timedelta(seconds=30)).isoformat())
+    state.update(fields)
+    wx_alert_state.write_state(wx_alert_state.state_path(data_dir), state)
+
+
 def use_gateway_station():
     """A station like KOGR: its own gateway, and every routine product. (A new station has neither until chosen.)"""
     config = WeatherConfig.load()
@@ -477,7 +513,7 @@ class DiagnosticsAlertsTests(TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix="isadoraair-wxdiag-")
         self.addCleanup(self.tmp.cleanup)
         self.data_dir = Path(self.tmp.name)
-        WeatherConfig.load()
+        confirm_alert_coverage()
 
     def snapshot(self):
         return get_weather_diagnostics(now=NOW, data_dir=self.data_dir)
@@ -787,7 +823,7 @@ class DiagnosticsWxAlertApplicabilityTests(TestCase):
         self.data_tmp = tempfile.TemporaryDirectory(prefix="isadoraair-wxdiag-alertdata-")
         self.addCleanup(self.data_tmp.cleanup)
         self.data_dir = Path(self.data_tmp.name)
-        WeatherConfig.load()
+        confirm_alert_coverage()
         self.category = make_category("WxAlert")
 
     def snapshot(self):
@@ -808,7 +844,14 @@ class DiagnosticsWxAlertApplicabilityTests(TestCase):
         path.write_bytes(b"id3")
         make_track(path, self.category, ready2air=ready2air)
         write_matching_provenance(self.data_dir, "WxAlert", path, alert_family="nws_watch_warning")
+        self.published_artifact = path
         return path
+
+    def _publish_record(self, amber=False):
+        write_coordinator_record(self.data_dir, audio_path=self.published_artifact, amber=amber)
+
+    def _record_without_publication(self, amber=False):
+        write_coordinator_record(self.data_dir, amber=amber)
 
     def test_no_active_alerts_and_artifact_absent_is_not_applicable(self):
         self._write_watch_warnings([])  # confirmed zero; AMBER left unconfigured (disabled)
@@ -827,30 +870,36 @@ class DiagnosticsWxAlertApplicabilityTests(TestCase):
         self.assertIsNotNone(fact.age_seconds)
 
     def test_active_weather_warning_and_artifact_ready_is_ready(self):
-        self._write_watch_warnings([{"event": "Tornado Warning", "text": "...", "text_core": "..."}])
+        self._write_watch_warnings([current_warning()])
         self._make_artifact(ready2air=True)
+        self._publish_record()
         snap = self.snapshot()
         self.assertEqual(snap.get("generated_artifact:wx_alert").state, "ready")
 
     def test_active_amber_alert_and_artifact_ready_is_ready(self):
         self._write_watch_warnings([])
         self._configure_amber(True, entries=[
-            {"identifier": "x1", "event": "Child Abduction Emergency", "text": "...", "text_core": "..."},
+            {"identifier": "x1", "event": "Child Abduction Emergency", "text": "Missing child.", "text_core": "Missing child.",
+             "expires": (NOW + timedelta(hours=2)).isoformat()},
         ])
         self._make_artifact(ready2air=True)
+        self._publish_record(amber=True)
         snap = self.snapshot()
         self.assertEqual(snap.get("generated_artifact:wx_alert").state, "ready")
 
     def test_active_alert_and_artifact_missing_is_needs_attention(self):
-        self._write_watch_warnings([{"event": "Tornado Warning", "text": "...", "text_core": "..."}])
+        self._write_watch_warnings([current_warning()])
+        self._record_without_publication()
         snap = self.snapshot()  # no file/Track created at all
         self.assertEqual(snap.get("generated_artifact:wx_alert").state, "needs_attention")
 
     def test_active_alert_and_track_missing_is_needs_attention(self):
-        self._write_watch_warnings([{"event": "Tornado Warning", "text": "...", "text_core": "..."}])
+        self._write_watch_warnings([current_warning()])
         path = self.library_root / "WxAlert" / "wx_alert.flac"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"id3")  # file present, no Track
+        self.published_artifact = path
+        self._publish_record()
         snap = self.snapshot()
         self.assertEqual(snap.get("generated_artifact:wx_alert").state, "needs_attention")
 
@@ -877,9 +926,10 @@ class DiagnosticsWxAlertApplicabilityTests(TestCase):
         self.assertEqual(snap.get("generated_artifact:wx_alert").state, "not_applicable")
 
     def test_amber_disabled_and_active_weather_alert_is_active(self):
-        self._write_watch_warnings([{"event": "Tornado Warning", "text": "...", "text_core": "..."}])
+        self._write_watch_warnings([current_warning()])
         self._configure_amber(False)
         self._make_artifact(ready2air=True)
+        self._publish_record()
         snap = self.snapshot()
         self.assertEqual(snap.get("generated_artifact:wx_alert").state, "ready")
 
@@ -1012,10 +1062,10 @@ class DiagnosticsFreshnessTests(TestCase):
         DiagnosticsWxAlertApplicabilityTests). A very old, currently-
         active alert artifact must still read `ready`, not `degraded`."""
         from weather.freshness import WX_FORECAST_FRESHNESS_SECONDS
-        write_json(self.data_dir / "active_watches_warnings.json", [
-            {"event": "Tornado Warning", "text": "...", "text_core": "..."},
-        ])
-        self._generated_artifact("WxAlert", "wx_alert.flac", WX_FORECAST_FRESHNESS_SECONDS * 10)
+        confirm_alert_coverage()
+        write_json(self.data_dir / "active_watches_warnings.json", [current_warning()])
+        path = self._generated_artifact("WxAlert", "wx_alert.flac", WX_FORECAST_FRESHNESS_SECONDS * 10)
+        write_coordinator_record(self.data_dir, audio_path=path)
         snap = self.snapshot()
         self.assertEqual(snap.get("generated_artifact:wx_alert").state, "ready")
 
