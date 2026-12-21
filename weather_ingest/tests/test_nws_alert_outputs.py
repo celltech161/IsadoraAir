@@ -92,8 +92,13 @@ class ExpiryDuringOutageTests(ExpiryHarness):
         self.assertEqual(nws_alerts.wx_alert_state._entry_deadline("nws", entry), NOW + timedelta(hours=1))
         self.at(NOW + timedelta(hours=1))
         beep, temperature, forecast = self.outputs()
-        self.assertEqual((beep, forecast), (True, ""))
+        self.assertEqual(beep, True)
         self.assertIn("Tornado Warning", temperature)
+        # (B4) The forecast no longer repeats the description, but the type's reminder continues in the
+        # stale-source wording, as the temperature announcement's does, until the event's end.
+        self.assertNotIn("Take shelter", forecast)
+        self.assertIn("According to the last update from the National Weather Service, a Tornado Warning remains in "
+                      "effect", forecast)
         self.at(NOW + timedelta(hours=9))
         self.assertEqual(self.outputs(), (False, "", ""))
 

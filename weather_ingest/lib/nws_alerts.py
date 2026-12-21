@@ -848,7 +848,8 @@ def _sync_directory(path):
 
 # ---------------- ROUTINE AUDIO WITH ALERT WORDS (bounded invalidation) ----------------
 #
-# A routine Weather product (the temperature with its alert reminders, a forecast with the alert descriptions) is
+# A routine Weather product (the temperature with its alert reminders, a forecast with the alert descriptions -- or,
+# for an alert with no description of its own, its short reminder) is
 # rendered on its own schedule -- a forecast only a few times a day -- and airs in rotation until the next render.
 # Each records the alert lines it spoke; after every NWS poll, a product whose recorded lines are no longer what it
 # would say now is rendered again at once (see update_local_wx_data._refresh_routine_products), so an ended,
@@ -860,26 +861,69 @@ HEADLINES, DESCRIPTIONS = "headlines", "descriptions"
 ROUTINE_SCRIPTS = ("current_temp.py", "wx_forecast.py")       # the only scripts a record may name
 
 
+DESCRIPTION, REMINDER = "description", "reminder"
+
+
+def forecast_lines(entries, now):
+    """``[(DESCRIPTION | REMINDER, line)]`` in snapshot order: what a forecast says of the NWS alerts in effect now.
+    This one selection renders the forecast and decides whether a recorded one is outdated.
+
+    An alert whose full description is current is read by it (siblings with one text once; segments with their own
+    openings), and never also by its reminder.  One with no description of its own -- its type is not announced, so
+    only a short reminder was composed -- says that reminder, in the wording for what is current: its own, or, when
+    the last NWS message has expired without a newer one, the stale-source wording.  A description that has lapsed
+    falls back to the same wording when the type has a reminder, else is left out.  Each line once, so segments with
+    other deadlines or areas (other wording) each keep theirs.  Only a record of this module has reminders; an older
+    entry has none."""
+    described = {id(entry) for entry in effective_entries(entries, now)}
+    segments, spoken, result = set(), set(), []
+    for entry in entries or ():
+        if not isinstance(entry, dict):
+            continue
+        if id(entry) in described:                        # (effective_entries: in effect, description current)
+            if _text(entry.get("text_core")):
+                result.append((DESCRIPTION, wx_alert_state.nws_segment_text(entry["text_core"], entry.get("key"),
+                                                                         segments)))
+            continue
+        if not in_effect(entry, now):
+            continue
+        current = detail_current(entry, now)
+        if _text(entry.get("text")) and current:
+            continue                                      # a sibling's text, read once, says it
+        if not is_record(entry):
+            continue
+        line = _text(entry.get("reminder") if current else entry.get("reminder_stale"))
+        if line and line not in spoken:
+            spoken.add(line)
+            result.append((REMINDER, line))
+    return result
+
+
 def routine_lines(kind, entries, now):
     """The alert lines a routine product of ``kind`` says now: the current reminders (temperature) or the text of
-    every current description (forecast)."""
+    every current description (forecast; its short reminders are ``routine_reminders``)."""
     if kind == HEADLINES:
         return current_headlines(entries, now)
-    seen = set()
-    return [wx_alert_state.nws_segment_text(e["text_core"], e.get("key"), seen)
-            for e in effective_entries(entries, now) if _text(e.get("text_core"))]
+    return [line for what, line in forecast_lines(entries, now) if what == DESCRIPTION]
 
 
-def record_alert_words(data_dir, product, kind, lines, argv, *, amber=(), amber_until=None):
-    """After ``product`` delivered audio containing ``lines`` (NWS) and ``amber`` (AMBER-family), record them with
-    the command that renders it again.  ``amber_until`` is when the first AMBER line expires, kept so that the
+def routine_reminders(entries, now):
+    """The short reminders a forecast says now, for the alerts that have no description of their own."""
+    return [line for what, line in forecast_lines(entries, now) if what == REMINDER]
+
+
+def record_alert_words(data_dir, product, kind, lines, argv, *, amber=(), amber_until=None, reminders=()):
+    """After ``product`` delivered audio containing ``lines`` (NWS descriptions or, for the temperature, reminders),
+    ``reminders`` (a forecast's short reminders) and ``amber`` (AMBER-family), record them with the command that
+    renders it again.  ``amber_until`` is when the first AMBER line expires, kept so that the
     audio is still found outdated once that passes and the snapshot cannot be read."""
     if kind not in (HEADLINES, DESCRIPTIONS) or not argv or argv[0] not in ROUTINE_SCRIPTS:
         raise ValueError(f"not a routine product: {product} {argv}")
     directory = Path(data_dir) / ALERT_WORDS_DIRNAME
     directory.mkdir(parents=True, exist_ok=True)
     wx_alert_state.write_state(directory / f"{product}.json",
-                               {"product": product, "kind": kind, "lines": list(lines), "amber": list(amber),
+                               {"product": product, "kind": kind, "lines": list(lines), "reminders": list(reminders),
+                                "amber": list(amber),
                                 "amber_until": (wx_alert_state.format_ts(amber_until)
                                                 if amber and amber_until is not None else None),
                                 "argv": list(argv)})
@@ -889,8 +933,8 @@ def forget_alert_words(data_dir, product):
     """``product`` was turned off: its last audio is no longer this station's concern, so it is not rendered again."""
     path = Path(data_dir) / ALERT_WORDS_DIRNAME / f"{product}.json"
     record, _error = wx_alert_state.read_state(path)
-    if record and (record.get("lines") or record.get("amber")):
-        wx_alert_state.write_state(path, {**record, "lines": [], "amber": [], "amber_until": None})
+    if record and (record.get("lines") or record.get("reminders") or record.get("amber")):
+        wx_alert_state.write_state(path, {**record, "lines": [], "reminders": [], "amber": [], "amber_until": None})
 
 
 def _amber_outdated(record, spoken, enabled, snapshot, status, now):
@@ -920,13 +964,18 @@ def stale_routine_products(data_dir, now, *, nws_enabled=True, amber_enabled=Tru
         if not record or record.get("kind") not in (HEADLINES, DESCRIPTIONS):
             continue
         lines, spoken_amber = record.get("lines"), record.get("amber")
-        if not lines and not spoken_amber:
+        reminders = record.get("reminders") if isinstance(record.get("reminders"), list) else []   # an older record has none
+        if not lines and not reminders and not spoken_amber:
             continue
         argv = record.get("argv")
         if not isinstance(argv, list) or not argv or argv[0] not in ROUTINE_SCRIPTS or not all(
                 isinstance(a, str) for a in argv):
             continue
+        # A description (or a temperature reminder) is outdated when what is current differs.  A forecast's short
+        # reminder is outdated when it is no longer current; a newly current one waits for the product's next
+        # scheduled or manual render rather than rendering a forecast for each incoming advisory.
         if ((lines and lines != (routine_lines(record["kind"], entries, now) if nws_enabled else []))
+                or (reminders and not set(reminders) <= set(routine_reminders(entries, now) if nws_enabled else ()))
                 or (spoken_amber and _amber_outdated(record, spoken_amber, amber_enabled, amber, amber_status, now))):
             stale.append((str(record.get("product") or path.stem), argv))
     return stale

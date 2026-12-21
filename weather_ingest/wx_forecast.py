@@ -593,17 +593,18 @@ _ALERT_CONNECTORS = ("And,", "Also,", "In addition,")
 
 
 ALERT_LINES = []          # the alert descriptions the forecast being built speaks (recorded after delivery)
+ALERT_REMINDERS = []      # and the short reminders of the alerts that have no description of their own
 AMBER_LINES = []          # and its AMBER-family descriptions
 AMBER_UNTIL = None        # when the first of those expires
 
 def _build_alert_block():
-    """Read active watches/warnings and format the description-only
-    variant of each as a single string ready to append to the
-    forecast body. Returns "" (no block, no transition phrase) if
-    there are no active alerts. The snapshot outlives an NWS outage, so
-    every entry's own end is applied here."""
-    global ALERT_LINES
-    ALERT_LINES = []
+    """Read active watches/warnings and format each alert's description -- or, for one with no description of its own
+    (its type is reminded but not announced), its short reminder -- as a single string ready to append to the
+    forecast body (nws_alerts.forecast_lines, the selection the outdated-audio check shares). Returns "" (no block,
+    no transition phrase) if there are none. The snapshot outlives an NWS outage, so every entry's own end is
+    applied here."""
+    global ALERT_LINES, ALERT_REMINDERS
+    ALERT_LINES, ALERT_REMINDERS = [], []
     if not nws_alerts.outputs_enabled(CFG) or not os.path.exists(WATCHWARN_FILE):
         return ""
     try:
@@ -613,11 +614,12 @@ def _build_alert_block():
         log(f"Could not read {WATCHWARN_FILE}: {e}")
         return ""
 
-    cores = []
+    chosen = []
     if isinstance(entries, list):
-        cores = nws_alerts.routine_lines(nws_alerts.DESCRIPTIONS, [e for e in entries if isinstance(e, dict)],
-                                         datetime.now(timezone.utc))
-    ALERT_LINES = list(cores)
+        chosen = nws_alerts.forecast_lines([e for e in entries if isinstance(e, dict)], datetime.now(timezone.utc))
+    cores = [line for _what, line in chosen]
+    ALERT_LINES = [line for what, line in chosen if what == nws_alerts.DESCRIPTION]
+    ALERT_REMINDERS = [line for what, line in chosen if what == nws_alerts.REMINDER]
 
     if not cores:
         return ""
@@ -850,7 +852,7 @@ def _produce(args, report):
                 nws_alerts.record_alert_words(DATA_DIR, f"wx_forecast-{args.mode}", nws_alerts.DESCRIPTIONS,
                                               ALERT_LINES,
                                               ["wx_forecast.py", "--mode", args.mode, "--voice", args.voice],
-                                              amber=AMBER_LINES, amber_until=AMBER_UNTIL)
+                                              amber=AMBER_LINES, amber_until=AMBER_UNTIL, reminders=ALERT_REMINDERS)
             except Exception as e:  # the next poll then has nothing to compare: the audio stays until its next render
                 log(f"Could not record the alert lines of the forecast: {e}")
 
