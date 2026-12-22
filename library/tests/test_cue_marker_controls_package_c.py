@@ -504,7 +504,9 @@ class TrustAndReanalyzeTests(_Controls):
         for retired in ("refreshWaveformOnly", "pollRefresh", "REFRESH_KEY", "/refresh-waveform/", "sessionStorage"):
             self.assertNotIn(retired, source)
         reanalyze = source[source.index("async function reanalyzeTrack"):source.index("// --- Fast cue-point repick")]
-        self.assertIn("data.outcome", reanalyze)                         # reports what actually happened
-        self.assertIn("data.waveform.regenerated", reanalyze)            # reloads only an installed waveform
+        self.assertIn("/reanalyze/", reanalyze)
+        self.assertNotIn("loadWaveform", reanalyze)                      # R7: a request installs nothing ...
+        follow = source[source.index("async function followAnalysis"):source.index("async function reanalyzeTrack")]
+        self.assertIn("job.state === 'completed'", follow)               # ... only a completed job redraws
         click = source[source.index("function onWaveformClick"):source.index("async function loadWaveform")]
         self.assertNotIn("fetch(", click)                              # a click seeks/places; it never approves

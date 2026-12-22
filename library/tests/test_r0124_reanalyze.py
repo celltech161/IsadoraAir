@@ -5,10 +5,12 @@ not regenerated; cue points applied, kept or refused) -- including the KOGR Trac
 the analyzer decodes the file but the stricter decoded-audio identity cannot be established.
 
 Real audio is generated into per-test temporary directories; Track 35884's file is never used. No
-station media, waveform, database or service is touched."""
+station media, waveform, database or service is touched.
+
+R7: the request only creates a durable job; ``analyze`` here is the request plus one worker run, and reports
+the job's recorded outcome."""
 import hashlib
 import json
-from datetime import datetime, timedelta, timezone as datetime_timezone
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,6 +45,21 @@ class _Reanalyze(_Base):
                                     content_type="application/json")
         return response.status_code, response.json()
 
+    def analyze(self, track, **body):
+        """Reanalyze Track as the operator sees it: ``(job state, what the job recorded)``."""
+        status, answer = self.post(track, **body)
+        self.assertEqual((status, answer["outcome"]), (202, "queued"), answer)
+        call_command("analyze_tracks", stdout=StringIO())
+        job = self.client.get(f"/api/tracks/{track.pk}/analysis/").json()
+        result = job["result"]
+        verdict = waveform_cache.validate(Track.objects.get(pk=track.pk))
+        outcome = result.get("outcome", "not_regenerated")
+        return job["state"], {
+            "outcome": outcome, "cue_markers": result.get("cue_markers"), "reason": job.get("reason", ""),
+            "waveform": {"regenerated": outcome in ("verified", "unverified"), "audio_verified": outcome == "verified",
+                         "status": verdict.status, "displayable": verdict.displayable, "trusted": verdict.trusted,
+                         "audio_problem": result.get("audio_problem", ""), "error": result.get("waveform_error", "")}}
+
     def lock(self, track, **values):
         result = cue_markers.operator_edit(track.pk, expected_revision=_row(track.pk)["cue_marker_revision"],
                                            user=self.user, values=values)
@@ -59,8 +76,8 @@ class Track35884Tests(_Reanalyze):
         self.lock(track, **{CUE_IN: 0.4, NEXT: 2.2})                          # both locked by the operator
         sha, state = _sha(track.filepath), _row(track.pk)["cue_marker_state"]
         with self.unverifiable():
-            status, body = self.post(track)
-        self.assertEqual(status, 200, body)
+            status, body = self.analyze(track)
+        self.assertEqual(status, "completed", body)
         self.assertEqual(body["outcome"], "unverified")
         waveform = body["waveform"]
         self.assertEqual((waveform["regenerated"], waveform["audio_verified"], waveform["status"],
@@ -81,8 +98,8 @@ class Track35884Tests(_Reanalyze):
     def test_no_audio_revision_is_recorded_for_markers_calculated_from_unidentified_audio(self):
         track = self.track(analyzed=False)                                    # nothing protected yet
         with self.unverifiable():
-            status, body = self.post(track)
-        self.assertEqual((status, body["outcome"]), (200, "unverified"))
+            status, body = self.analyze(track)
+        self.assertEqual((status, body["outcome"]), ("completed", "unverified"))
         entry = _row(track.pk)["cue_marker_state"][NEXT]
         self.assertEqual((entry["source"], entry["audio_revision"]), ("analysis", None))
 
@@ -93,8 +110,8 @@ class MarkerProtectionTests(_Reanalyze):
         self.lock(track, **{CUE_IN: 0.4, NEXT: 2.2})
         self.lock(track, **{CUE_IN: 0.3})                                     # some approval history too
         before = _row(track.pk)
-        status, body = self.post(track)
-        self.assertEqual((status, body["outcome"]), (200, "verified"))
+        status, body = self.analyze(track)
+        self.assertEqual((status, body["outcome"]), ("completed", "verified"))
         after = _row(track.pk)
         self.assertEqual((after[CUE_IN], after[NEXT]), (0.3, 2.2))
         self.assertEqual(after["cue_marker_state"], before["cue_marker_state"])   # protection and history intact
@@ -109,8 +126,8 @@ class MarkerProtectionTests(_Reanalyze):
                                           values={locked: 0.2 if locked == CUE_IN else 2.9}, unlock=[free]
                                           if free == CUE_IN else [])
                 before = _row(track.pk)
-                status, body = self.post(track)
-                self.assertEqual((status, body["outcome"]), (200, "verified"))
+                status, body = self.analyze(track)
+                self.assertEqual((status, body["outcome"]), ("completed", "verified"))
                 after = _row(track.pk)
                 self.assertEqual(after[locked], before[locked])
                 self.assertEqual(after["cue_marker_state"][locked], before["cue_marker_state"][locked])
@@ -124,8 +141,8 @@ class MarkerProtectionTests(_Reanalyze):
 
     def test_c_nothing_locked_detects_both_as_before(self):
         track = self.track(analyzed=False)
-        status, body = self.post(track)
-        self.assertEqual((status, body["outcome"]), (200, "verified"))
+        status, body = self.analyze(track)
+        self.assertEqual((status, body["outcome"]), ("completed", "verified"))
         row = _row(track.pk)
         self.assertAlmostEqual(row[CUE_IN], 0.5, delta=0.1)
         self.assertAlmostEqual(row[NEXT], 2.5, delta=0.1)
@@ -135,7 +152,7 @@ class MarkerProtectionTests(_Reanalyze):
         self.lock(track, cue_out_seconds=2.95, intro_until_seconds=0.9, sweep_start_seconds=1.0,
                   outro_starts_seconds=2.4, hook_in_seconds=1.2, hook_out_seconds=1.8)
         before = _row(track.pk)
-        self.post(track)
+        self.analyze(track)
         after = _row(track.pk)
         for name in OTHER_SIX:
             self.assertEqual((after[name], after["cue_marker_state"][name]), (before[name], before["cue_marker_state"][name]))
@@ -149,8 +166,8 @@ class MarkerProtectionTests(_Reanalyze):
             cue_markers.operator_edit(track.pk, expected_revision=0, user=self.user, values={NEXT: 1.5})
             return pcm
         with patch.object(analyze_tracks, "decode_audio_to_pcm", side_effect=decode_and_meanwhile_edit):
-            status, body = self.post(track)
-        self.assertEqual((status, body["outcome"]), (200, "verified"))      # the waveform still regenerated
+            status, body = self.analyze(track)
+        self.assertEqual((status, body["outcome"]), ("completed", "verified"))      # the waveform still regenerated
         self.assertIn("stale", body["cue_markers"]["conflict"])               # ... the calculation was refused
         self.assertEqual(_row(track.pk)[NEXT], 1.5)
 
@@ -158,7 +175,7 @@ class MarkerProtectionTests(_Reanalyze):
         track = self.track()
         with cue_markers._authorized():
             Track.objects.filter(pk=track.pk).update(next_start_seconds=2.2)  # pre-r0123 value, no state
-        status, body = self.post(track)
+        status, body = self.analyze(track)
         self.assertEqual(body["cue_markers"]["preserved"], {CUE_IN: "legacy", NEXT: "legacy"})
         row = _row(track.pk)
         self.assertEqual((row[CUE_IN], row[NEXT], row["cue_marker_state"]), (0.0, 2.2, {}))
@@ -169,8 +186,8 @@ class MarkerProtectionTests(_Reanalyze):
         old, sha = self.cache(track).read_bytes(), _sha(track.filepath)
         with patch.object(waveform_cache, "promote",
                           side_effect=waveform_cache.PromotionRefused("superseded", "injected promotion failure")):
-            status, body = self.post(track)
-        self.assertEqual(status, 200)
+            status, body = self.analyze(track)
+        self.assertEqual(status, "completed")
         self.assertEqual((body["outcome"], body["waveform"]["regenerated"]), ("not_regenerated", False))
         self.assertIn("injected promotion failure", body["waveform"]["error"])
         self.assertEqual((self.cache(track).read_bytes(), _sha(track.filepath)), (old, sha))
@@ -183,8 +200,8 @@ class MarkerProtectionTests(_Reanalyze):
         old, source_sha = self.cache(track).read_bytes(), _sha(track.filepath)
         before = _row(track.pk)
         with patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", return_value=b""):
-            status, body = self.post(track)
-        self.assertEqual(status, 200, body)
+            status, body = self.analyze(track)
+        self.assertEqual(status, "completed", body)
         self.assertEqual((body["outcome"], body["waveform"]["regenerated"]),
                          ("not_regenerated", False))
         self.assertIn("displayable waveform", body["waveform"]["error"])
@@ -201,9 +218,9 @@ class MarkerProtectionTests(_Reanalyze):
         reason = "publication failed at /srv/private/Station Audio/O'Brien/1.json\n" + "x" * 500
         with patch.object(waveform_cache, "promote",
                           side_effect=waveform_cache.PromotionRefused("failed", reason)):
-            status, body = self.post(track)
+            status, body = self.analyze(track)
         error = body["waveform"]["error"]
-        self.assertEqual((status, body["outcome"]), (200, "not_regenerated"))
+        self.assertEqual((status, body["outcome"]), ("completed", "not_regenerated"))
         self.assertNotIn("/srv/private", error)
         self.assertNotIn("Station Audio", error)
         self.assertNotIn("O'Brien", error)
@@ -218,8 +235,8 @@ class MarkerProtectionTests(_Reanalyze):
         verdict = SimpleNamespace(displayable=False, status="incomplete", trusted=False)
         with patch.object(analyze_tracks, "analyze_one_track", return_value=outcome), \
                 patch.object(waveform_cache, "validate", return_value=verdict):
-            status, body = self.post(track)
-        self.assertEqual((status, body["outcome"]), (200, "not_regenerated"))
+            status, body = self.analyze(track)
+        self.assertEqual((status, body["outcome"]), ("completed", "not_regenerated"))
         self.assertEqual(body["waveform"]["error"], "the installed waveform is not displayable")
         self.assertNotIn("previous waveform", body["waveform"]["error"])
 
@@ -227,11 +244,11 @@ class MarkerProtectionTests(_Reanalyze):
         track = self.track()
         self.lock(track, **{CUE_IN: 0.4})
         self.lock(track, **{CUE_IN: 0.45})
-        self.post(track)
+        self.analyze(track)
         first = _row(track.pk)
         for _ in range(2):
-            status, body = self.post(track)
-            self.assertEqual((status, body["outcome"]), (200, "verified"))
+            status, body = self.analyze(track)
+            self.assertEqual((status, body["outcome"]), ("completed", "verified"))
         again = _row(track.pk)
         self.assertEqual((again["cue_marker_state"], again["cue_marker_revision"]),
                          (first["cue_marker_state"], first["cue_marker_revision"]))
@@ -243,8 +260,8 @@ class MarkerProtectionTests(_Reanalyze):
         track = self.track()
         old = self.cache(track).read_bytes()
         Path(track.filepath).write_bytes(b"not audio " * 200)
-        status, body = self.post(track)
-        self.assertEqual((status, body["outcome"]), (400, "not_regenerated"))
+        status, body = self.analyze(track)
+        self.assertEqual((status, body["outcome"]), ("retry", "not_regenerated"))
         self.assertEqual(self.cache(track).read_bytes(), old)
 
 
@@ -277,19 +294,18 @@ class PreservationTests(_Reanalyze):
         self.assertIn("editedCueMarkers()", handler)
         self.assertIn("before reanalyzing", handler)
 
-    def test_the_page_treats_queued_as_pending_and_displays_safe_failure_detail(self):
+    def test_the_page_follows_the_job_and_displays_safe_failure_detail(self):
         source = (Path(__file__).resolve().parents[2] / "library/templates/library/track_detail.html").read_text()
         handler = source[source.index("async function reanalyzeTrack"):source.index("// --- Fast cue-point repick")]
-        self.assertIn("resp.status === 202 && data.outcome === 'queued'", handler)
-        self.assertIn("background analyzer will attempt reanalysis", source)
-        self.assertNotIn("background analyzer will regenerate", source)
-        queued = handler.index("data.outcome === 'queued'")
-        redraw = handler.index("loadWaveform()")
-        self.assertLess(queued, redraw)
-        self.assertIn("data.waveform.error", handler)
-        self.assertIn("slice(0, 300)", handler)
-        self.assertIn("textContent", source[source.index("function reanalyzeStatus"):handler.index("async function")
-                                            + source.index("async function reanalyzeTrack")])
+        self.assertIn("resp.status !== 202", handler)
+        self.assertNotIn("loadWaveform()", handler)                # a request redraws nothing
+        follow = source[source.index("async function followAnalysis"):source.index("async function reanalyzeTrack")]
+        self.assertLess(follow.index("job.state === 'completed'"), follow.index("adoptAnalysis()"))
+        self.assertIn("result.waveform_error", source)
+        self.assertIn("slice(0, 300)", source)
+        show = source[source.index("function reanalyzeStatus"):source.index("function describeMarkerResult")]
+        self.assertIn("textContent", show)
+        self.assertNotIn("innerHTML", show)
 
 
 class LongFormQueueTests(_Reanalyze):
@@ -300,16 +316,14 @@ class LongFormQueueTests(_Reanalyze):
         Track.objects.filter(pk=track.pk).update(duration_seconds=self.LONG_SECONDS)
         return Track.objects.get(pk=track.pk)
 
-    def test_only_positive_finite_durations_through_900_seconds_run_synchronously(self):
+    def test_every_duration_is_queued(self):
         for label, duration in (("240", 240), ("900", 900)):
             with self.subTest(duration=duration):
-                track = self.track(name=f"sync-{label}.flac")
+                track = self.track(name=f"short-{label}.flac")
                 Track.objects.filter(pk=track.pk).update(duration_seconds=duration)
-                track.refresh_from_db()
-                with patch.object(cue_markers, "request_analysis", wraps=cue_markers.request_analysis) as queued:
+                with patch.object(analyze_tracks, "analyze_one_track", side_effect=AssertionError("decoded in request")):
                     status, body = self.post(track)
-                self.assertEqual((status, body["outcome"]), (200, "verified"))
-                queued.assert_not_called()
+                self.assertEqual((status, body["analysis"]["state"]), (202, "pending"))
 
     def test_long_track_queues_promptly_without_decode_and_changes_no_media_or_markers(self):
         track = self.long_track()
@@ -317,9 +331,8 @@ class LongFormQueueTests(_Reanalyze):
         with patch.object(analyze_tracks, "analyze_one_track", side_effect=AssertionError("decoded in request")):
             status, body = self.post(track)
         self.assertEqual((status, body["outcome"], body["queued"]), (202, "queued", True))
-        self.assertIn("background analyzer", body["message"])
         after = _row(track.pk)
-        self.assertIsNotNone(after["analysis_requested_at"])
+        self.assertEqual(track.analysis_job.state, "pending")
         for name in (*cue_markers.MARKERS, "cue_marker_state", "cue_marker_revision"):
             self.assertEqual(after[name], before[name], name)
         self.assertEqual((self.cache(track).read_bytes(), _sha(track.filepath)), (old_cache, source_sha))
@@ -341,31 +354,23 @@ class LongFormQueueTests(_Reanalyze):
                         patch.object(analyze_tracks, "decode_audio_to_pcm_stereo") as stereo_decode:
                     status, body = self.post(track)
                 self.assertEqual((status, body["outcome"], body["queued"]), (202, "queued", True))
-                self.assertIn("will attempt reanalysis", body["message"])
-                self.assertNotIn("will regenerate", body["message"])
                 mono_decode.assert_not_called()
                 stereo_decode.assert_not_called()
                 after = _row(track.pk)
-                self.assertIsNotNone(after["analysis_requested_at"])
+                self.assertEqual(track.analysis_job.state, "pending")
                 for name in (*cue_markers.MARKERS, "cue_marker_state", "cue_marker_revision"):
                     self.assertEqual(after[name], before[name], name)
                 self.assertEqual((self.cache(track).read_bytes(), _sha(track.filepath)),
                                  (old_cache, source_sha))
 
-    def test_repeated_click_refreshes_the_request_generation_without_claiming_success(self):
+    def test_repeated_clicks_join_one_job_without_claiming_success(self):
         track = self.long_track()
-        one = self.post(track)
-        first = _row(track.pk)["analysis_requested_at"]
-        # Give the second click a deliberately older stored generation so
-        # the assertion does not depend on wall-clock or database precision.
-        Track.objects.filter(pk=track.pk).update(
-            analysis_requested_at=first - timedelta(seconds=1),
-        )
-        two = self.post(track)
-        second = _row(track.pk)["analysis_requested_at"]
-        self.assertEqual((one[0], one[1]["outcome"], two[0], two[1]["outcome"]),
-                         (202, "queued", 202, "queued"))
-        self.assertGreater(second, first)
+        one, two = self.post(track), self.post(track)
+        self.assertEqual((one[0], one[1]["outcome"], two[0], two[1]["outcome"]), (202, "queued", 202, "queued"))
+        self.assertEqual((track.analysis_job.state, track.analysis_job.request_serial), ("pending", 2))
+        with patch.object(analyze_tracks, "analyze_one_track", wraps=analyze_tracks.analyze_one_track) as analyze:
+            call_command("analyze_tracks", stdout=StringIO())
+        analyze.assert_called_once()
 
     def test_queued_standard_analysis_regenerates_and_preserves_locked_markers(self):
         track = self.long_track()
@@ -385,26 +390,27 @@ class LongFormQueueTests(_Reanalyze):
         self.assertNotEqual(self.cache(track).read_bytes(), old_cache)
         self.assertTrue(waveform_cache.validate(Track.objects.get(pk=track.pk)).trusted)
 
-    def test_a_newer_request_survives_an_older_background_analysis(self):
-        track = self.long_track()
-        first = datetime(2026, 10, 31, 12, 0, tzinfo=datetime_timezone.utc)
-        second = first + timedelta(seconds=1)
-        with patch.object(cue_markers.timezone, "now", return_value=first):
-            self.assertEqual(self.post(track)[0], 202)
-        real_decode = analyze_tracks.decode_audio_to_pcm
-        requested = False
+    def test_a_request_made_during_an_analysis_gets_its_own(self):
+        """Both ways of asking: another click, and the column any producer may write."""
+        for producer in (False, True):
+            with self.subTest(producer=producer):
+                track = self.long_track(name=f"again-{producer}.flac")
+                self.assertEqual(self.post(track)[0], 202)
+                real, calls = analyze_tracks.decode_audio_to_pcm, []
 
-        def decode_and_request_again(path, rate):
-            nonlocal requested
-            if not requested:
-                requested = True
-                with patch.object(cue_markers.timezone, "now", return_value=second):
-                    cue_markers.request_analysis(Track.objects.filter(pk=track.pk))
-            return real_decode(path, rate)
-
-        with patch.object(analyze_tracks, "decode_audio_to_pcm", side_effect=decode_and_request_again):
-            call_command("analyze_tracks", stdout=StringIO())
-        self.assertEqual(_row(track.pk)["analysis_requested_at"], second)
+                def decode_and_request_again(path, rate):
+                    calls.append(path)
+                    if len(calls) == 1:
+                        if producer:
+                            cue_markers.request_analysis(Track.objects.filter(pk=track.pk))
+                        else:
+                            self.post(track)
+                    return real(path, rate)
+                with patch.object(analyze_tracks, "decode_audio_to_pcm", side_effect=decode_and_request_again):
+                    call_command("analyze_tracks", stdout=StringIO())
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(Track.objects.get(pk=track.pk).analysis_job.state, "completed")
+                self.assertIsNone(_row(track.pk)["analysis_requested_at"])
 
     def test_terminal_background_decode_failure_keeps_cache_and_does_not_retry_forever(self):
         track = self.long_track()
@@ -419,24 +425,21 @@ class LongFormQueueTests(_Reanalyze):
         for name in (*cue_markers.MARKERS, "cue_marker_state", "cue_marker_revision"):
             self.assertEqual(after[name], before[name], name)
 
-    def test_queued_override_is_rejected_instead_of_silently_ignored(self):
-        track = self.long_track()
-        status, body = self.post(track, override=[NEXT], confirm=True)
-        self.assertEqual(status, 400)
-        self.assertIn("cannot override", body["error"])
-        self.assertIsNone(_row(track.pk)["analysis_requested_at"])
-
-    def test_background_service_keeps_the_established_unlimited_oneshot_configuration(self):
+    def test_background_service_is_a_oneshot_that_removes_the_wake_file_first(self):
         unit = (Path(__file__).resolve().parents[2] / "deploy/isadoraair-analyze.service").read_text()
         self.assertEqual(unit, """[Unit]
 Description=IsadoraAir background track analysis (waveform + cue points for any unanalyzed track)
 After=network.target postgresql.service
+# Started by isadoraair-analyze.path for each request: a start limit would stop the watcher itself.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
 User=@@ISA_USER@@
 Group=@@ISA_USER@@
 WorkingDirectory=@@ISA_ROOT@@
+# Before anything can fail: a wake file left in place would start this again at once, for ever.
+ExecStartPre=-/usr/bin/rm -f /run/isadoraair/analysis.wake
 ExecStart=@@ISA_ROOT@@/venv/bin/python @@ISA_ROOT@@/manage.py analyze_tracks
 EnvironmentFile=@@ISA_ROOT@@/.env
 """)

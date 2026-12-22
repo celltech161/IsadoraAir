@@ -7,6 +7,7 @@ at one of them; no station media, waveform, database or service is touched (the 
 inside the test sandbox)."""
 import hashlib
 import json
+from io import StringIO
 import os
 import subprocess
 import sys
@@ -17,6 +18,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
+from django.core.management import call_command
 from django.test import Client, TestCase, override_settings
 
 from library.management.commands import analyze_tracks, check_waveform_integrity
@@ -579,7 +581,9 @@ class TrustedRepickTests(_Base):
                                   values={"next_start_seconds": 2.0})                     # locked by the operator
         self.assertEqual(self.client.post(f"/api/tracks/{track.pk}/repick-cue-points/").status_code, 409)  # legacy
         reanalyzed = self.client.post(f"/api/tracks/{track.pk}/reanalyze/")       # r0124: the one waveform action
-        self.assertEqual((reanalyzed.status_code, reanalyzed.json()["outcome"]), (200, "verified"))
+        self.assertEqual((reanalyzed.status_code, reanalyzed.json()["outcome"]), (202, "queued"))
+        call_command("analyze_tracks", stdout=StringIO())                         # R7: the background worker
+        self.assertEqual(Track.objects.get(pk=track.pk).analysis_job.result["outcome"], "verified")
         self.assertEqual(_row(track.pk)["next_start_seconds"], 2.0)                # kept by reanalysis too
         rev = _row(track.pk)["cue_marker_revision"]
         cue_markers.apply_calculation(track.pk, {"cue_in_seconds": 0.0}, basis_revision=rev,

@@ -35,7 +35,7 @@ class AnalyzeTracksSelectionTests(TestCase):
         self.analyze.assert_not_called()
         self.load.assert_not_called()
 
-    def test_requested_and_unanalyzed_tracks_share_one_lookup_in_id_order(self):
+    def test_requested_and_unanalyzed_tracks_share_one_lookup_and_the_unanalyzed_one_is_first(self):
         self.make_track("complete.flac", next_start_seconds=25)
         requested = self.make_track("requested.flac", next_start_seconds=25, analysis_requested_at=timezone.now())
         unanalyzed = self.make_track("unprocessed.flac")
@@ -43,7 +43,7 @@ class AnalyzeTracksSelectionTests(TestCase):
         self.assertIn("Done. Analyzed: 2, skipped: 0", output)
         self.load.assert_called_once_with()
         first, second = self.analyze.call_args_list
-        self.assertEqual([first.args[0][0], second.args[0][0]], [requested.pk, unanalyzed.pk])
+        self.assertEqual([first.args[0][0], second.args[0][0]], [unanalyzed.pk, requested.pk])
         self.assertFalse(first.args[3])
         self.assertFalse(second.args[3])
         artist_names = first.kwargs["existing_artist_names_casefolded"]

@@ -22,7 +22,7 @@ from django.utils import timezone
 
 from authz.models import Capability
 from library.management.commands import analyze_tracks, sync_track_file
-from library.models import AnalysisConfig, Artist, Category, CategoryKind, Track
+from library.models import AnalysisConfig, Artist, Category, CategoryKind, Track, TrackAnalysisJob
 from library.services import audio_identity, cue_markers, stereo_analysis, waveform_cache
 
 
@@ -325,20 +325,17 @@ class PublicationTests(TransactionTestCase):
         actual_transcode = analyze_tracks.transcode_lossless_to_flac
 
         def relocate(*args):
-            self.path.rename(moved)
+            if self.path.exists():
+                self.path.rename(moved)
             Track.objects.filter(pk=self.track.pk).update(filepath=str(moved), filename=moved.name)
             return actual_transcode(*args)
 
         with patch.object(analyze_tracks, "transcode_lossless_to_flac", side_effect=relocate):
-            first_poll = StringIO()
-            call_command("analyze_tracks", stdout=first_poll)
-        self.assertIn("Analyzed: 0, skipped: 1", first_poll.getvalue())
-        self.track.refresh_from_db()
-        self.assertEqual(self.track.analysis_requested_at, request_time)
-        self.assertEqual(self.cache.read_bytes(), before)
-        second_poll = StringIO()
-        call_command("analyze_tracks", stdout=second_poll)
-        self.assertIn("Analyzed: 1, skipped: 0", second_poll.getvalue())
+            poll = StringIO()
+            call_command("analyze_tracks", stdout=poll)
+        # R7: the same run tries the Track again at its new place.
+        self.assertIn("Analyzed: 1, skipped: 1", poll.getvalue())
+        self.assertNotEqual(self.cache.read_bytes(), before)
         self.track.refresh_from_db()
         self.assertIsNone(self.track.analysis_requested_at)
         self.assertTrue(waveform_cache.validate(self.track).trusted)
@@ -362,17 +359,20 @@ class PublicationTests(TransactionTestCase):
         self.assertIsNone(self.track.analysis_requested_at)
         self.assertIsNotNone(self.track.next_start_seconds)
 
-    def test_stable_invalid_media_without_next_start_stays_eligible_after_request_clears(self):
+    def test_stable_invalid_media_without_next_start_is_given_up_not_retried_for_ever(self):
         self.path.write_bytes(b"invalid audio")
         Track.objects.filter(pk=self.track.pk).update(analysis_requested_at=timezone.now())
-        for _ in range(2):
+        for found, state in ((1, "retry"), (0, "retry"), (1, "failed"), (0, "failed"), (0, "failed")):
             output = StringIO()
             call_command("analyze_tracks", stdout=output)
-            self.assertIn("Analyzed: 0, skipped: 1", output.getvalue())
+            self.assertIn(f"Found {found} tracks", output.getvalue())
             self.track.refresh_from_db()
+            self.assertEqual(self.track.analysis_job.state, state)
             self.assertIsNone(self.track.analysis_requested_at)
             self.assertIsNone(self.track.next_start_seconds)
             self.assertFalse(self.cache.exists())
+            if found == 0 and state == "retry":                     # the one retry's delay passes
+                TrackAnalysisJob.objects.update(next_attempt_at=timezone.now())
 
     def test_publication_failure_and_database_failure_restore_previous_cache_and_markers(self):
         self.assertTrue(self.analyze())

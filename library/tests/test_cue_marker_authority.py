@@ -5,6 +5,7 @@ Every file lives in a per-test temporary directory; no station media, waveform o
 touched (the suite runs only inside the test sandbox)."""
 import hashlib
 import json
+from io import StringIO
 import math
 import struct
 import tempfile
@@ -567,20 +568,21 @@ class EndpointTests(_Fixture):
                 patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", return_value=_pcm(channels=2)), \
                 patch.object(analyze_tracks, "get_waveforms_dir", return_value=self.dir), \
                 patch.object(analyze_tracks, "emit_event"):
-            plain = self.client.post(f"/api/tracks/{self.legacy.pk}/reanalyze/")
-            self.assertEqual(plain.status_code, 200, plain.content)
-            self.assertEqual(plain.json()["cue_markers"]["preserved"],
-                             {"cue_in_seconds": "legacy", "next_start_seconds": "legacy"})
+            url = f"/api/tracks/{self.legacy.pk}/reanalyze/"
+
+            def analyze(**body):
+                response = self.client.post(url, data=json.dumps(body), content_type="application/json")
+                self.assertEqual(response.status_code, 202, response.content)
+                call_command("analyze_tracks", stdout=StringIO())
+                job = Track.objects.get(pk=self.legacy.pk).analysis_job
+                self.assertEqual(job.state, "completed", job.reason)
+                return job.result["cue_markers"]
+            self.assertEqual(analyze()["preserved"], {"cue_in_seconds": "legacy", "next_start_seconds": "legacy"})
             self.assertEqual(_row(self.legacy)["next_start_seconds"], 190.0)
-            unconfirmed = self.client.post(f"/api/tracks/{self.legacy.pk}/reanalyze/",
-                                           data=json.dumps({"override": ["next_start_seconds"]}),
+            unconfirmed = self.client.post(url, data=json.dumps({"override": ["next_start_seconds"]}),
                                            content_type="application/json")
-            self.assertEqual(unconfirmed.status_code, 409)
-            confirmed = self.client.post(f"/api/tracks/{self.legacy.pk}/reanalyze/",
-                                         data=json.dumps({"override": ["cue_in_seconds"], "confirm": True}),
-                                         content_type="application/json")
-        self.assertEqual(confirmed.status_code, 200, confirmed.content)
-        self.assertEqual(confirmed.json()["cue_markers"]["overridden"], ["cue_in_seconds"])
+            self.assertEqual(unconfirmed.status_code, 400)
+            self.assertEqual(analyze(override=["cue_in_seconds"], confirm=True)["overridden"], ["cue_in_seconds"])
         row = _row(self.legacy)
         self.assertEqual((row["cue_in_seconds"], row["next_start_seconds"]), (0.0, 190.0))
 
