@@ -1,0 +1,1312 @@
+{
+ "decoder": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+ "corpus": {
+  "base.mp3": {
+   "truth": "clean control",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": null,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [],
+   "repair": null,
+   "frames": 352800
+  },
+  "clean-mp2.mp2": {
+   "truth": "clean control",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 353664,
+    "sha256": "250e0a45bf38"
+   },
+   "known_frames": null,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [],
+   "repair": null,
+   "frames": 353664
+  },
+  "clean-mono-48k-vbr.mp3": {
+   "truth": "clean control",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 384000,
+    "sha256": "dc63156987de"
+   },
+   "known_frames": null,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [],
+   "repair": null,
+   "frames": 384000
+  },
+  "clean-mpeg2-22k.mp3": {
+   "truth": "clean control",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 176400,
+    "sha256": "e168358494b7"
+   },
+   "known_frames": null,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [],
+   "repair": null,
+   "frames": 176400
+  },
+  "clean-aac.m4a": {
+   "truth": "clean control",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 353280,
+    "sha256": "1bbb4d06d1db"
+   },
+   "known_frames": null,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [],
+   "repair": null,
+   "frames": 353280
+  },
+  "clean.wav": {
+   "truth": "clean control",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "8dc31a4fc9c4"
+   },
+   "known_frames": null,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [],
+   "repair": null,
+   "frames": 352800
+  },
+  "clean.flac": {
+   "truth": "clean control",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "28942b9e06aa"
+   },
+   "known_frames": null,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [],
+   "repair": null,
+   "frames": 352800
+  },
+  "clean-96k-24bit.flac": {
+   "truth": "clean control",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 768000,
+    "sha256": "eb73cff7ed29"
+   },
+   "known_frames": null,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [],
+   "repair": null,
+   "frames": 768000
+  },
+  "clean-mono.flac": {
+   "truth": "clean control",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 384000,
+    "sha256": "a8c11c5c9d11"
+   },
+   "known_frames": null,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [],
+   "repair": null,
+   "frames": 384000
+  },
+  "id3-both.mp3": {
+   "truth": "ordinary ID3v2 and ID3v1",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [],
+   "repair": null,
+   "frames": 352800
+  },
+  "lyrics3v2.mp3": {
+   "truth": "valid Lyrics3 v2",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_audio_range",
+   "findings": [
+    "valid_historical_metadata"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "lyrics3v1.mp3": {
+   "truth": "valid Lyrics3 v1",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_audio_range",
+   "findings": [
+    "valid_historical_metadata"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "apev2.mp3": {
+   "truth": "valid APEv2",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [
+    "valid_historical_metadata"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "apev2-no-header.mp3": {
+   "truth": "valid APEv2, footer only",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_audio_range",
+   "findings": [
+    "valid_historical_metadata"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "stacked.mp3": {
+   "truth": "APEv2, Lyrics3 and ID3v1",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [
+    "valid_historical_metadata"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "id3v2-twice.mp3": {
+   "truth": "two leading ID3v2 tags",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [],
+   "repair": null,
+   "frames": 352800
+  },
+  "lyrics3v2-bad-size.mp3": {
+   "truth": "Lyrics3 v2 with a wrong size",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_audio_range",
+   "findings": [
+    "malformed_lyrics3",
+    "unparsed_metadata_after_audio"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "lyrics3v1-no-start.mp3": {
+   "truth": "Lyrics3 v1 without its beginning",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "unproven",
+   "proof": "none",
+   "findings": [
+    "malformed_lyrics3",
+    "unrecognized_bytes_after_audio"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "apev2-bad-count.mp3": {
+   "truth": "APEv2 whose item count is wrong",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [
+    "malformed_apev2",
+    "unparsed_metadata_after_audio"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "zero-padding.mp3": {
+   "truth": "zeros before ID3v1",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [
+    "padding_after_audio"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "id3v1-twice.mp3": {
+   "truth": "two ID3v1 tags",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [
+    "unparsed_metadata_after_audio"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "junk-tail.mp3": {
+   "truth": "unknown bytes",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "unproven",
+   "proof": "none",
+   "findings": [
+    "unrecognized_bytes_after_audio"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "bom.mp3": {
+   "truth": "UTF-16 text without a byte order mark",
+   "strict_today": false,
+   "strict_reason": "the audio does not decode cleanly: Incorrect BOM value",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_audio_range",
+   "findings": [],
+   "repair": null,
+   "frames": 352800
+  },
+  "bad-art.mp3": {
+   "truth": "JPEG with a malformed APP segment in ID3v2",
+   "strict_today": false,
+   "strict_reason": "unable to decode APP fields: Invalid data found when processing input",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_audio_range",
+   "findings": [],
+   "repair": null,
+   "frames": 352800
+  },
+  "joined.mp3": {
+   "truth": "two whole files joined: tags inside the audio",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 708527,
+    "sha256": "0eb5fb0a6187"
+   },
+   "known_frames": 352800,
+   "verdict": "unproven",
+   "proof": "none",
+   "findings": [
+    "frame_count_differs",
+    "metadata_between_frames"
+   ],
+   "repair": null,
+   "frames": 708527
+  },
+  "partial-last-frame.mp3": {
+   "truth": "last frame cut",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "damaged",
+   "proof": "none",
+   "findings": [
+    "partial_final_frame",
+    "frame_count_differs"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "cut-mid-frame.mp3": {
+   "truth": "download stopped half way",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 176303,
+    "sha256": "3de786448c35"
+   },
+   "known_frames": 352800,
+   "verdict": "damaged",
+   "proof": "none",
+   "findings": [
+    "partial_final_frame",
+    "frame_count_differs"
+   ],
+   "repair": null,
+   "frames": 176303
+  },
+  "cut-between-frames.mp3": {
+   "truth": "half the frames missing, cut exactly between two",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 175151,
+    "sha256": "9b74737ddfb4"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [
+    "frame_count_differs"
+   ],
+   "repair": null,
+   "frames": 175151
+  },
+  "hole.mp3": {
+   "truth": "2,000 bytes zeroed",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 346799,
+    "sha256": "8e7be11a4c60"
+   },
+   "known_frames": 352800,
+   "verdict": "damaged",
+   "proof": "none",
+   "findings": [
+    "frame_count_differs",
+    "audio_damaged"
+   ],
+   "repair": null,
+   "frames": null
+  },
+  "frames-removed.mp3": {
+   "truth": "five whole frames removed from the middle",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 347951,
+    "sha256": "27b799aa9c29"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [
+    "frame_count_differs"
+   ],
+   "repair": null,
+   "frames": 347951
+  },
+  "payload-changed.mp3": {
+   "truth": "NOT DETECTABLE: 80 bytes changed inside one frame",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "842792898314"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [],
+   "repair": null,
+   "frames": 352800
+  },
+  "flac-id3-both.flac": {
+   "truth": "native FLAC wrapped in ID3v2 and ID3v1",
+   "strict_today": false,
+   "strict_reason": "invalid sync code",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "28942b9e06aa"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_audio_range",
+   "findings": [
+    "foreign_metadata"
+   ],
+   "repair": "unwrap_flac",
+   "frames": 352800
+  },
+  "flac-id3-lead.flac": {
+   "truth": "leading ID3v2",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "28942b9e06aa"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [
+    "foreign_metadata"
+   ],
+   "repair": "unwrap_flac",
+   "frames": 352800
+  },
+  "flac-id3-tail.flac": {
+   "truth": "trailing ID3v1",
+   "strict_today": false,
+   "strict_reason": "invalid sync code",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "28942b9e06aa"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_audio_range",
+   "findings": [
+    "foreign_metadata"
+   ],
+   "repair": "unwrap_flac",
+   "frames": 352800
+  },
+  "flac-no-md5.flac": {
+   "truth": "MD5 not recorded",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "28942b9e06aa"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [
+    "no_streaminfo_md5"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "flac-id3-no-md5.flac": {
+   "truth": "wrapped, MD5 not recorded",
+   "strict_today": false,
+   "strict_reason": "invalid sync code",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "28942b9e06aa"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_audio_range",
+   "findings": [
+    "foreign_metadata",
+    "no_streaminfo_md5"
+   ],
+   "repair": "unwrap_flac",
+   "frames": 352800
+  },
+  "flac-damaged.flac": {
+   "truth": "64 bytes zeroed in the frames",
+   "strict_today": false,
+   "strict_reason": "invalid residual",
+   "tolerant": {
+    "exit": 0,
+    "frames": 348192,
+    "sha256": "784ba87d2ea6"
+   },
+   "known_frames": 352800,
+   "verdict": "damaged",
+   "proof": "none",
+   "findings": [
+    "flac_integrity_failed"
+   ],
+   "repair": null,
+   "frames": null
+  },
+  "flac-damaged-wrapped.flac": {
+   "truth": "damaged and wrapped",
+   "strict_today": false,
+   "strict_reason": "invalid residual",
+   "tolerant": {
+    "exit": 0,
+    "frames": 348192,
+    "sha256": "784ba87d2ea6"
+   },
+   "known_frames": 352800,
+   "verdict": "damaged",
+   "proof": "none",
+   "findings": [
+    "foreign_metadata",
+    "flac_integrity_failed"
+   ],
+   "repair": null,
+   "frames": null
+  },
+  "flac-cut.flac": {
+   "truth": "last third missing",
+   "strict_today": false,
+   "strict_reason": "invalid residual",
+   "tolerant": {
+    "exit": 0,
+    "frames": 230400,
+    "sha256": "2675d69aeb34"
+   },
+   "known_frames": 352800,
+   "verdict": "damaged",
+   "proof": "none",
+   "findings": [
+    "flac_integrity_failed"
+   ],
+   "repair": null,
+   "frames": null
+  },
+  "flac-wrong-md5-wrapped.flac": {
+   "truth": "MD5 contradicts the audio",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "28942b9e06aa"
+   },
+   "known_frames": 352800,
+   "verdict": "damaged",
+   "proof": "none",
+   "findings": [
+    "foreign_metadata",
+    "flac_integrity_failed"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "flac-good-art.flac": {
+   "truth": "valid JPEG",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "28942b9e06aa"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [],
+   "repair": null,
+   "frames": 352800
+  },
+  "flac-app-art.flac": {
+   "truth": "one malformed and one valid JPEG",
+   "strict_today": false,
+   "strict_reason": "unable to decode APP fields: Invalid data found when processing input",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "28942b9e06aa"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_audio_range",
+   "findings": [
+    "artwork_defect_readable"
+   ],
+   "repair": "replace_artwork",
+   "frames": 352800
+  },
+  "flac-cut-art.flac": {
+   "truth": "half a JPEG",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "28942b9e06aa"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [
+    "artwork_unreadable"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "flac-noise-art.flac": {
+   "truth": "not an image",
+   "strict_today": false,
+   "strict_reason": "unable to decode APP fields: Invalid data found when processing input",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "28942b9e06aa"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_audio_range",
+   "findings": [
+    "artwork_unreadable"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "aac-cut.m4a": {
+   "truth": "end of the file missing",
+   "strict_today": false,
+   "strict_reason": "ffprobe could not read the file",
+   "tolerant": null,
+   "known_frames": 352800,
+   "verdict": "damaged",
+   "proof": "none",
+   "findings": [
+    "audio_truncated",
+    "mp4_structure",
+    "unsupported_or_ambiguous"
+   ],
+   "repair": null,
+   "frames": null
+  },
+  "aac-front.m4a": {
+   "truth": "clean control, index first",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 353280,
+    "sha256": "1bbb4d06d1db"
+   },
+   "known_frames": null,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [],
+   "repair": null,
+   "frames": 353280
+  },
+  "aac-front-cut.m4a": {
+   "truth": "audio cut, index intact",
+   "strict_today": false,
+   "strict_reason": "corrupt input packet in stream 0",
+   "tolerant": {
+    "exit": 0,
+    "frames": 262144,
+    "sha256": "bc2cc6388f42"
+   },
+   "known_frames": 352800,
+   "verdict": "damaged",
+   "proof": "none",
+   "findings": [
+    "audio_truncated",
+    "unsupported_or_ambiguous"
+   ],
+   "repair": null,
+   "frames": null
+  },
+  "mp3-named.flac": {
+   "truth": "MP3 with the wrong extension",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "complete",
+   "proof": "strict_file",
+   "findings": [],
+   "repair": null,
+   "frames": 352800
+  },
+  "not-audio.mp3": {
+   "truth": "text",
+   "strict_today": false,
+   "strict_reason": "ffprobe could not read the file",
+   "tolerant": null,
+   "known_frames": 352800,
+   "verdict": "unproven",
+   "proof": "none",
+   "findings": [
+    "unsupported_or_ambiguous"
+   ],
+   "repair": null,
+   "frames": null
+  },
+  "empty.mp3": {
+   "truth": "empty file",
+   "strict_today": false,
+   "strict_reason": "ffprobe could not read the file",
+   "tolerant": null,
+   "known_frames": 352800,
+   "verdict": "unproven",
+   "proof": "none",
+   "findings": [
+    "unsupported_or_ambiguous"
+   ],
+   "repair": null,
+   "frames": null
+  }
+ },
+ "repairs": {
+  "unwrap needs a decision: flac-id3-both.flac": {
+   "operation": "unwrap_flac",
+   "file": "flac-id3-both.flac",
+   "original_sha256": "b866c9d8b4104decd228aaacf59488c9449f65f94c3c260cf55976dcd4406350",
+   "payload_sha256": "74d2672ec4dceba3e577b1909404d55519572d68fa03934460089de3ff795d18",
+   "md5_recorded": true,
+   "reference": {
+    "sha256": "28942b9e06aabc844e9970f7b0451640e0e18ba489760a9e78e6092d1becf15f",
+    "frames": 352800,
+    "sample_rate": 44100
+   },
+   "foreign": {
+    "same": {},
+    "conflicting": {},
+    "unique": {
+     "ID3v2:title": "Fixture",
+     "ID3v2:artist": "Artist",
+     "ID3v1:title": "Fixture",
+     "ID3v1:artist": "Artist"
+    },
+    "kept_copy_sha256": "125d246a23631df7eee5d74564684607c76439126ef1c08a53841040d9fea820"
+   },
+   "result": "refused",
+   "reason": "the foreign metadata holds values the native tags do not: an operator must decide"
+  },
+  "unwrap: flac-id3-both.flac": {
+   "operation": "unwrap_flac",
+   "file": "flac-id3-both.flac",
+   "original_sha256": "b866c9d8b4104decd228aaacf59488c9449f65f94c3c260cf55976dcd4406350",
+   "payload_sha256": "74d2672ec4dceba3e577b1909404d55519572d68fa03934460089de3ff795d18",
+   "md5_recorded": true,
+   "reference": {
+    "sha256": "28942b9e06aabc844e9970f7b0451640e0e18ba489760a9e78e6092d1becf15f",
+    "frames": 352800,
+    "sample_rate": 44100
+   },
+   "foreign": {
+    "same": {},
+    "conflicting": {},
+    "unique": {
+     "ID3v2:title": "Fixture",
+     "ID3v2:artist": "Artist",
+     "ID3v1:title": "Fixture",
+     "ID3v1:artist": "Artist"
+    },
+    "kept_copy_sha256": "125d246a23631df7eee5d74564684607c76439126ef1c08a53841040d9fea820"
+   },
+   "proofs": {
+    "payload_identical": true,
+    "native_check": true,
+    "strict_identity_equals_reference": true,
+    "streaminfo_unchanged": true,
+    "other_metadata_unchanged": true,
+    "nothing_foreign": true,
+    "pictures_accounted_for": true,
+    "original_unchanged": true
+   },
+   "result": "verified_lossless",
+   "staged_sha256": "3e9435c90081140fdbb44e99ab7e891bd4fa6a0bb8b5b70b68c258b17ca2d101",
+   "stage_findings": []
+  },
+  "unwrap needs a decision: flac-id3-lead.flac": {
+   "operation": "unwrap_flac",
+   "file": "flac-id3-lead.flac",
+   "original_sha256": "73c7dde5e510769b4ab458c306a27f89cfb5283aa40610000aec25bc9134d08a",
+   "payload_sha256": "74d2672ec4dceba3e577b1909404d55519572d68fa03934460089de3ff795d18",
+   "md5_recorded": true,
+   "reference": {
+    "sha256": "28942b9e06aabc844e9970f7b0451640e0e18ba489760a9e78e6092d1becf15f",
+    "frames": 352800,
+    "sample_rate": 44100
+   },
+   "foreign": {
+    "same": {},
+    "conflicting": {},
+    "unique": {
+     "ID3v2:title": "Fixture",
+     "ID3v2:artist": "Artist"
+    },
+    "kept_copy_sha256": "21b6f53e9fdd0d3d396d46fd02774b8cd077e66fd51484fd0d32ac69b39cc088"
+   },
+   "result": "refused",
+   "reason": "the foreign metadata holds values the native tags do not: an operator must decide"
+  },
+  "unwrap: flac-id3-lead.flac": {
+   "operation": "unwrap_flac",
+   "file": "flac-id3-lead.flac",
+   "original_sha256": "73c7dde5e510769b4ab458c306a27f89cfb5283aa40610000aec25bc9134d08a",
+   "payload_sha256": "74d2672ec4dceba3e577b1909404d55519572d68fa03934460089de3ff795d18",
+   "md5_recorded": true,
+   "reference": {
+    "sha256": "28942b9e06aabc844e9970f7b0451640e0e18ba489760a9e78e6092d1becf15f",
+    "frames": 352800,
+    "sample_rate": 44100
+   },
+   "foreign": {
+    "same": {},
+    "conflicting": {},
+    "unique": {
+     "ID3v2:title": "Fixture",
+     "ID3v2:artist": "Artist"
+    },
+    "kept_copy_sha256": "21b6f53e9fdd0d3d396d46fd02774b8cd077e66fd51484fd0d32ac69b39cc088"
+   },
+   "proofs": {
+    "payload_identical": true,
+    "native_check": true,
+    "strict_identity_equals_reference": true,
+    "streaminfo_unchanged": true,
+    "other_metadata_unchanged": true,
+    "nothing_foreign": true,
+    "pictures_accounted_for": true,
+    "original_unchanged": true
+   },
+   "result": "verified_lossless",
+   "staged_sha256": "3e9435c90081140fdbb44e99ab7e891bd4fa6a0bb8b5b70b68c258b17ca2d101",
+   "stage_findings": []
+  },
+  "unwrap needs a decision: flac-id3-tail.flac": {
+   "operation": "unwrap_flac",
+   "file": "flac-id3-tail.flac",
+   "original_sha256": "14f1fb93a6145cb7c0cc448d1b2ffa383cb22a32a13a08f7f780c06d295810dc",
+   "payload_sha256": "74d2672ec4dceba3e577b1909404d55519572d68fa03934460089de3ff795d18",
+   "md5_recorded": true,
+   "reference": {
+    "sha256": "28942b9e06aabc844e9970f7b0451640e0e18ba489760a9e78e6092d1becf15f",
+    "frames": 352800,
+    "sample_rate": 44100
+   },
+   "foreign": {
+    "same": {},
+    "conflicting": {},
+    "unique": {
+     "ID3v1:title": "Fixture",
+     "ID3v1:artist": "Artist"
+    },
+    "kept_copy_sha256": "5394f90357a5e59ec8c9350a755616568d3ef53eafafd1a27d9357e1d272d3d4"
+   },
+   "result": "refused",
+   "reason": "the foreign metadata holds values the native tags do not: an operator must decide"
+  },
+  "unwrap: flac-id3-tail.flac": {
+   "operation": "unwrap_flac",
+   "file": "flac-id3-tail.flac",
+   "original_sha256": "14f1fb93a6145cb7c0cc448d1b2ffa383cb22a32a13a08f7f780c06d295810dc",
+   "payload_sha256": "74d2672ec4dceba3e577b1909404d55519572d68fa03934460089de3ff795d18",
+   "md5_recorded": true,
+   "reference": {
+    "sha256": "28942b9e06aabc844e9970f7b0451640e0e18ba489760a9e78e6092d1becf15f",
+    "frames": 352800,
+    "sample_rate": 44100
+   },
+   "foreign": {
+    "same": {},
+    "conflicting": {},
+    "unique": {
+     "ID3v1:title": "Fixture",
+     "ID3v1:artist": "Artist"
+    },
+    "kept_copy_sha256": "5394f90357a5e59ec8c9350a755616568d3ef53eafafd1a27d9357e1d272d3d4"
+   },
+   "proofs": {
+    "payload_identical": true,
+    "native_check": true,
+    "strict_identity_equals_reference": true,
+    "streaminfo_unchanged": true,
+    "other_metadata_unchanged": true,
+    "nothing_foreign": true,
+    "pictures_accounted_for": true,
+    "original_unchanged": true
+   },
+   "result": "verified_lossless",
+   "staged_sha256": "3e9435c90081140fdbb44e99ab7e891bd4fa6a0bb8b5b70b68c258b17ca2d101",
+   "stage_findings": []
+  },
+  "unwrap needs a decision: flac-id3-no-md5.flac": {
+   "operation": "unwrap_flac",
+   "file": "flac-id3-no-md5.flac",
+   "original_sha256": "391ce56de46b368dd34a11bd7e35a5c9991715f832982e1a6e6556b26d214e2f",
+   "payload_sha256": "74d2672ec4dceba3e577b1909404d55519572d68fa03934460089de3ff795d18",
+   "md5_recorded": false,
+   "reference": {
+    "sha256": "28942b9e06aabc844e9970f7b0451640e0e18ba489760a9e78e6092d1becf15f",
+    "frames": 352800,
+    "sample_rate": 44100
+   },
+   "foreign": {
+    "same": {},
+    "conflicting": {},
+    "unique": {
+     "ID3v2:title": "Fixture",
+     "ID3v2:artist": "Artist",
+     "ID3v1:title": "Fixture",
+     "ID3v1:artist": "Artist"
+    },
+    "kept_copy_sha256": "125d246a23631df7eee5d74564684607c76439126ef1c08a53841040d9fea820"
+   },
+   "result": "refused",
+   "reason": "the foreign metadata holds values the native tags do not: an operator must decide"
+  },
+  "unwrap: flac-id3-no-md5.flac": {
+   "operation": "unwrap_flac",
+   "file": "flac-id3-no-md5.flac",
+   "original_sha256": "391ce56de46b368dd34a11bd7e35a5c9991715f832982e1a6e6556b26d214e2f",
+   "payload_sha256": "74d2672ec4dceba3e577b1909404d55519572d68fa03934460089de3ff795d18",
+   "md5_recorded": false,
+   "reference": {
+    "sha256": "28942b9e06aabc844e9970f7b0451640e0e18ba489760a9e78e6092d1becf15f",
+    "frames": 352800,
+    "sample_rate": 44100
+   },
+   "foreign": {
+    "same": {},
+    "conflicting": {},
+    "unique": {
+     "ID3v2:title": "Fixture",
+     "ID3v2:artist": "Artist",
+     "ID3v1:title": "Fixture",
+     "ID3v1:artist": "Artist"
+    },
+    "kept_copy_sha256": "125d246a23631df7eee5d74564684607c76439126ef1c08a53841040d9fea820"
+   },
+   "proofs": {
+    "payload_identical": true,
+    "native_check": true,
+    "strict_identity_equals_reference": true,
+    "streaminfo_unchanged": true,
+    "other_metadata_unchanged": true,
+    "nothing_foreign": true,
+    "pictures_accounted_for": true,
+    "original_unchanged": true
+   },
+   "result": "verified_lossless",
+   "staged_sha256": "15d9f24b8e341a1a35e7a7e52c4469e131e5f8c492632e516be9f71f43a9f802",
+   "stage_findings": [
+    "no_streaminfo_md5"
+   ]
+  },
+  "artwork": {
+   "operation": "replace_artwork",
+   "file": "flac-app-art.flac",
+   "original_sha256": "ccb63512532a7be817e7bcd88103b5240a8684e994a6bc0482aa2ecdcf55ca6b",
+   "payload_sha256": "74d2672ec4dceba3e577b1909404d55519572d68fa03934460089de3ff795d18",
+   "md5_recorded": true,
+   "reference": {
+    "sha256": "28942b9e06aabc844e9970f7b0451640e0e18ba489760a9e78e6092d1becf15f",
+    "frames": 352800,
+    "sample_rate": 44100
+   },
+   "artwork": [
+    {
+     "type": 3,
+     "description": "front",
+     "size": [
+      200,
+      200
+     ],
+     "old_sha256": "00b52346684ae1a72adec68b06f5eef34ae950e0b7624af5af67b528a3b5f233",
+     "new_sha256": "338a95b48b9d0ef3e7f62de2afc405a437c0665e36768f836a3beaf5eb5737c9"
+    }
+   ],
+   "proofs": {
+    "payload_identical": true,
+    "native_check": true,
+    "strict_identity_equals_reference": true,
+    "streaminfo_unchanged": true,
+    "other_metadata_unchanged": true,
+    "nothing_foreign": true,
+    "pictures_accounted_for": true,
+    "original_unchanged": true
+   },
+   "result": "verified_lossless",
+   "staged_sha256": "6796fe7547d97a2a3f5c975c42d652a6d33a66d36d1960c3afcb9e9fdbaa7e2a",
+   "stage_findings": []
+  },
+  "refused: unreadable artwork": {
+   "operation": "replace_artwork",
+   "file": "flac-cut-art.flac",
+   "original_sha256": "c31f97442c5a4d1bcafc223a81d36c1a620d49b4d23cc48d901ce47f45e5d52b",
+   "payload_sha256": "74d2672ec4dceba3e577b1909404d55519572d68fa03934460089de3ff795d18",
+   "md5_recorded": true,
+   "reference": {
+    "sha256": "28942b9e06aabc844e9970f7b0451640e0e18ba489760a9e78e6092d1becf15f",
+    "frames": 352800,
+    "sample_rate": 44100
+   },
+   "result": "refused",
+   "reason": "no malformed but readable JPEG"
+  },
+  "refused: not an image": {
+   "operation": "replace_artwork",
+   "file": "flac-noise-art.flac",
+   "original_sha256": "4343fea1ff6fe7bd956ec112b6017b5ac0da40a9289f300be165169c7f075f4a",
+   "payload_sha256": "74d2672ec4dceba3e577b1909404d55519572d68fa03934460089de3ff795d18",
+   "md5_recorded": true,
+   "reference": {
+    "sha256": "28942b9e06aabc844e9970f7b0451640e0e18ba489760a9e78e6092d1becf15f",
+    "frames": 352800,
+    "sample_rate": 44100
+   },
+   "result": "refused",
+   "reason": "cannot identify image file <_io.BytesIO object at 0x7a67053c02c0>"
+  },
+  "refused: valid artwork": {
+   "operation": "replace_artwork",
+   "file": "flac-good-art.flac",
+   "original_sha256": "0343f686c593e0411f2c6d5448d948eeb64b0765b3cb9bb1d1bdd501f7cefb34",
+   "payload_sha256": "74d2672ec4dceba3e577b1909404d55519572d68fa03934460089de3ff795d18",
+   "md5_recorded": true,
+   "reference": {
+    "sha256": "28942b9e06aabc844e9970f7b0451640e0e18ba489760a9e78e6092d1becf15f",
+    "frames": 352800,
+    "sample_rate": 44100
+   },
+   "result": "refused",
+   "reason": "no malformed but readable JPEG"
+  },
+  "refused: damaged audio": {
+   "operation": "unwrap_flac",
+   "file": "flac-damaged-wrapped.flac",
+   "result": "refused",
+   "reason": "the original audio is not intact:    state = FLAC__STREAM_DECODER_ABORTED"
+  },
+  "refused: wrong MD5": {
+   "operation": "unwrap_flac",
+   "file": "flac-wrong-md5-wrapped.flac",
+   "result": "refused",
+   "reason": "the original audio is not intact: -: ERROR, MD5 signature mismatch"
+  },
+  "refused: not FLAC": {
+   "operation": "unwrap_flac",
+   "file": "lyrics3v2.mp3",
+   "result": "refused",
+   "reason": "not a native FLAC stream with a readable structure"
+  },
+  "refused: clean": {
+   "operation": "unwrap_flac",
+   "file": "clean.flac",
+   "original_sha256": "3e9435c90081140fdbb44e99ab7e891bd4fa6a0bb8b5b70b68c258b17ca2d101",
+   "payload_sha256": "74d2672ec4dceba3e577b1909404d55519572d68fa03934460089de3ff795d18",
+   "md5_recorded": true,
+   "reference": {
+    "sha256": "28942b9e06aabc844e9970f7b0451640e0e18ba489760a9e78e6092d1becf15f",
+    "frames": 352800,
+    "sample_rate": 44100
+   },
+   "result": "refused",
+   "reason": "nothing foreign around it"
+  },
+  "refused: missing": {
+   "operation": "unwrap_flac",
+   "file": "no-such-file.flac",
+   "result": "refused",
+   "reason": "cannot be opened: No such file or directory"
+  },
+  "refused: no scratch space": {
+   "operation": "unwrap_flac",
+   "file": "flac-id3-both.flac",
+   "result": "refused",
+   "reason": "not enough scratch space"
+  },
+  "refused: bad stage": {
+   "operation": "unwrap_flac",
+   "file": "flac-id3-both.flac",
+   "original_sha256": "b866c9d8b4104decd228aaacf59488c9449f65f94c3c260cf55976dcd4406350",
+   "payload_sha256": "74d2672ec4dceba3e577b1909404d55519572d68fa03934460089de3ff795d18",
+   "md5_recorded": true,
+   "reference": {
+    "sha256": "28942b9e06aabc844e9970f7b0451640e0e18ba489760a9e78e6092d1becf15f",
+    "frames": 352800,
+    "sample_rate": 44100
+   },
+   "foreign": {
+    "same": {},
+    "conflicting": {},
+    "unique": {
+     "ID3v2:title": "Fixture",
+     "ID3v2:artist": "Artist",
+     "ID3v1:title": "Fixture",
+     "ID3v1:artist": "Artist"
+    },
+    "kept_copy_sha256": "125d246a23631df7eee5d74564684607c76439126ef1c08a53841040d9fea820"
+   },
+   "proofs": {
+    "payload_identical": false,
+    "native_check": false,
+    "strict_identity_equals_reference": false,
+    "streaminfo_unchanged": true,
+    "other_metadata_unchanged": true,
+    "nothing_foreign": true,
+    "pictures_accounted_for": true,
+    "original_unchanged": true
+   },
+   "result": "refused",
+   "reason": "not proven: payload_identical, native_check, strict_identity_equals_reference"
+  },
+  "refused: source changed": {
+   "operation": "unwrap_flac",
+   "file": "moving.flac",
+   "original_sha256": "b866c9d8b4104decd228aaacf59488c9449f65f94c3c260cf55976dcd4406350",
+   "payload_sha256": "74d2672ec4dceba3e577b1909404d55519572d68fa03934460089de3ff795d18",
+   "md5_recorded": true,
+   "reference": {
+    "sha256": "28942b9e06aabc844e9970f7b0451640e0e18ba489760a9e78e6092d1becf15f",
+    "frames": 352800,
+    "sample_rate": 44100
+   },
+   "foreign": {
+    "same": {},
+    "conflicting": {},
+    "unique": {
+     "ID3v2:title": "Fixture",
+     "ID3v2:artist": "Artist",
+     "ID3v1:title": "Fixture",
+     "ID3v1:artist": "Artist"
+    },
+    "kept_copy_sha256": "125d246a23631df7eee5d74564684607c76439126ef1c08a53841040d9fea820"
+   },
+   "proofs": {
+    "payload_identical": true,
+    "native_check": true,
+    "strict_identity_equals_reference": true,
+    "streaminfo_unchanged": true,
+    "other_metadata_unchanged": true,
+    "nothing_foreign": true,
+    "pictures_accounted_for": true,
+    "original_unchanged": false
+   },
+   "result": "refused",
+   "reason": "not proven: original_unchanged"
+  },
+  "refused: unreadable input": {
+   "operation": "unwrap_flac",
+   "file": "locked.flac",
+   "result": "refused",
+   "reason": "cannot be opened: Permission denied"
+  }
+ },
+ "failures": []
+}
