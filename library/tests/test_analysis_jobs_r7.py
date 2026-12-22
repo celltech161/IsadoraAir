@@ -276,6 +276,41 @@ class RetryTests(_Jobs):
         self.run_worker()                                            # the next process simply carries on
         self.assertEqual(self.job(track).state, S.COMPLETED)
 
+    def test_a_worker_that_always_dies_early_ends_in_a_lasting_failure(self):
+        """Killed right after the claim, then the next process's whole recovery, intake and sweep. The file has been
+        in place for a while, so a missing or outdated binding would look like a changed file."""
+        class Killed(BaseException):
+            pass
+
+        def die(worker, job):
+            raise Killed
+        for name, earlier in (("never.flac", None), ("replaced.flac", "analyzed"), ("failed.flac", "failed")):
+            with self.subTest(earlier=earlier):
+                track = self.track(name=name)
+                if earlier:                                          # an older binding is on record
+                    self.post(track)
+                    with self.failing("undecodable") if earlier == "failed" else patch.object(
+                            analysis_jobs, "QUIET_SECONDS", analysis_jobs.QUIET_SECONDS):
+                        self.run_worker()
+                    _audio(Path(track.filepath), seconds=3.5)
+                self.post(track)
+                with _age(track.filepath):
+                    for _ in range(3):
+                        with patch.object(analysis_worker._Worker, "one", die), self.assertRaises(Killed):
+                            self.run_worker()
+                    with self.analyses() as analyze:
+                        for _ in range(3):
+                            self.run_worker()
+                    job = self.job(track)
+                    self.assertEqual((job.state, job.error_code, job.attempts, analyze.call_count),
+                                     (S.FAILED, "interrupted", 3, 0))
+                    self.assertTrue(audio_identity.same_witness(job.source, audio_identity.stat_source(track.filepath)))
+                    self.assertEqual(self.events("Track analysis failed").count(), 1)
+                    SystemEvent.objects.all().delete()
+                    _audio(Path(track.filepath), seconds=4.0)        # a really new file still gets its chance
+                    self.run_worker()
+                    self.assertEqual(self.job(track).state, S.COMPLETED)
+
     def test_an_unexpected_error_does_not_end_the_queue(self):
         first, second = self.track(name="a.flac"), self.track(name="b.flac")
         self.post(first), self.post(second)
@@ -377,6 +412,50 @@ class QueueTests(_Jobs):
         values = analysis_jobs.analysis_values(AnalysisConfig.load(), track.category)
         row = (track.pk, track.filepath, track.filename, track.duration_seconds, track.title, "A", [])
         self.assertTrue(analyze_tracks.analyze_one_track(row, values, self.waves, True))
+
+    def analyze_with(self, track, **thresholds):
+        """A synchronous analysis with its own settings (one that began before they were changed, for instance)."""
+        track = Track.objects.select_related("category").get(pk=track.pk)
+        values = analyze_tracks.apply_category_thresholds(
+            analysis_jobs.analysis_values(AnalysisConfig.load(), None), thresholds.get("next_start"),
+            thresholds.get("cue_in"))
+        row = (track.pk, track.filepath, track.filename, track.duration_seconds, track.title, "A", [])
+        self.assertTrue(analyze_tracks.analyze_one_track(row, values, self.waves, True))
+
+    def test_a_synchronous_analysis_with_other_thresholds_does_not_settle_the_request(self):
+        for name, field, level, marker in (("n.flac", "next_start", -7.5, NEXT), ("c.flac", "cue_in", 0, "cue_in_seconds")):
+            with self.subTest(marker=marker):
+                Category.objects.filter(pk=self.category.pk).update(
+                    next_start_threshold_db_override=None, cue_in_threshold_db_override=None)
+                wanted = self.track(name="wanted-" + name, analyzed=False)
+                Category.objects.filter(pk=self.category.pk).update(**{f"{field}_threshold_db_override": level})
+                self.post(wanted)
+                self.run_worker()
+                expected = getattr(Track.objects.get(pk=wanted.pk), marker)
+                track = self.track(name=name, analyzed=False)
+                cue_markers.request_analysis(Track.objects.filter(pk=track.pk))
+                analysis_jobs.intake()
+                self.analyze_with(track)                             # the thresholds the category had before
+                self.assertNotEqual(getattr(Track.objects.get(pk=track.pk), marker), expected)
+                with self.analyses() as analyze:
+                    self.run_worker()
+                self.assertEqual((analyze.call_count, getattr(Track.objects.get(pk=track.pk), marker)), (1, expected))
+
+    def test_what_settles_a_request_is_that_nothing_would_be_written(self):
+        """Unprotected values from the same thresholds settle it; so does an operator's own locked value."""
+        for lock in (False, True):
+            with self.subTest(lock=lock):
+                track = self.track(name=f"{lock}.flac", analyzed=False)
+                cue_markers.request_analysis(Track.objects.filter(pk=track.pk))
+                analysis_jobs.intake()
+                self.reanalyze_now(track)
+                if lock:
+                    current = Track.objects.get(pk=track.pk)
+                    self.assertTrue(cue_markers.operator_edit(
+                        track.pk, expected_revision=current.cue_marker_revision, user=self.user, values={NEXT: 1.9}).ok)
+                with self.analyses() as analyze:
+                    self.assertIn("already up to date: 1", self.run_worker())
+                analyze.assert_not_called()
 
     def test_a_worker_from_an_older_attempt_records_nothing(self):
         track = self.track()
@@ -506,6 +585,23 @@ class MarkerTests(_Jobs):
         self.run_worker()
         self.assertEqual(self.job(track).result["cue_markers"]["overridden"], [NEXT])
         self.assertAlmostEqual(Track.objects.get(pk=track.pk).next_start_seconds, 2.5, delta=0.1)
+
+    def test_an_edit_between_the_workers_look_and_the_analysis_ends_the_override(self):
+        track = self.track()
+        self.edit(track, next_start_seconds=2.2)
+        self.post(track, override=[NEXT], confirm=True)
+        real = analyze_tracks.analyze_one_track
+
+        def analyze(*args, **kwargs):
+            self.edit(track, next_start_seconds=1.9)                 # before the analysis reads the revision
+            return real(*args, **kwargs)
+        with patch.object(analyze_tracks, "analyze_one_track", side_effect=analyze):
+            self.run_worker()
+        self.assertEqual(Track.objects.get(pk=track.pk).next_start_seconds, 1.9)
+        job = self.job(track)
+        self.assertEqual((job.state, job.result["outcome"]), (S.COMPLETED, "verified"))
+        self.assertIn("changed after this was requested", job.result["note"])
+        self.assertEqual(job.result["cue_markers"]["preserved"][NEXT], "locked")
 
     def test_an_edit_during_the_analysis_wins(self):
         track = self.track()

@@ -408,11 +408,12 @@ class AnalysisOutcome:
     file that was tried and ``backend`` the analysis that tried it."""
 
     def __init__(self, analyzed, markers=None, reason="", promotion=None, waveform_error="", audio_problem="",
-                 duration=None, audio_revision=None, code="", source=None, backend=""):
+                 duration=None, audio_revision=None, code="", source=None, backend="", override_expired=False):
         self.analyzed, self.markers, self.reason, self.promotion = analyzed, markers, reason, promotion
         self.waveform_error, self.audio_problem = waveform_error, audio_problem
         self.duration, self.audio_revision = duration, audio_revision
         self.code, self.source, self.backend = code, source, backend
+        self.override_expired = override_expired         # the markers had changed since it was confirmed
 
     @property
     def waveform_installed(self) -> bool:
@@ -445,7 +446,7 @@ def _clear_processed_analysis_request(track_id, basis, *, expected_path=None):
 def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_casefolded=None, *,
                       media_replaced=False, source=cue_markers.SOURCE_ANALYSIS, requested_by=None,
                       override=(), override_confirmed=False, keep_previous_waveform=False, update_track_metadata=True,
-                      prepared=None, on_stage=None):
+                      prepared=None, on_stage=None, override_revision=None):
     """Analyze exactly one track (waveform + cue points + related artists),
     writing results directly to the DB and a waveform JSON file. `row` is
     (track_id, filepath, filename, duration, title, artist_name,
@@ -466,7 +467,9 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     against the marker revision read here, before the (long) decode: a marker an operator
     edited meanwhile wins, and a protected (locked or historical) marker is preserved unless
     ``media_replaced`` (the caller just published new audio at this Track) or an operator's
-    confirmed ``override``. Returns an AnalysisOutcome (truthy when analyzed).
+    confirmed ``override``. ``override_revision`` is the marker revision that confirmation was given
+    for: if it is no longer the one read here, the analysis goes on without the override. Returns an
+    AnalysisOutcome (truthy when analyzed).
 
     Both backends bind their outputs to a source witness. Legacy analysis keeps its historical
     best-effort waveform policy. D4-P requires strict identity and a complete stereo result,
@@ -488,6 +491,10 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     basis = cue_markers.snapshot(track_id)
     if basis is None:
         return AnalysisOutcome(False, reason="Track not found", code="track_gone")
+    # One revision decides both: whether the confirmation still holds, and (below) whether the result is stale.
+    override_expired = bool(override) and override_revision not in (None, basis["cue_marker_revision"])
+    if override_expired:
+        override, override_confirmed = (), False
 
     backend = prepared.backend if prepared is not None else analysis_backend.for_track(track_id)
     if backend not in ("legacy", "d4p"):
@@ -770,7 +777,7 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     return AnalysisOutcome(True, markers=marker_result, promotion=promotion, waveform_error=waveform_error,
                            audio_problem="" if identity is not None else (identity_problem or "unidentified"),
                            duration=effective_duration, audio_revision=audio_revision, source=witness,
-                           backend=backend)
+                           backend=backend, override_expired=override_expired)
 
 
 class Command(BaseCommand):

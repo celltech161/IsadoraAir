@@ -34,9 +34,19 @@ are unchanged.
    every later attempt.
 5. **Legacy decoder failures are "ambiguous"** (one retry), because that decoder does not say why it stopped.
 6. **More than 10 failures in one run** become 10 events and one summary.
-7. **A synchronous analysis that already did the work** settles a waiting background job without decoding again. An operator's
-   request is always carried out.
+7. **A synchronous analysis that already did the work** settles a waiting background job without decoding again, if a new
+   analysis would write nothing (review finding B2 below). An operator's request is always carried out.
 8. `requested_by` a producer is not recorded; only operators have a name. Origins are operator, import, request and change.
+
+## Review corrections (on `3056644`)
+
+Each was reproduced on the reviewed commit by the new test, then corrected.
+
+| Finding | Reproduced | Correction |
+|---|---|---|
+| **B1** an edit between the worker's check and the analysis | the operator's new locked value was overwritten | the confirmation's revision goes to `analyze_one_track`, which compares it with the one snapshot that also decides whether the result is stale. The worker no longer checks separately. An expired override is dropped, the analysis goes on, and the result says so |
+| **B2** settled by an analysis with other thresholds | the request was closed without an analysis; the old Next Start stayed | the stored envelope is exactly what the detector reads, so the detection is repeated on it (no decode) with the effective thresholds. Settled only if that would write nothing: same value, protected, or nothing found. Otherwise analyzed normally. No schema change |
+| **B3** killed before the binding was recorded | the sweep took the missing or older binding for a changed file and restored the retry allowance, for ever | `claim` records the file and the settings in the same transaction as `running`. The third interruption is final; a file that really changed is still tried again |
 
 ## Qualification
 
@@ -46,7 +56,7 @@ All of this is **isolated**: generated audio, disposable databases, no station d
 
 | Group | Result |
 |---|---|
-| New: jobs, retries, queue, wake-up, markers, events, access, mixed versions, two connections (`test_analysis_jobs_r7`) | 38 of 38 |
+| New: jobs, retries, queue, wake-up, markers, events, access, mixed versions, two connections (`test_analysis_jobs_r7`) | 42 of 42 |
 | New: browser (`test_analysis_jobs_browser_r7`; skipped without Playwright) | 3 of 3 |
 | Analyzer, D4-P, cue markers, reanalysis, waveform integrity, Track Detail controls | all pass |
 | Neighbors, 95 modules: publication, `sync_track_file`, Weather and AMBER, road reports, announcements, Aircheck, imports, reconciliation, deletion, permissions, Monitoring, updater | no failure that r0171 does not have |
@@ -59,7 +69,8 @@ their own setup, because the media validator cannot run inside the test sandbox.
 **Other failures, identical on untouched r0171:** 39 updater recovery tests (file modes of this checkout), 3 worker-policy
 and 1 r0124 release test (later releases, and a commit this clone does not have), 1 Aircheck remux test, 1 reconciliation
 test (the priority the suites were started with). One Track-deletion test fails only after certain other suites, and passes
-alone. The full repository suite was not run.
+alone; **this is inherited**: untouched r0171 does the same (178 tests, the same error). An earlier suite empties the
+permission table that the test needs. The full repository suite was not run.
 
 ### Browser (headless Chromium, live test server, analyzer in a separate connection)
 

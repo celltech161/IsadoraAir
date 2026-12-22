@@ -24,7 +24,7 @@ from django.db.models.functions import Least
 from django.utils import timezone
 
 from library.models import AnalysisConfig, Track, TrackAnalysisJob
-from library.services import analysis_backend, audio_identity, waveform_cache
+from library.services import analysis_backend, audio_identity, cue_markers, waveform_cache
 
 logger = logging.getLogger(__name__)
 S, O = TrackAnalysisJob.State, TrackAnalysisJob.Origin
@@ -182,7 +182,11 @@ def _quiet(source) -> bool:
 
 def analyzed_since(track, values, config, requested_at) -> bool:
     """Whether another analysis (a synchronous publication, for instance) already did this work: a trusted
-    waveform of the current file, begun after the request, with these settings. Decodes nothing."""
+    waveform of the current file, begun after the request, with these settings. Decodes nothing.
+
+    The waveform does not say which thresholds its cue points came from. Its envelope is exactly what the
+    detector reads, so detecting again gives what a new analysis would calculate. The work is done only if
+    that would write nothing: each cue point already has the value, or is protected, or none is found."""
     from library.management.commands.analyze_tracks import repick_from_payload
     verdict = waveform_cache.validate(track)
     if not verdict.trusted:
@@ -195,8 +199,15 @@ def analyzed_since(track, values, config, requested_at) -> bool:
         return False
     if ("envelope_method" in analysis) != (config["backend"] == "d4p"):
         return False
-    # Without a Next Start it is only done if these thresholds find none either.
-    return track.next_start_seconds is not None or repick_from_payload(payload, *values[3:])[0] is None
+    try:
+        next_start, cue_in = repick_from_payload(payload, *values[3:])
+    except LookupError:
+        return False
+    row = cue_markers.snapshot(track.pk)
+    return row is not None and all(
+        value is None or cue_markers._same(row[name], value)
+        or cue_markers.protection_of(name, row) in cue_markers.PROTECTED
+        for name, value in (("next_start_seconds", next_start), ("cue_in_seconds", cue_in)))
 
 
 # ------------------------------------------------------------------ work found without a request
@@ -246,8 +257,15 @@ def claim() -> TrackAnalysisJob | None:
         job.state, job.attempt_token, job.attempt_serial = S.RUNNING, uuid.uuid4(), job.request_serial
         job.attempts += 1
         job.started_at, job.finished_at, job.next_attempt_at, job.stage = timezone.now(), None, None, ""
+        # Bound from its first moment: were it interrupted without a binding, or with an older one, the sweep
+        # would take that for a changed file and start its retry allowance again, for ever.
+        track = Track.objects.select_related("category").filter(pk=job.track_id).first()
+        if track is not None:
+            job.source = audio_identity.stat_source(track.filepath)
+            job.configuration = configuration(analysis_values(AnalysisConfig.load(), track.category), track.category)
+            job.backend = job.configuration["backend"]
         job.save(update_fields=["state", "attempt_token", "attempt_serial", "attempts", "started_at", "finished_at",
-                                "next_attempt_at", "stage"])
+                                "next_attempt_at", "stage", "source", "configuration", "backend"])
         return job
 
 

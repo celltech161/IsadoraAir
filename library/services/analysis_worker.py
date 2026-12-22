@@ -100,15 +100,13 @@ class _Worker:
                 "no_next_start": track.next_start_seconds is None})
             return
 
-        override, note = tuple(job.override), ""
-        if override and track.cue_marker_revision != job.override_revision:
-            override, note = (), "The cue points changed after this was requested, so protected ones were kept."
         if self.names is None:
             self.names = analyze_tracks.load_existing_artist_names_casefolded()
         row = (track.pk, track.filepath, track.filename, track.duration_seconds, track.title,
                track.artist.name if track.artist_id else "", track.related_artists)
-        extra = {"requested_by": job.requested_by, "override": override,
-                 "override_confirmed": bool(override)} if operator else {}
+        extra = {"requested_by": job.requested_by, "override": tuple(job.override),
+                 "override_confirmed": bool(job.override),
+                 "override_revision": job.override_revision} if operator else {}
         try:
             outcome = analyze_tracks.analyze_one_track(
                 row, values, analyze_tracks.get_waveforms_dir(), operator,
@@ -138,6 +136,8 @@ class _Worker:
                 self.refuse(job, "source_changed", "the cue points changed while it was analyzed", source, config)
                 return
             self.analyzed += 1
+            note = ("The cue points changed after this was requested, so protected ones were kept."
+                    if getattr(outcome, "override_expired", False) else "")
             jobs.finish_success(job, source=source, config=config, result=self.result(after, outcome, markers, note))
 
     def refuse(self, job, code, reason, source, config):
