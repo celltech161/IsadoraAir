@@ -345,6 +345,9 @@ class Command(BaseCommand):
                         f"updated={updated} skipped={skipped}"
                     )
 
+        if not dry_run and inserted:
+            from library.services import analysis_jobs
+            analysis_jobs.wake()
         self.stdout.write(
             f"\nDone. Files seen: {total}, "
             f"inserted: {inserted}, updated: {updated}, skipped: {skipped}"

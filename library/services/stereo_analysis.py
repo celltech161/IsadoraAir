@@ -30,7 +30,21 @@ class Result:
 
 
 class AnalysisFailed(Exception):
-    """A complete and verified analysis could not be produced."""
+    """A complete and verified analysis could not be produced. ``code``: see library.services.analysis_jobs."""
+
+    def __init__(self, message="", code="undecodable"):
+        super().__init__(message)
+        self.code = code
+
+
+def _code(exc):
+    if isinstance(exc, audio_identity.IdentityUnavailable):
+        return exc.code
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return "time_limit"
+    if isinstance(exc, (ImportError, OSError, MemoryError, subprocess.SubprocessError)):
+        return "operational"
+    return "unreadable"
 
 
 def _level(power, width):
@@ -67,7 +81,7 @@ class _StereoWindows:
         self.target = target
         self.width = max(1, int(rate * seconds))
         if self.width > SCRATCH_BYTES // 8 or target < 1:
-            raise AnalysisFailed("unsupported analysis window or waveform size")
+            raise AnalysisFailed("unsupported analysis window or waveform size", "unsupported_settings")
         self.window_bytes = self.width * STEREO_FRAME_BYTES
         batch = min(max(1, PCM_BLOCK_BYTES // self.window_bytes), SCRATCH_BYTES // (8 * self.width))
         self.scratch = numpy.empty((batch, self.width, 2), dtype=numpy.int32)
@@ -100,12 +114,12 @@ class _StereoWindows:
 
     def finish(self, identity, strategy):
         if not self.pcm_bytes or self.pcm_bytes % STEREO_FRAME_BYTES:
-            raise AnalysisFailed("stereo branch is empty or ends with a partial frame")
+            raise AnalysisFailed("stereo branch is empty or ends with a partial frame", "no_audio")
         windows = len(self.pending) // self.window_bytes
         if windows:
             self._reduce(windows)
         if not self.m2:
-            raise AnalysisFailed("no complete analysis window")
+            raise AnalysisFailed("no complete analysis window", "no_audio")
         times = [(index * self.width + self.width / 2.0) / float(self.rate) for index in range(len(self.m2))]
         left, right = _wave(self.left, self.right, self.target)
         return Result(times, self.m2, left, right, identity, self.pcm_bytes // STEREO_FRAME_BYTES, strategy)
@@ -119,11 +133,12 @@ def _probe(source, fd, timeout):
         timeout=min(audio_identity.PROBE_TIMEOUT_SECONDS, timeout),
     )
     if probe.returncode or probe.stderr:
-        raise AnalysisFailed("ffprobe could not read the audio streams cleanly")
+        raise AnalysisFailed("ffprobe could not read the audio streams cleanly",
+                             "decoder_killed" if probe.returncode < 0 else "unreadable")
     metadata = json.loads(probe.stdout)
     streams = metadata["streams"]
     if not streams or int(streams[0]["sample_rate"]) <= 0:
-        raise AnalysisFailed("no audio stream with a valid native rate")
+        raise AnalysisFailed("no audio stream with a valid native rate", "no_audio")
     return streams, metadata["format"]["format_name"]
 
 
@@ -205,7 +220,8 @@ def _decode(source, fd, sample_rate, stream, windows, deadline, native=None):
     if status or errors:
         lines = errors.decode("utf-8", "replace").strip().splitlines()
         detail = f": {lines[0][:200]}" if lines else ""
-        raise AnalysisFailed(f"ffmpeg did not decode both outputs cleanly{detail}")
+        raise AnalysisFailed(f"ffmpeg did not decode both outputs cleanly{detail}",
+                             "decoder_killed" if status < 0 else "undecodable")
 
 
 def analyze(path, witness, rate, window_seconds, target, *, timeout=audio_identity.DEFAULT_TIMEOUT_SECONDS):
@@ -216,7 +232,7 @@ def analyze(path, witness, rate, window_seconds, target, *, timeout=audio_identi
         fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
         try:
             if not audio_identity.same_witness(witness, audio_identity.stat_source_fd(fd, path)):
-                raise AnalysisFailed("source changed before decoding")
+                raise AnalysisFailed("source changed before decoding", "source_changed")
             source = f"/proc/self/fd/{fd}"
             streams, demuxer = _probe(source, fd, audio_identity._remaining(deadline, "probing"))
             strategy = _strategy(streams, demuxer, rate)
@@ -231,9 +247,9 @@ def analyze(path, witness, rate, window_seconds, target, *, timeout=audio_identi
             # Count every received stereo frame, including the tail discarded by
             # the envelope. The caller also checks the published envelope midpoint.
             if not audio_identity.duration_matches(identity, result.stereo_frames / rate, window_seconds):
-                raise AnalysisFailed("strict audio identity and stereo branch lengths disagree")
+                raise AnalysisFailed("strict audio identity and stereo branch lengths disagree", "inconsistent_length")
             if not audio_identity.same_witness(witness, audio_identity.stat_source_fd(fd, path)):
-                raise AnalysisFailed("source changed during decoding")
+                raise AnalysisFailed("source changed during decoding", "source_changed")
             return result
         finally:
             os.close(fd)
@@ -241,4 +257,4 @@ def analyze(path, witness, rate, window_seconds, target, *, timeout=audio_identi
         raise
     except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
             ArithmeticError, MemoryError, subprocess.SubprocessError, audio_identity.IdentityUnavailable) as exc:
-        raise AnalysisFailed(f"{type(exc).__name__}: {exc}") from exc
+        raise AnalysisFailed(f"{type(exc).__name__}: {exc}", _code(exc)) from exc

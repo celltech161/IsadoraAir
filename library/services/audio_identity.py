@@ -61,7 +61,12 @@ CONTENT_FIELDS = ("dev", "ino", "size", "mtime_ns")
 
 
 class IdentityUnavailable(Exception):
-    """The file's decoded audio cannot be identified (the reason is the message)."""
+    """The file's decoded audio cannot be identified (the reason is the message). ``code`` names the kind of
+    problem for library.services.analysis_jobs; it changes nothing here."""
+
+    def __init__(self, message="", code="undecodable"):
+        super().__init__(message)
+        self.code = code
 
 
 def stat_source(path) -> dict | None:
@@ -138,7 +143,7 @@ def _remaining(deadline, step) -> float:
     """The time left before ``deadline`` (``time.monotonic``); IdentityUnavailable if none is left."""
     left = deadline - time.monotonic()
     if left <= 0:
-        raise IdentityUnavailable(f"the time allowed for identifying the audio ran out before {step}")
+        raise IdentityUnavailable(f"the time allowed for identifying the audio ran out before {step}", "time_limit")
     return left
 
 
@@ -149,18 +154,19 @@ def _probe_rate(source, deadline, pass_fds=()) -> int:
              "-of", "json", source], capture_output=True, stdin=subprocess.DEVNULL, pass_fds=pass_fds,
             timeout=min(_remaining(deadline, "probing"), PROBE_TIMEOUT_SECONDS))
     except subprocess.TimeoutExpired:
-        raise IdentityUnavailable("ffprobe timed out") from None
+        raise IdentityUnavailable("ffprobe timed out", "time_limit") from None
     except OSError as exc:
-        raise IdentityUnavailable(f"ffprobe unavailable: {exc.strerror}") from None
+        raise IdentityUnavailable(f"ffprobe unavailable: {exc.strerror}", "operational") from None
     if result.returncode != 0:
-        raise IdentityUnavailable("ffprobe could not read the file")
+        raise IdentityUnavailable("ffprobe could not read the file",
+                                  "decoder_killed" if result.returncode < 0 else "unreadable")
     try:
         streams = json.loads(result.stdout or b"{}").get("streams") or []
         rate = int(streams[0]["sample_rate"]) if streams else 0
     except (ValueError, KeyError, TypeError, AttributeError):
         rate = 0
     if rate <= 0:
-        raise IdentityUnavailable("no audio stream")
+        raise IdentityUnavailable("no audio stream", "no_audio")
     return rate
 
 
@@ -201,7 +207,7 @@ class PCMIdentity:
 
     def finish(self):
         if self.total == 0 or self.total % BYTES_PER_FRAME:
-            raise IdentityUnavailable("no complete decoded frames")
+            raise IdentityUnavailable("no complete decoded frames", "no_audio")
         return {"algorithm": ALGORITHM, "sha256": self.digest.hexdigest(), "sample_rate": self.rate,
                 "channels": CHANNELS, "sample_format": SAMPLE_FORMAT,
                 "frames": self.total // BYTES_PER_FRAME, "decoder": decoder_version()}
@@ -218,7 +224,7 @@ def _identify(source, pass_fds, deadline, timeout) -> dict:
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 pass_fds=pass_fds)
     except OSError as exc:
-        raise IdentityUnavailable(f"ffmpeg unavailable: {exc.strerror}") from None
+        raise IdentityUnavailable(f"ffmpeg unavailable: {exc.strerror}", "operational") from None
     errors = bytearray()
 
     def drain():
@@ -243,10 +249,11 @@ def _identify(source, pass_fds, deadline, timeout) -> dict:
         proc.stdout.close()
         proc.stderr.close()
     if timed_out.is_set():
-        raise IdentityUnavailable(f"decoding took longer than the {round(timeout, 3):g}s allowed")
+        raise IdentityUnavailable(f"decoding took longer than the {round(timeout, 3):g}s allowed", "time_limit")
     if proc.returncode != 0 or errors:
         detail = bytes(errors).decode("utf-8", "replace").strip().splitlines()
-        raise IdentityUnavailable("the audio does not decode cleanly" + (f": {detail[0][:200]}" if detail else ""))
+        raise IdentityUnavailable("the audio does not decode cleanly" + (f": {detail[0][:200]}" if detail else ""),
+                                  "decoder_killed" if proc.returncode < 0 else "undecodable")
     return identity.finish()
 
 

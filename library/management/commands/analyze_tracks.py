@@ -1,6 +1,7 @@
 from contextlib import nullcontext
 import json
 import math
+import os
 import struct
 import subprocess
 import sys
@@ -9,7 +10,6 @@ from pathlib import Path
 
 from django.core.management.base import BaseCommand
 from django.db import transaction
-from django.db.models import Q
 
 from library.models import AnalysisConfig, Track
 from library.services import (analysis_backend, audio_identity, cue_markers, media_publication, stereo_analysis,
@@ -72,6 +72,8 @@ def repick_from_payload(payload, next_start_db, cue_in_db, cue_in_min):
 # FLAC at analysis time so the library ends up single-format and
 # tag-friendly. Kept in sync with fix_unknown_artists.TRANSCODE_EXTS.
 TRANSCODE_TO_FLAC_EXTS = {".wav", ".aif", ".aiff"}
+#: A stuck decoder must not stop the analyzer for good (the strict decode has the same limit of its own).
+FFMPEG_TIMEOUT_SECONDS = audio_identity.DEFAULT_TIMEOUT_SECONDS
 
 
 def flac_bit_depth(path):
@@ -110,22 +112,25 @@ def transcode_lossless_to_flac(track_id, filepath, filename):
               f"cannot swap: {dst}")
         return None
 
+    # Converted under a hidden name of this Track's own: a process killed here leaves no partial file at the
+    # target, which would refuse every later attempt. The next attempt overwrites it.
+    partial = dst.with_name(f".analysis-{int(track_id)}.partial.flac")
     try:
         subprocess.run(
-            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
              "-i", str(src), "-c:a", "flac", "-compression_level", "5",
-             str(dst)],
-            check=True,
+             str(partial)],
+            check=True, timeout=FFMPEG_TIMEOUT_SECONDS,
         )
-    except subprocess.CalledProcessError as exc:
-        print(f"  [transcode] ffmpeg failed for track {track_id}: {exc}")
-        # Clean up any partial output so a retry starts clean.
-        if dst.exists():
-            try:
-                dst.unlink()
-            except Exception:
-                pass
+        os.link(partial, dst)                       # never replaces a file that appeared meanwhile
+    except (subprocess.SubprocessError, OSError) as exc:
+        print(f"  [transcode] conversion failed for track {track_id}: {exc}")
         return None
+    finally:
+        try:
+            partial.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     # Write tags into the new FLAC from the current DB row's fields.
     # `parse_tags` already ran at upload time, so the row is the
@@ -210,10 +215,10 @@ def decode_audio_to_pcm(filepath, sample_rate):
     cmd = pcm_command(filepath, sample_rate, 1)
     try:
         result = subprocess.run(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=FFMPEG_TIMEOUT_SECONDS,
         )
         return result.stdout
-    except subprocess.CalledProcessError as exc:
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         print(f"  ffmpeg failed for {filepath}: {exc}", file=sys.stderr)
         return b""
 
@@ -228,10 +233,10 @@ def decode_audio_to_pcm_stereo(filepath, sample_rate):
     cmd = pcm_command(filepath, sample_rate, 2)
     try:
         result = subprocess.run(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=FFMPEG_TIMEOUT_SECONDS,
         )
         return result.stdout
-    except subprocess.CalledProcessError as exc:
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         print(f"  ffmpeg (stereo) failed for {filepath}: {exc}", file=sys.stderr)
         return b""
 
@@ -398,13 +403,16 @@ class AnalysisOutcome:
     r0124: being analyzed does not mean a new waveform was installed. ``promotion`` is set only when
     the new cache was promoted (``waveform_installed``); otherwise ``waveform_error`` says why the
     previous cache was kept. ``audio_problem`` says why the decoded audio could not be identified
-    (the new cache is then displayable but never trusted); empty when it was identified."""
+    (the new cache is then displayable but never trusted); empty when it was identified.
+    ``code`` classifies a refusal (library.services.analysis_jobs), ``source`` is the witness of the
+    file that was tried and ``backend`` the analysis that tried it."""
 
     def __init__(self, analyzed, markers=None, reason="", promotion=None, waveform_error="", audio_problem="",
-                 duration=None, audio_revision=None):
+                 duration=None, audio_revision=None, code="", source=None, backend=""):
         self.analyzed, self.markers, self.reason, self.promotion = analyzed, markers, reason, promotion
         self.waveform_error, self.audio_problem = waveform_error, audio_problem
         self.duration, self.audio_revision = duration, audio_revision
+        self.code, self.source, self.backend = code, source, backend
 
     @property
     def waveform_installed(self) -> bool:
@@ -437,7 +445,7 @@ def _clear_processed_analysis_request(track_id, basis, *, expected_path=None):
 def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_casefolded=None, *,
                       media_replaced=False, source=cue_markers.SOURCE_ANALYSIS, requested_by=None,
                       override=(), override_confirmed=False, keep_previous_waveform=False, update_track_metadata=True,
-                      prepared=None):
+                      prepared=None, on_stage=None):
     """Analyze exactly one track (waveform + cue points + related artists),
     writing results directly to the DB and a waveform JSON file. `row` is
     (track_id, filepath, filename, duration, title, artist_name,
@@ -468,39 +476,56 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     ``prepared`` (library.services.media_publication) is a strict decode of exactly this file made
     before it was published. Nothing is decoded here; on either backend the markers, metadata and
     waveform are then one publication, and the promotion is handed back to the caller, whose
-    transaction decides it."""
+    transaction decides it.
+
+    ``on_stage(name)`` is told when converting, analyzing and publishing begin.
+
+    Services that an update does not restart load this file beside the older library modules they already
+    hold: nothing introduced later than r0171 may be imported here (read new attributes with getattr)."""
     (sample_rate, window_seconds, target_points,
      next_start_db, cue_in_db, cue_in_min) = cfg_values
     track_id, filepath, filename, duration, title, artist_name, existing_related = row
     basis = cue_markers.snapshot(track_id)
     if basis is None:
-        return AnalysisOutcome(False, reason="Track not found")
+        return AnalysisOutcome(False, reason="Track not found", code="track_gone")
 
     backend = prepared.backend if prepared is not None else analysis_backend.for_track(track_id)
     if backend not in ("legacy", "d4p"):
-        return AnalysisOutcome(False, reason=f"Unsupported TRACK_ANALYSIS_BACKEND {backend!r}")
+        return AnalysisOutcome(False, reason=f"Unsupported TRACK_ANALYSIS_BACKEND {backend!r}",
+                               code="unsupported_settings")
     fenced = None if prepared is not None else media_publication.blocked(filepath)
     if fenced:
-        return AnalysisOutcome(False, reason=fenced)       # any explicit request stays pending
+        return AnalysisOutcome(False, reason=fenced, code="publication_pending")   # an explicit request stays pending
     d4p = backend == "d4p"
     paired = d4p or prepared is not None      # the waveform and the markers are one publication
 
     # Auto-transcode WAV/AIF/AIFF to FLAC before analysis. No-op for
     # already-FLAC/MP3/etc tracks. Failure returns None -- skip this
     # track and let the next analyze pass retry from a clean slate.
+    stage = on_stage or (lambda name: None)
+    if Path(filepath).suffix.lower() in TRANSCODE_TO_FLAC_EXTS:
+        stage("converting")
     swap = transcode_lossless_to_flac(track_id, filepath, filename)
     if swap is None:
         _clear_processed_analysis_request(track_id, basis, expected_path=filepath if d4p else None)
-        return AnalysisOutcome(False, reason="transcode failed")
+        source = audio_identity.stat_source(filepath)
+        if source is None:
+            return AnalysisOutcome(False, reason="missing file", code="missing_file", backend=backend)
+        if Path(filepath).with_suffix(".flac").exists():
+            return AnalysisOutcome(False, reason="a FLAC file with the same name already exists beside it",
+                                   code="conversion_blocked", source=source, backend=backend)
+        return AnalysisOutcome(False, reason="transcode failed", code="unreadable", source=source, backend=backend)
     filepath, filename = swap
     fp = Path(filepath)
 
     if not fp.is_file():
         print(f"  Missing file for track {track_id}: {filepath}")
         _clear_processed_analysis_request(track_id, basis, expected_path=filepath if d4p else None)
-        return AnalysisOutcome(False, reason="missing file")
+        return AnalysisOutcome(False, reason="missing file", code="missing_file", backend=backend)
     started_ns = time.time_ns()
     witness_before = audio_identity.stat_source(fp)
+    tried = {"source": witness_before, "backend": backend}
+    stage("analyzing")
 
     if prepared is not None:
         if (sample_rate, window_seconds, target_points) != prepared.parameters:
@@ -519,26 +544,28 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
             # As in legacy analysis, consume only the request for the file that failed.
             if audio_identity.same_witness(witness_before, audio_identity.stat_source(fp)):
                 _clear_processed_analysis_request(track_id, basis, expected_path=filepath)
-            return AnalysisOutcome(False, reason=str(exc), audio_problem=str(exc))
+            return AnalysisOutcome(False, reason=str(exc), audio_problem=str(exc),
+                                   code=getattr(exc, "code", "undecodable"), **tried)
         witness = audio_identity.stat_source(fp)
         if not audio_identity.same_witness(witness_before, witness):
-            return AnalysisOutcome(False, reason="source changed during analysis")
+            return AnalysisOutcome(False, reason="source changed during analysis", code="source_changed", **tried)
         times, envelope_db = result.times, result.envelope_db
         samples_left, samples_right = result.samples_left, result.samples_right
         identity, identity_problem = result.identity, ""
         if not waveform_cache.identity_consistent(identity, times[-1], window_seconds):
             _clear_processed_analysis_request(track_id, basis, expected_path=filepath)
-            return AnalysisOutcome(False, reason="strict audio identity and analysis lengths disagree")
+            return AnalysisOutcome(False, reason="strict audio identity and analysis lengths disagree",
+                                   code="inconsistent_length", **tried)
     else:
         raw = decode_audio_to_pcm(fp, sample_rate)
         if not raw:
             _clear_processed_analysis_request(track_id, basis)
-            return AnalysisOutcome(False, reason="decode failed")
+            return AnalysisOutcome(False, reason="decode failed", code="unreadable", **tried)
 
         times, envelope_db = compute_envelope(raw, sample_rate, window_seconds)
         if not envelope_db:
             _clear_processed_analysis_request(track_id, basis)
-            return AnalysisOutcome(False, reason="no envelope")
+            return AnalysisOutcome(False, reason="no envelope", code="no_audio", **tried)
 
         # Stereo L/R linear waveform -- the sole display data stored, see
         # compute_stereo_waveform. Independent decode pass, best-effort: any
@@ -609,7 +636,7 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
         if not audio_identity.same_content_witness(witness_before, witness):
             print(f"  Track {track_id}: the audio file changed while it was analyzed; nothing applied")
             _clear_processed_analysis_request(track_id, basis)
-            return AnalysisOutcome(False, reason="source changed during analysis")
+            return AnalysisOutcome(False, reason="source changed during analysis", code="source_changed", **tried)
         if identity is not None and not waveform_cache.identity_consistent(identity, times[-1], window_seconds):
             identity, identity_problem = None, "the identified audio's length disagrees with the decoded envelope"
         if identity is None:
@@ -668,6 +695,7 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
         )
 
     promotion, waveform_error = None, ""
+    stage("publishing")
     try:
         # D4-P treats the cache and the calculated markers as one publication.
         # The lease keeps another writer from replacing the cache before we
@@ -677,7 +705,8 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
                 current = (Track.objects.select_for_update().filter(pk=track_id)
                            .values_list("filepath", flat=True).first())
                 if current != filepath or not audio_identity.same_witness(witness, audio_identity.stat_source(fp)):
-                    return AnalysisOutcome(False, reason="Track source changed before publication")
+                    return AnalysisOutcome(False, reason="Track source changed before publication",
+                                           code="source_changed", **tried)
             else:
                 # The row lock orders this with a delivery of the same file: one that committed meanwhile is
                 # seen in the file, one that is unsettled in its journal. Neither gets this audio's duration.
@@ -687,7 +716,8 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
                     now = audio_identity.stat_source(fp)
                     fenced = media_publication.blocked(current or filepath)
                     if fenced or (now is not None and not audio_identity.same_content_witness(witness, now)):
-                        return AnalysisOutcome(False, reason=fenced or "Track source changed before publication")
+                        return AnalysisOutcome(False, reason=fenced or "Track source changed before publication",
+                                               code="publication_pending" if fenced else "source_changed", **tried)
                     if "duration_seconds" in update_fields:
                         Track.objects.filter(id=track_id).update(
                             duration_seconds=update_fields.pop("duration_seconds"))
@@ -723,7 +753,9 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
         if (paired or keep_previous_waveform) and promotion is not None:
             promotion.undo()
         if paired and isinstance(exc, (waveform_cache.PromotionRefused, waveform_cache.WaveformBusy, OSError)):
-            return AnalysisOutcome(False, reason="waveform publication failed", waveform_error=str(exc))
+            return AnalysisOutcome(
+                False, reason="waveform publication failed", waveform_error=str(exc), **tried,
+                code="marker_refused" if getattr(exc, "code", "") == "marker_authority" else "operational")
         raise
     if prepared is not None:
         prepared.promotion = promotion
@@ -737,7 +769,8 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
         print(f"  Waveform cache for track {track_id} not replaced: {waveform_error}")
     return AnalysisOutcome(True, markers=marker_result, promotion=promotion, waveform_error=waveform_error,
                            audio_problem="" if identity is not None else (identity_problem or "unidentified"),
-                           duration=effective_duration, audio_revision=audio_revision)
+                           duration=effective_duration, audio_revision=audio_revision, source=witness,
+                           backend=backend)
 
 
 class Command(BaseCommand):
@@ -747,7 +780,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--force",
             action="store_true",
-            help="Re-analyze all tracks, even those already analyzed.",
+            help="Re-analyze all tracks now, even those already analyzed, without analysis jobs.",
         )
         parser.add_argument(
             "--limit",
@@ -760,6 +793,11 @@ class Command(BaseCommand):
         media_publication.recover_all()
         force = options["force"]
         limit = options["limit"]
+        if not force:
+            # The background worker: durable jobs, one Track at a time (docs/ANALYSIS_JOBS.md).
+            from library.services import analysis_worker
+            analysis_worker.run(stdout=self.stdout, limit=limit)
+            return
 
         cfg = AnalysisConfig.load()
         cfg_values = (
@@ -769,12 +807,7 @@ class Command(BaseCommand):
 
         wave_dir = get_waveforms_dir()
 
-        qs = Track.objects.filter(filepath__isnull=False)
-        if not force:
-            # An explicit request, or a Track without a Next Start (never analyzed, or nothing
-            # detected yet) -- analyzing it cannot destroy a marker it does not have.
-            qs = qs.filter(Q(analysis_requested_at__isnull=False) | Q(next_start_seconds__isnull=True))
-        qs = qs.order_by("id")
+        qs = Track.objects.filter(filepath__isnull=False).order_by("id")
         if limit:
             qs = qs[:limit]
 

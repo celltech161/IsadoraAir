@@ -1,0 +1,163 @@
+"""The background analysis worker: what ``manage.py analyze_tracks`` runs, started by isadoraair-analyze.path or
+.timer. One worker, one Track at a time; it ends when nothing is left to do. See docs/ANALYSIS_JOBS.md."""
+from __future__ import annotations
+
+import time
+
+from django.db import DatabaseError, ProgrammingError, connection
+
+from library.models import AnalysisConfig, Track, TrackAnalysisJob
+from library.services import analysis_jobs as jobs, audio_identity, media_publication
+
+LOCK = (0x414E4C5A, 1)                                   # "ANLZ"; a PostgreSQL session advisory lock
+#: After this the worker hands over to a new process, which runs the code installed by then.
+MAX_RUN_SECONDS = 600
+#: Final failures reported one by one in a single run; the rest are one summary.
+MAX_SINGLE_REPORTS = 10
+
+
+def run(*, stdout, limit=0) -> None:
+    jobs.consume_wake()
+    media_publication.recover_all()
+    try:
+        ready = TrackAnalysisJob._meta.db_table in connection.introspection.table_names()
+    except DatabaseError:
+        ready = False
+    if not ready:
+        stdout.write("Analysis jobs are not available yet (an update is being installed).")
+        return
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_try_advisory_lock(%s, %s)", LOCK)
+        if not cursor.fetchone()[0]:
+            stdout.write("Another analysis worker is running.")
+            return
+    try:
+        _Worker(stdout, limit).drain()
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_unlock(%s, %s)", LOCK)
+
+
+class _Worker:
+    def __init__(self, stdout, limit):
+        self.stdout, self.limit = stdout, limit
+        self.names = None                                # the shared artist names, loaded for the first Track
+        self.analyzed = self.skipped = self.settled = 0
+        self.failed = []
+
+    def drain(self):
+        started = time.monotonic()
+        jobs.recover_interrupted(report=self.report)
+        jobs.intake()
+        jobs.sweep()
+        self.stdout.write(f"Found {jobs.due().count()} tracks to analyze.")
+        try:
+            while True:
+                # The wake file goes first: a request that arrives after this look leaves a new one, which
+                # starts the next worker.
+                woken = jobs.consume_wake()
+                jobs.intake()
+                if woken:
+                    jobs.sweep()
+                if self.limit and self.analyzed + self.skipped >= self.limit:
+                    break
+                if time.monotonic() - started >= MAX_RUN_SECONDS:
+                    if jobs.due().exists():
+                        jobs._touch()
+                    break
+                job = jobs.claim()
+                if job is None:
+                    break
+                self.one(job)
+        finally:
+            if len(self.failed) > MAX_SINGLE_REPORTS:
+                jobs.report_many(self.failed[MAX_SINGLE_REPORTS:])
+        self.stdout.write(f"\nDone. Analyzed: {self.analyzed}, skipped: {self.skipped}"
+                          + (f", already up to date: {self.settled}" if self.settled else ""))
+
+    def report(self, job):
+        self.failed.append(job)
+        if len(self.failed) <= MAX_SINGLE_REPORTS:
+            jobs.report_failure(job)
+
+    def one(self, job):
+        from library.management.commands import analyze_tracks
+        track = Track.objects.select_related("artist", "category").filter(pk=job.track_id).first()
+        if track is None:
+            TrackAnalysisJob.objects.filter(pk=job.pk).delete()
+            return
+        media_publication.recover_all(prune=False)       # an interrupted delivery does not wait for the batch
+        operator = job.origin == jobs.O.OPERATOR
+        values = jobs.analysis_values(AnalysisConfig.load(), track.category)
+        config = jobs.configuration(values, track.category)
+        source = audio_identity.stat_source(track.filepath)
+        TrackAnalysisJob.objects.filter(pk=job.pk).update(source=source, configuration=config,
+                                                          backend=config["backend"])
+        if not operator and jobs.analyzed_since(track, values, config, job.requested_at):
+            self.settled += 1
+            jobs.finish_success(job, source=source, config=config, result={
+                "outcome": "verified", "already_analyzed": True,
+                "no_next_start": track.next_start_seconds is None})
+            return
+
+        override, note = tuple(job.override), ""
+        if override and track.cue_marker_revision != job.override_revision:
+            override, note = (), "The cue points changed after this was requested, so protected ones were kept."
+        if self.names is None:
+            self.names = analyze_tracks.load_existing_artist_names_casefolded()
+        row = (track.pk, track.filepath, track.filename, track.duration_seconds, track.title,
+               track.artist.name if track.artist_id else "", track.related_artists)
+        extra = {"requested_by": job.requested_by, "override": override,
+                 "override_confirmed": bool(override)} if operator else {}
+        try:
+            outcome = analyze_tracks.analyze_one_track(
+                row, values, analyze_tracks.get_waveforms_dir(), operator,
+                existing_artist_names_casefolded=self.names, on_stage=lambda name: jobs.set_stage(job, name), **extra)
+        except Exception as exc:                         # one Track's fault never ends the queue
+            if not connection.is_usable():
+                raise                                    # the lock went with the connection; the next run recovers
+            self.stdout.write(f"  Track {track.pk}: {type(exc).__name__}: {exc}")
+            self.refuse(job, "unexpected", f"{type(exc).__name__}: {exc}", source, config)
+            return
+        source = getattr(outcome, "source", None) or source
+        config["backend"] = getattr(outcome, "backend", "") or config["backend"]
+        after = Track.objects.filter(pk=track.pk).first()
+        if after is None:
+            TrackAnalysisJob.objects.filter(pk=job.pk).delete()
+        elif not outcome:
+            code = getattr(outcome, "code", "") or "unexpected"
+            if code == "missing_file":
+                source = None
+                if after.filepath != track.filepath:     # the Track moved; its file is elsewhere now
+                    code = "source_changed"
+            reason = getattr(outcome, "waveform_error", "") or getattr(outcome, "reason", "")
+            self.refuse(job, code, reason, source, config)
+        else:
+            markers = getattr(outcome, "markers", None)
+            if after.next_start_seconds is None and getattr(markers, "conflict", None):
+                self.refuse(job, "source_changed", "the cue points changed while it was analyzed", source, config)
+                return
+            self.analyzed += 1
+            jobs.finish_success(job, source=source, config=config, result=self.result(after, outcome, markers, note))
+
+    def refuse(self, job, code, reason, source, config):
+        self.skipped += 1
+        jobs.finish_failure(job, code, reason, source=source, config=config, report=self.report)
+
+    @staticmethod
+    def result(track, outcome, markers, note) -> dict:
+        """Verified: a displayable waveform of identified audio. Unverified: displayable only."""
+        from library.services import waveform_cache
+        verdict = waveform_cache.validate(track)
+        installed = getattr(outcome, "waveform_installed", False) and verdict.displayable
+        problem = getattr(outcome, "audio_problem", "")
+        error = jobs.operator_text(getattr(outcome, "waveform_error", ""))
+        if not installed and not error:
+            error = "the installed waveform is not displayable"
+        verified = installed and not problem and verdict.trusted
+        return {"outcome": "verified" if verified else "unverified" if installed else "not_regenerated",
+                "waveform_error": "" if installed else error, "audio_problem": jobs.operator_text(problem),
+                "no_next_start": track.next_start_seconds is None, "note": note,
+                "cue_markers": {name: value for name, value in markers.to_dict().items()
+                                if name in ("ok", "changed", "preserved", "overridden", "conflict", "error")}
+                if markers else None}

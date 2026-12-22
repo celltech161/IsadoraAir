@@ -24,6 +24,8 @@ class IsolatedDiscoverRunner(DiscoverRunner):
         namespace = Path(state["namespace"])
         engine_commands.ENGINE_COMMAND_QUEUE_DIR = namespace / "engine_cmd.d"
         engine_commands.ENGINE_COMMAND_LOCK_PATH = namespace / "engine_cmd.lock"
+        from library.services import analysis_jobs            # needs the app registry
+        analysis_jobs.WAKE_PATH = namespace / "analysis.wake"      # likewise; the analyzer's wake file
         if self.verbosity >= 1:
             print(test_isolation.describe(state), file=sys.stderr)
         super().setup_test_environment(**kwargs)

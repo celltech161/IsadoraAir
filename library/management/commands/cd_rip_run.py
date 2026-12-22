@@ -17,6 +17,7 @@ from django.utils import timezone
 from library.models import Album, Artist, CDRipConfig, CDRipJob, Genre, Track
 
 
+from library.services import analysis_jobs
 # Filesystem-unsafe on Linux or Windows. Everything else -- spaces,
 # apostrophes, parentheses, brackets, hyphens, ampersands -- passes
 # through so browsing the folder in a file manager reads naturally.
@@ -346,4 +347,7 @@ class Command(BaseCommand):
         job.state = "done"
         job.status_message = f"Ripped {len(flacs)} tracks."
         job.finished_at = timezone.now()
+        job.status_message = f"Ripped {len(flacs)} tracks."
+        job.finished_at = timezone.now()
         job.save(update_fields=["state", "status_message", "finished_at"])
+        analysis_jobs.wake()

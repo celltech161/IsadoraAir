@@ -702,8 +702,13 @@ def copy_for_equivalent_media(source_id, target_id, names, *, source_identity=No
 # ------------------------------------------------------------------ analysis requests
 
 def request_analysis(queryset) -> int:
-    """Ask the analyzer to (re)analyze these Tracks. Markers are not touched."""
-    return queryset.update(analysis_requested_at=timezone.now())
+    """Ask the analyzer to (re)analyze these Tracks. Markers are not touched. The analysis worker turns the
+    column into a durable job (library.services.analysis_jobs) and is woken once this commits."""
+    from library.services import analysis_jobs
+    count = queryset.update(analysis_requested_at=timezone.now())
+    if count:
+        analysis_jobs.wake()
+    return count
 
 
 def snapshot(track_id) -> dict | None:

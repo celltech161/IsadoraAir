@@ -269,6 +269,8 @@ class Command(BaseCommand):
         self.stdout.write("")
         self.stdout.write("=== Summary ===")
         if apply:
+            from library.services import analysis_jobs
+            analysis_jobs.wake()
             self.stdout.write(f"Tagged in place:      {counts['tagged']}")
             self.stdout.write(f"Transcoded to FLAC:   {counts['transcoded']}")
         else:
