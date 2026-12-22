@@ -1018,7 +1018,9 @@ def _last_good(path: Path, state) -> tuple[str, str]:
 def failure_facts(failure: PublicationFailed, paths, program="") -> dict:
     """What an operator needs to know.  ``published`` is False, or None when it is not known."""
     failed = Path(failure.path or paths[0])
-    state, last_good = _last_good(failed, failure.last_good)
+    # An attempt that never got as far as settling an earlier interrupted delivery cannot vouch for the file.
+    fenced = os.path.lexists(_file(failed, "json"))
+    state, last_good = _last_good(failed, "uncertain" if fenced else failure.last_good)
     if failure.published is None:
         action = ("Yes: IsadoraAir settles this by itself, normally within a minute, and reports the result; if it "
                   "does not, check the server")
@@ -1043,7 +1045,8 @@ def report_failure(failure: PublicationFailed, facts: dict, paths) -> str:
     """One critical event and one alert to the station's notification recipients (email and SMS gateways).
 
     An identical failure (same file, reason and audio) is repeated at most daily, and different failures of
-    one file at most once per the configured cooldown, however often its script retries.  Never raises."""
+    one file at most once per the configured cooldown, however often its script retries.  The definite end of a
+    delivery that had been reported as unconfirmed is always sent.  Never raises."""
     name = key(failure.path or paths[0])
     title = f"{facts['program']} " + ("UPDATE NOT CONFIRMED" if failure.published is None else "NOT UPDATED")
     lines = [f"Segment: {facts['segment']} (Library category {facts['category']})",
@@ -1051,7 +1054,8 @@ def report_failure(failure: PublicationFailed, facts: dict, paths) -> str:
     if len(paths) > 1:
         lines.append(f"Segments of this delivery: {len(paths)}, published together or not at all")
     return _alert(name, f"{failure.code}:{failure.fingerprint}", title, [
-        *lines, f"Last-good audio kept: {facts['last_good']}", f"Action needed: {facts['operator_action']}"], facts)
+        *lines, f"Last-good audio kept: {facts['last_good']}", f"Action needed: {facts['operator_action']}"], facts,
+        settled=failure.published is False and facts["last_good_state"] != "uncertain")
 
 
 def report_success(paths, program="") -> None:
@@ -1095,7 +1099,7 @@ def _report_recovery(name, path, outcome, program="", *, overdue_pending=False):
                                       "delivery again")], {"segment": segment})
 
 
-def _alert(name, fingerprint, title, lines, detail) -> str:
+def _alert(name, fingerprint, title, lines, detail, *, settled=False) -> str:
     """Decide, send and record under the incident's own lock, so that concurrent reporters send one alert."""
     try:
         from monitoring.models import NotificationConfig
@@ -1107,7 +1111,7 @@ def _alert(name, fingerprint, title, lines, detail) -> str:
             earlier = str(incident.get("fingerprint") or "")
             # What became of an unconfirmed delivery was promised to the operator: the cooldown does not hide it.
             settles = (earlier.startswith(("unknown:", f"recovery:{UNRESOLVED}"))
-                       and fingerprint == f"recovery:{RESTORED}")
+                       and (settled or fingerprint == f"recovery:{RESTORED}"))
             if not settles and age < (REPEAT_SAME_FAILURE_SECONDS if earlier == fingerprint
                                       and incident.get("status") != "failed" else cooldown):
                 return "suppressed"

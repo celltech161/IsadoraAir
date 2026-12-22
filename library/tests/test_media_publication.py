@@ -1216,6 +1216,81 @@ class Recall(Interrupted, TransactionTestCase):
         self.settled()
 
 
+class UnsettledReports(Interrupted, TransactionTestCase):
+    """What is said about a file whose last delivery is not settled, and about how that ended (r0170)."""
+
+    def setUp(self):
+        self.station()
+        self.track = self.last_good()
+        self.before = self.state()
+
+    def deliver(self, source=None):
+        out = StringIO()
+        with self.assertRaises(CommandError):
+            call_command("publish_media", "--item", str(source or self.new()), str(self.dest()), "--program",
+                         "Night Show", stdout=out)
+        return json.loads(out.getvalue().strip().splitlines()[-1])
+
+    def offline(self):
+        return patch.object(mp, "_require_durable_database", side_effect=OperationalError("connection refused"))
+
+    def overdue(self):
+        """The recovery scan has told the operator that an interrupted delivery is not confirmed."""
+        self.interrupt()
+        with patch.object(mp, "_transaction_state", return_value="in progress"), \
+                patch.object(mp, "PENDING_REPORT_SECONDS", 0):
+            mp.recover_all()
+        self.assertEqual([subject for subject, _body in self.sent],
+                         ["[IsadoraAir] CRITICAL: The Weekly Show UPDATE NOT CONFIRMED"])
+
+    def test_a_retry_that_fails_early_does_not_vouch_for_an_unsettled_file(self):
+        self.interrupt()                                    # the interrupted delivery's audio is at the path
+        self.assertNotEqual(mp._digest(self.dest()), self.before["bytes"])
+        with self.offline():
+            facts = self.deliver()
+        self.assertIs(facts["published"], False)            # this attempt certainly was not
+        self.assertEqual(facts["last_good_state"], "uncertain")
+        self.assertIn("Not confirmed; the engine will not play this file until it is settled", self.sent[0][1])
+        self.assertNotIn("not touched", self.sent[0][1])
+        mp.recover_all()
+        with self.offline():
+            self.assertEqual(self.deliver()["last_good_state"], "retained")     # settled: it can be vouched for
+        self.assertEqual(self.state(), self.before)
+
+    def test_a_disk_error_after_the_commit_is_not_a_failure(self):
+        source = self.new()
+        with patch.object(mp, "_finish", side_effect=OSError("I/O error")):
+            [published] = mp.publish([(source, self.dest())])
+        self.assertEqual((published["track_id"], self.state()["bytes"]), (self.track.pk, mp._digest(source)))
+        self.assertEqual(self.sent, [])
+        self.assertEqual(list(mp.recover_all().values()), [mp.COMPLETED])
+        self.consistent()
+
+    def test_the_final_failure_of_an_overdue_delivery_is_not_hidden_by_the_cooldown(self):
+        self.overdue()
+        mp._resolve(mp.key(self.dest()))                    # its publisher settles it itself, and then reports
+        failure = mp.PublicationFailed("storage", "publishing failed after validation: OSError", path=self.dest(),
+                                       last_good="restored")
+        failure.stage = "publishing the validated audio"
+        facts = mp.failure_facts(failure, [self.dest()], "Night Show")
+        self.assertEqual(mp.report_failure(failure, facts, [self.dest()]), "sent")
+        self.assertIn("Night Show NOT UPDATED", self.sent[-1][0])
+        self.assertIn("put back and verified", self.sent[-1][1])
+        self.assertEqual(mp.report_failure(failure, facts, [self.dest()]), "suppressed")        # once
+        self.deliver(corrupt(self.new(tone=905)))
+        self.assertEqual(len(self.sent), 2)                 # an ordinary later failure waits for the cooldown
+
+    def test_a_retry_while_it_is_still_unsettled_is_not_a_final_result(self):
+        self.overdue()
+        for _ in range(3):
+            with self.offline():
+                self.deliver()
+        self.assertEqual(len(self.sent), 1)                 # nothing new is known: no alert storm
+        self.assertEqual(list(mp.recover_all().values()), [mp.RESTORED])
+        self.assertIn("NOT UPDATED", self.sent[-1][0])
+        self.assertEqual(len(self.sent), 2)
+
+
 class TruthfulReports(Fixture, TransactionTestCase):
     def setUp(self):
         self.station()
