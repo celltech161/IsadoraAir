@@ -66,6 +66,10 @@ for f in deploy/*.service deploy/*.timer deploy/*.path deploy/*.conf; do
     "$f" | sudo tee "/etc/systemd/system/$(basename "$f")" > /dev/null
 done
 
+# The analyzer watcher's settings for the service it starts.
+sudo install -D -m 644 -o root -g root deploy/isadoraair-analyze.service.d/10-watcher.conf \
+  /etc/systemd/system/isadoraair-analyze.service.d/10-watcher.conf
+
 # Materialize the station-owned road wakeup and TTS runtime directories.
 sed -e "s|@@ISA_USER@@|$ISA_USER|g" deploy/isadoraair-tmpfiles.conf |
   sudo tee /etc/tmpfiles.d/isadoraair.conf > /dev/null

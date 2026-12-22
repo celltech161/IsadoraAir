@@ -559,6 +559,13 @@ class WakeTests(_Jobs):
         self.assertIn("\nPathExists=/run/isadoraair/analysis.wake\n", watcher)
         self.assertNotIn("\nPathChanged", watcher)
         self.assertIn("OnUnitActiveSec=1min", (deploy / "isadoraair-analyze.timer").read_text())
+        # In a drop-in: the protected updater refuses a changed template of a service that its policy does not name.
+        drop_in = "isadoraair-analyze.service.d/10-watcher.conf"
+        settings = [line for line in (deploy / drop_in).read_text().splitlines() if line and not line.startswith("#")]
+        self.assertEqual(settings, ["[Unit]", "StartLimitIntervalSec=0", "[Service]",
+                                    "ExecStartPre=-/usr/bin/rm -f /run/isadoraair/analysis.wake"])
+        self.assertIn(f'install_rendered "$REPO_ROOT/deploy/{drop_in}"',
+                      (deploy / "restore/90-system-config.sh").read_text())       # a restore never has one without the other
 
 
 class MarkerTests(_Jobs):

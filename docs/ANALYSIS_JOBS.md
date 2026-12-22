@@ -75,23 +75,30 @@ or SMS is sent. If more than 10 Tracks fail in one run, the rest are counted in 
 ## Installing the watcher
 
 By hand, once per station, **after** the release is installed and Gunicorn has been restarted. The protected updater does not
-manage these two units. Until they are installed everything works through the timer, up to a minute later.
+manage these files. Until they are installed everything works through the timer, up to a minute later.
 
-Run these as the station's own user. First keep the installed service for a rollback:
+Two new files; `isadoraair-analyze.service` itself is **not** changed or replaced, and other drop-ins stay in force:
 
-```bash
-sudo cp -a /etc/systemd/system/isadoraair-analyze.service /root/isadoraair-analyze.service.before-r7
-```
-
-Render both files and look at the difference. Only the comments, `StartLimitIntervalSec=0`, and `ExecStartPre=` should be
-new in the service. A drop-in under `isadoraair-analyze.service.d/` is not touched and stays in force:
+- `isadoraair-analyze.path`, the watcher;
+- `isadoraair-analyze.service.d/10-watcher.conf`, two settings that the service needs when the watcher starts it. **Never
+  use the watcher without it.**
 
 ```bash
-for u in service path; do sed -e "s|@@ISA_USER@@|$USER|g" -e "s|@@ISA_ROOT@@|/opt/isadoraair|g" -e "s|@@ISA_HOME@@|$HOME|g" /opt/isadoraair/deploy/isadoraair-analyze.$u > /tmp/isadoraair-analyze.$u; done; grep -n "@@" /tmp/isadoraair-analyze.service /tmp/isadoraair-analyze.path; diff /etc/systemd/system/isadoraair-analyze.service /tmp/isadoraair-analyze.service
+sudo install -D -m 644 -o root -g root /opt/isadoraair/deploy/isadoraair-analyze.service.d/10-watcher.conf /etc/systemd/system/isadoraair-analyze.service.d/10-watcher.conf
 ```
 
 ```bash
-sudo install -m 644 -o root -g root /tmp/isadoraair-analyze.service /tmp/isadoraair-analyze.path /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now isadoraair-analyze.path
+sed -e "s|@@ISA_ROOT@@|/opt/isadoraair|g" /opt/isadoraair/deploy/isadoraair-analyze.path | sudo tee /etc/systemd/system/isadoraair-analyze.path > /dev/null && sudo systemctl daemon-reload
+```
+
+Check the service before enabling the watcher. This must show `StartLimitIntervalUSec=0` and the `rm` command:
+
+```bash
+systemctl show isadoraair-analyze.service -p StartLimitIntervalUSec -p ExecStartPre -p DropInPaths
+```
+
+```bash
+sudo systemctl enable --now isadoraair-analyze.path
 ```
 
 **Verify:**
@@ -113,20 +120,18 @@ journalctl -u isadoraair-analyze.service -n 20 --no-pager
 sudo systemctl disable --now isadoraair-analyze.path
 ```
 
-That is enough. The revised service is correct without the watcher. To restore the earlier file as well:
+That is enough; the drop-in does no harm without the watcher. To remove both files as well, **after** the command above:
 
 ```bash
-sudo cp -a /root/isadoraair-analyze.service.before-r7 /etc/systemd/system/isadoraair-analyze.service && sudo systemctl daemon-reload
+sudo rm /etc/systemd/system/isadoraair-analyze.path /etc/systemd/system/isadoraair-analyze.service.d/10-watcher.conf && sudo systemctl daemon-reload
 ```
-
-The earlier service does not remove the wake file before it starts, so never use it together with the watcher.
 
 ## Backup and recovery
 
 - **Jobs** are in the database and in its backups. A row restored as `running` is treated as interrupted and tried again.
 - **The wake file** is in `/run` and needs no backup. After a boot the timer's first run finds pending and interrupted work.
-- **Units:** `deploy/restore/90-system-config.sh` renders every `deploy/*.path` and `*.service`, so a restore delivers both.
-  It must still be enabled: `sudo systemctl enable --now isadoraair-analyze.path`.
+- **Units:** `deploy/restore/90-system-config.sh` renders the watcher and its drop-in, so a restore delivers both. The watcher
+  must still be enabled: `sudo systemctl enable --now isadoraair-analyze.path`.
 - **An older release on a database that has the table** ignores it; deleting a Track still works, because the table has no
   database-level foreign key. Rows of deleted Tracks are removed by the next worker run.
 - Reversing the migration (`migrate library 0110`) loses only the job records, not waveforms, markers or

@@ -425,21 +425,17 @@ class LongFormQueueTests(_Reanalyze):
         for name in (*cue_markers.MARKERS, "cue_marker_state", "cue_marker_revision"):
             self.assertEqual(after[name], before[name], name)
 
-    def test_background_service_is_a_oneshot_that_removes_the_wake_file_first(self):
+    def test_background_service_is_a_oneshot_without_a_time_limit(self):
         unit = (Path(__file__).resolve().parents[2] / "deploy/isadoraair-analyze.service").read_text()
         self.assertEqual(unit, """[Unit]
 Description=IsadoraAir background track analysis (waveform + cue points for any unanalyzed track)
 After=network.target postgresql.service
-# Started by isadoraair-analyze.path for each request: a start limit would stop the watcher itself.
-StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
 User=@@ISA_USER@@
 Group=@@ISA_USER@@
 WorkingDirectory=@@ISA_ROOT@@
-# Before anything can fail: a wake file left in place would start this again at once, for ever.
-ExecStartPre=-/usr/bin/rm -f /run/isadoraair/analysis.wake
 ExecStart=@@ISA_ROOT@@/venv/bin/python @@ISA_ROOT@@/manage.py analyze_tracks
 EnvironmentFile=@@ISA_ROOT@@/.env
 """)

@@ -4,6 +4,7 @@ Documentation=file://@@ISA_ROOT@@/docs/ANALYSIS_JOBS.md
 
 # PathExists=, not PathChanged=: a request that arrives while the analyzer is ending leaves the file in place,
 # and starts it again. isadoraair-analyze.timer finds the work if this unit is absent or a wake-up is lost.
+# Needs isadoraair-analyze.service.d/10-watcher.conf.
 [Path]
 PathExists=/run/isadoraair/analysis.wake
 Unit=isadoraair-analyze.service

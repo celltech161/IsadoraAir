@@ -1,15 +1,11 @@
 [Unit]
 Description=IsadoraAir background track analysis (waveform + cue points for any unanalyzed track)
 After=network.target postgresql.service
-# Started by isadoraair-analyze.path for each request: a start limit would stop the watcher itself.
-StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
 User=@@ISA_USER@@
 Group=@@ISA_USER@@
 WorkingDirectory=@@ISA_ROOT@@
-# Before anything can fail: a wake file left in place would start this again at once, for ever.
-ExecStartPre=-/usr/bin/rm -f /run/isadoraair/analysis.wake
 ExecStart=@@ISA_ROOT@@/venv/bin/python @@ISA_ROOT@@/manage.py analyze_tracks
 EnvironmentFile=@@ISA_ROOT@@/.env

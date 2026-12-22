@@ -16,7 +16,7 @@ Nothing is installed. **R7 is not complete until a 15-minute fallback timer is q
 | Error codes, stages, time limits | `analyze_tracks.py`, `audio_identity.py`, `stereo_analysis.py` |
 | Wake-ups | `cue_markers.request_analysis`, upload view, `import_songs`, `cd_rip_run`, `fix_unknown_artists` |
 | Track Detail | `library/views.py`, `library/urls.py`, `track_detail.html`; one word in `categories.html` |
-| Units, for manual installation | `deploy/isadoraair-analyze.path` (new), `deploy/isadoraair-analyze.service` |
+| Units, for manual installation | `deploy/isadoraair-analyze.path` and `deploy/isadoraair-analyze.service.d/10-watcher.conf` (both new) |
 | Test runs keep the wake file in their own folder | `isadoraair/test_runner.py` |
 
 The decoder commands, the strict audio identity, the calculation of waveform and markers, and every synchronous publisher
@@ -37,6 +37,8 @@ are unchanged.
 7. **A synchronous analysis that already did the work** settles a waiting background job without decoding again, if a new
    analysis would write nothing (review finding B2 below). An operator's request is always carried out.
 8. `requested_by` a producer is not recorded; only operators have a name. Origins are operator, import, request and change.
+9. **The two service settings are a drop-in**, not a changed `isadoraair-analyze.service` (found while preparing r0172): the
+   protected updater refuses a release that changes the template of a service its signed policy does not name.
 
 ## Review corrections (on `3056644`)
 

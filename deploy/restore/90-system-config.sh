@@ -234,6 +234,10 @@ for f in "$REPO_ROOT"/deploy/*.service "$REPO_ROOT"/deploy/*.timer "$REPO_ROOT"/
   RENDERED_UNITS+=("$dest")
   UNIT_COUNT=$((UNIT_COUNT + 1))
 done
+# The analyzer watcher (isadoraair-analyze.path, rendered above) must never be used without this drop-in.
+install_rendered "$REPO_ROOT/deploy/isadoraair-analyze.service.d/10-watcher.conf" \
+  "$ETC_ROOT/systemd/system/isadoraair-analyze.service.d/10-watcher.conf"
+UNIT_COUNT=$((UNIT_COUNT + 1))
 log_info "Rendered $UNIT_COUNT unit/timer/conf file(s)."
 
 # ---- DR-09. Archived external-processor supervision unit ------------------
