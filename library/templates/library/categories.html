@@ -318,7 +318,7 @@
         <button type="button" class="pl-btn danger" id="deleteCategoryBtn" onclick="deleteCurrentCategory()" style="display:none;">Delete</button>
         <button type="button" class="pl-btn" onclick="newCategory()">Clear</button>
         <button type="button" class="pl-btn" id="reanalyzeCategoryBtn" onclick="reanalyzeCategoryTracks()" style="display:none;"
-                title="Fast-repicks cue points from every track's saved envelope data using the thresholds above. Any track whose JSON pre-dates envelope persistence auto-falls back to a full re-analyze via the analyze timer.">Update Cue Points</button>
+                title="Fast-repicks cue points from every track's saved envelope data using the thresholds above. Any track whose JSON pre-dates envelope persistence auto-falls back to a full re-analyze in the background.">Update Cue Points</button>
       </div>
     </form>
 
@@ -537,7 +537,7 @@ async function reanalyzeCategoryTracks() {
     `Update cue points on every track in "${label}" (${trackCount} track(s))?\n\n` +
     `Tracks with envelope data land instantly (seconds per hundred). ` +
     `Tracks whose JSON pre-dates envelope persistence auto-queue for a ` +
-    `full re-analyze via the timer -- those catch up over the next few ` +
+    `full re-analyze in the background -- those catch up over the next few ` +
     `minutes. Manual intro/outro/hook marks are NOT touched either way.`
   )) return;
 

@@ -1786,16 +1786,19 @@ if (audioEl) {
 loadWaveform();
 
 // --- Reanalyze ---
-// Reanalyze Track (r0124: the one waveform action). The server says what
-// actually happened -- a 200 alone does not mean a new waveform was
-// installed -- and the result line reports the waveform and the cue points
-// separately: a refused cue-point calculation is not a failed reanalysis.
+// Reanalyze Track asks the background analyzer; the server keeps the job
+// (GET /api/tracks/<id>/analysis/), so its state survives navigation, a page
+// refresh and a restart. Only a finished job changes what this page shows, and
+// it reports the waveform and the cue points separately: a refused cue-point
+// calculation is not a failed reanalysis.
 const REANALYZE_WAVEFORM_TEXT = {
-  verified: 'Waveform regenerated and verified for the current audio.',
-  unverified: 'Waveform regenerated and shown, but this file\'s audio could not be verified, so Reset Cue Points stays unavailable. Locked cue points are unaffected.',
+  verified: 'Waveform verified for the current audio.',
+  unverified: 'The waveform is shown, but this file\'s audio could not be verified, so Reset Cue Points stays unavailable. Locked cue points are unaffected.',
   not_regenerated: 'The new waveform could not be installed; the previous waveform is kept.',
-  queued: 'Reanalysis queued. The background analyzer will attempt reanalysis. Locked cue markers will be preserved.',
 };
+const ANALYSIS_STAGE_TEXT = {converting: 'converting the file to FLAC', analyzing: 'decoding and analyzing', publishing: 'saving the result'};
+const ANALYSIS_BACKEND_TEXT = {d4p: 'D4-P', legacy: 'Legacy'};
+const ANALYSIS_POLL_MS = {pending: 2000, running: 2000, retry: 10000};
 
 function reanalyzeStatus(text, tone) {
   const el = document.getElementById('reanalyzeStatus');
@@ -1818,6 +1821,112 @@ function describeMarkerResult(markers) {
   return parts.join(' ');
 }
 
+function analysisDuration(seconds) {
+  if (seconds == null) return '';
+  if (seconds < 60) return seconds + ' s';
+  const total = Math.round(seconds);
+  return Math.floor(total / 60) + ' min ' + (total % 60) + ' s';
+}
+
+// One line for one server state; no percentage, because there is none to know.
+function describeAnalysis(job) {
+  const backend = ANALYSIS_BACKEND_TEXT[job.backend] || job.backend;
+  const attempt = job.attempts > 1 ? 'attempt ' + job.attempts : '';
+  const facts = list => list.filter(Boolean).join(', ');
+  const kept = job.analysis_kept ? ' The earlier waveform and cue points are kept.' : '';
+  if (job.state === 'pending') {
+    return [job.never_analyzed ? 'Waiting for its first analysis.'
+            : 'Analysis pending' + (job.requested_by ? ', requested by ' + job.requested_by : '') + '.', ''];
+  }
+  if (job.state === 'running') {
+    return ['Analyzing: ' + facts([ANALYSIS_STAGE_TEXT[job.stage] || 'starting', backend,
+                                   analysisDuration(job.elapsed_seconds), attempt]) + '.', ''];
+  }
+  if (job.state === 'retry') {
+    return ['Retry scheduled ' + (job.retry_in_seconds > 0 ? 'in about ' + analysisDuration(job.retry_in_seconds) : 'now') +
+            ' (' + facts([backend, attempt]) + '). Reason: ' + job.reason + '.' + kept, 'warn'];
+  }
+  if (job.state === 'failed') {
+    return ['Analysis failed (' + facts([backend, analysisDuration(job.elapsed_seconds),
+                                         job.attempts + (job.attempts === 1 ? ' attempt' : ' attempts')]) + '). Reason: ' +
+            job.reason + '. ' + (job.what_to_do || '') + kept, 'error'];
+  }
+  if (job.state === 'completed') {
+    const result = job.result || {};
+    return [['Analyzed ' + (job.finished_at ? new Date(job.finished_at).toLocaleString() : '') + ' (' +
+             facts([backend, analysisDuration(job.elapsed_seconds), attempt]) + ').',
+             REANALYZE_WAVEFORM_TEXT[result.outcome] || '',
+             result.outcome === 'not_regenerated' && result.waveform_error ? 'Reason: ' + String(result.waveform_error).slice(0, 300) + '.' : '',
+             describeMarkerResult(result.cue_markers), result.no_next_start ? 'No Next Start was found in this audio.' : '',
+             result.note || ''].filter(Boolean).join(' '),
+            result.outcome === 'verified' ? 'ok' : result.outcome === 'unverified' ? 'warn' : 'error'];
+  }
+  return ['', ''];
+}
+
+let analysisTimer = null;
+let analysisShown = null;       // the finished attempt whose result this page already shows
+let analysisSeen = false;
+let analysisCheck = 0;          // only the newest status request may change the page
+
+function showAnalysis(job) {
+  const [text, tone] = describeAnalysis(job);
+  reanalyzeStatus(text, tone);
+  const btn = document.getElementById('reanalyzeBtn');
+  if (btn) btn.disabled = job.state === 'pending' && !job.never_analyzed || job.state === 'running';
+}
+
+// The new waveform and markers, without touching cue points being edited.
+async function adoptAnalysis() {
+  await loadWaveform();
+  const resp = await fetch(`/api/tracks/${TRACK_ID}/`, {headers: {'Accept': 'application/json'}});
+  if (!resp.ok) throw new Error(String(resp.status));
+  const data = await resp.json();
+  const edited = Object.keys(editedCueMarkers());
+  if (!edited.length) {
+    adoptCueMarkers(data);
+    drawWaveform();
+  }
+  if (data.duration_seconds != null) {
+    const total = Math.round(data.duration_seconds);   // round first, then split
+    const m = Math.floor(total / 60);
+    document.getElementById('displayDuration').textContent = m + ':' + String(total - m * 60).padStart(2, '0');
+  }
+  if (!edited.length) loadCueState();
+  return edited;
+}
+
+async function followAnalysis() {
+  clearTimeout(analysisTimer);
+  if (!document.getElementById('reanalyzeStatus') || document.hidden) return;   // resumed when shown again
+  const check = ++analysisCheck;
+  let delay = 5000;
+  try {
+    const resp = await fetch(`/api/tracks/${TRACK_ID}/analysis/`, {headers: {'Accept': 'application/json'}});
+    if (!resp.ok) throw new Error(String(resp.status));
+    const job = await resp.json();
+    if (check !== analysisCheck) return;
+    showAnalysis(job);
+    if (job.state === 'completed' && job.finished_at !== analysisShown) {
+      // The page loaded with this result, unless it finished around that moment.
+      if (analysisSeen || job.finished_seconds_ago < 15) {
+        const edited = await adoptAnalysis();
+        if (edited.length) {
+          reanalyzeStatus(describeAnalysis(job)[0] + ' Your unsaved changes to ' + edited.map(k => CUE_LABELS[k]).join(', ') +
+                          ' are still here; the new cue points are not shown.', 'warn');
+        }
+      }
+      analysisShown = job.finished_at;
+    }
+    analysisSeen = true;
+    delay = ANALYSIS_POLL_MS[job.state];
+  } catch (e) {
+    if (check !== analysisCheck) return;
+    reanalyzeStatus('The analysis status is unavailable right now. Trying again…', 'warn');
+  }
+  if (delay && check === analysisCheck) analysisTimer = setTimeout(followAnalysis, delay);
+}
+
 async function reanalyzeTrack() {
   const btn = document.getElementById('reanalyzeBtn');
   if (btn.disabled) return;
@@ -1828,49 +1937,30 @@ async function reanalyzeTrack() {
     return;
   }
   btn.disabled = true;
-  const prevLabel = btn.textContent;
-  btn.textContent = 'Analyzing…';
-  reanalyzeStatus('Analyzing the audio…');
+  clearTimeout(analysisTimer);
+  analysisCheck++;
   try {
     const resp = await fetch(`/api/tracks/${TRACK_ID}/reanalyze/`, {
       method: 'POST',
       headers: { 'X-CSRFToken': getCookie('csrftoken') },
     });
     const data = await resp.json().catch(() => ({}));
-    if (!resp.ok && !data.waveform) {
-      reanalyzeStatus(data.error || 'Reanalyze failed; nothing was changed.', 'error');
-    } else if (resp.status === 202 && data.outcome === 'queued') {
-      // Queued is not a completion result. Do not redraw the waveform or
-      // adopt marker values until the background analyzer has actually run.
-      reanalyzeStatus(data.message || REANALYZE_WAVEFORM_TEXT.queued, 'ok');
-    } else {
-      // Only Cue In and Next Start can change -- the other six cue points
-      // are never calculated, and protected markers keep their values.
-      adoptCueMarkers(data);
-      const durEl = document.getElementById('displayDuration');
-      if (data.duration_seconds != null) {
-        const total = Math.round(data.duration_seconds);   // round first, then split
-        const m = Math.floor(total / 60);
-        const s = total - m * 60;
-        durEl.textContent = m + ':' + String(s).padStart(2, '0');
-      }
-      if (data.waveform && data.waveform.regenerated) await loadWaveform();
-      loadCueState();
-      const waveText = REANALYZE_WAVEFORM_TEXT[data.outcome] || '';
-      const tone = data.outcome === 'verified' ? 'ok' : data.outcome === 'unverified' ? 'warn' : 'error';
-      const waveformError = data.outcome === 'not_regenerated' && data.waveform && data.waveform.error
-        ? 'Reason: ' + String(data.waveform.error).slice(0, 300) + '.' : '';
-      // reanalyzeStatus assigns textContent, so even a server-supplied reason
-      // can never become markup.
-      reanalyzeStatus([waveText, waveformError, describeMarkerResult(data.cue_markers), resp.ok ? '' : (data.error || '')]
-                        .filter(Boolean).join(' '), tone);
+    if (resp.status !== 202) {
+      reanalyzeStatus(data.error || 'The reanalysis could not be requested; nothing was changed.', 'error');
+      btn.disabled = false;
+      return;
     }
+    analysisSeen = true;
+    showAnalysis(data.analysis);
+    analysisTimer = setTimeout(followAnalysis, 700);
   } catch (e) {
-    reanalyzeStatus('No response from the server; the result is unknown. Reload the page to see the current waveform and cue points.', 'error');
+    btn.disabled = false;
+    followAnalysis();             // the request may have arrived; the server knows
   }
-  btn.disabled = false;
-  btn.textContent = prevLabel;
 }
+
+document.addEventListener('visibilitychange', () => { if (!document.hidden) followAnalysis(); });
+followAnalysis();
 
 // --- Fast cue-point repick (no audio decode) ---
 async function repickCuePoints() {

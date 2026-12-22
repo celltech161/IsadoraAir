@@ -1,6 +1,5 @@
 import hashlib
 import json
-import math
 import os
 import re
 import time as time_mod
@@ -1204,8 +1203,8 @@ def api_category_repick_cue_points(request, pk):
 @require_http_methods(["POST"])
 def api_category_reset_analysis(request, pk):
     """Request re-analysis (`Track.analysis_requested_at`) of every track in
-    this category so `isadoraair-analyze.timer` picks them up within the
-    minute and re-runs the cue-point analysis using the category's current
+    this category so the background analyzer picks them up (after operator
+    requests and new Tracks) and re-runs the cue-point analysis using the category's current
     threshold overrides. No marker is cleared or changed here: Next Start
     stays valid until analysis replaces it, and the analyzer recalculates
     only markers that are not protected (library.services.cue_markers).
@@ -3107,41 +3106,16 @@ def _track_to_dict(track):
     }
 
 
-REANALYZE_SYNC_MAX_SECONDS = 15 * 60
-REANALYZE_ERROR_MAX_CHARS = 300
-_REANALYZE_ABSOLUTE_PATH = re.compile(r"(?<![\w.])/[^\r\n<>]*")
-
-
-def _reanalyze_error_for_operator(value):
-    """One bounded, single-line, path-redacted reason for Track Detail."""
-    # Fail closed for unquoted exception paths, whose filenames can contain
-    # spaces or apostrophes: redact the rest of that source line rather than
-    # risk displaying a partial station path.  The following line, if any,
-    # remains available as bounded diagnostic context.
-    text = _REANALYZE_ABSOLUTE_PATH.sub("[path]", str(value or ""))
-    text = " ".join(text.split())
-    return text[:REANALYZE_ERROR_MAX_CHARS]
-
-
 @require_http_methods(["POST"])
 def api_track_reanalyze(request, pk):
-    """Force a fresh waveform + cue-point (re)analysis of exactly this
-    track -- same analyze_one_track() call api_library_upload uses right
-    after a new upload, just targeted at an existing row instead. Only
-    ever calculates next_start_seconds/cue_in_seconds, and those reach the
-    Track through the cue-marker authority as an operator request: locked
-    and historical markers are kept unless the body names them in
-    ``override`` with ``"confirm": true``. The manually-set marks (intro,
-    sweep, outro, hooks) are never calculated.
+    """Reanalyze Track: ask the background analyzer for a fresh waveform and cue-point calculation of this Track,
+    whatever its length, and return 202 at once with the job's status (``api_track_analysis`` follows it). This is
+    also how a failed analysis is tried again.
 
-    r0124: this is the one waveform action (Refresh Waveform Only was retired). Tracks with a
-    finite positive stored duration up to 15 minutes run here; every other duration returns
-    202/``queued`` after setting ``analysis_requested_at`` for the existing analyzer timer. A
-    completed response says what actually happened, never
-    inferred from HTTP 200: ``verified`` (new displayable waveform, identified audio),
-    ``unverified`` (new displayable waveform, audio not identified) or ``not_regenerated`` (no new
-    usable cache; previous cache kept). ``waveform`` carries details and resulting cache trust;
-    ``cue_markers`` reports applied, preserved and refused markers.
+    Only Cue In and Next Start are ever calculated, and they reach the Track through the cue-marker authority:
+    locked and historical markers are kept unless the body names them in ``override`` with ``"confirm": true``.
+    An override applies only to the markers as they are now; if they are edited before the job runs, protected
+    ones are kept.
 
     Roadmap 2.5A: requires library.manage_tracks (see api_track_bulk's
     comment for the reachability gap this closes)."""
@@ -3149,86 +3123,30 @@ def api_track_reanalyze(request, pk):
     if not result:
         return forbidden_response(result, user=request.user, capability_slug="library.manage_tracks")
 
-    from library.management.commands.analyze_tracks import (
-        analyze_one_track, apply_category_thresholds, get_waveforms_dir,
-    )
-    from library.models import AnalysisConfig
+    from library.services import analysis_jobs
 
-    track = get_object_or_404(Track.objects.select_related("artist", "category"), pk=pk)
+    track = get_object_or_404(Track, pk=pk)
     body = _optional_json(request)
     if body is None:
         return JsonResponse({"error": "Invalid JSON"}, status=400)
-
     override = body.get("override") or ()
-    if isinstance(override, str) or not all(isinstance(name, str) for name in override):
-        return JsonResponse({"error": "override must be a list of marker names"}, status=400)
-    try:
-        duration_seconds = float(track.duration_seconds)
-    except (TypeError, ValueError, OverflowError):
-        duration_seconds = math.nan
-    if not (math.isfinite(duration_seconds) and 0 < duration_seconds <= REANALYZE_SYNC_MAX_SECONDS):
-        # The timer's ordinary analysis deliberately has no operator override:
-        # protected markers stay protected. Never accept a body whose requested
-        # semantics cannot be carried by analysis_requested_at.
-        if override:
-            return JsonResponse({
-                "error": "A queued long-form reanalysis cannot override protected cue markers; unlock them first."
-            }, status=400)
-        from library.services import cue_markers
-        cue_markers.request_analysis(Track.objects.filter(pk=track.pk))
-        return JsonResponse({
-            "track_id": track.pk,
-            "outcome": "queued",
-            "queued": True,
-            "message": (
-                "Reanalysis queued. The background analyzer will attempt reanalysis. "
-                "Locked cue markers will be preserved."
-            ),
-        }, status=202)
+    if isinstance(override, str) or not all(name in analysis_jobs.OVERRIDABLE for name in override):
+        return JsonResponse({"error": "override must be a list of calculated markers: "
+                                      + ", ".join(analysis_jobs.OVERRIDABLE)}, status=400)
+    if override and body.get("confirm") is not True:
+        return JsonResponse({"error": "Overriding protected cue points needs explicit confirmation."}, status=400)
+    analysis_jobs.request_by_operator(track, request.user, override=override)
+    return JsonResponse({"track_id": track.pk, "outcome": "queued", "queued": True,
+                         "analysis": analysis_jobs.status(track)}, status=202)
 
-    cfg = AnalysisConfig.load()
-    cfg_values = (
-        cfg.analysis_sample_rate, cfg.analysis_window_seconds, cfg.waveform_points,
-        cfg.next_start_threshold_db, cfg.cue_in_threshold_db, cfg.cue_in_min_seconds,
-    )
-    # Fold in the track's category-level threshold overrides if it has
-    # a category and that category has non-null overrides configured;
-    # otherwise the base cfg passes through untouched.
-    if track.category_id:
-        cfg_values = apply_category_thresholds(
-            cfg_values,
-            track.category.next_start_threshold_db_override,
-            track.category.cue_in_threshold_db_override,
-        )
-    wave_dir = get_waveforms_dir()
-    row = (track.id, track.filepath, track.filename, track.duration_seconds,
-           track.title, track.artist.name if track.artist_id else "", track.related_artists)
 
-    analyzed = analyze_one_track(row, cfg_values, wave_dir, force=True, requested_by=request.user,
-                                 override=tuple(override), override_confirmed=body.get("confirm") is True)
-    if not analyzed:
-        return JsonResponse({"error": "Analysis failed -- check the file is readable by ffmpeg"
-                                      + (f" ({analyzed.reason})" if analyzed.reason else ""),
-                             "outcome": "not_regenerated"}, status=400)
-
-    from library.services import waveform_cache
-    track.refresh_from_db()
-    verdict = waveform_cache.validate(track)
-    installed = analyzed.waveform_installed and verdict.displayable
-    waveform_error = _reanalyze_error_for_operator(analyzed.waveform_error)
-    if analyzed.waveform_installed and not verdict.displayable and not waveform_error:
-        waveform_error = "the installed waveform is not displayable"
-    waveform = {"regenerated": installed, "error": waveform_error,
-                "audio_verified": installed and not analyzed.audio_problem and verdict.trusted,
-                "audio_problem": analyzed.audio_problem, "status": verdict.status, "trusted": verdict.trusted,
-                "displayable": verdict.displayable}
-    outcome = ("not_regenerated" if not installed else "verified" if waveform["audio_verified"] else "unverified")
-    markers = analyzed.markers.to_dict() if analyzed.markers else None
-    if analyzed.markers and not analyzed.markers.ok and override:
-        return JsonResponse({"error": analyzed.markers.conflict or analyzed.markers.error, "cue_markers": markers,
-                             "outcome": outcome, "waveform": waveform, **_track_to_dict(track)}, status=409)
-    return JsonResponse({**_track_to_dict(track), "cue_markers": markers, "outcome": outcome,
-                         "waveform": waveform})
+@require_http_methods(["GET"])
+def api_track_analysis(request, pk):
+    """The state of this Track's background analysis (polled by Track Detail while it is not finished)."""
+    from library.services import analysis_jobs
+    response = JsonResponse(analysis_jobs.status(get_object_or_404(Track, pk=pk)))
+    response["Cache-Control"] = "no-store"
+    return response
 
 
 @require_http_methods(["POST"])
@@ -5181,8 +5099,8 @@ def api_library_upload(request):
         # processed). A freshly-created Track naturally has
         # next_start_seconds=None, which is exactly what the
         # isadoraair-analyze.timer's periodic `analyze_tracks` run (no
-        # --force) already selects on -- no new flag or field needed,
-        # just leaving analysis for that pass to pick up within a minute.
+        # --force) already selects on -- no new flag or field needed; the
+        # wake below only makes that pass start now.
         results.append({
             "filename": uploaded.name,
             "ok": True,
@@ -5193,6 +5111,9 @@ def api_library_upload(request):
             "analyzed": False,
         })
 
+    if any(result.get("ok") for result in results):
+        from library.services import analysis_jobs
+        analysis_jobs.wake()
     if is_contributor:
         _notify_contributor_upload(request.user, category, results)
 

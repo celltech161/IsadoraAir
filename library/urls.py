@@ -74,6 +74,7 @@ urlpatterns = [
     path('api/tracks/<int:pk>/audio/', views.api_track_audio, name='api-track-audio'),
     path('api/tracks/<int:pk>/download/', views.api_track_download, name='api-track-download'),
     path('api/tracks/<int:pk>/reanalyze/', views.api_track_reanalyze, name='api-track-reanalyze'),
+    path('api/tracks/<int:pk>/analysis/', views.api_track_analysis, name='api-track-analysis'),
     path('api/tracks/<int:pk>/repick-cue-points/', views.api_track_repick_cue_points, name='api-track-repick-cue-points'),
     path('api/tracks/<int:pk>/cue-markers/', views.api_track_cue_markers, name='api-track-cue-markers'),
     path('api/tracks/<int:pk>/read-metadata/', views.api_track_read_metadata, name='api-track-read-metadata'),
