@@ -3295,3 +3295,63 @@ class RoyaltyReport(models.Model):
         if not self.total_plays:
             return 0.0
         return 100.0 * self.plays_with_isrc / self.total_plays
+
+
+class TrackAnalysisJob(models.Model):
+    """The current or most recent background analysis of one Track (docs/ANALYSIS_JOBS.md). Written only by
+    ``library.services.analysis_jobs``; the history of failures and recoveries is in Monitoring's Recent Events.
+
+    The Track reference has no database constraint: a service that an update has not restarted deletes Tracks
+    without knowing this table, and must still be able to. The analysis worker removes rows it left behind."""
+
+    class State(models.TextChoices):
+        PENDING = "pending", "Pending"
+        RUNNING = "running", "Running"
+        RETRY = "retry", "Retry scheduled"
+        COMPLETED = "completed", "Completed"
+        FAILED = "failed", "Failed"
+
+    class Origin(models.TextChoices):
+        OPERATOR = "operator", "Operator"
+        IMPORT = "import", "New Track"
+        REQUEST = "request", "Analysis request"
+        CHANGE = "change", "File or settings changed"
+
+    track = models.OneToOneField(Track, on_delete=models.CASCADE, db_constraint=False, related_name="analysis_job")
+    state = models.CharField(max_length=10, choices=State.choices, default=State.PENDING)
+
+    # The request: a newer one raises request_serial, also while an attempt is running.
+    priority = models.PositiveSmallIntegerField(default=20)
+    origin = models.CharField(max_length=10, choices=Origin.choices)
+    requested_at = models.DateTimeField()
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                     related_name="+")
+    request_serial = models.PositiveIntegerField(default=1)
+    override = models.JSONField(default=list, blank=True)
+    override_revision = models.PositiveIntegerField(null=True, blank=True)
+
+    # The attempt: only the holder of attempt_token may finish it.
+    attempts = models.PositiveIntegerField(default=0)
+    failures = models.JSONField(default=dict, blank=True)
+    attempt_token = models.UUIDField(null=True, blank=True)
+    attempt_serial = models.PositiveIntegerField(default=0)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    next_attempt_at = models.DateTimeField(null=True, blank=True)
+    stage = models.CharField(max_length=12, blank=True)
+    backend = models.CharField(max_length=8, blank=True)
+
+    # What the last attempt was bound to, and its outcome.
+    source = models.JSONField(null=True, blank=True)
+    configuration = models.JSONField(default=dict, blank=True)
+    result = models.JSONField(default=dict, blank=True)
+    error_class = models.CharField(max_length=12, blank=True)
+    error_code = models.CharField(max_length=24, blank=True)
+    reason = models.CharField(max_length=300, blank=True)
+    reported_episode = models.CharField(max_length=64, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["state", "priority", "requested_at"], name="analysis_job_queue")]
+
+    def __str__(self):
+        return f"Track {self.track_id}: {self.state}"
