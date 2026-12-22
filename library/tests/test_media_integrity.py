@@ -188,6 +188,10 @@ class OperationalTests(Base, SimpleTestCase):
         with mock.patch.dict(os.environ, PATH=str(self.scratch)):
             self.unanswered(media_integrity.inspect(self.corpus / "base.mp3"), media_integrity.OPERATIONAL_FAILURE)
 
+    def test_a_fault_in_the_inspection_is_not_an_answer_about_the_file(self):
+        with mock.patch.object(media_integrity, "structure", side_effect=IndexError("index out of range")):
+            self.unanswered(media_integrity.inspect(self.corpus / "base.mp3"), media_integrity.OPERATIONAL_FAILURE)
+
     def test_reading_the_structure_obeys_the_deadline(self):
         with open(self.corpus / "base.mp3", "rb") as handle, self.assertRaises(TimeoutError):
             structure(handle.fileno(), time.monotonic() - 1)
@@ -409,6 +413,27 @@ class CommandTests(Base, TestCase):
         self.assertLess(time.monotonic() - began, 10)
         self.assertEqual((len(files), summary["inspected"], summary["stopped_early"], summary["last_track"]),
                          (1, 1, True, self.tracks[0].id))
+
+    def test_a_file_with_an_incomplete_trailing_header_does_not_end_the_run(self):
+        for track, tail in zip(self.tracks, (b"ID3", b"ID3\x04\0")):
+            Path(track.filepath).write_bytes((self.corpus / "base.mp3").read_bytes() + tail)
+        files, summary = self.json_lines("--category", self.category.code, "--pause", 0)
+        self.assertEqual((summary["inspected"], summary["stopped_early"]), (4, False))
+        for row in files[:2]:
+            self.assertEqual((row["status"], row["completeness"]), ("inspected", "unproven"))
+            self.assertNotEqual(row["method"], "strict_audio_range")
+
+    def test_a_fault_on_one_file_does_not_end_the_run(self):
+        real = media_integrity.structure
+
+        def fault(fd, deadline=None):
+            if os.fstat(fd).st_ino == os.stat(self.tracks[0].filepath).st_ino:
+                raise IndexError("index out of range")
+            return real(fd, deadline)
+        with mock.patch.object(media_integrity, "structure", fault):
+            files, summary = self.json_lines("--category", self.category.code, "--pause", 0)
+        self.assertEqual([f["status"] for f in files], ["operational_failure"] + ["inspected"] * 3)
+        self.assertEqual(summary["inspected"], 4)
 
     def test_a_slow_file_does_not_end_the_run(self):
         with self.stub(ffmpeg="exec sleep 30"):

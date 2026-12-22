@@ -164,7 +164,7 @@ def _rest(f, begin, end):
         claimed = struct.unpack("<I", foot[12:16])[0] if foot.startswith(b"APETAGEX") and size >= 32 else None
         if claimed == size or claimed == size - 32 and head.startswith(b"APETAGEX") and head[12:16] == foot[12:16]:
             status = "bounded"
-    elif head.startswith(b"ID3") and head[3] in (2, 3, 4):
+    elif head.startswith(b"ID3") and size >= 10 and head[3] in (2, 3, 4):
         name, length = "ID3v2", syncsafe(head[6:10])
         if length is not None and 10 + length + (10 if head[3] == 4 and head[5] & 0x10 else 0) == size:
             status = "parsed" if _id3_unparsed(f, at, size) is None else "bounded"

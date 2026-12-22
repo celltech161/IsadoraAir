@@ -306,7 +306,7 @@ range). APEv2 and ID3-only failures do not.
 - Each stage gets its own new folder with `evidence.json`; the staging folder must be private and outside station media.
 - Two more refusals: artwork stored rotated, and a FLAC that is both wrapped and has malformed artwork. An embedded colour
   profile is kept.
-- Eight fixtures were added for the last frame, making 79.
+- Eight fixtures were added for the last frame and four for an incomplete trailing ID3 header, making 83.
 
 [results.json](results.json) is the output of the accepted investigation, for 71 fixtures.
 

@@ -110,9 +110,16 @@ complete, or hide the finding. Whether such a Track may be admitted is a separat
 | `library/services/media_repair.py` | `stage(source, staging_root, operation, …) -> evidence` |
 | `check_media_integrity`, `stage_flac_repair` | thin commands |
 
-`inspect` never raises because of a file. Time limits include every subprocess. A decoder that is missing, killed or timed
-out gives `operational_failure` or `time_limit`, never "damaged". The strict decode is `audio_identity`'s own code, used
-unchanged for the file and for the range.
+`inspect` never raises because of a file; a fault in the inspection itself is an `operational_failure` for that file only.
+Time limits include every subprocess. An `ffmpeg` or `flac` that is missing, killed or timed out, and an `ffprobe` that
+is missing or timed out, give `operational_failure` or `time_limit`, never "damaged".
+
+**One exception:** the strict identity helper reports every other `ffprobe` failure as "ffprobe could not read the file".
+An `ffprobe` that crashed or was killed, for example for lack of memory, therefore looks like an unreadable file, and the
+answer can be `unproven` or `incomplete_or_damaged`. If a file gets that reason unexpectedly, inspect it again before
+acting on it. The helper is unchanged here, because its contract is shared with analysis and publication.
+
+The strict decode is `audio_identity`'s own code, used unchanged for the file and for the range.
 
 **Cost:** one strict decode; a second one, of the range, if the first was refused or the last frame is partial; `flac -t`
 for FLAC. Median 1.0 s per refused file at WRJE and at most 7.2 s; about 0.5 s at KOGR.

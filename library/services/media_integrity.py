@@ -66,8 +66,9 @@ DOUBTS = {"unidentified_bytes", "metadata_between_frames", "more_frames_than_dec
 #: Frames.  An encoder's count may or may not include the frame that carries it; anything beyond that is substantial.
 MINOR_FRAMES = 1
 _SIGNATURES = (b"LYRICSBEGIN", b"APETAGEX", b"TAG", b"ID3", b"3DI")
-#: What ``audio_identity`` says when its tools, not the file, failed.  The last one is a decoder that ended without
-#: a message, e.g. because it was killed.
+#: What ``audio_identity`` says when its tools, not the file, failed.  The last one is an ffmpeg that ended without
+#: a message, e.g. because it was killed.  It has one answer, "ffprobe could not read the file", for an ffprobe that
+#: failed for any other reason and for an unreadable file; the two cannot be told apart here.
 _TOOL_FAILURES = ("ffprobe timed out", "ffprobe unavailable", "ffmpeg unavailable", "not an open file")
 _SILENT_FAILURE = "the audio does not decode cleanly"
 
@@ -365,5 +366,7 @@ def inspect(path, *, timeout=DEFAULT_TIMEOUT_SECONDS) -> Report:
     except OSError as exc:
         name = f"{exc.filename}: " if exc.filename in ("ffmpeg", "ffprobe", "flac") else ""
         return unanswered(OPERATIONAL_FAILURE, name + (exc.strerror or type(exc).__name__))
+    except Exception as exc:  # noqa: BLE001 -- one file must not end a category run, nor get a verdict from a fault here
+        return unanswered(OPERATIONAL_FAILURE, f"the inspection itself failed ({type(exc).__name__})")
     finally:
         os.close(fd)

@@ -137,6 +137,8 @@ def build(folder):
     add("lyrics-around-audio.mp3", v2 + audio[:middle] + b"LYRICSBEGIN" + audio[middle:offsets[len(offsets) // 2 + 40]] + b"LYRICS200" + v1,
         "incomplete_or_damaged/none", unknown, "40 audio frames between Lyrics3 markers")
     add("junk-tail.mp3", v2 + audio + b"unknown trailing words " * 9 + v1, no, unknown, "unknown bytes after the audio")
+    for n in (3, 4, 5, 9):                      # an ID3 header that ends early
+        add(f"id3-stub-{n}.mp3", v2 + audio + b"ID3\x04\0\0\0\0\0"[:n], "unproven/none", unknown, f"only {n} bytes of a trailing ID3v2 header")
     # ---- zeros: every byte is read (B1)
     add("zero-padding.mp3", v2 + audio + b"\0" * 700 + v1, "complete/file", ("padding",), "zeros before ID3v1")
     add("zeros-long.mp3", v2 + audio + b"\0" * 200000 + lyrics3v2() + v1, ok, ("padding",), "200,000 zeros, then Lyrics3")
