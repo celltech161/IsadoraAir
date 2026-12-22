@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "release_id": "r0171",
+  "previous_release_id": "r0170",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Media integrity foundation (roadmap 2.29, FLAC-F/H and R10-A): a read-only inspection service, the operator command check_media_integrity, and stage_flac_repair, which writes proven lossless FLAC repairs to a private folder and never into the library. New files only; analysis, imports, publication, reconciliation and playout do not use them. No service restart, no migrations, no static collection; from r0170 only.",
+  "migrations_required": [],
+  "migration_compatibility": null,
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0170",
+  "protected_runtime": null
+}
