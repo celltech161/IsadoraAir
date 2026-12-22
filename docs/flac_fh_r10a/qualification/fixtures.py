@@ -1,6 +1,6 @@
 """PROTOTYPE.  Deterministic fixtures: generated audio only, one known condition each.  ``build(folder)`` returns
-``{file: (expected audio verdict, codes that must be found, what is true about it)}``; the verdict is "complete",
-"damaged" or "unproven"."""
+``{file: (expected "completeness/method", codes that must be found, what is true about it)}``.  The words are those of
+media_inspect; the method is ``file`` (today's strict decode passes), ``range`` or ``none``."""
 import subprocess
 from io import BytesIO
 from pathlib import Path
@@ -95,79 +95,115 @@ def build(folder):
     flac = (folder / "clean.flac").read_bytes()
     offsets = frames_of(audio)
     middle, last = offsets[len(offsets) // 2], offsets[-1]
-    cases = {name: ("complete", (), "clean control") for name in (
-        "base.mp3", "clean-mp2.mp2", "clean-mono-48k-vbr.mp3", "clean-mpeg2-22k.mp3", "clean-aac.m4a", "clean.wav",
-        "clean.flac", "clean-96k-24bit.flac", "clean-mono.flac")}
+    cases = {name: (verdict, (), "clean control") for name, verdict in (
+        ("base.mp3", "complete/file"), ("clean-mp2.mp2", "no_loss_found/file"), ("clean-mono-48k-vbr.mp3", "complete/file"),
+        ("clean-mpeg2-22k.mp3", "complete/file"), ("clean-aac.m4a", "no_loss_found/file"), ("clean.wav", "not_assessed/file"),
+        ("clean.flac", "complete/file"), ("clean-96k-24bit.flac", "complete/file"), ("clean-mono.flac", "complete/file"))}
 
     def add(name, data, verdict, codes, truth):
         (folder / name).write_bytes(data)
         cases[name] = (verdict, codes, truth)
     v2, v1 = id3v2([(b"TIT2", b"\0Fixture"), (b"TPE1", b"\0Artist")]), id3v1()
+    old, ok, no = ("valid_historical_metadata",), "complete/range", "unproven/none"
     # ---- metadata at the ends of an intact MPEG stream
-    add("id3-both.mp3", v2 + audio + v1, "complete", (), "ordinary ID3v2 and ID3v1")
-    add("lyrics3v2.mp3", v2 + audio + lyrics3v2() + v1, "complete", ("valid_historical_metadata",), "valid Lyrics3 v2")
-    add("lyrics3v1.mp3", v2 + audio + lyrics3v1() + v1, "complete", ("valid_historical_metadata",), "valid Lyrics3 v1")
-    add("apev2.mp3", v2 + audio + ape() + v1, "complete", ("valid_historical_metadata",), "valid APEv2")
-    add("apev2-no-header.mp3", audio + ape(header=False), "complete", ("valid_historical_metadata",), "valid APEv2, footer only")
-    add("stacked.mp3", v2 + audio + ape() + lyrics3v2() + v1, "complete", ("valid_historical_metadata",), "APEv2, Lyrics3 and ID3v1")
-    add("id3v2-twice.mp3", v2 + v2 + audio + v1, "complete", (), "two leading ID3v2 tags")
-    add("lyrics3v2-bad-size.mp3", v2 + audio + lyrics3v2()[:-15] + b"000999LYRICS200" + v1, "complete",
-        ("malformed_lyrics3", "unparsed_metadata_after_audio"), "Lyrics3 v2 with a wrong size")
-    add("lyrics3v1-no-start.mp3", v2 + audio + b"la la laLYRICSEND" + v1, "unproven",
-        ("malformed_lyrics3", "unrecognized_bytes_after_audio"), "Lyrics3 v1 without its beginning")
-    add("apev2-bad-count.mp3", v2 + audio + ape().replace(b"\x02\0\0\0\0\0\0\x80", b"\x09\0\0\0\0\0\0\x80") + v1, "complete",
-        ("malformed_apev2", "unparsed_metadata_after_audio"), "APEv2 whose item count is wrong")
-    add("zero-padding.mp3", v2 + audio + b"\0" * 700 + v1, "complete", ("padding_after_audio",), "zeros before ID3v1")
-    add("id3v1-twice.mp3", v2 + audio + v1 + v1, "complete", ("unparsed_metadata_after_audio",), "two ID3v1 tags")
-    add("junk-tail.mp3", v2 + audio + b"unknown trailing words " * 9 + v1, "unproven", ("unrecognized_bytes_after_audio",), "unknown bytes")
-    add("bom.mp3", id3v2([(b"TIT2", b"\x01F\0i\0x\0")]) + audio + v1, "complete", (), "UTF-16 text without a byte order mark")
-    add("bad-art.mp3", id3v2([(b"TIT2", b"\0Fixture"), (b"APIC", b"\0image/jpeg\0\x03\0" + jpeg("app"))]) + audio, "complete", (),
+    add("id3-both.mp3", v2 + audio + v1, "complete/file", (), "ordinary ID3v2 and ID3v1")
+    add("lyrics3v2.mp3", v2 + audio + lyrics3v2() + v1, ok, old, "valid Lyrics3 v2")
+    add("lyrics3v1.mp3", v2 + audio + lyrics3v1() + v1, ok, old, "valid Lyrics3 v1")
+    add("apev2.mp3", v2 + audio + ape() + v1, "complete/file", old, "valid APEv2")
+    add("apev2-no-header.mp3", audio + ape(header=False), ok, old, "valid APEv2, footer only")
+    add("stacked.mp3", v2 + audio + ape() + lyrics3v2() + v1, "complete/file", old, "APEv2, Lyrics3 and ID3v1")
+    add("stacked-no-header.mp3", v2 + audio + ape(header=False) + lyrics3v2() + v1, ok, old, "the same, APEv2 with footer only")
+    add("id3v2-twice.mp3", v2 + v2 + audio + v1, "complete/file", (), "two leading ID3v2 tags")
+    add("id3v1-twice.mp3", v2 + audio + v1 + v1, "complete/file", (), "two ID3v1 tags")
+    add("bom.mp3", id3v2([(b"TIT2", b"\x01F\0i\0x\0")]) + audio + v1, ok, (), "UTF-16 text without a byte order mark")
+    add("bad-art.mp3", id3v2([(b"TIT2", b"\0Fixture"), (b"APIC", b"\0image/jpeg\0\x03\0" + jpeg("app"))]) + audio, ok, (),
         "JPEG with a malformed APP segment in ID3v2")
-    add("joined.mp3", v2 + audio + v1 + v2 + audio + v1, "unproven", ("metadata_between_frames",), "two whole files joined: tags inside the audio")
-    # ---- damaged MPEG audio
-    add("partial-last-frame.mp3", v2 + audio[:last + 200] + v1, "damaged", ("partial_final_frame",), "last frame cut")
-    add("cut-mid-frame.mp3", v2 + audio[:middle + 90], "damaged", ("partial_final_frame",), "download stopped half way")
-    add("cut-between-frames.mp3", v2 + audio[:middle], "complete", ("frame_count_differs",), "half the frames missing, cut exactly between two")
-    add("hole.mp3", v2 + audio[:middle] + b"\0" * 2000 + audio[middle + 2000:] + v1, "damaged", ("audio_damaged",), "2,000 bytes zeroed")
-    add("frames-removed.mp3", audio[:middle] + audio[offsets[len(offsets) // 2 + 5]:], "complete", ("frame_count_differs",),
-        "five whole frames removed from the middle")
+    # ---- malformed, but both ends are fixed by something else (B1)
+    bounded = ("malformed_metadata_bounded",)
+    add("lyrics3v2-bad-size.mp3", v2 + audio + lyrics3v2()[:-15] + b"000999LYRICS200" + v1, ok, bounded, "Lyrics3 v2 with a wrong size")
+    add("apev2-bad-count.mp3", v2 + audio + ape().replace(b"\x02\0\0\0\0\0\0\x80", b"\x09\0\0\0\0\0\0\x80") + lyrics3v1() + v1,
+        "complete/file", bounded, "APEv2 whose item count is wrong")
+    broken_id3 = bytearray(id3v2([(b"TIT2", b"\x01F\0i\0x\0"), (b"TPE1", b"\0Artist")]))
+    broken_id3[-16:-12] = b"\x01\x02\x03\x04"
+    add("id3v2-bad-frame.mp3", bytes(broken_id3) + audio, ok, bounded, "ID3v2: one frame unreadable, size right")
+    # ---- a signature proves nothing by itself (B1)
+    unknown = ("unidentified_bytes",)
+    add("sign-lyrics.mp3", v2 + audio + b"LYRICSBEGIN" + b"some words " * 40 + v1, no, unknown, "Lyrics3 beginning, no end")
+    add("sign-ape.mp3", v2 + audio + b"APETAGEX" + b"some words " * 40, "unproven/file", unknown, "APE signature, nothing else")
+    add("sign-tag.mp3", v2 + audio + b"TAG" + b"some words " * 40, "unproven/file", unknown, "ID3v1 signature, wrong length")
+    add("lyrics3v1-no-start.mp3", v2 + audio + b"la la laLYRICSEND" + v1, no, unknown, "Lyrics3 v1 without its beginning")
+    add("lyrics-around-audio.mp3", v2 + audio[:middle] + b"LYRICSBEGIN" + audio[middle:offsets[len(offsets) // 2 + 40]] + b"LYRICS200" + v1,
+        "incomplete_or_damaged/none", unknown, "40 audio frames between Lyrics3 markers")
+    add("junk-tail.mp3", v2 + audio + b"unknown trailing words " * 9 + v1, no, unknown, "unknown bytes after the audio")
+    # ---- zeros: every byte is read (B1)
+    add("zero-padding.mp3", v2 + audio + b"\0" * 700 + v1, "complete/file", ("padding",), "zeros before ID3v1")
+    add("zeros-long.mp3", v2 + audio + b"\0" * 200000 + lyrics3v2() + v1, ok, ("padding",), "200,000 zeros, then Lyrics3")
+    add("zeros-then-data.mp3", v2 + audio + b"\0" * 70000 + b"not zero " * 60 + lyrics3v2() + v1, no, unknown, "70,000 zeros, then unknown bytes")
+    add("zeros-behind-tag.mp3", v2 + audio + ape(header=False) + b"\0" * 500, ok, ("padding", *old), "APEv2, then zeros")
+    # ---- before the audio (B3).  The Lyrics3 tag only makes today's decoder refuse the file.
+    tail = lyrics3v2() + v1
+    add("junk-lead.mp3", v2 + b"unknown leading words " * 9 + audio + tail, no, unknown, "unknown bytes before the audio")
+    add("zeros-lead.mp3", v2 + b"\0" * 90000 + audio + tail, ok, ("padding",), "90,000 zeros before the audio")
+    add("zeros-lead-data.mp3", v2 + b"\0" * 70000 + b"x" + b"\0" * 300 + audio + tail, no, unknown, "one byte among leading zeros")
+    swallow = 12
+    add("id3v2-swallows.mp3", b"ID3\3\0\0" + syncsafe(len(v2) - 10 + offsets[swallow]) + v2[10:] + audio + tail, no,
+        ("malformed_id3v2", *unknown), "ID3v2 size reaches over 12 audio frames")
+    add("joined.mp3", v2 + audio + v1 + v2 + audio + v1, "unproven/file", ("metadata_between_frames",), "two whole files joined")
+    # ---- missing or damaged MPEG audio (B2)
+    bad = "incomplete_or_damaged"
+    add("partial-last-frame.mp3", v2 + audio[:last + 200] + v1, f"{bad}/file", ("partial_final_frame",), "last frame cut")
+    add("cut-mid-frame.mp3", v2 + audio[:middle + 90], f"{bad}/file", ("partial_final_frame", "frames_missing"), "download stopped half way")
+    add("cut-between-frames.mp3", v2 + audio[:middle], f"{bad}/file", ("frames_missing",), "half the frames missing, cut exactly between two")
+    five = audio[:middle] + audio[offsets[len(offsets) // 2 + 5]:]
+    add("frames-removed.mp3", five, f"{bad}/file", ("frames_missing",), "five whole frames removed from the middle")
+    add("frames-removed-lyrics.mp3", v2 + five + tail, f"{bad}/none", ("frames_missing",), "the same, refused today because of Lyrics3")
+    add("cut-lyrics.mp3", v2 + audio[:middle] + tail, f"{bad}/none", ("frames_missing",), "half the frames missing, refused today")
+    add("one-frame-less-lyrics.mp3", v2 + audio[:last] + tail, "no_loss_found/range", ("frame_count_off_by_one",),
+        "one frame missing: not separable from another way of counting")
+    add("frames-added-lyrics.mp3", v2 + audio + audio[middle:] + tail, no, ("more_frames_than_declared",), "more frames than the encoder wrote")
+    add("extra-partial-lyrics.mp3", v2 + audio + audio[middle:middle + 100] + tail, "unproven/file", ("extra_partial_frame",), "every frame, and a piece of another")
+    add("hole.mp3", v2 + audio[:middle] + b"\0" * 2000 + audio[middle + 2000:] + v1, f"{bad}/none", ("audio_damaged",), "2,000 bytes zeroed")
     damaged = bytearray(audio)
     damaged[middle + 40:middle + 120] = bytes(range(80))
     # Known limit: neither FFmpeg nor the frame headers can tell.  MPEG frames without a checksum prove nothing here.
-    add("payload-changed.mp3", bytes(damaged), "complete", (), "NOT DETECTABLE: 80 bytes changed inside one frame")
+    add("payload-changed.mp3", bytes(damaged), "complete/file", (), "NOT DETECTABLE: 80 bytes changed inside one frame")
     # ---- FLAC
-    (folder / "clean.flac").write_bytes(flac)
-    add("flac-id3-both.flac", v2 + flac + v1, "complete", ("foreign_metadata",), "native FLAC wrapped in ID3v2 and ID3v1")
-    add("flac-id3-lead.flac", v2 + flac, "complete", ("foreign_metadata",), "leading ID3v2")
-    add("flac-id3-tail.flac", flac + v1, "complete", ("foreign_metadata",), "trailing ID3v1")
+    foreign = ("foreign_metadata",)
+    add("flac-id3-both.flac", v2 + flac + v1, ok, foreign, "native FLAC wrapped in ID3v2 and ID3v1")
+    add("flac-id3-lead.flac", v2 + flac, "complete/file", foreign, "leading ID3v2")
+    add("flac-id3-tail.flac", flac + v1, ok, foreign, "trailing ID3v1")
+    add("flac-id3-bad-frame.flac", bytes(broken_id3) + flac + v1, ok, bounded, "leading ID3v2 with an unreadable frame")
+    add("flac-junk-tail.flac", flac + b"unknown trailing words " * 9, f"{bad}/none", ("flac_integrity_failed",),
+        "LIMIT: whole FLAC, then unknown bytes; not told apart from damage")
     unsigned = bytearray(flac)
     unsigned[26:42] = bytes(16)
-    add("flac-no-md5.flac", bytes(unsigned), "complete", ("no_streaminfo_md5",), "MD5 not recorded")
-    add("flac-id3-no-md5.flac", v2 + bytes(unsigned) + v1, "complete", ("foreign_metadata", "no_streaminfo_md5"), "wrapped, MD5 not recorded")
+    add("flac-no-md5.flac", bytes(unsigned), "complete/file", ("no_streaminfo_md5",), "MD5 not recorded")
+    add("flac-id3-no-md5.flac", v2 + bytes(unsigned) + v1, ok, ("foreign_metadata", "no_streaminfo_md5"), "wrapped, MD5 not recorded")
     broken = bytearray(flac)
     broken[len(flac) // 2:len(flac) // 2 + 64] = bytes(64)
-    add("flac-damaged.flac", bytes(broken), "damaged", ("flac_integrity_failed",), "64 bytes zeroed in the frames")
-    add("flac-damaged-wrapped.flac", v2 + bytes(broken) + v1, "damaged", ("foreign_metadata", "flac_integrity_failed"), "damaged and wrapped")
-    add("flac-cut.flac", flac[:len(flac) * 2 // 3], "damaged", ("flac_integrity_failed",), "last third missing")
+    add("flac-damaged.flac", bytes(broken), f"{bad}/none", ("flac_integrity_failed",), "64 bytes zeroed in the frames")
+    add("flac-damaged-wrapped.flac", v2 + bytes(broken) + v1, f"{bad}/none", ("foreign_metadata", "flac_integrity_failed"), "damaged and wrapped")
+    add("flac-cut.flac", flac[:len(flac) * 2 // 3], f"{bad}/none", ("flac_integrity_failed",), "last third missing")
     wrong = bytearray(flac)
     wrong[26] ^= 0xFF
-    add("flac-wrong-md5-wrapped.flac", v2 + bytes(wrong), "damaged", ("flac_integrity_failed",), "MD5 contradicts the audio")
+    add("flac-wrong-md5.flac", bytes(wrong), "unproven/file", ("flac_integrity_failed",), "MD5 contradicts the audio")
+    add("flac-wrong-md5-wrapped.flac", v2 + bytes(wrong), "unproven/file", ("flac_integrity_failed",), "the same, leading ID3v2")
     for name, pictures, verdict, codes, truth in (
-            ("flac-good-art.flac", [(3, "image/jpeg", "front", jpeg())], "complete", (), "valid JPEG"),
-            ("flac-app-art.flac", [(3, "image/jpeg", "front", jpeg("app")), (4, "image/jpeg", "back", jpeg())], "complete",
+            ("flac-good-art.flac", [(3, "image/jpeg", "front", jpeg())], "complete/file", (), "valid JPEG"),
+            ("flac-app-art.flac", [(3, "image/jpeg", "front", jpeg("app")), (4, "image/jpeg", "back", jpeg())], ok,
              ("artwork_defect_readable",), "one malformed and one valid JPEG"),
-            ("flac-cut-art.flac", [(3, "image/jpeg", "", jpeg("cut"))], "complete", ("artwork_unreadable",), "half a JPEG"),
-            ("flac-noise-art.flac", [(3, "image/jpeg", "", jpeg("noise"))], "complete", ("artwork_unreadable",), "not an image")):
+            ("flac-cut-art.flac", [(3, "image/jpeg", "", jpeg("cut"))], "complete/file", ("artwork_unreadable",), "half a JPEG"),
+            ("flac-noise-art.flac", [(3, "image/jpeg", "", jpeg("noise"))], ok, ("artwork_unreadable",), "not an image")):
         with_pictures(folder / "clean.flac", folder / name, *pictures)
         cases[name] = (verdict, codes, truth)
     # ---- others
     aac = (folder / "clean-aac.m4a").read_bytes()
-    add("aac-cut.m4a", aac[:len(aac) * 3 // 4], "damaged", (), "end of the file missing")
+    add("aac-cut.m4a", aac[:len(aac) * 3 // 4], f"{bad}/none", ("audio_truncated",), "end of the file missing")
     ff("-i", folder / "clean-aac.m4a", "-c", "copy", "-movflags", "+faststart", folder / "aac-front.m4a")
     front = (folder / "aac-front.m4a").read_bytes()
-    cases["aac-front.m4a"] = ("complete", (), "clean control, index first")
-    add("aac-front-cut.m4a", front[:len(front) * 3 // 4], "damaged", ("audio_truncated",), "audio cut, index intact")
-    add("mp3-named.flac", v2 + audio + v1, "complete", (), "MP3 with the wrong extension")
-    add("not-audio.mp3", b"This is text, not audio.\n" * 400, "unproven", ("unsupported_or_ambiguous",), "text")
-    add("empty.mp3", b"", "unproven", (), "empty file")
+    cases["aac-front.m4a"] = ("no_loss_found/file", (), "clean control, index first")
+    add("aac-front-cut.m4a", front[:len(front) * 3 // 4], f"{bad}/none", ("audio_truncated",), "audio cut, index intact")
+    add("mp3-named.flac", v2 + audio + v1, "complete/file", (), "MP3 with the wrong extension")
+    add("not-audio.mp3", b"This is text, not audio.\n" * 400, no, ("unsupported_or_ambiguous",), "text")
+    add("empty.mp3", b"", no, (), "empty file")
     return cases

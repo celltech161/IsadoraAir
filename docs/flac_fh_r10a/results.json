@@ -11,8 +11,11 @@
     "sha256": "4c79fc390e9e"
    },
    "known_frames": null,
-   "verdict": "complete",
-   "proof": "strict_file",
+   "verdict": "complete/file",
+   "basis": [
+    "frames follow one another",
+    "encoder's frame count"
+   ],
    "findings": [],
    "repair": null,
    "frames": 352800
@@ -27,8 +30,10 @@
     "sha256": "250e0a45bf38"
    },
    "known_frames": null,
-   "verdict": "complete",
-   "proof": "strict_file",
+   "verdict": "no_loss_found/file",
+   "basis": [
+    "frames follow one another"
+   ],
    "findings": [],
    "repair": null,
    "frames": 353664
@@ -43,8 +48,11 @@
     "sha256": "dc63156987de"
    },
    "known_frames": null,
-   "verdict": "complete",
-   "proof": "strict_file",
+   "verdict": "complete/file",
+   "basis": [
+    "frames follow one another",
+    "encoder's frame count"
+   ],
    "findings": [],
    "repair": null,
    "frames": 384000
@@ -59,8 +67,11 @@
     "sha256": "e168358494b7"
    },
    "known_frames": null,
-   "verdict": "complete",
-   "proof": "strict_file",
+   "verdict": "complete/file",
+   "basis": [
+    "frames follow one another",
+    "encoder's frame count"
+   ],
    "findings": [],
    "repair": null,
    "frames": 176400
@@ -75,8 +86,10 @@
     "sha256": "1bbb4d06d1db"
    },
    "known_frames": null,
-   "verdict": "complete",
-   "proof": "strict_file",
+   "verdict": "no_loss_found/file",
+   "basis": [
+    "container sizes"
+   ],
    "findings": [],
    "repair": null,
    "frames": 353280
@@ -91,8 +104,8 @@
     "sha256": "8dc31a4fc9c4"
    },
    "known_frames": null,
-   "verdict": "complete",
-   "proof": "strict_file",
+   "verdict": "not_assessed/file",
+   "basis": [],
    "findings": [],
    "repair": null,
    "frames": 352800
@@ -107,8 +120,11 @@
     "sha256": "28942b9e06aa"
    },
    "known_frames": null,
-   "verdict": "complete",
-   "proof": "strict_file",
+   "verdict": "complete/file",
+   "basis": [
+    "sample count and frame checksums",
+    "STREAMINFO MD5"
+   ],
    "findings": [],
    "repair": null,
    "frames": 352800
@@ -123,8 +139,11 @@
     "sha256": "eb73cff7ed29"
    },
    "known_frames": null,
-   "verdict": "complete",
-   "proof": "strict_file",
+   "verdict": "complete/file",
+   "basis": [
+    "sample count and frame checksums",
+    "STREAMINFO MD5"
+   ],
    "findings": [],
    "repair": null,
    "frames": 768000
@@ -139,8 +158,11 @@
     "sha256": "a8c11c5c9d11"
    },
    "known_frames": null,
-   "verdict": "complete",
-   "proof": "strict_file",
+   "verdict": "complete/file",
+   "basis": [
+    "sample count and frame checksums",
+    "STREAMINFO MD5"
+   ],
    "findings": [],
    "repair": null,
    "frames": 384000
@@ -155,8 +177,11 @@
     "sha256": "4c79fc390e9e"
    },
    "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_file",
+   "verdict": "complete/file",
+   "basis": [
+    "frames follow one another",
+    "encoder's frame count"
+   ],
    "findings": [],
    "repair": null,
    "frames": 352800
@@ -171,8 +196,11 @@
     "sha256": "4c79fc390e9e"
    },
    "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_audio_range",
+   "verdict": "complete/range",
+   "basis": [
+    "frames follow one another",
+    "encoder's frame count"
+   ],
    "findings": [
     "valid_historical_metadata"
    ],
@@ -189,8 +217,11 @@
     "sha256": "4c79fc390e9e"
    },
    "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_audio_range",
+   "verdict": "complete/range",
+   "basis": [
+    "frames follow one another",
+    "encoder's frame count"
+   ],
    "findings": [
     "valid_historical_metadata"
    ],
@@ -207,8 +238,11 @@
     "sha256": "4c79fc390e9e"
    },
    "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_file",
+   "verdict": "complete/file",
+   "basis": [
+    "frames follow one another",
+    "encoder's frame count"
+   ],
    "findings": [
     "valid_historical_metadata"
    ],
@@ -225,8 +259,11 @@
     "sha256": "4c79fc390e9e"
    },
    "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_audio_range",
+   "verdict": "complete/range",
+   "basis": [
+    "frames follow one another",
+    "encoder's frame count"
+   ],
    "findings": [
     "valid_historical_metadata"
    ],
@@ -243,8 +280,32 @@
     "sha256": "4c79fc390e9e"
    },
    "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_file",
+   "verdict": "complete/file",
+   "basis": [
+    "frames follow one another",
+    "encoder's frame count"
+   ],
+   "findings": [
+    "valid_historical_metadata"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "stacked-no-header.mp3": {
+   "truth": "the same, APEv2 with footer only",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "complete/range",
+   "basis": [
+    "frames follow one another",
+    "encoder's frame count"
+   ],
    "findings": [
     "valid_historical_metadata"
    ],
@@ -261,84 +322,12 @@
     "sha256": "4c79fc390e9e"
    },
    "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_file",
+   "verdict": "complete/file",
+   "basis": [
+    "frames follow one another",
+    "encoder's frame count"
+   ],
    "findings": [],
-   "repair": null,
-   "frames": 352800
-  },
-  "lyrics3v2-bad-size.mp3": {
-   "truth": "Lyrics3 v2 with a wrong size",
-   "strict_today": false,
-   "strict_reason": "Header missing",
-   "tolerant": {
-    "exit": 0,
-    "frames": 352800,
-    "sha256": "4c79fc390e9e"
-   },
-   "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_audio_range",
-   "findings": [
-    "malformed_lyrics3",
-    "unparsed_metadata_after_audio"
-   ],
-   "repair": null,
-   "frames": 352800
-  },
-  "lyrics3v1-no-start.mp3": {
-   "truth": "Lyrics3 v1 without its beginning",
-   "strict_today": false,
-   "strict_reason": "Header missing",
-   "tolerant": {
-    "exit": 0,
-    "frames": 352800,
-    "sha256": "4c79fc390e9e"
-   },
-   "known_frames": 352800,
-   "verdict": "unproven",
-   "proof": "none",
-   "findings": [
-    "malformed_lyrics3",
-    "unrecognized_bytes_after_audio"
-   ],
-   "repair": null,
-   "frames": 352800
-  },
-  "apev2-bad-count.mp3": {
-   "truth": "APEv2 whose item count is wrong",
-   "strict_today": true,
-   "strict_reason": "",
-   "tolerant": {
-    "exit": 0,
-    "frames": 352800,
-    "sha256": "4c79fc390e9e"
-   },
-   "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_file",
-   "findings": [
-    "malformed_apev2",
-    "unparsed_metadata_after_audio"
-   ],
-   "repair": null,
-   "frames": 352800
-  },
-  "zero-padding.mp3": {
-   "truth": "zeros before ID3v1",
-   "strict_today": true,
-   "strict_reason": "",
-   "tolerant": {
-    "exit": 0,
-    "frames": 352800,
-    "sha256": "4c79fc390e9e"
-   },
-   "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_file",
-   "findings": [
-    "padding_after_audio"
-   ],
    "repair": null,
    "frames": 352800
   },
@@ -352,29 +341,12 @@
     "sha256": "4c79fc390e9e"
    },
    "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_file",
-   "findings": [
-    "unparsed_metadata_after_audio"
+   "verdict": "complete/file",
+   "basis": [
+    "frames follow one another",
+    "encoder's frame count"
    ],
-   "repair": null,
-   "frames": 352800
-  },
-  "junk-tail.mp3": {
-   "truth": "unknown bytes",
-   "strict_today": false,
-   "strict_reason": "Header missing",
-   "tolerant": {
-    "exit": 0,
-    "frames": 352800,
-    "sha256": "4c79fc390e9e"
-   },
-   "known_frames": 352800,
-   "verdict": "unproven",
-   "proof": "none",
-   "findings": [
-    "unrecognized_bytes_after_audio"
-   ],
+   "findings": [],
    "repair": null,
    "frames": 352800
   },
@@ -388,8 +360,11 @@
     "sha256": "4c79fc390e9e"
    },
    "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_audio_range",
+   "verdict": "complete/range",
+   "basis": [
+    "frames follow one another",
+    "encoder's frame count"
+   ],
    "findings": [],
    "repair": null,
    "frames": 352800
@@ -404,14 +379,361 @@
     "sha256": "4c79fc390e9e"
    },
    "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_audio_range",
+   "verdict": "complete/range",
+   "basis": [
+    "frames follow one another",
+    "encoder's frame count"
+   ],
    "findings": [],
    "repair": null,
    "frames": 352800
   },
+  "lyrics3v2-bad-size.mp3": {
+   "truth": "Lyrics3 v2 with a wrong size",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "complete/range",
+   "basis": [
+    "frames follow one another",
+    "encoder's frame count"
+   ],
+   "findings": [
+    "malformed_lyrics3",
+    "malformed_metadata_bounded"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "apev2-bad-count.mp3": {
+   "truth": "APEv2 whose item count is wrong",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "complete/file",
+   "basis": [
+    "frames follow one another",
+    "encoder's frame count"
+   ],
+   "findings": [
+    "malformed_apev2",
+    "malformed_metadata_bounded",
+    "valid_historical_metadata"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "id3v2-bad-frame.mp3": {
+   "truth": "ID3v2: one frame unreadable, size right",
+   "strict_today": false,
+   "strict_reason": "the audio does not decode cleanly: Incorrect BOM value",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "complete/range",
+   "basis": [
+    "frames follow one another",
+    "encoder's frame count"
+   ],
+   "findings": [
+    "malformed_id3v2",
+    "malformed_metadata_bounded"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "sign-lyrics.mp3": {
+   "truth": "Lyrics3 beginning, no end",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "unproven/none",
+   "basis": [],
+   "findings": [
+    "unidentified_bytes"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "sign-ape.mp3": {
+   "truth": "APE signature, nothing else",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "unproven/file",
+   "basis": [],
+   "findings": [
+    "unidentified_bytes"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "sign-tag.mp3": {
+   "truth": "ID3v1 signature, wrong length",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "unproven/file",
+   "basis": [],
+   "findings": [
+    "unidentified_bytes"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "lyrics3v1-no-start.mp3": {
+   "truth": "Lyrics3 v1 without its beginning",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "unproven/none",
+   "basis": [],
+   "findings": [
+    "malformed_lyrics3",
+    "unidentified_bytes"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "lyrics-around-audio.mp3": {
+   "truth": "40 audio frames between Lyrics3 markers",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 220079,
+    "sha256": "68287fbd5d68"
+   },
+   "known_frames": 352800,
+   "verdict": "incomplete_or_damaged/none",
+   "basis": [],
+   "findings": [
+    "malformed_lyrics3",
+    "unidentified_bytes",
+    "frames_missing",
+    "metadata_between_frames"
+   ],
+   "repair": null,
+   "frames": null
+  },
+  "junk-tail.mp3": {
+   "truth": "unknown bytes after the audio",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "unproven/none",
+   "basis": [],
+   "findings": [
+    "unidentified_bytes"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "zero-padding.mp3": {
+   "truth": "zeros before ID3v1",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "complete/file",
+   "basis": [
+    "frames follow one another",
+    "encoder's frame count"
+   ],
+   "findings": [
+    "padding"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "zeros-long.mp3": {
+   "truth": "200,000 zeros, then Lyrics3",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 353711,
+    "sha256": "b7a9fbe2101b"
+   },
+   "known_frames": 352800,
+   "verdict": "complete/range",
+   "basis": [
+    "frames follow one another",
+    "encoder's frame count"
+   ],
+   "findings": [
+    "padding",
+    "valid_historical_metadata"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "zeros-then-data.mp3": {
+   "truth": "70,000 zeros, then unknown bytes",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 353711,
+    "sha256": "b7a9fbe2101b"
+   },
+   "known_frames": 352800,
+   "verdict": "unproven/none",
+   "basis": [],
+   "findings": [
+    "padding",
+    "unidentified_bytes",
+    "valid_historical_metadata"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "zeros-behind-tag.mp3": {
+   "truth": "APEv2, then zeros",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "4c79fc390e9e"
+   },
+   "known_frames": 352800,
+   "verdict": "complete/range",
+   "basis": [
+    "frames follow one another",
+    "encoder's frame count"
+   ],
+   "findings": [
+    "padding",
+    "valid_historical_metadata"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "junk-lead.mp3": {
+   "truth": "unknown bytes before the audio",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 354816,
+    "sha256": "515ed226c175"
+   },
+   "known_frames": 352800,
+   "verdict": "unproven/none",
+   "basis": [],
+   "findings": [
+    "unidentified_bytes",
+    "valid_historical_metadata"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "zeros-lead.mp3": {
+   "truth": "90,000 zeros before the audio",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 355968,
+    "sha256": "e0efc0e5c769"
+   },
+   "known_frames": 352800,
+   "verdict": "complete/range",
+   "basis": [
+    "frames follow one another",
+    "encoder's frame count"
+   ],
+   "findings": [
+    "padding",
+    "valid_historical_metadata"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "zeros-lead-data.mp3": {
+   "truth": "one byte among leading zeros",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 354816,
+    "sha256": "515ed226c175"
+   },
+   "known_frames": 352800,
+   "verdict": "unproven/none",
+   "basis": [],
+   "findings": [
+    "unidentified_bytes",
+    "valid_historical_metadata"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "id3v2-swallows.mp3": {
+   "truth": "ID3v2 size reaches over 12 audio frames",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 342144,
+    "sha256": "affda35d0d2e"
+   },
+   "known_frames": 352800,
+   "verdict": "unproven/none",
+   "basis": [],
+   "findings": [
+    "malformed_id3v2",
+    "unidentified_bytes",
+    "valid_historical_metadata"
+   ],
+   "repair": null,
+   "frames": 342144
+  },
   "joined.mp3": {
-   "truth": "two whole files joined: tags inside the audio",
+   "truth": "two whole files joined",
    "strict_today": true,
    "strict_reason": "",
    "tolerant": {
@@ -420,10 +742,10 @@
     "sha256": "0eb5fb0a6187"
    },
    "known_frames": 352800,
-   "verdict": "unproven",
-   "proof": "none",
+   "verdict": "unproven/file",
+   "basis": [],
    "findings": [
-    "frame_count_differs",
+    "more_frames_than_declared",
     "metadata_between_frames"
    ],
    "repair": null,
@@ -439,11 +761,11 @@
     "sha256": "4c79fc390e9e"
    },
    "known_frames": 352800,
-   "verdict": "damaged",
-   "proof": "none",
+   "verdict": "incomplete_or_damaged/file",
+   "basis": [],
    "findings": [
-    "partial_final_frame",
-    "frame_count_differs"
+    "frame_count_off_by_one",
+    "partial_final_frame"
    ],
    "repair": null,
    "frames": 352800
@@ -458,11 +780,11 @@
     "sha256": "3de786448c35"
    },
    "known_frames": 352800,
-   "verdict": "damaged",
-   "proof": "none",
+   "verdict": "incomplete_or_damaged/file",
+   "basis": [],
    "findings": [
-    "partial_final_frame",
-    "frame_count_differs"
+    "frames_missing",
+    "partial_final_frame"
    ],
    "repair": null,
    "frames": 176303
@@ -477,32 +799,13 @@
     "sha256": "9b74737ddfb4"
    },
    "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_file",
+   "verdict": "incomplete_or_damaged/file",
+   "basis": [],
    "findings": [
-    "frame_count_differs"
+    "frames_missing"
    ],
    "repair": null,
    "frames": 175151
-  },
-  "hole.mp3": {
-   "truth": "2,000 bytes zeroed",
-   "strict_today": false,
-   "strict_reason": "Header missing",
-   "tolerant": {
-    "exit": 0,
-    "frames": 346799,
-    "sha256": "8e7be11a4c60"
-   },
-   "known_frames": 352800,
-   "verdict": "damaged",
-   "proof": "none",
-   "findings": [
-    "frame_count_differs",
-    "audio_damaged"
-   ],
-   "repair": null,
-   "frames": null
   },
   "frames-removed.mp3": {
    "truth": "five whole frames removed from the middle",
@@ -514,13 +817,129 @@
     "sha256": "27b799aa9c29"
    },
    "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_file",
+   "verdict": "incomplete_or_damaged/file",
+   "basis": [],
    "findings": [
-    "frame_count_differs"
+    "frames_missing"
    ],
    "repair": null,
    "frames": 347951
+  },
+  "frames-removed-lyrics.mp3": {
+   "truth": "the same, refused today because of Lyrics3",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 347951,
+    "sha256": "27b799aa9c29"
+   },
+   "known_frames": 352800,
+   "verdict": "incomplete_or_damaged/none",
+   "basis": [],
+   "findings": [
+    "valid_historical_metadata",
+    "frames_missing"
+   ],
+   "repair": null,
+   "frames": 347951
+  },
+  "cut-lyrics.mp3": {
+   "truth": "half the frames missing, refused today",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 175151,
+    "sha256": "9b74737ddfb4"
+   },
+   "known_frames": 352800,
+   "verdict": "incomplete_or_damaged/none",
+   "basis": [],
+   "findings": [
+    "valid_historical_metadata",
+    "frames_missing"
+   ],
+   "repair": null,
+   "frames": 175151
+  },
+  "one-frame-less-lyrics.mp3": {
+   "truth": "one frame missing: not separable from another way of counting",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352559,
+    "sha256": "8589719aa3d9"
+   },
+   "known_frames": 352800,
+   "verdict": "no_loss_found/range",
+   "basis": [
+    "frames follow one another"
+   ],
+   "findings": [
+    "valid_historical_metadata",
+    "frame_count_off_by_one"
+   ],
+   "repair": null,
+   "frames": 352559
+  },
+  "frames-added-lyrics.mp3": {
+   "truth": "more frames than the encoder wrote",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 532271,
+    "sha256": "5175417eee6e"
+   },
+   "known_frames": 352800,
+   "verdict": "unproven/none",
+   "basis": [],
+   "findings": [
+    "valid_historical_metadata",
+    "more_frames_than_declared"
+   ],
+   "repair": null,
+   "frames": 532271
+  },
+  "extra-partial-lyrics.mp3": {
+   "truth": "every frame, and a piece of another",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 353952,
+    "sha256": "ab38e94e8bcb"
+   },
+   "known_frames": 352800,
+   "verdict": "unproven/file",
+   "basis": [],
+   "findings": [
+    "valid_historical_metadata",
+    "extra_partial_frame"
+   ],
+   "repair": null,
+   "frames": 353952
+  },
+  "hole.mp3": {
+   "truth": "2,000 bytes zeroed",
+   "strict_today": false,
+   "strict_reason": "Header missing",
+   "tolerant": {
+    "exit": 0,
+    "frames": 346799,
+    "sha256": "8e7be11a4c60"
+   },
+   "known_frames": 352800,
+   "verdict": "incomplete_or_damaged/none",
+   "basis": [],
+   "findings": [
+    "frames_missing",
+    "audio_damaged"
+   ],
+   "repair": null,
+   "frames": null
   },
   "payload-changed.mp3": {
    "truth": "NOT DETECTABLE: 80 bytes changed inside one frame",
@@ -532,8 +951,11 @@
     "sha256": "842792898314"
    },
    "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_file",
+   "verdict": "complete/file",
+   "basis": [
+    "frames follow one another",
+    "encoder's frame count"
+   ],
    "findings": [],
    "repair": null,
    "frames": 352800
@@ -548,8 +970,11 @@
     "sha256": "28942b9e06aa"
    },
    "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_audio_range",
+   "verdict": "complete/range",
+   "basis": [
+    "sample count and frame checksums",
+    "STREAMINFO MD5"
+   ],
    "findings": [
     "foreign_metadata"
    ],
@@ -566,8 +991,11 @@
     "sha256": "28942b9e06aa"
    },
    "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_file",
+   "verdict": "complete/file",
+   "basis": [
+    "sample count and frame checksums",
+    "STREAMINFO MD5"
+   ],
    "findings": [
     "foreign_metadata"
    ],
@@ -584,13 +1012,58 @@
     "sha256": "28942b9e06aa"
    },
    "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_audio_range",
+   "verdict": "complete/range",
+   "basis": [
+    "sample count and frame checksums",
+    "STREAMINFO MD5"
+   ],
    "findings": [
     "foreign_metadata"
    ],
    "repair": "unwrap_flac",
    "frames": 352800
+  },
+  "flac-id3-bad-frame.flac": {
+   "truth": "leading ID3v2 with an unreadable frame",
+   "strict_today": false,
+   "strict_reason": "the audio does not decode cleanly: Incorrect BOM value",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "28942b9e06aa"
+   },
+   "known_frames": 352800,
+   "verdict": "complete/range",
+   "basis": [
+    "sample count and frame checksums",
+    "STREAMINFO MD5"
+   ],
+   "findings": [
+    "malformed_id3v2",
+    "malformed_metadata_bounded",
+    "foreign_metadata"
+   ],
+   "repair": "unwrap_flac",
+   "frames": 352800
+  },
+  "flac-junk-tail.flac": {
+   "truth": "LIMIT: whole FLAC, then unknown bytes; not told apart from damage",
+   "strict_today": false,
+   "strict_reason": "invalid sync code",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "28942b9e06aa"
+   },
+   "known_frames": 352800,
+   "verdict": "incomplete_or_damaged/none",
+   "basis": [],
+   "findings": [
+    "flac_integrity_failed",
+    "audio_damaged"
+   ],
+   "repair": null,
+   "frames": null
   },
   "flac-no-md5.flac": {
    "truth": "MD5 not recorded",
@@ -602,8 +1075,10 @@
     "sha256": "28942b9e06aa"
    },
    "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_file",
+   "verdict": "complete/file",
+   "basis": [
+    "sample count and frame checksums"
+   ],
    "findings": [
     "no_streaminfo_md5"
    ],
@@ -620,8 +1095,10 @@
     "sha256": "28942b9e06aa"
    },
    "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_audio_range",
+   "verdict": "complete/range",
+   "basis": [
+    "sample count and frame checksums"
+   ],
    "findings": [
     "foreign_metadata",
     "no_streaminfo_md5"
@@ -639,10 +1116,11 @@
     "sha256": "784ba87d2ea6"
    },
    "known_frames": 352800,
-   "verdict": "damaged",
-   "proof": "none",
+   "verdict": "incomplete_or_damaged/none",
+   "basis": [],
    "findings": [
-    "flac_integrity_failed"
+    "flac_integrity_failed",
+    "audio_damaged"
    ],
    "repair": null,
    "frames": null
@@ -657,11 +1135,12 @@
     "sha256": "784ba87d2ea6"
    },
    "known_frames": 352800,
-   "verdict": "damaged",
-   "proof": "none",
+   "verdict": "incomplete_or_damaged/none",
+   "basis": [],
    "findings": [
     "foreign_metadata",
-    "flac_integrity_failed"
+    "flac_integrity_failed",
+    "audio_damaged"
    ],
    "repair": null,
    "frames": null
@@ -676,15 +1155,16 @@
     "sha256": "2675d69aeb34"
    },
    "known_frames": 352800,
-   "verdict": "damaged",
-   "proof": "none",
+   "verdict": "incomplete_or_damaged/none",
+   "basis": [],
    "findings": [
-    "flac_integrity_failed"
+    "flac_integrity_failed",
+    "audio_damaged"
    ],
    "repair": null,
    "frames": null
   },
-  "flac-wrong-md5-wrapped.flac": {
+  "flac-wrong-md5.flac": {
    "truth": "MD5 contradicts the audio",
    "strict_today": true,
    "strict_reason": "",
@@ -694,8 +1174,26 @@
     "sha256": "28942b9e06aa"
    },
    "known_frames": 352800,
-   "verdict": "damaged",
-   "proof": "none",
+   "verdict": "unproven/file",
+   "basis": [],
+   "findings": [
+    "flac_integrity_failed"
+   ],
+   "repair": null,
+   "frames": 352800
+  },
+  "flac-wrong-md5-wrapped.flac": {
+   "truth": "the same, leading ID3v2",
+   "strict_today": true,
+   "strict_reason": "",
+   "tolerant": {
+    "exit": 0,
+    "frames": 352800,
+    "sha256": "28942b9e06aa"
+   },
+   "known_frames": 352800,
+   "verdict": "unproven/file",
+   "basis": [],
    "findings": [
     "foreign_metadata",
     "flac_integrity_failed"
@@ -713,8 +1211,11 @@
     "sha256": "28942b9e06aa"
    },
    "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_file",
+   "verdict": "complete/file",
+   "basis": [
+    "sample count and frame checksums",
+    "STREAMINFO MD5"
+   ],
    "findings": [],
    "repair": null,
    "frames": 352800
@@ -729,8 +1230,11 @@
     "sha256": "28942b9e06aa"
    },
    "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_audio_range",
+   "verdict": "complete/range",
+   "basis": [
+    "sample count and frame checksums",
+    "STREAMINFO MD5"
+   ],
    "findings": [
     "artwork_defect_readable"
    ],
@@ -747,8 +1251,11 @@
     "sha256": "28942b9e06aa"
    },
    "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_file",
+   "verdict": "complete/file",
+   "basis": [
+    "sample count and frame checksums",
+    "STREAMINFO MD5"
+   ],
    "findings": [
     "artwork_unreadable"
    ],
@@ -765,8 +1272,11 @@
     "sha256": "28942b9e06aa"
    },
    "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_audio_range",
+   "verdict": "complete/range",
+   "basis": [
+    "sample count and frame checksums",
+    "STREAMINFO MD5"
+   ],
    "findings": [
     "artwork_unreadable"
    ],
@@ -779,8 +1289,8 @@
    "strict_reason": "ffprobe could not read the file",
    "tolerant": null,
    "known_frames": 352800,
-   "verdict": "damaged",
-   "proof": "none",
+   "verdict": "incomplete_or_damaged/none",
+   "basis": [],
    "findings": [
     "audio_truncated",
     "mp4_structure",
@@ -799,8 +1309,10 @@
     "sha256": "1bbb4d06d1db"
    },
    "known_frames": null,
-   "verdict": "complete",
-   "proof": "strict_file",
+   "verdict": "no_loss_found/file",
+   "basis": [
+    "container sizes"
+   ],
    "findings": [],
    "repair": null,
    "frames": 353280
@@ -815,8 +1327,8 @@
     "sha256": "bc2cc6388f42"
    },
    "known_frames": 352800,
-   "verdict": "damaged",
-   "proof": "none",
+   "verdict": "incomplete_or_damaged/none",
+   "basis": [],
    "findings": [
     "audio_truncated",
     "unsupported_or_ambiguous"
@@ -834,8 +1346,11 @@
     "sha256": "4c79fc390e9e"
    },
    "known_frames": 352800,
-   "verdict": "complete",
-   "proof": "strict_file",
+   "verdict": "complete/file",
+   "basis": [
+    "frames follow one another",
+    "encoder's frame count"
+   ],
    "findings": [],
    "repair": null,
    "frames": 352800
@@ -846,8 +1361,8 @@
    "strict_reason": "ffprobe could not read the file",
    "tolerant": null,
    "known_frames": 352800,
-   "verdict": "unproven",
-   "proof": "none",
+   "verdict": "unproven/none",
+   "basis": [],
    "findings": [
     "unsupported_or_ambiguous"
    ],
@@ -860,8 +1375,8 @@
    "strict_reason": "ffprobe could not read the file",
    "tolerant": null,
    "known_frames": 352800,
-   "verdict": "unproven",
-   "proof": "none",
+   "verdict": "unproven/none",
+   "basis": [],
    "findings": [
     "unsupported_or_ambiguous"
    ],
@@ -1171,7 +1686,7 @@
     "sample_rate": 44100
    },
    "result": "refused",
-   "reason": "cannot identify image file <_io.BytesIO object at 0x7a67053c02c0>"
+   "reason": "not readable (UnidentifiedImageError)"
   },
   "refused: valid artwork": {
    "operation": "replace_artwork",
@@ -1300,6 +1815,40 @@
    },
    "result": "refused",
    "reason": "not proven: original_unchanged"
+  },
+  "refused: name taken (staged)": {
+   "operation": "unwrap_flac",
+   "file": "flac-id3-both.flac",
+   "original_sha256": "b866c9d8b4104decd228aaacf59488c9449f65f94c3c260cf55976dcd4406350",
+   "payload_sha256": "74d2672ec4dceba3e577b1909404d55519572d68fa03934460089de3ff795d18",
+   "md5_recorded": true,
+   "reference": {
+    "sha256": "28942b9e06aabc844e9970f7b0451640e0e18ba489760a9e78e6092d1becf15f",
+    "frames": 352800,
+    "sample_rate": 44100
+   },
+   "result": "refused",
+   "reason": "File exists"
+  },
+  "refused: name taken (foreign.bin)": {
+   "operation": "unwrap_flac",
+   "file": "flac-id3-both.flac",
+   "original_sha256": "b866c9d8b4104decd228aaacf59488c9449f65f94c3c260cf55976dcd4406350",
+   "payload_sha256": "74d2672ec4dceba3e577b1909404d55519572d68fa03934460089de3ff795d18",
+   "md5_recorded": true,
+   "reference": {
+    "sha256": "28942b9e06aabc844e9970f7b0451640e0e18ba489760a9e78e6092d1becf15f",
+    "frames": 352800,
+    "sample_rate": 44100
+   },
+   "result": "refused",
+   "reason": "File exists"
+  },
+  "refused: unidentified ID3v2": {
+   "operation": "unwrap_flac",
+   "file": "flac-id3-bad-frame.flac",
+   "result": "refused",
+   "reason": "not a native FLAC stream with a readable structure"
   },
   "refused: unreadable input": {
    "operation": "unwrap_flac",

@@ -1,14 +1,20 @@
 """PROTOTYPE, not production code (FLAC-F/R10-A).  Read-only integrity inspection of one media file.
 
-Five separate answers, never one boolean:
-  strict     what today's strict identity says about the file as it is
-  structure  what the container says: where the audio is, which metadata surrounds it
-  findings   what is wrong or merely unusual, each with its evidence
-  audio      whether the audio itself is proven complete, and by what
-  repair     whether a staged lossless operation exists, and whether it is needed at all
+Separate answers, never one boolean:
+  strict        what today's strict identity says about the file as it is: the decoder's success, nothing more
+  completeness  what the structure says about the audio:
+                  complete               an independent count of the audio agrees with what is here
+                  no_loss_found          nothing is wrong, but nothing in the file states how long it should be
+                  incomplete_or_damaged  evidence of missing or broken audio
+                  unproven               something could not be identified
+                  not_assessed           this format's structure is not parsed
+  verification  the method by which the samples are verified: strict_file, strict_audio_range or none
+  findings      what is wrong or merely unusual
+  repair        whether a staged lossless operation exists
 
-The audio proof is the *same strict decoder*, shown only the byte range the format identifies as audio.  Nothing is
-decoded tolerantly to reach a verdict, and a range-verified identity is labelled as such, not as "strict".
+``strict_file`` can go together with ``incomplete_or_damaged``: FFmpeg accepts files that were cut.  The range method
+is the *same strict decoder*, shown only the audio's own bytes, and only if every other byte is accounted for and
+nothing suggests missing audio.  Nothing is decoded tolerantly to reach an answer.
 """
 import hashlib
 import json
@@ -26,13 +32,13 @@ from library.services import audio_identity  # noqa: E402
 from media_structure import structure  # noqa: E402
 
 SIGNATURES = (b"LYRICSBEGIN", b"APETAGEX", b"TAG", b"ID3", b"3DI")
-#: Findings that say the audio itself is damaged or missing.
-AUDIO_FINDINGS = {"audio_truncated", "audio_damaged", "partial_final_frame", "decoded_length_differs",
-                  "flac_integrity_failed"}
-
-
-class SourceChanged(Exception):
-    pass
+#: Evidence that audio is missing or broken.
+AUDIO_FINDINGS = {"audio_truncated", "audio_damaged", "partial_final_frame", "decoded_length_differs", "frames_missing"}
+#: The audio may be whole, but that cannot be shown.
+DOUBTS = {"unidentified_bytes", "metadata_between_frames", "more_frames_than_declared", "extra_partial_frame",
+          "flac_integrity_failed"}
+#: Frames.  The encoder's count may or may not include the frame that carries it; anything beyond that is substantial.
+MINOR_FRAMES = 1
 
 
 def view(fd, s):
@@ -96,7 +102,7 @@ def flac_test(fd, s, timeout=1800):
     return status == 0, text.splitlines()[-1][:160] if text and status else ""
 
 
-def pictures(fd, s):
+def pictures(fd, s, left=lambda: 60):
     """Each embedded picture of a native FLAC: what an image decoder and FFmpeg make of it."""
     from io import BytesIO
     from mutagen.flac import Picture
@@ -116,21 +122,52 @@ def pictures(fd, s):
             entry.update(readable=False, reason=type(exc).__name__)
         if entry.get("bytes"):
             probe = subprocess.run(["ffprobe", "-v", "error", "-f", "image2pipe", "-i", "pipe:0"], input=picture.data,
-                                   capture_output=True)
+                                   capture_output=True, timeout=left())
             entry["ffmpeg_clean"] = not probe.stderr and not probe.returncode
         found.append(entry)
     return found
 
 
-def inspect(path, *, timeout=1800, native_check=True):
-    path = Path(path)
+def _mpeg_findings(fd, s, find):
+    facts = s.facts
+    declared, present = facts.get("declared_frames"), facts["frames"] - 1
+    if declared:
+        off = present - declared
+        if off < -MINOR_FRAMES:
+            find("frames_missing", f"the encoder wrote {declared} frames, {present} are here")
+        elif off > MINOR_FRAMES:
+            find("more_frames_than_declared", f"the encoder wrote {declared} frames, {present} are here")
+        elif off:
+            find("frame_count_off_by_one", f"the encoder wrote {declared} frames, {present} are here")
+    if facts["partial_frame"]:
+        whole = declared and abs(present - declared) <= MINOR_FRAMES and present >= declared
+        find("extra_partial_frame" if whole else "partial_final_frame",
+             "has {has} of {needs} bytes".format(**facts["partial_frame"]))
+    inside = [g for g in facts["gaps"] if g[0] > facts["first_frame"] and g[0] < facts["frames_end"]]
+    tags = [g for g in inside if os.pread(fd, 11, g[0]).startswith(SIGNATURES)]
+    if tags:                                    # e.g. two whole files joined; how it sounds there is not established
+        find("metadata_between_frames", f"{len(tags)} place(s)")
+    if len(inside) > len(tags):
+        find("audio_damaged", f"frame sequence broken at {len(inside) - len(tags)} place(s)")
+
+
+def inspect(path, *, timeout=1800):
+    """``timeout`` covers the whole inspection, every subprocess included; past it the status is "time_limit"."""
+    path, deadline = Path(path), time.monotonic() + timeout
     report = {"file": path.name, "findings": [], "cost": {}}
 
-    def find(code, detail="", audio=False):
+    def left():
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError("time limit")
+        return seconds
+
+    def find(code, detail=""):
         report["findings"].append({"code": code, "detail": detail})
 
     def lap(name, began):
         report["cost"][name] = round(time.monotonic() - began, 3)
+        left()                                  # a result obtained by killing the decoder is not a result
     try:
         fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as exc:
@@ -140,104 +177,116 @@ def inspect(path, *, timeout=1800, native_check=True):
         if witness is None:
             return {**report, "status": "operational_failure", "reason": "not a regular file"}
         began = time.monotonic()
-        s = structure(fd)
+        s = structure(fd, deadline)
         lap("structure_s", began)
-        report["structure"] = {"kind": s.kind, "audio": [s.start, s.end], "leading": s.leading, "trailing": s.trailing,
+        report["structure"] = {"kind": s.kind, "audio": [s.start, s.end], "regions": s.regions,
                                **{k: v for k, v in s.facts.items() if k not in ("blocks", "atoms")}}
         began = time.monotonic()
         try:
-            identity, problem = audio_identity.compute_fd(fd, timeout=timeout), ""
+            identity, problem = audio_identity.compute_fd(fd, timeout=left()), ""
         except audio_identity.IdentityUnavailable as exc:
             identity, problem = None, str(exc)
         lap("strict_file_s", began)
         report["strict"] = {"verified": identity is not None, "reason": problem}
         for code, detail in s.problems:
             find(code, detail)
-        historical = [name for name, _o, _l in s.leading + s.trailing
-                      if s.kind == "flac" or name.startswith(("APE", "Lyrics3"))]
+        for name, _offset, length, status in s.regions:
+            if status == "unidentified" and not (s.facts.get("partial_frame") and _offset == s.facts["frames_end"]):
+                find("unidentified_bytes", f"{length} bytes" + (f", begins like {name}" if name != "unknown" else ""))
+            elif status == "bounded":
+                find("malformed_metadata_bounded", f"{name}, {length} bytes")
+            elif status == "padding":
+                find("padding", f"{length} bytes")
+        historical = [name for name, _o, _n, status in s.regions if status == "parsed" and (
+            s.kind == "flac" or name.startswith(("APE", "Lyrics3")))]
         if historical:
             find("foreign_metadata" if s.kind == "flac" else "valid_historical_metadata", ", ".join(historical))
-        audio = {"complete": identity is not None, "proof": "strict_file" if identity else "none"}
 
+        basis = []
         if s.kind == "mpeg":
-            facts = s.facts
-            end, rest = facts["frames_end"], s.end - facts["frames_end"]
-            if facts["partial_frame"]:
-                find("partial_final_frame", "has {has} of {needs} bytes".format(**facts["partial_frame"]))
-            elif rest:
-                tail = os.pread(fd, min(rest, 65536), end)
-                if not tail.strip(b"\0"):
-                    find("padding_after_audio", f"{rest} bytes")
-                elif tail.startswith(SIGNATURES):
-                    find("unparsed_metadata_after_audio", f"{rest} bytes, begins {tail[:11]!r}")
-                else:
-                    find("unrecognized_bytes_after_audio", f"{rest} bytes")
-            declared = facts.get("declared_frames")
-            if declared and declared != facts["frames"] - 1:
-                find("frame_count_differs", f"the encoder wrote {declared} frames, {facts['frames'] - 1} are here")
-            inside = [g for g in facts["gaps"] if g[0] > facts.get("first_frame", 0) and g[0] < end]
-            tags = [g for g in inside if os.pread(fd, 11, g[0]).startswith(SIGNATURES)]
-            if tags:                            # e.g. two whole files joined; how it sounds there is not established
-                find("metadata_between_frames", f"{len(tags)} place(s), first at byte {tags[0][0]}")
-            if len(inside) > len(tags):
-                find("audio_damaged", f"frame sequence broken at {len(inside) - len(tags)} place(s)")
+            _mpeg_findings(fd, s, find)
+            basis.append("frames follow one another")
+            if s.facts.get("declared_frames") == s.facts["frames"] - 1:
+                basis.append("encoder's frame count")
         elif s.kind == "flac" and "frames_start" in s.facts:
-            if native_check and (identity is None or historical):
-                began = time.monotonic()
-                good, reason = flac_test(fd, s, timeout)
-                lap("flac_test_s", began)
-                report["structure"]["native_check"] = good
-                if not good:
-                    find("flac_integrity_failed", reason)
+            began = time.monotonic()
+            good, reason = flac_test(fd, s, left())
+            lap("flac_test_s", began)
+            report["structure"]["native_check"] = good
+            if not good:
+                find("flac_integrity_failed", reason)
+            elif s.facts["total_samples"]:
+                basis.append("sample count and frame checksums")
             if not int(s.facts["md5"], 16):
                 find("no_streaminfo_md5", "completeness rests on frame checksums and the sample count")
-            for picture in pictures(fd, s):
+            elif good:
+                basis.append("STREAMINFO MD5")
+            for picture in pictures(fd, s, left):
                 if not picture.get("readable"):
                     find("artwork_unreadable", json.dumps(picture))
                 elif picture.get("ffmpeg_clean") is False:
                     find("artwork_defect_readable", json.dumps(picture))
+        elif s.kind == "mp4":
+            basis.append("container sizes")
 
-        if s.kind in ("mpeg", "flac") and s.facts.get("rate") and (identity is None or historical):
+        seen = None
+        if identity is None and s.kind in ("mpeg", "flac") and s.facts.get("rate"):
             source, fds, keep = view(fd, s)
             began = time.monotonic()
-            seen, line, _status = strict(source, fds, s.facts["rate"], timeout)
+            try:
+                seen, line, _status = strict(source, fds, s.facts["rate"], left())
+            finally:
+                if keep is not None:
+                    os.close(keep)
             lap("strict_range_s", began)
-            if keep is not None:
-                os.close(keep)
-            if seen is None:
-                if not {f["code"] for f in report["findings"]} & AUDIO_FINDINGS:
-                    find("audio_damaged", line)
-            else:
-                if identity and not audio_identity.same_audio(identity, seen):
-                    find("range_differs_from_file", f"{identity['frames']} and {seen['frames']} frames")
-                if s.kind == "flac" and s.facts["total_samples"] and seen["frames"] != s.facts["total_samples"]:
-                    find("decoded_length_differs", f"{seen['frames']} of {s.facts['total_samples']} samples")
+            report["range_decodes"] = seen is not None
+            if seen is not None:
                 report["range_identity"] = {k: seen[k] for k in ("sha256", "sample_rate", "frames")}
-                blocking = {f["code"] for f in report["findings"]} & (
-                    AUDIO_FINDINGS | {"unrecognized_bytes_after_audio", "range_differs_from_file"})
-                if identity is None and not blocking:
-                    audio = {"complete": True, "proof": "strict_audio_range"}
-        elif identity is None and s.kind in ("mp4", "other", "unknown"):
+            elif not {f["code"] for f in report["findings"]} & (AUDIO_FINDINGS | {"unidentified_bytes"}):
+                find("audio_damaged", line)
+        elif identity is None:
             find("unsupported_or_ambiguous", problem)
+        decoded = seen or identity
+        if decoded and s.kind == "flac" and s.facts.get("total_samples") and decoded["frames"] != s.facts["total_samples"]:
+            find("decoded_length_differs", f"{decoded['frames']} of {s.facts['total_samples']} samples")
+
         codes = {f["code"] for f in report["findings"]}
-        if codes & (AUDIO_FINDINGS | {"metadata_between_frames"}):
-            audio = {"complete": False, "proof": "none"}
-        report["audio"] = audio
+        if codes & AUDIO_FINDINGS:
+            completeness = "incomplete_or_damaged"
+        elif s.kind == "flac" and "flac_integrity_failed" in codes and decoded is None:
+            completeness = "incomplete_or_damaged"
+        elif codes & DOUBTS or s.problems and s.kind in ("flac", "mp4") and "flac_structure" in codes:
+            completeness = "unproven"
+        elif s.kind == "other":
+            completeness = "not_assessed"
+        elif not decoded:
+            completeness = "unproven"
+        else:
+            completeness = "complete" if len(basis) > 1 or s.kind == "flac" and basis else "no_loss_found"
+        report["completeness"] = {"status": completeness, "basis": basis if completeness in (
+            "complete", "no_loss_found") else []}
+        method = "strict_file" if identity else "none"
+        if seen and completeness in ("complete", "no_loss_found"):
+            method = "strict_audio_range"
+        report["verification"] = {"method": method}
         if identity:
             report["file_identity"] = {k: identity[k] for k in ("sha256", "sample_rate", "frames")}
         operation = None
-        if audio["complete"] and s.kind == "flac":
+        if completeness == "complete" and s.kind == "flac" and method != "none":
             operation = ("unwrap_flac" if "foreign_metadata" in codes else
                          "replace_artwork" if "artwork_defect_readable" in codes else None)
         report["repair"] = {"operation": operation, "needed_for_audio": False,
-                            "refused": sorted(codes & (AUDIO_FINDINGS | {"artwork_unreadable"}))}
+                            "refused": sorted(codes & (AUDIO_FINDINGS | DOUBTS | {"artwork_unreadable"}))}
         if not audio_identity.same_witness(witness, audio_identity.stat_source_fd(fd, path)) or \
                 not audio_identity.same_witness(witness, audio_identity.stat_source(path)):
-            return {"file": path.name, "status": "source_changed", "findings": []}
+            return {"file": path.name, "status": "source_changed", "findings": [], "cost": report["cost"]}
         report["status"] = "inspected"
         return report
+    except (TimeoutError, subprocess.TimeoutExpired):
+        return {"file": path.name, "status": "time_limit", "findings": [], "cost": report["cost"]}
     except (OSError, subprocess.SubprocessError) as exc:
-        return {**report, "status": "operational_failure", "reason": f"{type(exc).__name__}: {exc}"}
+        return {"file": path.name, "status": "operational_failure", "reason": type(exc).__name__, "findings": [],
+                "cost": report["cost"]}
     finally:
         os.close(fd)
 

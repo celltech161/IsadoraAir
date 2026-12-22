@@ -65,6 +65,8 @@ def foreign_values(fd, s, native):
             unique[f"{source}:{name}"] = value
     for label, offset, length in s.leading + s.trailing:
         raw = os.pread(fd, length, offset)
+        if label == "zero padding":
+            continue
         if label.startswith("ID3v2"):
             for key, frame in ID3(BytesIO(raw)).items():
                 if key == "TLEN":
@@ -128,7 +130,7 @@ def _png_blocks(fd, s):
 def stage(source, folder, operation, *, accept_metadata_loss=False, reserve=RESERVE_BYTES, before_verify=None):
     """Returns the evidence, with ``result`` "verified_lossless" or "refused".  ``before_verify`` is a test hook."""
     source, folder = Path(source), Path(folder)
-    evidence, staged = {"operation": operation, "file": source.name}, None
+    evidence, created = {"operation": operation, "file": source.name}, []
     try:
         fd = os.open(source, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
     except OSError as exc:
@@ -138,6 +140,8 @@ def stage(source, folder, operation, *, accept_metadata_loss=False, reserve=RESE
         s = structure(fd)
         if s.kind != "flac" or s.problems:
             raise Refused("not a native FLAC stream with a readable structure")
+        if any(status not in ("parsed", "padding") for _n, _o, _l, status in s.regions):
+            raise Refused("some bytes around the audio are not identified")
         if shutil.disk_usage(folder).free < s.size + reserve:
             raise Refused("not enough scratch space")
         from mutagen.flac import FLAC
@@ -159,7 +163,8 @@ def stage(source, folder, operation, *, accept_metadata_loss=False, reserve=RESE
             if not s.leading and not s.trailing:
                 raise Refused("nothing foreign around it")
             removed = folder / f"{source.name}.foreign.bin"
-            with open(removed, "wb") as out:
+            with open(removed, "xb") as out:    # never over an earlier stage's files
+                created.append(removed)
                 for _name, offset, length in s.leading + s.trailing:
                     _copy(fd, offset, offset + length, out)
                 out.flush()
@@ -172,6 +177,7 @@ def stage(source, folder, operation, *, accept_metadata_loss=False, reserve=RESE
             raise Refused("unknown operation")
         staged = folder / f"{source.name}.staged"
         with open(staged, "xb") as out:
+            created.append(staged)
             out.write(b"fLaC")
             for number, (kind, body) in enumerate(blocks):
                 out.write(bytes((kind | (0x80 if number == len(blocks) - 1 else 0),)) + len(body).to_bytes(3, "big") + body)
@@ -217,13 +223,15 @@ def stage(source, folder, operation, *, accept_metadata_loss=False, reserve=RESE
                         stage_findings=[f["code"] for f in after["findings"]])
         return evidence
     except (Refused, OSError, ValueError) as exc:
-        if staged is not None:
-            staged.unlink(missing_ok=True)
-        return {**evidence, "result": "refused", "reason": str(exc)}
+        for path in created:                    # only what this call made; a name already taken is left alone
+            path.unlink(missing_ok=True)
+        reason = str(exc) if isinstance(exc, Refused) else getattr(exc, "strerror", None) or \
+            f"not readable ({type(exc).__name__})"     # no local path
+        return {**evidence, "result": "refused", "reason": reason}
     except Exception as exc:  # noqa: BLE001 -- a parser's surprise is a refusal, never a stage
-        if staged is not None:
-            staged.unlink(missing_ok=True)
-        return {**evidence, "result": "refused", "reason": f"{type(exc).__name__}: {exc}"}
+        for path in created:                    # only what this call made; a name already taken is left alone
+            path.unlink(missing_ok=True)
+        return {**evidence, "result": "refused", "reason": f"not readable ({type(exc).__name__})"}
     finally:
         os.close(fd)
 

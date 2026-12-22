@@ -1,13 +1,22 @@
 """PROTOTYPE, not production code (FLAC-F/R10-A).  Where the audio of a file begins and ends, from its own format.
 
 Standard library only; reads through an open descriptor and changes nothing.  Metadata is recognized by its structure
-(sizes, counts and both ends agree), never by a signature alone.
+(sizes, counts and both ends agree), never by a signature alone.  ``Structure.regions`` accounts for every byte outside
+the audio with one of four words:
+
+  parsed        a whole tag, its own fields agree
+  padding       zeros, every byte read
+  bounded       contents malformed, but both ends are fixed independently and no run of audio frames is inside
+  unidentified  anything else, even if it begins with a known signature
 """
 import os
+import re
 import struct
+import time
 from dataclasses import dataclass, field
 
 MAX_TAGS, LYRICS3V1_MAX = 8, 5100
+LYRICS3_BOUND, BLOCK = 1 << 16, 1 << 20
 
 
 @dataclass
@@ -20,6 +29,7 @@ class Structure:
     trailing: list = field(default_factory=list)
     problems: list = field(default_factory=list)    # (code, detail)
     facts: dict = field(default_factory=dict)
+    regions: list = field(default_factory=list)     # (name, offset, bytes, status): everything that is not audio
 
 
 def syncsafe(data):
@@ -27,10 +37,37 @@ def syncsafe(data):
 
 
 class _File:
-    def __init__(self, fd):
-        self.fd, self.size = fd, os.fstat(fd).st_size
+    def __init__(self, fd, deadline=None):
+        self.fd, self.size, self.deadline = fd, os.fstat(fd).st_size, deadline
+
+    def check_time(self):
+        if self.deadline is not None and time.monotonic() > self.deadline:
+            raise TimeoutError("time limit")
+
+    def first_nonzero(self, begin, end):
+        """The first byte that is not zero, or ``end``.  Reads all of it."""
+        while begin < end:
+            data = self.at(begin, min(BLOCK, end - begin))
+            if not data:
+                break
+            rest = data.lstrip(b"\0")
+            if rest:
+                return begin + len(data) - len(rest)
+            begin += len(data)
+        return end
+
+    def last_nonzero(self, begin, end):
+        """One past the last byte that is not zero, or ``begin``."""
+        while begin < end:
+            low = max(begin, end - BLOCK)
+            rest = self.at(low, end - low).rstrip(b"\0")
+            if rest:
+                return low + len(rest)
+            end = low
+        return begin
 
     def at(self, offset, count):
+        self.check_time()
         return os.pread(self.fd, max(0, min(count, self.size - offset)), offset) if 0 <= offset < self.size else b""
 
 
@@ -49,6 +86,109 @@ def _leading_id3(f, s):
             return
         s.leading.append((f"ID3v2.{head[3]}", s.start, total))
         s.start += total
+
+
+def _id3_unparsed(f, begin, total):
+    """Where the ID3v2 tag at ``begin`` stops making sense, or None if all of it is frames and zero padding."""
+    head = f.at(begin, 10)
+    version, flags, end = head[3], head[5], begin + total - (10 if head[3] == 4 and head[5] & 0x10 else 0)
+    pos, size = begin + 10, 6 if version == 2 else 10
+    if flags & 0xC0:                            # unsynchronized or extended: not walked
+        return pos
+    while pos < end:
+        h = f.at(pos, size)
+        if h[:1] == b"\0":
+            stop = f.first_nonzero(pos, end)
+            return None if stop == end else stop
+        name = h[:3] if version == 2 else h[:4]
+        if len(h) < size or not re.fullmatch(rb"[A-Z0-9 ]+", name):
+            return pos
+        plain = int.from_bytes(h[3:6] if version == 2 else h[4:8], "big")
+        lengths = [plain] if version < 4 else [n for n in (syncsafe(h[4:8]), plain) if n is not None]
+        for length in lengths:                  # some 2.4 writers used plain sizes
+            after = pos + size + length
+            following = f.at(after, 4)
+            if length and (after == end or after < end and (
+                    following[:1] == b"\0" or re.match(rb"[A-Z0-9]{3}", following))):
+                pos = after
+                break
+        else:
+            return pos
+    return None
+
+
+def audio_run(f, begin, end, needed=3):
+    """True if ``needed`` consecutive MPEG frames, or a FLAC stream, are somewhere in these bytes."""
+    base, data = begin, b""
+    pos = begin
+    while pos + 4 <= end:
+        f.check_time()
+        if pos + 4 > base + len(data):
+            base, data = pos, f.at(pos, min(BLOCK, end - pos))
+        at = data.find(b"\xff", pos - base)
+        flac = data.find(b"fLaC\0\0\0\x22", pos - base)
+        if flac >= 0:
+            return True
+        if at < 0:
+            pos = max(pos + 1, base + len(data) - 7) if base + len(data) < end else end
+            continue
+        pos = base + at
+        step, first, count = pos, None, 0
+        while count < needed and step + 4 <= end:
+            frame = mpeg_frame(f.at(step, 4) if step + 4 > base + len(data) else data[step - base:step - base + 4])
+            if not frame or first and frame[2:] != first[2:]:
+                break
+            first, step, count = first or frame, step + frame[0], count + 1
+        if count == needed:
+            return True
+        pos += 1
+    return False
+
+
+def _rest(f, begin, end):
+    """Status of the bytes between the last whole frame and the parsed trailing tags: ``[(name, offset, n, status)]``."""
+    at = f.first_nonzero(begin, end)
+    out = [("zero padding", begin, at - begin, "padding")] if at > begin else []
+    if at == end:
+        return out
+    size, head, foot, name, status = end - at, f.at(at, 32), f.at(end - 32, 32), "unknown", "unidentified"
+    if head.startswith(b"LYRICSBEGIN"):
+        name = "Lyrics3"
+        if size <= LYRICS3_BOUND and foot.endswith((b"LYRICS200", b"LYRICSEND")):
+            status = "bounded"
+    elif foot.startswith(b"APETAGEX") or head.startswith(b"APETAGEX"):
+        name = "APE"
+        claimed = struct.unpack("<I", foot[12:16])[0] if foot.startswith(b"APETAGEX") and size >= 32 else None
+        if claimed == size or claimed == size - 32 and head.startswith(b"APETAGEX") and head[12:16] == foot[12:16]:
+            status = "bounded"
+    elif head.startswith(b"ID3") and head[3] in (2, 3, 4):
+        name, length = "ID3v2", syncsafe(head[6:10])
+        if length is not None and 10 + length + (10 if head[3] == 4 and head[5] & 0x10 else 0) == size:
+            status = "parsed" if _id3_unparsed(f, at, size) is None else "bounded"
+    elif head.startswith(b"TAG"):
+        name = "ID3v1"
+    if status == "bounded" and audio_run(f, at, end):
+        status = "unidentified"
+    return [*out, (name, at, size, status)]
+
+
+def _account(f, s, first, last):
+    """Fill ``regions``: every byte before ``first`` and from ``last`` on."""
+    for name, offset, length in s.leading:
+        stop = _id3_unparsed(f, offset, length)
+        status = "parsed"
+        if stop is not None:                    # its size must lead exactly to the audio, without audio inside
+            s.problems.append(("malformed_id3v2", "its frames do not agree with its size"))
+            status = "bounded" if first == s.start and not audio_run(f, stop, offset + length) else "unidentified"
+        s.regions.append((name, offset, length, status))
+    if first > s.start:
+        zero = f.first_nonzero(s.start, first) == first
+        s.regions.append(("zero padding" if zero else "unknown", s.start, first - s.start,
+                          "padding" if zero else "unidentified"))
+    if last < s.end:
+        s.regions += _rest(f, last, s.end)
+    s.regions += [(name, offset, length, "padding" if name == "zero padding" else "parsed")
+                  for name, offset, length in reversed(s.trailing)]
 
 
 def _ape(f, s, end):
@@ -99,32 +239,44 @@ def _lyrics3v1(f, s, end):
     return ("Lyrics3v1", low + at) if at >= 0 else None
 
 
+def _tag_ending_at(f, s, end, note=True):
+    if f.at(end - 128, 3) == b"TAG" and end - 128 >= s.start:
+        return ("ID3v1+", end - 355) if f.at(end - 355, 4) == b"TAG+" and end - 355 >= s.start else ("ID3v1", end - 128)
+    found, problem = None, None
+    if f.at(end - 32, 8) == b"APETAGEX":
+        found, problem = _ape(f, s, end), ("malformed_apev2", "size, items or header do not agree")
+    elif f.at(end - 9, 9) == b"LYRICS200":
+        found, problem = _lyrics3v2(f, s, end), ("malformed_lyrics3", "size or fields do not agree")
+    elif f.at(end - 9, 9) == b"LYRICSEND":
+        found, problem = _lyrics3v1(f, s, end), ("malformed_lyrics3", "no beginning")
+    elif f.at(end - 10, 3) == b"3DI":
+        length = syncsafe(f.at(end - 4, 4))
+        begin = end - 20 - (length or 0)
+        if length is not None and begin >= s.start and f.at(begin, 3) == b"ID3" and \
+                _id3_unparsed(f, begin, end - begin) is None:
+            found = ("ID3v2.4 (appended)", begin)
+    if note and problem and not found:
+        s.problems.append(problem)
+    return found
+
+
 def _trailing(f, s):
     s.end = f.size
     while len(s.trailing) < MAX_TAGS and s.end > s.start:
-        end, found = s.end, None
-        if f.at(end - 128, 3) == b"TAG" and end - 128 >= s.start and not s.trailing:
-            found = ("ID3v1+", end - 355) if f.at(end - 355, 4) == b"TAG+" else ("ID3v1", end - 128)
-        elif f.at(end - 32, 8) == b"APETAGEX":
-            found = _ape(f, s, end)
-            if found is None:
-                s.problems.append(("malformed_apev2", "size, items or header do not agree"))
-        elif f.at(end - 9, 9) == b"LYRICS200":
-            found = _lyrics3v2(f, s, end)
-            if found is None:
-                s.problems.append(("malformed_lyrics3", "size or fields do not agree"))
-        elif f.at(end - 9, 9) == b"LYRICSEND":
-            found = _lyrics3v1(f, s, end)
-            if found is None:
-                s.problems.append(("malformed_lyrics3", "no beginning"))
-        elif f.at(end - 10, 3) == b"3DI":
-            length = syncsafe(f.at(end - 4, 4))
-            begin = end - 20 - (length or 0)
-            if length is not None and begin >= s.start and f.at(begin, 3) == b"ID3":
-                found = ("ID3v2.4 (appended)", begin)
+        found = _tag_ending_at(f, s, s.end)
         if not found:
-            return
-        s.trailing.append((found[0], found[1], end - found[1]))
+            # zeros behind another tag.  A frame may end in zeros, so they are taken only if a whole tag precedes them.
+            # An APE footer itself ends in up to 15 zeros.
+            low = f.last_nonzero(s.start, s.end)
+            for end in range(low, min(low + 16, s.end)):
+                found = _tag_ending_at(f, s, end, note=False)
+                if found:
+                    s.trailing.append(("zero padding", end, s.end - end))
+                    s.end = end
+                    break
+            if not found:
+                return
+        s.trailing.append((found[0], found[1], s.end - found[1]))
         s.end = found[1]
 
 
@@ -183,12 +335,13 @@ def walk_mpeg(f, s, block=1 << 20):
             if pos + 4 > s.end:
                 pos = s.end
                 break
-            window = look(pos, 65536)
-            at = window.find(b"\xff")
+            f.check_time()
+            look(pos, 4)
+            at = data.find(b"\xff", pos - base)
             if at < 0:
-                pos += max(0, len(window) - 1)
+                pos = base + len(data) - 1
                 continue
-            pos += at
+            pos = base + at
             frame = mpeg_frame(look(pos, 4))
             if frame and (not first or frame[2:] == first[2:]) and (
                     pos + frame[0] == s.end or mpeg_frame(look(pos + frame[0], 4))):
@@ -253,8 +406,9 @@ def _mp4(f, s):
         s.problems.append(("mp4_structure", "no moov or mdat"))
 
 
-def structure(fd):
-    f = _File(fd)
+def structure(fd, deadline=None):
+    """Raises TimeoutError once ``deadline`` (time.monotonic) has passed."""
+    f = _File(fd, deadline)
     s = Structure(f.size)
     _leading_id3(f, s)
     if not s.leading and f.at(4, 4) == b"ftyp":
@@ -268,7 +422,10 @@ def structure(fd):
     if f.at(s.start, 4) == b"fLaC":
         s.kind = "flac"
         _flac(f, s)
+        _account(f, s, s.start, s.end)          # what follows the last FLAC frame is judged by the decoders
     else:
         walk_mpeg(f, s)
         s.kind = "mpeg" if s.facts["frames"] >= 3 else "unknown"
+        if s.kind == "mpeg":
+            _account(f, s, s.facts["first_frame"], s.facts["frames_end"])
     return s
