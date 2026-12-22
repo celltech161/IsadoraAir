@@ -1,0 +1,160 @@
+# Background analysis jobs
+
+Roadmap 2.29 R7. How a Track's waveform, Cue In and Next Start are calculated in the background, what an operator sees,
+and how the station's units are installed, checked and removed.
+
+Publishers whose audio must be complete before it airs do **not** use this: Weather and AMBER, road reports, syndicated
+shows, OGRemote and Urgent PA, Active Messages, announcements and Aircheck registration analyze synchronously, as before,
+and never wait behind background work.
+
+## How it works
+
+1. A request is stored in PostgreSQL: Track Detail writes the job itself; every other producer sets
+   `Track.analysis_requested_at` (or adds a Track without Next Start), and the worker turns that into a job.
+2. After the commit the producer creates `/run/isadoraair/analysis.wake`. `isadoraair-analyze.path` sees it and starts
+   `isadoraair-analyze.service` (`manage.py analyze_tracks`). Without the watcher, `isadoraair-analyze.timer` starts the
+   same service within a minute. The file only shortens the wait; losing it loses nothing.
+3. The worker takes one Track at a time: operator requests, then new Tracks, then category resets; oldest first. It does
+   not interrupt a file. Only one worker runs (a PostgreSQL advisory lock). After 10 minutes it finishes its file and
+   hands over to a new process.
+
+There is one row per Track in `library_trackanalysisjob`: the current or last analysis. It is not a history.
+
+| State | Meaning |
+|---|---|
+| pending | waiting for the worker |
+| running | being converted, analyzed or published |
+| retry | failed for a reason that may pass; tried again at the time shown |
+| completed | analyzed. "No Next Start found" is a result, not a failure, and is not repeated |
+| failed | given up. An earlier waveform and earlier cue points stay in use |
+
+A Track with no job, no waveform and no Next Start has never been analyzed.
+
+`manage.py analyze_tracks` still works by hand: it runs the queue (`--limit N` for at most N jobs). `--force` analyzes the
+whole library directly, as before, without jobs.
+
+## Failures and retries
+
+| Class | Examples | Policy |
+|---|---|---|
+| source | the audio does not decode cleanly, no audio stream, inconsistent length, conversion target already exists | failed at once |
+| ambiguous | ffprobe could not read the file (also said when ffprobe itself crashes) | again after 1 min, then failed |
+| missing | the file is not there | after 1, 5 and 15 min, then failed |
+| changed | the file was replaced, or the Track moved, during the analysis | 3 times at once, then 3 times after 5 min, then failed |
+| waiting | a guarded publication of the file is not settled | every minute; not counted as an attempt |
+| operational | time limit, decoder killed, disk full, database | after 1, 5, 15 and 60 min, then failed |
+| interrupted | the worker died or the host restarted | twice, then failed, so that one file cannot stop the queue |
+
+A **failed** Track is not decoded again until
+
+- its file changes, and has then been left alone for 5 minutes;
+- its effective settings change (backend, analysis settings, category thresholds); or
+- an operator clicks **Reanalyze Track**, which also restores the full retry allowance.
+
+Finding out costs one `stat` per failed job per run, no decoding.
+
+Repairs are never automatic. `manage.py check_media_integrity` (see [MEDIA_INTEGRITY.md](MEDIA_INTEGRITY.md)) can show what
+is wrong with a file.
+
+## Track Detail
+
+**Reanalyze Track** records the request and returns at once, whatever the length. The line under the buttons follows the
+job: pending, the stage and elapsed time, the result, or the reason and the next retry. It survives a refresh, navigation
+and restarts. When an analysis succeeds the waveform and cue points are redrawn in place. Unsaved cue-point edits are never
+replaced; the page says so instead.
+
+Locked, approved and historical markers keep their values. An override must be confirmed, and applies only if no marker was
+edited after it was given; otherwise the analysis runs without it and says so.
+
+## Monitoring
+
+Recent Events receives one **Track analysis failed** warning when a job is given up, and one **Track analysis recovered**
+when that Track is analyzed later. Retries are not reported, and the same unchanged failure is not reported again. No email
+or SMS is sent. If more than 10 Tracks fail in one run, the rest are counted in one event.
+
+## Installing the watcher
+
+By hand, once per station, **after** the release is installed and Gunicorn has been restarted. The protected updater does not
+manage these two units. Until they are installed everything works through the timer, up to a minute later.
+
+Run these as the station's own user. First keep the installed service for a rollback:
+
+```bash
+sudo cp -a /etc/systemd/system/isadoraair-analyze.service /root/isadoraair-analyze.service.before-r7
+```
+
+Render both files and look at the difference. Only the comments, `StartLimitIntervalSec=0`, and `ExecStartPre=` should be
+new in the service. A drop-in under `isadoraair-analyze.service.d/` is not touched and stays in force:
+
+```bash
+for u in service path; do sed -e "s|@@ISA_USER@@|$USER|g" -e "s|@@ISA_ROOT@@|/opt/isadoraair|g" -e "s|@@ISA_HOME@@|$HOME|g" /opt/isadoraair/deploy/isadoraair-analyze.$u > /tmp/isadoraair-analyze.$u; done; grep -n "@@" /tmp/isadoraair-analyze.service /tmp/isadoraair-analyze.path; diff /etc/systemd/system/isadoraair-analyze.service /tmp/isadoraair-analyze.service
+```
+
+```bash
+sudo install -m 644 -o root -g root /tmp/isadoraair-analyze.service /tmp/isadoraair-analyze.path /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now isadoraair-analyze.path
+```
+
+**Verify:**
+
+```bash
+systemctl is-active isadoraair-analyze.path isadoraair-analyze.timer; ls -ld /run/isadoraair
+```
+
+Both must say `active`, and the folder must belong to the station's user. Then click Reanalyze Track on an ordinary song:
+"Analyzing" should appear within about two seconds rather than up to a minute.
+
+```bash
+journalctl -u isadoraair-analyze.service -n 20 --no-pager
+```
+
+## Back to the timer only
+
+```bash
+sudo systemctl disable --now isadoraair-analyze.path
+```
+
+That is enough. The revised service is correct without the watcher. To restore the earlier file as well:
+
+```bash
+sudo cp -a /root/isadoraair-analyze.service.before-r7 /etc/systemd/system/isadoraair-analyze.service && sudo systemctl daemon-reload
+```
+
+The earlier service does not remove the wake file before it starts, so never use it together with the watcher.
+
+## Backup and recovery
+
+- **Jobs** are in the database and in its backups. A row restored as `running` is treated as interrupted and tried again.
+- **The wake file** is in `/run` and needs no backup. After a boot the timer's first run finds pending and interrupted work.
+- **Units:** `deploy/restore/90-system-config.sh` renders every `deploy/*.path` and `*.service`, so a restore delivers both.
+  It must still be enabled: `sudo systemctl enable --now isadoraair-analyze.path`.
+- **An older release on a database that has the table** ignores it; deleting a Track still works, because the table has no
+  database-level foreign key. Rows of deleted Tracks are removed by the next worker run.
+- Reversing the migration (`migrate library 0110`) loses only the job records, not waveforms, markers or
+  `analysis_requested_at`. Release recovery remains forward-only.
+
+## The timer
+
+It stays at one minute in the first release, to qualify the watcher. **R7 is not complete until the fallback interval is 15
+minutes at both stations.** That is a later release. What the longer interval changes:
+
+| | 1 minute | 15 minutes |
+|---|---|---|
+| starts by the timer per day | 1,440 | 96 |
+| operator requests, uploads, imports, category resets | the watcher | the watcher |
+| scheduled retries | up to 1 min late | **up to 15 min late**: a "1 minute" retry may take 15 |
+| a producer that does not wake (an older or external script), a lost wake-up, first run after a boot | up to 1 min | up to 15 min (1 min after a boot) |
+
+Before it is changed, collect at each station:
+
+- [ ] request to start for operator requests, an ordinary upload, and a category reset
+- [ ] a request from a producer that does not wake is found by the timer
+- [ ] a removed wake file: the request is still processed
+- [ ] a reboot with work pending, at a time the operator chooses
+- [ ] a scheduled retry that ran, and how late it was
+- [ ] starts per day and their CPU time (`journalctl -u isadoraair-analyze.service --since yesterday`)
+
+## Later: managed by the updater (roadmap 3.3)
+
+A release manifest can name only `.service` and `.timer` units, so the updater cannot install, compare or report on a
+`.path`. Roadmap 3.3 would add that unit type to the protected runtime (a new signed generation). The two units here and the
+road-report watcher are its first users. Until then their installation is a documented manual step.

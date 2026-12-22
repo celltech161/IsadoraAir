@@ -3,8 +3,8 @@
 Roadmap 2.29 R7, with 1.24 and 3.3. Baseline r0171 `24bee4a30381b5dd1b788fb9bb59748f512f9e88` plus the accepted companion
 `29df28830ec71f13b52b77c4c93de8e967b7c693`. Figures are from KOGR (i7-8700), 2026-12-22, read-only.
 
-**Status: design for review. No product code, schema, unit or timer is changed.** The design needs a new table and a new
-systemd unit, which the workorder puts behind this review.
+**Status: approved and implemented.** This is the design as reviewed. What was built, including its differences from
+this text, is in [HANDOFF.md](HANDOFF.md); how to operate it is in [ANALYSIS_JOBS.md](../ANALYSIS_JOBS.md).
 
 ## 1. What r0171 does
 

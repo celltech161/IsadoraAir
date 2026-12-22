@@ -1034,7 +1034,7 @@ isadoraair-gunicorn                 (After= network, postgresql, isadoraair-vali
   |     gunicorn-confirmed-healthy as a practical readiness signal even
   |     though the systemd units themselves don't declare it)
   |
-  +--> isadoraair-backup.timer, prune-*.timer, isadoraair-analyze.timer
+  +--> isadoraair-backup.timer, prune-*.timer, isadoraair-analyze.timer + .path
   |     (low-risk, no strict ordering beyond DB+venv existing)
   |
   v

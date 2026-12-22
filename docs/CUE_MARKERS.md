@@ -295,16 +295,9 @@ operator workflow is now:
 commands, decoding tolerance, category thresholds, related-artist discovery, duration update and
 established lossless (WAV/AIF→FLAC) conversion all unchanged.
 
-Tracks with a finite, positive stored duration up to 15 minutes are analyzed in the web request.
-Longer Tracks, and Tracks with a missing, zero, negative or non-finite stored duration, return
-**queued** immediately:
-the existing `analysis_requested_at` request and `isadoraair-analyze.timer` run the same analyzer
-outside Gunicorn. The timer normally begins within one minute. A queued response is only an
-acknowledgement, never proof that decoding or cache publication succeeded. Repeated clicks replace
-the pending request generation; an analysis clears only the generation it observed, so a newer
-request survives an older run. A completed background attempt clears the matching request timestamp;
-an interruption leaves it available for the next timer pass. Failed attempts remain visible through
-the analyzer's existing diagnostics and journal output. There is no frontend completion tracker.
+Every request is recorded and returns at once (202); the background analyzer does the work, whatever the
+length. The page follows the recorded job and shows its state, result, reason and next retry. See
+[ANALYSIS_JOBS.md](ANALYSIS_JOBS.md).
 
 * It regenerates the waveform and recalculates only Cue In and Next Start.
 * The calculated values reach the Track only through the cue-marker authority:
@@ -316,19 +309,12 @@ the analyzer's existing diagnostics and journal output. There is no frontend com
   it first; there is no need to unlock anything just to regenerate the waveform.
 * The page refuses to reanalyze while the form holds unsaved cue-point edits.
 
-**What it reports.** A 200 response is not itself proof of a new waveform. The response states
-the facts:
+**What it reports.** `GET /api/tracks/<id>/analysis/` returns the job. Its `result` states the facts:
 
-* `outcome` is one of:
-  * `verified`: the new waveform is installed and its decoded audio is identified;
-  * `unverified`: the new waveform is installed and displayed, but the audio could not be
-    identified;
-  * `not_regenerated`: the analysis ran but the new cache was not installed, and the previous
-    waveform is kept. A file that does not decode at all gets 400 with the same outcome.
-  * `queued`: a long-form reanalysis request was recorded for the existing background analyzer;
-    no completion claim is made and the page does not redraw the waveform.
-* `waveform`: `regenerated`, `error`, `audio_verified`, `audio_problem`, and the cache's
-  resulting `status` / `trusted` / `displayable`.
+* `outcome` is `verified` (the new waveform is installed and its decoded audio is identified) or
+  `unverified` (installed and displayed, but the audio could not be identified). A job that is
+  `failed` or waiting for a retry installed nothing, and the previous waveform is kept.
+* `no_next_start`, `waveform_error` and `audio_problem`, where they apply.
 * `cue_markers`: the markers changed, the markers kept with the protection that kept them, and
   any conflict or refusal.
 
@@ -337,7 +323,7 @@ calculation is not reported as a failed reanalysis.
 
 A mono envelope can still produce eligible Cue In and Next Start calculations when the display-only
 stereo decode fails, but an empty stereo waveform is never published. The previous cache remains in
-place and the completed request reports `not_regenerated` with a bounded, path-redacted reason.
+place and the job fails with a bounded, path-redacted reason.
 
 **Displayable vs verified.** Some playable files cannot be verified: the analyzer decodes them,
 but the stricter decoded-audio identity cannot be established (KOGR Track 35884 is one, with

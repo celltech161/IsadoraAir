@@ -90,7 +90,7 @@ sudo ln -sf /etc/nginx/sites-available/isadoraair /etc/nginx/sites-enabled/isado
 sudo systemctl daemon-reload
 sudo systemctl enable --now isadoraair-validation isadoraair-gunicorn isadoraair-engine \
   isadoraair-encoders isadoraair-monitoring isadoraair-rbds
-sudo systemctl enable --now isadoraair-analyze.timer \
+sudo systemctl enable --now isadoraair-analyze.path isadoraair-analyze.timer \
   isadoraair-prune-emaillog.timer isadoraair-prune-systemevents.timer
 # Only needed if Web Requests is in use (WebRequestConfig.enabled):
 sudo systemctl enable --now isadoraair-web-requests-ingest.timer \
@@ -131,7 +131,7 @@ Timer-driven jobs (fire on a schedule, exit):
 
 | Unit | Runs |
 |---|---|
-| `isadoraair-analyze.timer` | Every minute — waveforms + cue points for new tracks |
+| `isadoraair-analyze.timer` | Every minute — waveforms + cue points for new and requested tracks. The fallback for `isadoraair-analyze.path`, which starts the same service as soon as an analysis is requested (docs/ANALYSIS_JOBS.md) |
 | `isadoraair-sample-icecast.timer` | Every minute — samples streaming-server listener counts for royalty-report ATH baseline (Icecast + Shoutcast 2). No-op if no enabled outbound encoders. |
 | `isadoraair-prune-royalty-ledger.timer` | Daily (04:35) — prunes PlayEvent + IcecastSample rows past retention (default 3 years each). RoyaltyReport rows and their generated files are kept forever. |
 | `isadoraair-tunein-push.timer` | Every 30s — pushes now-playing to TuneIn's AIR API when the current PlayEvent id differs from the last successful push. No-op until credentials are entered at Config > TuneIn AIR and `enabled` is checked. |
