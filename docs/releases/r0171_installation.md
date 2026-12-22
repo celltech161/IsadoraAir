@@ -4,7 +4,8 @@ Use the protected Update Center job from a clean, accepted r0170 at `ade513cdf9c
 published r0171 SHA and manifest digest from the authorized release record. The operator performs the install.
 **Installing at WRJE needs its own authorization**; the same procedure applies there.
 
-The job restarts nothing. **It does not restart the audio engine**, Gunicorn or any other service.
+The job restarts nothing. **It does not restart the audio engine.** Gunicorn must be restarted by hand directly after the
+job (corrected on 2026-12-22): each Gunicorn process serves pages only for the commit it was started with.
 
 **Do not run `stage_flac_repair` as part of this procedure.** The smoke tests only read.
 
@@ -33,12 +34,19 @@ systemctl show isadoraair-engine isadoraair-gunicorn isadoraair-monitoring isado
 
 ## Install
 
-Start the job in the Update Center and wait for it to finish.
+Start the job in the Update Center. When it has finished, every page, the Update Center included, answers "IsadoraAir pages
+are temporarily unavailable". That is expected. Restart Gunicorn, wait a few seconds and load the page again:
+
+```bash
+sudo systemctl restart isadoraair-gunicorn
+```
+
+If you cannot see whether the job has finished, wait until command 1 above shows the r0171 commit and no changed files.
 
 ## After
 
 1. The checkout is the published r0171 commit and clean (command 1 above).
-2. The output of command 3 is identical, every PID and InvocationID included.
+2. The output of command 3 is identical except for Gunicorn, which has a new PID and InvocationID.
 3. No failed service, and the Update Center reports the protected updater as ready:
 
 ```bash

@@ -83,6 +83,14 @@ not a self-reference — `r0001.json` itself lives in a *later* commit
 already-fixed ancestor. `bootstrap_commit` is rejected on every other
 release.
 
+### Every release restarts Gunicorn
+
+**Every manifest after r0171 must list `isadoraair-gunicorn` in `services_requiring_restart`**, even if the release only
+adds files or documentation. Each Gunicorn worker is bound to the commit it was started with and answers every page with
+503 once the checkout moves on (`isadoraair/web_release.py`, since r0157). r0171 declared no restart, because no running
+service used its new files; the web console was unavailable at both stations until Gunicorn was restarted by hand
+(2026-12-22). Playout was not affected. `updatecenter/tests/test_gunicorn_restart_rule.py` enforces the rule.
+
 ### Release chain
 
 Releases form a strict, singly-linked, cycle-free chain via
