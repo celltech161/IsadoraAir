@@ -1,13 +1,16 @@
-"""PROTOTYPE, not production code (FLAC-F/R10-A).  Where the audio of a file begins and ends, from its own format.
+"""Where the audio of a media file begins and ends, from the file's own format (roadmap 2.29, FLAC-F).
 
-Standard library only; reads through an open descriptor and changes nothing.  Metadata is recognized by its structure
-(sizes, counts and both ends agree), never by a signature alone.  ``Structure.regions`` accounts for every byte outside
-the audio with one of four words:
+Read-only and standard library only: it reads through an open descriptor and decodes nothing.  Metadata is recognized
+by its structure (sizes, counts and both ends agree), never by a signature alone.  ``Structure.regions`` accounts for
+every byte outside the whole audio frames with one word:
 
-  parsed        a whole tag, its own fields agree
+  parsed        a whole tag; its own fields agree
   padding       zeros, every byte read
   bounded       contents malformed, but both ends are fixed independently and no run of audio frames is inside
+  partial       the beginning of a last MPEG frame whose end is missing
   unidentified  anything else, even if it begins with a known signature
+
+What these facts mean for the audio is decided in ``media_integrity``, not here.
 """
 import os
 import re
@@ -22,7 +25,7 @@ LYRICS3_BOUND, BLOCK = 1 << 16, 1 << 20
 @dataclass
 class Structure:
     size: int
-    kind: str = "unknown"                       # flac / mpeg / mp4 / other
+    kind: str = "unknown"                       # flac / mpeg / mp4 / other / unknown
     start: int = 0                              # first byte after leading metadata
     end: int = 0                                # first byte of trailing metadata
     leading: list = field(default_factory=list)     # (name, offset, bytes)
@@ -185,7 +188,9 @@ def _account(f, s, first, last):
         zero = f.first_nonzero(s.start, first) == first
         s.regions.append(("zero padding" if zero else "unknown", s.start, first - s.start,
                           "padding" if zero else "unidentified"))
-    if last < s.end:
+    if s.facts.get("partial_frame"):
+        s.regions.append(("MPEG frame", last, s.end - last, "partial"))
+    elif last < s.end:
         s.regions += _rest(f, last, s.end)
     s.regions += [(name, offset, length, "padding" if name == "zero padding" else "parsed")
                   for name, offset, length in reversed(s.trailing)]

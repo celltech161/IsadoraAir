@@ -1,11 +1,13 @@
-"""PROTOTYPE.  Deterministic fixtures: generated audio only, one known condition each.  ``build(folder)`` returns
-``{file: (expected "completeness/method", codes that must be found, what is true about it)}``.  The words are those of
-media_inspect; the method is ``file`` (today's strict decode passes), ``range`` or ``none``."""
+"""Deterministic media fixtures for the integrity service: generated audio only, one known condition each.
+
+``build(folder)`` returns ``{file: (expected "completeness/method", codes that must be found, what is true about it)}``.
+The method is ``file`` (the strict decode of the whole file passes), ``range`` or ``none``.  Not a test module.
+"""
 import subprocess
 from io import BytesIO
 from pathlib import Path
 
-from media_structure import mpeg_frame
+from library.services.media_structure import mpeg_frame
 
 
 def ff(*args):
@@ -167,6 +169,24 @@ def build(folder):
     damaged[middle + 40:middle + 120] = bytes(range(80))
     # Known limit: neither FFmpeg nor the frame headers can tell.  MPEG frames without a checksum prove nothing here.
     add("payload-changed.mp3", bytes(damaged), "complete/file", (), "NOT DETECTABLE: 80 bytes changed inside one frame")
+    # ---- an incomplete last frame and nothing else, as in 72 of WRJE's 200 sampled failures
+    plain = bytearray(audio)                    # the same frames without the encoder's count
+    at = plain.find(b"Info") if b"Info" in plain[:200] else plain.find(b"Xing")
+    plain[at:at + 4] = b"\0" * 4
+    plain = bytes(plain)
+    cut = plain[:last + 300]
+    end = ("partial_final_frame",)
+    add("terminal-id3.mp3", v2 + cut + v1, f"{bad}/none", end, "last frame cut, ID3 only, no count")
+    add("terminal-apev2.mp3", v2 + cut + ape() + v1, f"{bad}/file", end, "last frame cut, APEv2, no count")
+    add("terminal-lyrics.mp3", v2 + cut + lyrics3v2() + v1, f"{bad}/none", end, "last frame cut, Lyrics3, no count")
+    add("terminal-counted.mp3", v2 + audio[:last + 300] + lyrics3v2() + v1, f"{bad}/none", (*end, "frame_count_off_by_one"),
+        "last frame cut; the encoder counted it")
+    add("terminal-stub.mp3", v2 + cut[:last + 30] + lyrics3v2() + v1, f"{bad}/none", end, "only 30 bytes of the last frame")
+    add("terminal-and-hole.mp3", v2 + plain[:middle] + b"\0" * 2000 + cut[middle + 2000:] + v1, f"{bad}/none", (*end, "audio_damaged"),
+        "last frame cut and a hole")
+    add("terminal-and-junk.mp3", v2 + b"unknown leading words " * 9 + cut + tail, f"{bad}/none", (*end, "unidentified_bytes"),
+        "last frame cut and unknown bytes before the audio")
+    add("terminal-truncated.mp3", v2 + audio[:middle + 90] + tail, f"{bad}/file", (*end, "frames_missing"), "cut half way, by the encoder's count")
     # ---- FLAC
     foreign = ("foreign_metadata",)
     add("flac-id3-both.flac", v2 + flac + v1, ok, foreign, "native FLAC wrapped in ID3v2 and ID3v1")

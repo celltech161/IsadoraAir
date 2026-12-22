@@ -1,9 +1,11 @@
 # FLAC-F/H and R10-A: media integrity, strict versus tolerant decoding, staged repair
 
 Engineering qualification, 2026-12-22. Baseline r0170 `ade513cdf9cd955bb83fc99297eae04cc35b7bf1`.
-Nothing under this folder is production code. No production file, Track, marker, cache or setting was changed.
+The investigation changed no production file, Track, marker, cache or setting.
 
-**Revision 2** corrects the first candidate (`4656847`) after review: B1 to B4 in the next section.
+**Status.** Accepted at `7e6354dcf14eb4ebfcb863388212390bdd4504ab`, where the prototype scripts named below can still be
+found. They have been replaced by a shared service, commands and tests: see
+[MEDIA_INTEGRITY.md](../MEDIA_INTEGRITY.md) and section J.
 
 ## Summary
 
@@ -17,8 +19,9 @@ Nothing under this folder is production code. No production file, Track, marker,
    the verified audio range strictly. Label the result *range-verified*, never *strict*. Clean files cost nothing extra.
 4. **Repair is rarely necessary.** Two lossless repairs of native FLAC were qualified on copies: removing a foreign
    ID3 wrapper, and replacing a malformed but readable JPEG by a PNG. Lyrics3, APEv2 and ID3 text need no repair.
-5. **WRJE's 4,788 failures are not explained by this work.** The largest group (2,774 with only ID3 tags) has no
-   established cause. Section G has one bounded collection to find out.
+5. **WRJE is different from KOGR.** In a sample of 200 of its 4,788 failures, 78 are intact audio by range verification,
+   98 are incomplete or damaged and 24 are unproven. The commonest single defect is an incomplete last MP3 frame
+   (section G).
 
 ## Corrections after review
 
@@ -203,59 +206,56 @@ writes one copy of the file.
 - **FLAC's MD5 without a second decode:** for 16- and 24-bit stereo it can be computed from the samples the strict
   decode already produces: 0.16 s CPU for 4 minutes, 6.2 s for 120. Not for mono: the strict decode's stereo
   conversion changes the level, so mono needs `flac -t`.
-- **WRJE is an estimate only.** Its i5-4590 has fewer, slower cores, and a cold read from a hard disk at an assumed
-  100 MB/s adds about 0.1 s for a song and 8 s for the 843 MB file, per uncached read. Section G records real figures.
+- **WRJE:** measured in section G: median 0.97 s per refused file.
 
-## G. WRJE follow-up
+## G. WRJE results
 
-**Missing:** the cause for 2,774 MP3s with only ID3 tags, the 83 "other", and whether the Lyrics3 (824) and APEv2 (360)
-candidates are bounded as cleanly as KOGR's.
+The operator ran the collection on WRJE at the accepted commit. All 200 files were inspected, and all 200 still failed
+the strict decoder with the message recorded in the census. The figures below were computed again from the returned file.
+It contains Track IDs and is not committed.
 
-`wrje_collect.py` inspects at most 200 files from the finished census, one at a time at lowest priority:
+| Group | Sampled | Complete | No loss found | Incomplete or damaged | Unproven |
+|---|---|---|---|---|---|
+| ID3-only MPEG | 73 | 0 | 2 | 56 | 15 |
+| Lyrics3 | 40 | 28 | 9 | 3 | 0 |
+| APEv2 | 30 | 0 | 0 | 29 | 1 |
+| ID3 text | 20 | 17 | 3 | 0 | 0 |
+| Artwork | 20 | 1 | 17 | 2 | 0 |
+| Other | 17 | 0 | 1 | 8 | 8 |
+| **All** | **200** | **46** | **32** | **98** | **24** |
 
-| Group | Files | Chosen by |
-|---|---|---|
-| ID3-only MPEG (unresolved) | 70, plus places other groups cannot fill | no old tag in the last 8 KB |
-| Lyrics3 candidates | 40 | marker in the last 8 KB |
-| APEv2 candidates | 30 | signature in the last 8 KB |
-| ID3 text errors | 20 | census message |
-| Artwork errors | 20 | census message |
-| Other failures | 20 | census message, or MPEG without any known tag |
+The groups were sampled at different rates. These totals must not be applied to WRJE's library.
 
-The census file does not record the tag signatures. The script therefore reads the last 8 KB of failing MPEG files in
-random order until the groups are full, 1,500 at most. That chooses files; it is not a census.
+**The incomplete last frame.** 80 files end in an MPEG frame whose end is missing. In 72 of them nothing else is wrong
+with the audio: the frames before it are contiguous and pass the strict decoder, and every other byte is accounted for.
 
-- **Time:** 30 minutes for everything, at most 3 minutes per file. Running decoders are killed when the time is up.
-  A read that the disk itself does not answer cannot be interrupted.
-- **Partial results:** the report is saved after every file, and the groups take turns, so a stopped run is balanced.
-- **Privacy:** only Track IDs, group and format names, sizes, counts, codes and times. Unknown words in a decoder message
-  become `_`. Tested with marked paths, titles, artists and tags; none reached the report or the screen.
-- **No effect on the station:** no database, no media changes, no service. An existing report is never overwritten.
+| | ID3-only | APEv2 | Lyrics3 | Other | All |
+|---|---|---|---|---|---|
+| Incomplete last frame | 46 | 27 | 3 | 4 | 80 |
+| of these, the only audio defect | 44 | 26 | 2 | 0 | 72 |
 
-For the operator, on WRJE, once approved. `COMMIT` is the reviewed commit:
+- 69 of the 72 have no finding about anything else but valid old tags. Two also have a malformed but bounded ID3v2 tag. One
+  carries an encoder's count, and it is one higher than the whole frames present: it counted the frame that was cut.
+- The other 71 state no length. **Nothing shows that those recordings were complete before the cut.**
+- The 8 others also have breaks between frames (6 with audio damage) or unidentified bytes (2).
+- This explains most of the ID3-only and APEv2 groups: the cause is the cut frame, not the tag. The hypothesis that
+  WRJE's APEv2 files would behave like valid historical metadata was **wrong**: none of 30 could be range-verified.
+- The unproven MPEG files mostly have 8 to 39 KB of unidentified bytes after the audio.
+- 7 of the 8 unproven "other" files are AAC in M4A, whose decoder errors are not explained here.
 
-```
-git clone --branch engineering/flac-fh-r10a https://github.com/celltech161/IsadoraAir.git ~/flac-fh-collect
-git -C ~/flac-fh-collect checkout --detach COMMIT
-ionice -c3 /opt/isadoraair/venv/bin/python -B ~/flac-fh-collect/docs/flac_fh_r10a/qualification/wrje_collect.py --census ~/isadoraair-audio-census/latest-review.csv --output ~/flac-fh-wrje.json
-```
-
-Return `~/flac-fh-wrje.json`. Avoid the top of the hour, recordings and active alerts. Assumed, not verified: WRJE's
-CSV has the same columns as KOGR's, and `flac` is installed.
+**Measured time at WRJE:** structure 25.0 s, strict decode 131.4 s, range decode 120.2 s, together 276.6 s for 200 files.
+Median 0.97 s per file, longest 7.2 s, without pauses and screening.
 
 ## H. Implementation plan
 
-1. **Collect the WRJE sample first.** It decides whether step 2 covers most of the 4,788 or only the 1,184 candidates.
-2. **Release 1, inspection only:** `media_integrity.py`, the diagnostic command and the fixture tests. No caller
-   changes, no migration, no restart beyond Gunicorn (to be derived then). `stage` for the two FLAC repairs may be
-   included, still without any way to install its output.
+1. **WRJE sample:** done (section G).
+2. **Inspection service, commands, staged repair and tests:** done in the engineering branch (section J). No caller is
+   changed.
 3. **R7:** durable analysis jobs, so that a refused file is inspected once and not every minute.
 4. **R10-B/C/D with FLAC-I/J:** D4-P analyzes range-verified audio; new trust label; quarantine, admission and
-   operator review. This needs a decision on how the label is stored, possibly a migration.
+   operator review. This needs a decision on how the label is stored, possibly a migration. The policy for an isolated
+   incomplete last frame belongs here: see [MEDIA_INTEGRITY.md](../MEDIA_INTEGRITY.md).
 5. **R8/R9**, **FLAC-G**, mono envelope, Cue Out, then legacy retirement, unchanged in order.
-
-Tests needed for release 1: this corpus as Django tests, a source replaced during inspection, timeouts, and proof that
-no existing caller's result changes.
 
 **Decided in review:** range verification becomes a separate method; the strict path stays; damage in files that pass
 today is reported without changing readiness; FLAC MD5 checking within the existing decode is studied under R10-B.
@@ -264,11 +264,13 @@ today is reported without changing readiness; FLAC MD5 checking within the exist
 
 **Proven**, for the files tested: the results in C and E, and the figures in F.
 
-**Hypothesis:** that WRJE's Lyrics3, APEv2, text and artwork groups behave like the tested ones.
+**From the WRJE sample:** Lyrics3, text and artwork failures behave mostly like the tested ones (75 of 80 verified by
+range). APEv2 and ID3-only failures do not.
 
 **Not established or not supported**
 
-- The cause of WRJE's 2,774 ID3-only failures. Real damage is possible.
+- Where WRJE's incomplete last frames come from, and whether more than the cut frame is missing.
+- What the 8 to 39 KB of unidentified bytes after some WRJE files are.
 - HE-AAC endpoint differences and AAC in general. The two failing KOGR recordings no longer exist, and `-xerror` is
   still the only check for AAC. No generated HE-AAC file was made.
 - Changed bytes inside an MPEG frame cannot be detected without a checksum. "Complete" means every frame is present
@@ -285,11 +287,33 @@ today is reported without changing readiness; FLAC MD5 checking within the exist
 - `/home/jreed/isadoraair-django`, named as the engineering checkout, is KOGR's live installation. A separate clone was
   used.
 
+## J. From prototype to service
+
+| Investigation script (at `7e6354d`) | Now |
+|---|---|
+| `media_structure.py` | `library/services/media_structure.py` |
+| `media_inspect.py` | `library/services/media_integrity.py` |
+| `stage_repair.py` | `library/services/media_repair.py` |
+| `fixtures.py`, `qualify.py` | `library/tests/media_integrity_fixtures.py`, `library/tests/test_media_integrity.py` |
+| `wrje_collect.py` | removed; its job is done, and `check_media_integrity` covers bounded runs |
+
+**Departures from the accepted investigation**
+
+- The strict decode is `audio_identity`'s own function, also for the range. The prototype had a copy.
+- A decoder that is missing, killed or ends without a message is an operational failure. The prototype could call it damage.
+- An incomplete last frame has its own region status, `partial`, and the assessment `terminal_frame`. Its range is decoded
+  even if the whole file passes, because the assessment needs it. Classification is unchanged.
+- Each stage gets its own new folder with `evidence.json`; the staging folder must be private and outside station media.
+- Two more refusals: artwork stored rotated, and a FLAC that is both wrapped and has malformed artwork. An embedded colour
+  profile is kept.
+- Eight fixtures were added for the last frame, making 79.
+
+[results.json](results.json) is the output of the accepted investigation, for 71 fixtures.
+
 ## Reproducing
 
 ```
-python docs/flac_fh_r10a/qualification/qualify.py results.json
+production/tests/run_with_validation_service.sh /path/to/venv/bin/python -B manage.py test library.tests.test_media_integrity
 ```
 
-It needs FFmpeg, `flac`, mutagen and Pillow, takes about 25 seconds, and uses generated audio only. The real-file
-checks and timings are in `/home/jreed/isadoraair-flac-fh-r10a-evidence/` at KOGR and are not committed.
+The real-file checks and timings are in `/home/jreed/isadoraair-flac-fh-r10a-evidence/` at KOGR and are not committed.

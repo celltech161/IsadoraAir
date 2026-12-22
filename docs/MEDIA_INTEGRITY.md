@@ -1,0 +1,130 @@
+# Media integrity: inspection and staged FLAC repair
+
+A read-only service that says whether a media file's audio is whole and what surrounds it, a command for operators,
+and two lossless repairs that are written *beside* the library, never into it. Roadmap 2.29 (FLAC-F/H, R10-A).
+The research behind it is in [flac_fh_r10a/REPORT.md](flac_fh_r10a/REPORT.md).
+
+**Nothing in normal operation calls this yet.** Analysis, imports, publication, reconciliation and playout work exactly
+as before.
+
+## Checking files
+
+```
+manage.py check_media_integrity --track 1234
+manage.py check_media_integrity --file /absolute/path/song.mp3
+manage.py check_media_integrity --category Oldies --limit 50 --minutes 15
+manage.py check_media_integrity --category Oldies --limit 50 --after-track 20411 --json
+```
+
+It changes nothing: no media, Track, Ready-to-Air, cue marker, waveform or queue. A category run
+
+- always has a limit: 20 files and 10 minutes unless stated, at most 500 files and 120 minutes;
+- lowers its own priority (CPU niceness 19, idle disk class), including every decoder it starts, and rests half a
+  second between files (`--pause`);
+- prints each result at once and says how to go on (`--after-track`) if the time ran out;
+- gives one file at most 300 seconds (`--per-file`).
+
+There is no option for the whole library. `--json` prints one object per line: `{"file": …}` for each file, then
+`{"summary": …}`.
+
+## What the answers mean
+
+These are separate questions, and none of them decides whether a Track may air.
+
+| Field | Values |
+|---|---|
+| `status` | `inspected`; or `source_changed`, `time_limit`, `operational_failure`, which carry no answers |
+| `strict` | whether today's strict decoder accepts the file. FFmpeg also accepts files that were cut |
+| `completeness` | see below |
+| `method` | how the samples were verified: `strict_file`, `strict_audio_range`, `none` |
+| `findings` | code, area (audio, metadata, artwork, structure) and detail |
+| `regions` | every byte outside the audio: `parsed`, `padding`, `bounded`, `partial` or `unidentified` |
+| `terminal_frame` | only if the last MP3 frame is incomplete: is that the only defect? |
+| `repair` | whether a staged FLAC repair applies, and what stands in its way |
+
+| Completeness | Meaning |
+|---|---|
+| `complete` | an independent count agrees: the MP3 encoder's frame count, or FLAC's sample count and checksums |
+| `no_loss_found` | nothing is wrong, but the file does not state how long it should be |
+| `incomplete_or_damaged` | evidence of missing or broken audio |
+| `unproven` | something could not be identified |
+| `not_assessed` | the format's structure is not parsed (WAV and others) |
+
+`strict_audio_range` means that the same strict decoder accepts the audio's own bytes, that every other byte is
+accounted for, and that nothing suggests missing audio. The file itself is not changed. A file can be `strict_file` *and*
+`incomplete_or_damaged`: that is a report, not a change of readiness.
+
+## Staging a FLAC repair
+
+```
+manage.py stage_flac_repair --track 1234 --operation unwrap_flac --staging-dir /home/you/flac-stages
+manage.py stage_flac_repair --file /absolute/path/song.flac --operation replace_artwork --staging-dir /home/you/flac-stages
+```
+
+| Operation | What the copy lacks or gains |
+|---|---|
+| `unwrap_flac` | foreign metadata (ID3, APE, Lyrics3) around the FLAC stream is removed and kept in `foreign-metadata.bin` |
+| `replace_artwork` | each malformed but readable JPEG becomes a PNG of the pixels it still yields. Lost pixels are not recovered |
+
+The staging folder must be private (mode 700; it is created so) and outside the library, waveform and media folders. Each
+stage gets its own new folder with the copy and `evidence.json`. A folder that exists is never touched.
+
+A stage is kept only if all of this is proven on the finished copy; otherwise nothing is left:
+
+1. the compressed audio is byte for byte the same;
+2. `flac -t` passes;
+3. the strict decoded identity equals the original's, which itself had to be proven complete;
+4. STREAMINFO and all other metadata are unchanged;
+5. every picture is accounted for, and nothing foreign is left;
+6. the original file is unchanged (SHA-256 and file witness).
+
+If the foreign tags hold values that the FLAC's own tags lack or contradict, the operation stops and lists them.
+`--accept-metadata-loss` goes on. A foreign TLEN is never offered, because it is routinely wrong.
+
+**There is no command that installs a stage.** Refused: damaged, incomplete or ambiguous files, unreadable artwork,
+rotated artwork, artwork that would need a colour conversion, a FLAC that is both wrapped and has malformed artwork,
+and every MP3. An MP3 is never "repaired" by dropping a frame.
+
+## An incomplete last MP3 frame
+
+In 72 of 200 sampled WRJE failures the only defect found is a last frame whose end is missing (at most 26 ms at
+44.1 kHz). `terminal_frame.isolated` is true if
+
+- the frames before it are contiguous and pass the strict decoder;
+- every byte before the audio and after the partial frame is accounted for;
+- an encoder's frame count, if there is one, is missing no more than that frame.
+
+Such a file **stays `incomplete_or_damaged` with method `none`**. The count is usually absent, so nothing shows that the
+recording was complete before it was cut.
+
+**Possible later policy (R10-B/C/D, not implemented):** D4-P may analyze the whole frames of such a file under its own
+method name, for example `strict_terminal_frame_excluded`. It would not edit the file, call the result lossless or
+complete, or hide the finding. Whether such a Track may be admitted is a separate decision.
+
+## For developers
+
+| Module | Role |
+|---|---|
+| `library/services/media_structure.py` | formats: where the audio is and what every other byte is. Standard library only, no decoding |
+| `library/services/media_integrity.py` | `inspect(path, timeout=…) -> Report`; the policy. `audio_range(fd, structure)` gives FFmpeg the audio alone |
+| `library/services/media_repair.py` | `stage(source, staging_root, operation, …) -> evidence` |
+| `check_media_integrity`, `stage_flac_repair` | thin commands |
+
+`inspect` never raises because of a file. Time limits include every subprocess. A decoder that is missing, killed or timed
+out gives `operational_failure` or `time_limit`, never "damaged". The strict decode is `audio_identity`'s own code, used
+unchanged for the file and for the range.
+
+**Cost:** one strict decode; a second one, of the range, if the first was refused or the last frame is partial; `flac -t`
+for FLAC. Median 1.0 s per refused file at WRJE and at most 7.2 s; about 0.5 s at KOGR.
+
+**Integration points**
+
+- **R7:** a durable job can store `status`, `completeness`, `method`, the finding codes and `witness` once, instead of
+  decoding a refused file every minute. `witness` tells whether the answer still belongs to the file.
+- **R10-B:** D4-P can read `audio_range()` as its source. Its probe must use the same range. FLAC's MD5 can be computed
+  from its native samples for stereo files without another decode; mono needs its native channel.
+- **R10-C/D, FLAC-I/J:** admission, quarantine and operator review should decide from these fields and not add their own
+  detection. Range verification must stay visible as such and must not pass for a strict identity.
+
+**Not supported:** the structure of WAV, AIFF, Ogg, ALAC and raw AAC; free-format MPEG; the cause of AAC decoder errors
+(M4A is checked only for missing bytes). See the report for the limits of what can be proven.
