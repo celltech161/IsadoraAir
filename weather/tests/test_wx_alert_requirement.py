@@ -187,7 +187,7 @@ class TimedReminderTests(Fixture):
         grace = decision.GENERATION_GRACE
         self.record(last_delivered_at=iso(NOW - timedelta(minutes=30) - timedelta(seconds=120)))
         inside = self.fact()
-        self.assertEqual(inside.state, "degraded", inside.summary)
+        self.assertEqual(inside.state, "not_applicable", inside.summary)
         self.assertIn("is being prepared", inside.summary)
         self.record(last_delivered_at=iso(NOW - timedelta(minutes=30) - grace - timedelta(seconds=60)))
         beyond = self.fact()
@@ -214,7 +214,7 @@ class UrgentAnnouncementTests(Fixture):
         self.nws([warning_entry()])
         self.record(required_since=iso(NOW - timedelta(seconds=90)))
         fact = self.fact()
-        self.assertEqual(fact.state, "degraded", fact.summary)
+        self.assertEqual(fact.state, "not_applicable", fact.summary)
         self.assertIn("is being prepared", fact.summary)
         self.assertEqual(fact.evidence["announcement"]["due_evidence"], "observed")
 
@@ -234,10 +234,10 @@ class UrgentAnnouncementTests(Fixture):
     def test_a_future_onset_is_not_a_longer_allowance(self):
         self.nws([warning_entry()])
         self.record(required_since=iso(NOW + timedelta(days=1)))
-        self.assertEqual(self.fact().state, "degraded")                  # capped at now: the same bounded allowance
+        self.assertEqual(self.fact().state, "not_applicable")                  # capped at now: the same bounded allowance
         self.nws([warning_entry()], polled=timedelta(minutes=-5))        # a snapshot dated in the future likewise
         self.record()
-        self.assertEqual(self.fact().state, "degraded")
+        self.assertEqual(self.fact().state, "not_applicable")
 
     def test_without_any_evidence_of_when_it_became_due_there_is_no_allowance(self):
         self.nws([warning_entry()])
@@ -475,7 +475,7 @@ class FirstReadableSourceBaselineTests(Fixture):
         self.record(awaiting_baseline=[], announced=said, required_since=iso(NOW - timedelta(minutes=2)))
         fact = self.fact()
         self.assertEqual(fact.evidence["announcement"]["verdict"], decision.REQUIRED, fact.summary)
-        self.assertEqual(fact.state, "degraded")
+        self.assertEqual(fact.state, "not_applicable")
 
     def test_the_other_source_is_independent_of_the_waiting_one(self):
         """NWS waits for its baseline (and is readable: baselined); AMBER, not waiting, has a new alert: required."""
@@ -507,26 +507,26 @@ class GenerationAllowanceTests(Fixture):
     def test_a_newly_discovered_amber_alert_is_being_prepared_inside_the_allowance(self):
         self.amber_required(required_since=iso(NOW - timedelta(minutes=2)))
         fact = self.fact()
-        self.assertEqual(fact.state, "degraded", fact.summary)
+        self.assertEqual(fact.state, "not_applicable", fact.summary)
         self.assertIn("is being prepared", fact.summary)
 
     def test_a_newly_discovered_amber_alert_not_yet_seen_by_the_coordinator_is_allowed_from_its_poll(self):
         self.amber([AMBER_ALERT], polled=timedelta(seconds=40))
         self.record(sources={"nws": "ok", "amber": "ok"})
         fact = self.fact()
-        self.assertEqual((fact.state, fact.evidence["announcement"]["due_evidence"]), ("degraded", "polled"))
+        self.assertEqual((fact.state, fact.evidence["announcement"]["due_evidence"]), ("not_applicable", "polled"))
 
     def test_an_nws_alert_issued_long_ago_but_just_discovered_is_allowed_from_its_discovery(self):
         entry = warning_entry(sent=iso(NOW - timedelta(hours=6)))
         self.nws([entry])
         self.record(required_since=iso(NOW - timedelta(seconds=45)))
-        self.assertEqual(self.fact().state, "degraded")
+        self.assertEqual(self.fact().state, "not_applicable")
 
     def test_a_generation_that_never_completes_is_critical_beyond_the_allowance(self):
         grace = decision.GENERATION_GRACE
         self.nws([warning_entry()])
         self.record(required_since=iso(NOW - grace + timedelta(seconds=5)))
-        self.assertEqual(self.fact().state, "degraded")
+        self.assertEqual(self.fact().state, "not_applicable")
         self.record(required_since=iso(NOW - grace - timedelta(seconds=5)))
         self.assertEqual(self.fact().state, "needs_attention")
         self.amber_required(required_since=iso(NOW - grace - timedelta(minutes=5)))
@@ -568,7 +568,7 @@ class GenerationAllowanceTests(Fixture):
         self.amber([AMBER_ALERT])
         (self.data / "active_watches_warnings.json").unlink()
         self.record(sources={"nws": "missing", "amber": "ok"}, required_since=iso(NOW - timedelta(minutes=2)))
-        self.assertEqual(self.fact().state, "degraded")
+        self.assertEqual(self.fact().state, "not_applicable")
         self.record(sources={"nws": "missing", "amber": "ok"}, required_since=iso(NOW - timedelta(minutes=20)))
         self.assertEqual(self.fact().state, "needs_attention")
 

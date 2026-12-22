@@ -1615,8 +1615,11 @@ def _check_wx_alert_artifact(key, expected_path, file_exists, track, timestamp, 
     due_for = (now - announcement.due_at).total_seconds() if announcement.due_at is not None else None
     grace = decision.GENERATION_GRACE.total_seconds()
     if due_for is not None and due_for <= grace:
+        # Ordinary work, not a fault: every timed reminder and new alert passes through here, and the failures above
+        # were ruled out.  The audio is not expected to exist yet, so this is a healthy state, but not "ready".  A
+        # degraded one notified the operator of every announcement (r0170).
         return DiagnosticFact(
-            key=key, state="degraded",
+            key=key, state="not_applicable",
             summary=f"An announcement became due {int(due_for)} s ago and wx_alert.flac is being prepared (allowed up to "
                     f"{int(grace)} s: one poll cycle and one coordinator run)." + older,
             path=path, timestamp=timestamp, age_seconds=age, evidence=evidence,

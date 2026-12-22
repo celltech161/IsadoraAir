@@ -141,7 +141,7 @@ class HealthTests(Fixture):
 
     def test_a_coordinator_that_keeps_failing_before_recording_is_critical_whatever_the_poll_age(self):
         self.required_unpublished()
-        self.assertEqual(self.fact().state, "degraded")                                  # no evidence of failure: allowance
+        self.assertEqual(self.fact().state, "not_applicable")                                  # no evidence of failure: allowance
         for outcome, error in (("exit", "exited 1"), ("timeout", "stopped after 330 s"),
                                ("launch", "could not be run (OSError)")):
             self.outcome("nws", outcome, timedelta(seconds=40), error=error, since_ago=timedelta(minutes=20))
@@ -163,7 +163,7 @@ class HealthTests(Fixture):
         self.assertEqual(self.fact().state, "needs_attention")
         self.outcome("nws", "ok", timedelta(minutes=1))                                    # the other poller's run succeeded
         fact = self.fact()
-        self.assertEqual(fact.state, "degraded", fact.summary)                              # back to the bounded window
+        self.assertEqual(fact.state, "not_applicable", fact.summary)                              # back to the bounded window
         self.assertNotIn("coordinator_run", {k for k, v in fact.evidence["announcement"].items() if v})
 
     def test_a_later_success_leaves_no_obsolete_failure(self):
@@ -171,7 +171,7 @@ class HealthTests(Fixture):
         self.outcome("nws", "exit", timedelta(minutes=6), error="exited 1", since_ago=timedelta(minutes=6))
         self.assertEqual(self.fact().state, "needs_attention")
         self.outcome("nws", "ok", timedelta(minutes=1))                                    # the poller overwrote its record
-        self.assertEqual(self.fact().state, "degraded")
+        self.assertEqual(self.fact().state, "not_applicable")
 
     def test_without_a_failure_the_window_stays_bounded_and_polling_does_not_extend_it(self):
         grace = decision.GENERATION_GRACE
@@ -203,7 +203,7 @@ class HealthTests(Fixture):
         self.required_unpublished()
         (self.data / coordination.filename("nws")).write_text("{not json")
         (self.data / coordination.filename("amber")).write_text(json.dumps({"ok": "no"}))
-        self.assertEqual(self.fact().state, "degraded")
+        self.assertEqual(self.fact().state, "not_applicable")
 
     def test_assessing_changes_nothing(self):
         self.required_unpublished()

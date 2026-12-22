@@ -382,7 +382,8 @@ products. Two segments of one event with different deadlines or areas are separa
   baseline, timed reminders off or not yet due): *not applicable*, with the reason in the summary;
 * an announcement required and published (the coordinator's record, fingerprint and file identity agree): *ready* when
   the file and a Ready-to-Air Track exist, otherwise *needs attention*;
-* required and not yet published: *degraded* for one bounded, non-renewing allowance (one poll cycle, 300 s, plus one
+* required and not yet published: *not applicable* yet (being prepared: the summary gives the elapsed and the allowed time;
+  before r0170 *degraded*, which notified the operator of every timed reminder) for one bounded, non-renewing allowance (one poll cycle, 300 s, plus one
   coordinator run, 330 s) from `required_since` -- the first coordinator pass that found it required, kept through polls,
   retries and changed content until a generation is published or nothing is required (`wx_alert_state.json`, additive and
   optional) -- then *needs attention*; at once when the coordinator recorded a failure or the published file is missing or
