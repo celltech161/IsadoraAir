@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "release_id": "r0177",
+  "previous_release_id": "r0176",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Playout can end a Track at its Cue Out, so a silent tail no longer occupies a deck. Off by default: until PLAYOUT_CUE_OUT_ENABLED is set in the station's .env, every Track still plays to the end of its file. No migration; restarts Gunicorn and the audio engine, which interrupts the program briefly. From r0176 only.",
+  "migrations_required": [],
+  "migration_compatibility": null,
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-engine"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0176",
+  "protected_runtime": null
+}
