@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "release_id": "r0176",
+  "previous_release_id": "r0175",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Automatic Cue Out, off by default: D4-P analysis can set Cue Out where a file's final silence begins, by a global or category setting. Protected cue points are kept. Playout is unchanged: every Track still plays to the end of its file. One additive migration; restarts Gunicorn and the Active Message worker. The operator restarts the Aircheck recorder later, when it is idle. From r0175 only.",
+  "migrations_required": [
+    "library.0113_automatic_cue_out"
+  ],
+  "migration_compatibility": "additive",
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-active-message-worker"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0175",
+  "protected_runtime": null
+}
