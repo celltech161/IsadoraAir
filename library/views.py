@@ -728,6 +728,8 @@ def _category_to_dict(category):
         "title_separation": category.title_separation,
         "next_start_threshold_db_override": category.next_start_threshold_db_override,
         "cue_in_threshold_db_override": category.cue_in_threshold_db_override,
+        "cue_out_mode_override": category.cue_out_mode_override or "",
+        "cue_out_threshold_db_override": category.cue_out_threshold_db_override,
         "rbds_pty_override": category.rbds_pty_override,
         "rbds_ptyn": category.rbds_ptyn,
         "track_count": getattr(category, "_track_count", None),
@@ -792,6 +794,8 @@ def api_category_list(request):
         title_separation=_blank_to_none(body.get("title_separation")),
         next_start_threshold_db_override=_blank_to_none(body.get("next_start_threshold_db_override")),
         cue_in_threshold_db_override=_blank_to_none(body.get("cue_in_threshold_db_override")),
+        cue_out_mode_override=_blank_to_none(body.get("cue_out_mode_override")),
+        cue_out_threshold_db_override=_blank_to_none(body.get("cue_out_threshold_db_override")),
         rbds_pty_override=_blank_to_none(body.get("rbds_pty_override")),
         rbds_ptyn=body.get("rbds_ptyn", ""),
     )
@@ -885,6 +889,10 @@ def api_category_detail(request, pk):
         category.next_start_threshold_db_override = _blank_to_none(body["next_start_threshold_db_override"])
     if "cue_in_threshold_db_override" in body:
         category.cue_in_threshold_db_override = _blank_to_none(body["cue_in_threshold_db_override"])
+    if "cue_out_mode_override" in body:
+        category.cue_out_mode_override = _blank_to_none(body["cue_out_mode_override"])
+    if "cue_out_threshold_db_override" in body:
+        category.cue_out_threshold_db_override = _blank_to_none(body["cue_out_threshold_db_override"])
     if "rbds_pty_override" in body:
         category.rbds_pty_override = _blank_to_none(body["rbds_pty_override"])
     if "rbds_ptyn" in body:
@@ -907,7 +915,7 @@ def api_track_repick_cue_points(request, pk):
 
     Only a waveform cache trusted for the track's current audio is used
     (library.services.waveform_cache); otherwise 409 with the reason and
-    every marker unchanged. Cue In / Next Start change through the
+    every marker unchanged. Cue In / Next Start / Cue Out change through the
     cue-marker authority: protected markers are kept unless the body
     names them in ``override`` with ``"confirm": true``.
 
@@ -929,7 +937,8 @@ def api_track_repick_cue_points(request, pk):
         return JsonResponse({"error": outcome["error"], "cue_markers": outcome.get("markers"),
                              "cue_marker_revision": track.cue_marker_revision}, status=outcome["status"])
     track.refresh_from_db()
-    return JsonResponse({**_track_to_dict(track), "cue_markers": outcome["markers"]})
+    return JsonResponse({**_track_to_dict(track), "cue_markers": outcome["markers"],
+                         "cue_out_needs_analysis": outcome["cue_out_needs_analysis"]})
 
 
 def _waveform_trust_text(verdict):
@@ -989,6 +998,15 @@ def _waveform_trust_text(verdict):
     }.get(status, ("Unusable", "bad", "Waveform cache is unusable (Reanalyze Track rebuilds it)."))
 
 
+def _cue_out_settings_state(track, verdict):
+    """The automatic Cue Out settings in effect for this Track, and whether its saved analysis can answer them."""
+    from library.services import cue_out
+    mode, threshold = cue_out.settings_for(track.category)
+    return {"mode": mode, "threshold_db": threshold,
+            "needs_analysis": mode != cue_out.OFF and not (verdict.trusted and cue_out.usable(
+                verdict.payload.get("tail"), verdict.payload["audio_identity"]))}
+
+
 def _cue_marker_state(track):
     """Track Detail's authoritative cue-marker view (Package C): current values and revision, each
     marker's protection/provenance/review state (cue_markers.review) with actor names, and the
@@ -1030,6 +1048,7 @@ def _cue_marker_state(track):
                      "displayable": verdict.displayable, "reason": verdict.reason,
                      "label": label, "tone": tone, "explanation": explanation},
         "repick_available": verdict.trusted,
+        "cue_out": _cue_out_settings_state(track, verdict),
     }
 
 
@@ -1045,7 +1064,8 @@ def api_track_cue_markers(request, pk):
         {"cue_marker_revision": N, "action": "lock_all"}   every marker with a meaningful value
         {"cue_marker_revision": N, "action": "unlock_all"} every marker with a value
 
-    No value ever changes here. Approvals record the current audio revision only when a trusted
+    No value ever changes here. Approving an empty Cue Out locks "play to the end of the file".
+    Approvals record the current audio revision only when a trusted
     waveform cache establishes it (``audio_verified``); otherwise they are locked but unverified.
     409 on a stale revision, 400 on an invalid request; the response always carries the state."""
     from library.services import cue_markers, waveform_cache
@@ -1067,7 +1087,8 @@ def api_track_cue_markers(request, pk):
         # Meaningful values only: an unset marker and the never-analyzed Cue In default stay as they are.
         approve = [n for n in cue_markers.MARKERS if cue_markers.meaningful(n, row)]
     elif action == "unlock_all":
-        unlock = [n for n in cue_markers.MARKERS if row[n] is not None]
+        unlock = [n for n in cue_markers.MARKERS if row[n] is not None
+                  or cue_markers.protection_of(n, row) == cue_markers.LOCKED]
     elif action is not None:
         return JsonResponse({"error": f"unknown action {action!r}"}, status=400)
     if not approve and not unlock:
@@ -1109,8 +1130,8 @@ def _category_thresholds(category):
     return ns_db, ci_db, ci_min
 
 
-def _repick_track(track, thresholds, *, requested_by, override=(), confirm=False):
-    """Re-pick Cue In / Next Start for one Track from its waveform cache -- only a cache that
+def _repick_track(track, thresholds, *, requested_by, override=(), confirm=False, cue_out_settings=None):
+    """Re-pick Cue In / Next Start / Cue Out for one Track from its waveform cache -- only a cache that
     library.services.waveform_cache trusts for this Track's current media. Otherwise abstain:
     no marker changes, nothing nulled, nothing queued. Protected markers are preserved unless
     the operator names them in ``override`` and confirms. Never rewrites the cache file.
@@ -1118,9 +1139,12 @@ def _repick_track(track, thresholds, *, requested_by, override=(), confirm=False
     Trust is re-verified without decoding (the cache's source witness against the Track's file),
     so a Category Repick costs one cache read and one stat per Track. A trusted cache whose
     marker snapshot is older than the Track's markers is still used: Repick reads only its
-    envelope and checks the calculation against the Track's *current* marker revision."""
+    envelope and checks the calculation against the Track's *current* marker revision.
+
+    Cue Out comes from the cache's own table of the final silence. A cache without one (an older one, or
+    from legacy analysis) leaves it as it is and says so in ``cue_out_needs_analysis``."""
     from library.management.commands.analyze_tracks import repick_from_payload
-    from library.services import cue_markers, waveform_cache
+    from library.services import cue_markers, cue_out, waveform_cache
     verdict = waveform_cache.validate(track)
     if not verdict.trusted:
         return {"ok": False, "status": 409, "reason": verdict.status,
@@ -1131,6 +1155,9 @@ def _repick_track(track, thresholds, *, requested_by, override=(), confirm=False
         return {"ok": False, "status": 409, "reason": "no_envelope", "error": f"Cue points unchanged: {exc}."}
     calculated = {name: value for name, value in (("cue_in_seconds", cue_in), ("next_start_seconds", next_start))
                   if value is not None}
+    tail = cue_out.calculation(verdict.payload.get("tail"), verdict.payload["audio_identity"],
+                               cue_out_settings or cue_out.settings_for(track.category))
+    calculated |= tail
     from library.services import audio_identity
     result = cue_markers.apply_calculation(
         track.id, calculated, basis_revision=track.cue_marker_revision, requested_by=requested_by,
@@ -1140,7 +1167,7 @@ def _repick_track(track, thresholds, *, requested_by, override=(), confirm=False
     if not result.ok:
         return {"ok": False, "status": 409 if result.conflict else 400, "reason": "refused",
                 "error": result.conflict or result.error, "markers": result.to_dict()}
-    return {"ok": True, "markers": result.to_dict()}
+    return {"ok": True, "markers": result.to_dict(), "cue_out_needs_analysis": not tail}
 
 
 @require_http_methods(["POST"])
@@ -1163,11 +1190,13 @@ def api_category_repick_cue_points(request, pk):
 
     from library.models import Track
     category = get_object_or_404(Category, pk=pk)
-    thresholds = _category_thresholds(category)
+    from library.services import cue_out
+    thresholds, cue_out_settings = _category_thresholds(category), cue_out.settings_for(category)
+    needs_analysis = []
     repicked, unchanged, preserved, skipped = [], [], {}, {}
     for track in Track.objects.filter(category=category).order_by("id"):
         try:
-            outcome = _repick_track(track, thresholds, requested_by=request.user)
+            outcome = _repick_track(track, thresholds, requested_by=request.user, cue_out_settings=cue_out_settings)
         except Exception as exc:          # one bad Track never stops the batch, and changes nothing
             outcome = {"ok": False, "reason": "error", "error": f"{type(exc).__name__}: {exc}"}
         if not outcome["ok"]:
@@ -1175,6 +1204,8 @@ def api_category_repick_cue_points(request, pk):
             continue
         markers = outcome["markers"]
         (repicked if markers["changed"] else unchanged).append(track.id)
+        if outcome["cue_out_needs_analysis"]:
+            needs_analysis.append(track.id)
         for name in markers["preserved"]:
             preserved.setdefault(name, []).append(track.id)
     total = len(repicked) + len(unchanged) + sum(len(ids) for ids in skipped.values())
@@ -1187,6 +1218,9 @@ def api_category_repick_cue_points(request, pk):
                     f"their current audio)")
     if preserved:
         message += f"; protected markers kept on {len({i for ids in preserved.values() for i in ids})} track(s)"
+    if needs_analysis:
+        message += (f"; Cue Out left as it was on {len(needs_analysis)} track(s) whose saved analysis cannot show where "
+                    f"the final silence begins (use Reanalyze All Tracks)")
     return JsonResponse({
         "ok": True,
         "repicked": len(repicked),
@@ -1194,6 +1228,7 @@ def api_category_repick_cue_points(request, pk):
         "skipped": skipped_count,
         "skipped_by_reason": skipped,
         "preserved_by_marker": preserved,
+        "cue_out_needs_analysis": len(needs_analysis),
         "queued_full_analyze": 0,
         "total": total,
         "message": message + ".",
@@ -2746,7 +2781,10 @@ def api_track_detail(request, pk):
                           else "This page is out of date for cue-point editing. Reload it and try again."),
                 "conflict": True, "cue_marker_revision": track.cue_marker_revision,
             }, status=409)
-        final = {name: marker_edits.get(name, getattr(track, name)) for name in cue_markers.MARKERS}
+        stored = {name: getattr(track, name) for name in cue_markers.MARKERS} | {
+            "cue_marker_state": track.cue_marker_state}
+        final = cue_markers.after_edit({name: marker_edits.get(name, stored[name]) for name in cue_markers.MARKERS},
+                                       marker_edits, stored, track.duration_seconds)
         problems = cue_markers.validate(final, set(marker_edits), track.duration_seconds)
         if problems:
             return JsonResponse({"error": "; ".join(problems)}, status=400)
@@ -3112,7 +3150,7 @@ def api_track_reanalyze(request, pk):
     whatever its length, and return 202 at once with the job's status (``api_track_analysis`` follows it). This is
     also how a failed analysis is tried again.
 
-    Only Cue In and Next Start are ever calculated, and they reach the Track through the cue-marker authority:
+    Only Cue In, Next Start and (if its setting asks) Cue Out are ever calculated, and they reach the Track through the cue-marker authority:
     locked and historical markers are kept unless the body names them in ``override`` with ``"confirm": true``.
     An override applies only to the markers as they are now; if they are edited before the job runs, protected
     ones are kept.

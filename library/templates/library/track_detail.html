@@ -605,6 +605,7 @@
       <label for="f_cue_out_seconds">Cue Out</label>
       <input type="number" step="0.001" id="f_cue_out_seconds" value="{{ track.cue_out_seconds|default_if_none:'' }}">
     </div>
+    <p class="cue-notice" id="cueOutHint" hidden></p>
     <div class="field-row cue-row" data-marker="next_start_seconds">
       <label for="f_next_start_seconds">Next Start</label>
       <input type="number" step="0.001" id="f_next_start_seconds" value="{{ track.next_start_seconds|default_if_none:'' }}">
@@ -754,12 +755,12 @@
       <label></label>
       <button class="save-btn" style="padding:0.4rem 1rem;font-size:0.78rem;" onclick="saveTrack()">Save Changes</button>
       <button type="button" class="save-btn" style="padding:0.4rem 1rem;font-size:0.78rem;margin-left:0.4rem;" onclick="reanalyzeTrack()" id="reanalyzeBtn" aria-describedby="reanalyzeHint">Reanalyze Track</button>
-      <button type="button" class="save-btn" style="padding:0.4rem 1rem;font-size:0.78rem;margin-left:0.4rem;" onclick="repickCuePoints()" id="repickCueBtn" title="Fast re-pick of cue-in and next-start using saved envelope data + this track's category threshold overrides (or global defaults). No audio decode.">Reset Cue Points</button>
+      <button type="button" class="save-btn" style="padding:0.4rem 1rem;font-size:0.78rem;margin-left:0.4rem;" onclick="repickCuePoints()" id="repickCueBtn" title="Fast re-pick of Cue In, Next Start and automatic Cue Out from the saved analysis with this track's category settings (or global defaults). No audio decode.">Reset Cue Points</button>
       <button type="button" class="save-btn" style="padding:0.4rem 1rem;font-size:0.78rem;margin-left:0.4rem;" onclick="checkIntegrity()" id="integrityBtn" title="Looks for damaged or missing audio in this track's file, in the background. Only reports; nothing is changed.">Check Media Integrity</button>
       <button type="button" class="save-btn danger" style="padding:0.4rem 1rem;font-size:0.78rem;margin-left:0.4rem;" onclick="deleteTrack()" id="deleteTrackBtn" title="Permanently delete this track's DB row AND remove the audio file from disk. Cannot be undone.">Delete Track</button>
       <span class="save-msg" id="saveMsg" style="margin-left:0.6rem;">Saved</span>
       <span class="save-msg" id="reanalyzeMsg">Done</span>
-      <span class="reanalyze-hint" id="reanalyzeHint">Reanalyze Track regenerates the waveform and re-detects Cue In and Next Start. Locked and historical cue points keep their values, and the other six cue points are never changed.</span>
+      <span class="reanalyze-hint" id="reanalyzeHint">Reanalyze Track regenerates the waveform and re-detects Cue In, Next Start and, if automatic Cue Out is on, Cue Out. Locked and historical cue points keep their values, and the other five cue points are never changed.</span>
       <span class="reanalyze-hint" id="reanalyzeStatus" role="status" aria-live="polite"></span>
     </div>
     {% else %}
@@ -872,13 +873,14 @@ const CUE_STATE_TEXT = {
   locked_other_audio: ['⚠ Needs review · other audio', 'Approved for a different recording than the current file. Still protected; re-approve or change it.'],
   review: ['⚠ Needs review · audio replaced', 'Approved before the audio was replaced. Still protected, but not approved for this recording.'],
   historical: ['Historical · protected', 'Existing value of unknown origin, kept from before cue-point protection. Analysis never replaces it.'],
+  plays_to_end: ['Locked · plays to end', 'An operator chose no Cue Out: this Track plays to the end of its file. Analysis never sets one.'],
   unlocked_operator: ['Unlocked', 'An operator allowed analysis to recalculate this value. It has not necessarily been recalculated yet.'],
   auto: ['Auto', 'Set by analysis or by the generator. Analysis may update it.'],
   default_zero: ['Default · not set', 'Cue In 0 is the default of a never-analyzed Track, not a decision.'],
   unset: ['Not set', 'No value.'],
 };
-const PROTECTED_DISPLAY = ['approved', 'locked_unverified', 'locked_other_audio', 'review', 'historical'];
-const LOCKED_DISPLAY = ['approved', 'locked_unverified', 'locked_other_audio', 'review'];
+const PROTECTED_DISPLAY = ['approved', 'locked_unverified', 'locked_other_audio', 'review', 'historical', 'plays_to_end'];
+const LOCKED_DISPLAY = ['approved', 'locked_unverified', 'locked_other_audio', 'review', 'plays_to_end'];
 let cueState = null;
 let cueActionBusy = false;
 
@@ -1011,6 +1013,15 @@ function renderCueState(data) {
       lock.title = locked ? `Unlock ${CUE_LABELS[key]} (allow recalculation)` : `Lock ${CUE_LABELS[key]} at its current value`;
       lock.disabled = info.display === 'unset' || cueActionBusy;
       if (info.display === 'unset') lock.title = 'No value to lock';
+      if (key === 'cue_out_seconds') {                 // an empty Cue Out can be a decision
+        if (info.display === 'unset') {
+          lock.disabled = cueActionBusy;
+          lock.textContent = '🔓 Lock to end';
+          lock.title = 'Lock Cue Out empty: always play this Track to the end of its file';
+        } else if (info.display !== 'plays_to_end') {
+          lock.title += '. To play to the end of the file instead, clear the value and save.';
+        }
+      }
     }
     const approve = document.getElementById('cueApprove_' + key);
     if (approve) {
@@ -1025,19 +1036,34 @@ function renderCueState(data) {
     }
     renderCueDetail(key, info);
   }
+  renderCueOutHint(data);
   const wave = data.waveform || {};
   renderWaveTrust(wave);
   const repick = document.getElementById('repickCueBtn');
   if (repick) {
     repick.disabled = !data.repick_available;
     repick.title = data.repick_available
-      ? "Re-pick cue-in and next-start from this track's verified waveform with its category thresholds. Protected cue points are kept. No audio decode."
+      ? "Re-pick Cue In, Next Start and automatic Cue Out from this track's verified analysis with its category settings. Protected cue points are kept. No audio decode."
       : 'Unavailable: ' + (wave.explanation || 'no verified waveform for the current audio.');
   }
   for (const id of ['lockAllBtn', 'unlockAllBtn']) {
     const b = document.getElementById(id);
     if (b) b.disabled = cueActionBusy;
   }
+}
+
+// What analysis does with this Track's Cue Out, and what it needs. Nothing to say while it is off.
+function renderCueOutHint(data) {
+  const hint = document.getElementById('cueOutHint');
+  if (!hint) return;
+  const setting = data.cue_out || {mode: 'off'};
+  const shown = ((data.cue_marker_review || {}).cue_out_seconds || {}).display;
+  if (setting.mode === 'off' || PROTECTED_DISPLAY.includes(shown)) { hint.hidden = true; return; }
+  hint.textContent = 'Automatic Cue Out: ' + (setting.mode === 'digital' ? 'digital silence only'
+    : 'below ' + setting.threshold_db + ' dBFS') + '. ' + (setting.needs_analysis
+    ? 'The saved analysis cannot show where the final silence begins. Reanalyze Track to set it.'
+    : shown === 'unset' ? 'Reset Cue Points applies it. Empty means there is no silent tail of 0.5 s or more, or it has not been applied yet.' : '');
+  hint.hidden = false;
 }
 
 // The label is for scanning; the sentence says what it means; the validator's own result stays on hover.
@@ -1156,7 +1182,7 @@ function lockAllCues() {
 }
 
 function unlockAllCues() {
-  if (!confirm('Unlock every cue point?\n\nAnalysis will then be allowed to recalculate Cue In and Next Start. ' +
+  if (!confirm('Unlock every cue point?\n\nAnalysis will then be allowed to recalculate Cue In, Next Start and Cue Out. ' +
                'No value changes now, and earlier approvals stay in each cue point\'s history.')) return;
   cueAction({action: 'unlock_all'}, 'unlock', null);
 }
@@ -1822,7 +1848,7 @@ function describeMarkerResult(markers) {
   const kept = Object.entries(markers.preserved || {});
   if (changed.length) parts.push('Updated ' + names(changed) + '.');
   if (kept.length) parts.push('Kept ' + kept.map(([k, why]) => `${CUE_LABELS[k] || k} (${why === 'legacy' ? 'historical' : why})`).join(', ') + '.');
-  if (!changed.length && !kept.length) parts.push('Cue In and Next Start are unchanged.');
+  if (!changed.length && !kept.length) parts.push('Cue points are unchanged.');
   return parts.join(' ');
 }
 
@@ -2053,8 +2079,9 @@ async function repickCuePoints() {
       adoptCueMarkers(data);
       await loadWaveform();
       loadCueState();
-      msg.textContent = 'Cue points updated';
-      msg.style.color = 'var(--accent)';
+      msg.textContent = data.cue_out_needs_analysis
+        ? 'Cue points updated. Cue Out needs Reanalyze Track.' : 'Cue points updated';
+      msg.style.color = data.cue_out_needs_analysis ? '#f59e0b' : 'var(--accent)';
     }
   } catch (e) {
     msg.textContent = 'Repick failed';
