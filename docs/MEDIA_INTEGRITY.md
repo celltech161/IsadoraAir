@@ -4,8 +4,21 @@ A read-only service that says whether a media file's audio is whole and what sur
 and two lossless repairs that are written *beside* the library, never into it. Roadmap 2.29 (FLAC-F/H, R10-A).
 The research behind it is in [flac_fh_r10a/REPORT.md](flac_fh_r10a/REPORT.md).
 
-**Nothing in normal operation calls this yet.** Analysis, imports, publication, reconciliation and playout work exactly
-as before.
+**It only reports.** Successful analysis, imports, publication, reconciliation and playout never call it, and nothing
+decides by its answer.
+
+## On the Track's page
+
+**Integrity** under File Info shows the last check in plain words, and says so if the file has changed since. A check runs
+
+- **by itself, once, when a background analysis is given up** because the file could not be decoded or read. The same
+  unchanged file is not looked at again;
+- **when an operator clicks Check Media Integrity**, for any Track (needs the permission to manage Tracks).
+
+The background analyzer runs it (`library.services.integrity_checks`), one file at a time. An operator's check goes after
+operators' analyses and before new Tracks and category reanalyses; one after a failed background analysis waits until no
+analysis is due. One file gets at most 10 minutes, during which nothing else is analyzed. An interrupted check is started
+once more. There is one row per Track in `library_trackintegritycheck`, without paths or tag contents; it is not a history.
 
 ## Checking files
 

@@ -319,6 +319,8 @@
         <button type="button" class="pl-btn" onclick="newCategory()">Clear</button>
         <button type="button" class="pl-btn" id="reanalyzeCategoryBtn" onclick="reanalyzeCategoryTracks()" style="display:none;"
                 title="Fast-repicks cue points from every track's saved envelope data using the thresholds above. Any track whose JSON pre-dates envelope persistence auto-falls back to a full re-analyze in the background.">Update Cue Points</button>
+        <button type="button" class="pl-btn" id="reanalyzeAllBtn" onclick="reanalyzeAllTracks()" style="display:none;"
+                title="Decodes every track in this category again in the background: new waveforms, Cue In and Next Start. Slower than Update Cue Points; use it when the audio or the analysis method changed.">Reanalyze All Tracks</button>
       </div>
     </form>
 
@@ -410,6 +412,7 @@ function newCategory() {
   document.getElementById('fRbdsPtyn').value = '';
   document.getElementById('deleteCategoryBtn').style.display = 'none';
   document.getElementById('reanalyzeCategoryBtn').style.display = 'none';
+  document.getElementById('reanalyzeAllBtn').style.display = 'none';
   document.getElementById('catUsageSection').style.display = 'none';
   setMsg('');
   renderCategoryTable();
@@ -435,6 +438,7 @@ function editCategory(id) {
   document.getElementById('fRbdsPtyn').value = c.rbds_ptyn || '';
   document.getElementById('deleteCategoryBtn').style.display = '';
   document.getElementById('reanalyzeCategoryBtn').style.display = '';
+  document.getElementById('reanalyzeAllBtn').style.display = '';
   setMsg('');
   renderCategoryTable();
   loadCategoryUsage(id);
@@ -506,6 +510,7 @@ async function saveCategory() {
   setMsg(currentCategoryId ? 'Saved.' : 'Category created.');
   await loadCategories();
   editCategory(data.id);
+  return true;
 }
 
 async function deleteCurrentCategory() {
@@ -557,6 +562,32 @@ async function reanalyzeCategoryTracks() {
     return;
   }
   setMsg(data.message || `Repicked ${data.repicked || 0} track(s).`);
+}
+
+// Full reanalysis of the whole category by the background analyzer.
+async function reanalyzeAllTracks() {
+  if (!currentCategoryId) return;
+  const id = currentCategoryId;
+  const c = categories.find(x => x.id === id);
+  const count = c && c.track_count != null ? c.track_count : '?';
+  if (!confirm(
+    `Reanalyze all ${count} track(s) in "${c ? c.code : 'this category'}"?\n\n` +
+    `Every file is decoded again in the background, one at a time. A large category can take a long time. ` +
+    `Cue In and Next Start may change slightly; locked and historical cue points are kept, and ` +
+    `intro, outro and hook marks are not touched.\n\nThe settings on this page are saved first.`
+  )) return;
+  const btn = document.getElementById('reanalyzeAllBtn');
+  btn.disabled = true;
+  try {
+    if (!await saveCategory()) return;        // it says why; nothing is queued with other settings than shown
+    const { ok, data } = await apiJson(`/api/categories/${id}/reset-analysis/`, {
+      method: 'POST',
+      headers: { 'X-CSRFToken': getCookie('csrftoken') },
+    });
+    setMsg(ok ? data.message : (data && data.error) || 'The reanalysis could not be requested', !ok);
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 loadCategories();

@@ -53,8 +53,9 @@ A **failed** Track is not decoded again until
 
 Finding out costs one `stat` per failed job per run, no decoding.
 
-Repairs are never automatic. `manage.py check_media_integrity` (see [MEDIA_INTEGRITY.md](MEDIA_INTEGRITY.md)) can show what
-is wrong with a file.
+Repairs are never automatic. When a file is given up because it could not be decoded or read, the analyzer looks at it once
+and **Integrity** under File Info says what is wrong ([MEDIA_INTEGRITY.md](MEDIA_INTEGRITY.md)). The check changes neither
+the job nor the Track.
 
 ## Track Detail
 
@@ -62,6 +63,9 @@ is wrong with a file.
 job: pending, the stage and elapsed time, the result, or the reason and the next retry. It survives a refresh, navigation
 and restarts. When an analysis succeeds the waveform and cue points are redrawn in place. Unsaved cue-point edits are never
 replaced; the page says so instead.
+
+**Reanalyze All Tracks** on the Categories page queues a whole category, behind operators' single requests and new Tracks.
+Update Cue Points, beside it, only recalculates from saved waveforms.
 
 Locked, approved and historical markers keep their values. An override must be confirmed, and applies only if no marker was
 edited after it was given; otherwise the analysis runs without it and says so.

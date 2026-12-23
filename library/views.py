@@ -1215,8 +1215,8 @@ def api_category_reset_analysis(request, pk):
     operator's careful hand-tuning of a hook or outro survives a
     category-wide re-analysis untouched.
 
-    Deliberately fires the work asynchronously (via the existing
-    analyze timer) rather than blocking the HTTP request on a
+    Categories page: Reanalyze All Tracks. Deliberately fires the work
+    asynchronously (via the background analyzer) rather than blocking the HTTP request on a
     potentially-minutes-long re-analysis loop -- same pattern as
     api_library_upload since 178dc70.
 
@@ -1236,8 +1236,8 @@ def api_category_reset_analysis(request, pk):
         "ok": True,
         "queued": count,
         "message": (
-            f"{count} track(s) in '{category.code}' queued for re-analysis. "
-            f"The analyze timer will process them over the next minute."
+            f"{count} track(s) in '{category.code}' queued for reanalysis in the background. "
+            f"Operator requests for single Tracks go first."
         ),
     })
 
@@ -3142,11 +3142,27 @@ def api_track_reanalyze(request, pk):
 
 @require_http_methods(["GET"])
 def api_track_analysis(request, pk):
-    """The state of this Track's background analysis (polled by Track Detail while it is not finished)."""
-    from library.services import analysis_jobs
-    response = JsonResponse(analysis_jobs.status(get_object_or_404(Track, pk=pk)))
+    """The state of this Track's background analysis and media integrity check (polled by Track Detail while either
+    is not finished)."""
+    from library.services import analysis_jobs, integrity_checks
+    track = get_object_or_404(Track, pk=pk)
+    response = JsonResponse(analysis_jobs.status(track) | {"integrity": integrity_checks.status(track)})
     response["Cache-Control"] = "no-store"
     return response
+
+
+@require_http_methods(["POST"])
+def api_track_check_integrity(request, pk):
+    """Check Media Integrity: ask the background analyzer for a read-only look at this Track's file, and return 202 at
+    once. ``api_track_analysis`` reports the answer. Nothing about the Track or its file is changed."""
+    result = authorize(request.user, "library.manage_tracks")
+    if not result:
+        return forbidden_response(result, user=request.user, capability_slug="library.manage_tracks")
+
+    from library.services import integrity_checks
+    track = get_object_or_404(Track, pk=pk)
+    integrity_checks.request_by_operator(track, request.user)
+    return JsonResponse({"track_id": track.pk, "integrity": integrity_checks.status(track)}, status=202)
 
 
 @require_http_methods(["POST"])

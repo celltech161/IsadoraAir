@@ -24,7 +24,7 @@ from django.db.models.functions import Least
 from django.utils import timezone
 
 from library.models import AnalysisConfig, Track, TrackAnalysisJob
-from library.services import analysis_backend, audio_identity, cue_markers, waveform_cache
+from library.services import analysis_backend, audio_identity, cue_markers, integrity_checks, waveform_cache
 
 logger = logging.getLogger(__name__)
 S, O = TrackAnalysisJob.State, TrackAnalysisJob.Origin
@@ -52,7 +52,7 @@ RETRIES = {
 WAITING_SECONDS = 60
 HINTS = {
     "undecodable": "The audio does not decode cleanly. Repair or replace the file, then click Reanalyze Track. "
-                   "check_media_integrity can show what is wrong with it.",
+                   "Integrity under File Info on the Track's page shows what is wrong with it.",
     "unreadable": "Check that the file is a complete audio file, then click Reanalyze Track.",
     "no_audio": "The file has no usable audio.",
     "inconsistent_length": "The decoded lengths disagree, which suggests damage. Replace the file, then click "
@@ -315,7 +315,10 @@ def finish_failure(job, code, reason, *, source, config, report=None) -> str:
                       failures=failures, **values)
         return row.state if row else ""
     episode = _episode(job.track_id, source, code, config)
-    row = _finish(job, state=S.FAILED, failures=failures, **values)
+    with transaction.atomic():                           # whoever sees the failure also sees that it is looked into
+        row = _finish(job, state=S.FAILED, failures=failures, **values)
+        if row is not None and row.state == S.FAILED:
+            integrity_checks.request_after_failure(row)
     if row is None:
         return ""
     if row.state == S.FAILED and row.reported_episode != episode:

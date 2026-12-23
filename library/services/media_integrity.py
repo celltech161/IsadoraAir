@@ -22,7 +22,8 @@ None of them is waveform trust, a successful analysis or readiness to air, and n
 other byte is accounted for and nothing suggests missing or extra audio.  No answer rests on a tolerant decode.
 
 Cost: one strict decode, plus one strict decode of the range if the file was refused or ends in a partial frame, plus
-``flac -t`` for a FLAC.  Nothing calls this during ordinary analysis, import or publication.
+``flac -t`` for a FLAC.  Ordinary analysis, import and publication never call this; ``integrity_checks`` does after an
+analysis was given up, or when an operator asks.
 """
 from __future__ import annotations
 

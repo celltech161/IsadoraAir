@@ -3355,3 +3355,32 @@ class TrackAnalysisJob(models.Model):
 
     def __str__(self):
         return f"Track {self.track_id}: {self.state}"
+
+
+class TrackIntegrityCheck(models.Model):
+    """The current or most recent media integrity check of one Track (docs/MEDIA_INTEGRITY.md). Written only by
+    ``library.services.integrity_checks``. A report about the file as it was then; nothing decides by it.
+
+    No database constraint on the Track, for the reason given in ``TrackAnalysisJob``."""
+
+    class State(models.TextChoices):
+        PENDING = "pending", "Pending"
+        RUNNING = "running", "Running"
+        DONE = "done", "Done"
+
+    track = models.OneToOneField(Track, on_delete=models.CASCADE, db_constraint=False, related_name="integrity_check")
+    state = models.CharField(max_length=10, choices=State.choices, default=State.PENDING)
+    priority = models.PositiveSmallIntegerField(default=30)
+    automatic = models.BooleanField(default=False, help_text="Asked for by a failed analysis, not by an operator.")
+    requested_at = models.DateTimeField()
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                     related_name="+")
+    attempts = models.PositiveSmallIntegerField(default=0)
+    attempt_token = models.UUIDField(null=True, blank=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    source = models.JSONField(null=True, blank=True)
+    report = models.JSONField(default=dict, blank=True)
+
+    def __str__(self):
+        return f"Track {self.track_id}: {self.state}"

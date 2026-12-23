@@ -727,6 +727,10 @@
       <span class="field-muted" style="word-break:break-all;white-space:normal;">{{ track_source_filename }}</span>
     </div>
     <div class="field-row">
+      <label>Integrity</label>
+      <span class="field-static" id="integrityStatus" role="status" aria-live="polite" style="white-space:normal;">Not checked</span>
+    </div>
+    <div class="field-row">
       <label>Date Added</label>
       <time class="field-static" datetime="{{ track.created_at|localtime|date:'c' }}">{{ track.created_at }}</time>
     </div>
@@ -751,6 +755,7 @@
       <button class="save-btn" style="padding:0.4rem 1rem;font-size:0.78rem;" onclick="saveTrack()">Save Changes</button>
       <button type="button" class="save-btn" style="padding:0.4rem 1rem;font-size:0.78rem;margin-left:0.4rem;" onclick="reanalyzeTrack()" id="reanalyzeBtn" aria-describedby="reanalyzeHint">Reanalyze Track</button>
       <button type="button" class="save-btn" style="padding:0.4rem 1rem;font-size:0.78rem;margin-left:0.4rem;" onclick="repickCuePoints()" id="repickCueBtn" title="Fast re-pick of cue-in and next-start using saved envelope data + this track's category threshold overrides (or global defaults). No audio decode.">Reset Cue Points</button>
+      <button type="button" class="save-btn" style="padding:0.4rem 1rem;font-size:0.78rem;margin-left:0.4rem;" onclick="checkIntegrity()" id="integrityBtn" title="Looks for damaged or missing audio in this track's file, in the background. Only reports; nothing is changed.">Check Media Integrity</button>
       <button type="button" class="save-btn danger" style="padding:0.4rem 1rem;font-size:0.78rem;margin-left:0.4rem;" onclick="deleteTrack()" id="deleteTrackBtn" title="Permanently delete this track's DB row AND remove the audio file from disk. Cannot be undone.">Delete Track</button>
       <span class="save-msg" id="saveMsg" style="margin-left:0.6rem;">Saved</span>
       <span class="save-msg" id="reanalyzeMsg">Done</span>
@@ -1898,7 +1903,7 @@ async function adoptAnalysis() {
 
 async function followAnalysis() {
   clearTimeout(analysisTimer);
-  if (!document.getElementById('reanalyzeStatus') || document.hidden) return;   // resumed when shown again
+  if (document.hidden) return;                                                  // resumed when shown again
   const check = ++analysisCheck;
   let delay = 5000;
   try {
@@ -1906,6 +1911,8 @@ async function followAnalysis() {
     if (!resp.ok) throw new Error(String(resp.status));
     const job = await resp.json();
     if (check !== analysisCheck) return;
+    showIntegrity(job.integrity);
+    if (!document.getElementById('reanalyzeStatus')) return;                      // a read-only page
     showAnalysis(job);
     if (job.state === 'completed' && job.finished_at !== analysisShown) {
       // The page loaded with this result, unless it finished around that moment.
@@ -1920,11 +1927,54 @@ async function followAnalysis() {
     }
     analysisSeen = true;
     delay = ANALYSIS_POLL_MS[job.state];
+    if (['pending', 'running'].includes(job.integrity.state)) delay = 2000;
   } catch (e) {
     if (check !== analysisCheck) return;
     reanalyzeStatus('The analysis status is unavailable right now. Trying again…', 'warn');
   }
   if (delay && check === analysisCheck) analysisTimer = setTimeout(followAnalysis, delay);
+}
+
+// --- Media integrity ---
+// The analyzer looks at the file after an analysis was given up, or when asked here. It only reports.
+function showIntegrity(check) {
+  const el = document.getElementById('integrityStatus');
+  const btn = document.getElementById('integrityBtn');
+  const waiting = check.state === 'pending' || check.state === 'running';
+  if (btn) btn.disabled = waiting;
+  let text = 'Not checked', tone = '';
+  if (waiting) {
+    text = check.state === 'running' ? 'Checking the file…' : 'Waiting to be checked…';
+  } else if (check.state === 'done') {
+    text = [check.headline, ...check.details, 'Checked ' + new Date(check.finished_at).toLocaleString() +
+            (check.automatic ? ' after the failed analysis.' : '.'),
+            check.file_unchanged ? '' : 'The file has changed since; check it again.'].filter(Boolean).join(' ');
+    tone = check.tone;
+  }
+  if (el.textContent !== text) el.textContent = text;
+  el.style.color = tone === 'error' ? 'var(--danger)' : tone === 'warn' ? '#f59e0b' : tone === 'ok' ? 'var(--accent)' : '';
+}
+
+async function checkIntegrity() {
+  const btn = document.getElementById('integrityBtn');
+  btn.disabled = true;
+  try {
+    const resp = await fetch(`/api/tracks/${TRACK_ID}/check-integrity/`, {
+      method: 'POST',
+      headers: { 'X-CSRFToken': getCookie('csrftoken') },
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.status !== 202) {
+      const el = document.getElementById('integrityStatus');
+      el.textContent = data.error || 'The check could not be requested.';
+      el.style.color = 'var(--danger)';
+      btn.disabled = false;
+      return;
+    }
+  } catch (e) {
+    btn.disabled = false;         // the request may have arrived; the server knows
+  }
+  followAnalysis();
 }
 
 async function reanalyzeTrack() {

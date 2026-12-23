@@ -120,8 +120,8 @@ changes.
 
 ## Analysis queue, Reset and Repick
 
-* The queue is `analysis_requested_at IS NOT NULL OR next_start_seconds IS NULL`. Reset Analysis
-  sets `analysis_requested_at` and no longer nulls Next Start. Nothing destructive is queued.
+* The queue is `analysis_requested_at IS NOT NULL OR next_start_seconds IS NULL`. Reanalyze All
+  Tracks (Categories page) sets `analysis_requested_at` and no longer nulls Next Start. Nothing destructive is queued.
   Protected markers survive the resulting analysis.
 * A detector that finds nothing writes nothing: failed detection never nulls a marker.
 * Repick (Track and Category) recalculates only from a **trusted** waveform cache. Otherwise
