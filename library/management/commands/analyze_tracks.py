@@ -560,7 +560,8 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
         times, envelope_db = result.times, result.envelope_db
         samples_left, samples_right = result.samples_left, result.samples_right
         identity, identity_problem = result.identity, ""
-        window_seconds = result.window_seconds           # shorter for short audio; recorded in the cache
+        # Shorter for short audio; recorded in the cache. An analyzer loaded before r0174 used the configured one.
+        window_seconds = getattr(result, "window_seconds", window_seconds)
         if not waveform_cache.identity_consistent(identity, times[-1], window_seconds):
             _clear_processed_analysis_request(track_id, basis, expected_path=filepath)
             return AnalysisOutcome(False, reason="strict audio identity and analysis lengths disagree",

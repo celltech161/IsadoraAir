@@ -383,7 +383,7 @@ def _decode(staged: Path, dest: Path, parameters, backend) -> Prepared:
         except stereo_analysis.AnalysisFailed as exc:
             raise PublicationFailed("validation", f"the audio did not decode cleanly: {exc}") from exc
         times, levels, left, right = result.times, result.envelope_db, result.samples_left, result.samples_right
-        identity, window = result.identity, result.window_seconds
+        identity, window = result.identity, getattr(result, "window_seconds", window)      # absent before r0174
     elif backend == "legacy":
         try:
             identity = audio_identity.compute(staged)

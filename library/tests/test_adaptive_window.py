@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.test import SimpleTestCase, TransactionTestCase, override_settings
@@ -175,6 +176,27 @@ class CallerTests(TransactionTestCase):
         self.assertTrue(self.analyze())
         self.assertEqual(self.cache()["analysis"]["window_seconds"], 0.1)
         self.assertTrue(self.settled())
+
+    def test_a_process_that_still_holds_the_older_analyzer_records_the_window_it_used(self):
+        """A service that an update does not restart can load the new callers beside its older stereo_analysis,
+        whose result has no window_seconds and was measured with the configured window."""
+        real = stereo_analysis.analyze
+
+        def older(*args, **kwargs):
+            with patch.object(stereo_analysis, "effective_window", side_effect=lambda rate, window, seconds: window):
+                values = vars(real(*args, **kwargs)).copy()
+            del values["window_seconds"]
+            return SimpleNamespace(**values)
+
+        with patch.object(stereo_analysis, "analyze", older):
+            self.assertTrue(self.analyze())
+            payload = self.cache()
+            self.assertEqual((payload["analysis"]["window_seconds"], len(payload["envelope_times"])), (0.05, 240))
+            prepared = media_publication._decode(self.path, self.path, SETTINGS, "d4p")
+            self.assertEqual((prepared.window_seconds, len(prepared.times)), (0.05, 240))
+        self.assertFalse(self.settled())              # a waiting request still gets the finer analysis
+        self.assertTrue(self.analyze())
+        self.assertEqual(self.cache()["analysis"]["window_seconds"], 0.01)
 
     def test_a_protected_marker_stays(self):
         self.assertTrue(cue_markers.operator_edit(
