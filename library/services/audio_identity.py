@@ -179,17 +179,21 @@ def compute(path, *, timeout=DEFAULT_TIMEOUT_SECONDS) -> dict:
     return _identify(str(path), (), deadline, timeout)
 
 
-def compute_fd(fd, *, timeout=DEFAULT_TIMEOUT_SECONDS) -> dict:
+#: ``compute_fd`` takes ``observe`` (a newer stereo_analysis may be loaded beside an older copy of this module).
+OBSERVABLE = True
+
+
+def compute_fd(fd, *, timeout=DEFAULT_TIMEOUT_SECONDS, observe=None) -> dict:
     """The identity of the decoded audio of the regular file open as ``fd``: ffprobe and ffmpeg inherit the
     descriptor and read that open file (``/proc/self/fd/N``, a new read position for each), never a pathname.
-    No pathname fallback: if they cannot read it so, IdentityUnavailable."""
+    No pathname fallback: if they cannot read it so, IdentityUnavailable. ``observe(chunk)`` sees the decoded audio too."""
     deadline = time.monotonic() + timeout
     try:
         if not _stat.S_ISREG(os.fstat(fd).st_mode):
             raise IdentityUnavailable("not a regular file")
     except (OSError, TypeError, ValueError):
         raise IdentityUnavailable("not an open file") from None
-    return _identify(f"/proc/self/fd/{fd}", (fd,), deadline, timeout)
+    return _identify(f"/proc/self/fd/{fd}", (fd,), deadline, timeout, observe)
 
 
 class PCMIdentity:
@@ -213,7 +217,7 @@ class PCMIdentity:
                 "frames": self.total // BYTES_PER_FRAME, "decoder": decoder_version()}
 
 
-def _identify(source, pass_fds, deadline, timeout) -> dict:
+def _identify(source, pass_fds, deadline, timeout, observe=None) -> dict:
     rate = _probe_rate(source, deadline, pass_fds)
     cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-i", source,
            "-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", str(CHANNELS), "-ar", str(rate),
@@ -239,6 +243,8 @@ def _identify(source, pass_fds, deadline, timeout) -> dict:
     try:
         for chunk in iter(lambda: proc.stdout.read(CHUNK_BYTES), b""):
             identity.add(chunk)
+            if observe is not None:
+                observe(chunk)
         proc.wait()
     finally:
         watchdog.cancel()

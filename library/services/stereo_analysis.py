@@ -9,7 +9,7 @@ import selectors
 import subprocess
 import time
 
-from library.services import audio_identity
+from library.services import audio_identity, cue_out
 
 ENVELOPE_METHOD = "stereo_m2_v1"
 SCRATCH_BYTES = 4 << 20
@@ -47,6 +47,7 @@ class Result:
     stereo_frames: int
     strategy: str
     window_seconds: float                # the window used, which effective_window chose
+    tail: dict | None = None             # library.services.cue_out's table of the final silence
 
 
 class AnalysisFailed(Exception):
@@ -162,6 +163,18 @@ class _StereoWindows:
                       self.seconds)
 
 
+class _WatchedIdentity(audio_identity.PCMIdentity):
+    """The strict identity, unchanged, of PCM that ``observe`` sees too."""
+
+    def __init__(self, rate, observe):
+        super().__init__(rate)
+        self.observe = observe
+
+    def add(self, chunk):
+        super().add(chunk)
+        self.observe(chunk)
+
+
 def _probe(source, fd, timeout):
     probe = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",
@@ -273,14 +286,19 @@ def analyze(path, witness, rate, window_seconds, target, *, timeout=audio_identi
             source = f"/proc/self/fd/{fd}"
             streams, demuxer = _probe(source, fd, audio_identity._remaining(deadline, "probing"))
             strategy = _strategy(streams, demuxer, rate)
+            native_rate = int(streams[0]["sample_rate"])
+            tail = cue_out.TailScan(native_rate, streams[0].get("channels"), len(streams))
             if strategy == "single":
-                native = audio_identity.PCMIdentity(int(streams[0]["sample_rate"]))
+                native = _WatchedIdentity(native_rate, tail.add)
                 _decode(source, fd, rate, streams[0], windows, deadline, native)
                 identity = native.finish()
             else:
-                identity = audio_identity.compute_fd(fd, timeout=audio_identity._remaining(deadline, "identifying audio"))
+                watch = {"observe": tail.add} if getattr(audio_identity, "OBSERVABLE", False) else {}
+                identity = audio_identity.compute_fd(
+                    fd, timeout=audio_identity._remaining(deadline, "identifying audio"), **watch)
                 _decode(source, fd, rate, streams[0], windows, deadline)
             result = windows.finish(identity, strategy)
+            result.tail = tail.table(identity)
             # Count every received stereo frame, including the tail discarded by
             # the envelope. The caller also checks the published envelope midpoint.
             if not audio_identity.duration_matches(identity, result.stereo_frames / rate, result.window_seconds):

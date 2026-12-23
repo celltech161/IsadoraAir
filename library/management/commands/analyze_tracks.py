@@ -446,7 +446,7 @@ def _clear_processed_analysis_request(track_id, basis, *, expected_path=None):
 def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_casefolded=None, *,
                       media_replaced=False, source=cue_markers.SOURCE_ANALYSIS, requested_by=None,
                       override=(), override_confirmed=False, keep_previous_waveform=False, update_track_metadata=True,
-                      prepared=None, on_stage=None, override_revision=None):
+                      prepared=None, on_stage=None, override_revision=None, cue_out_settings=None):
     """Analyze exactly one track (waveform + cue points + related artists),
     writing results directly to the DB and a waveform JSON file. `row` is
     (track_id, filepath, filename, duration, title, artist_name,
@@ -481,10 +481,15 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     waveform are then one publication, and the promotion is handed back to the caller, whose
     transaction decides it.
 
+    ``cue_out_settings``: the automatic Cue Out settings (library.services.cue_out); default: the Track's own now.
+    Only a D4-P analysis can propose a Cue Out. One that finds none clears an earlier automatic one.
+
     ``on_stage(name)`` is told when converting, analyzing and publishing begin.
 
     Services that an update does not restart load this file beside the older library modules they already
-    hold: nothing introduced later than r0171 may be imported here (read new attributes with getattr)."""
+    hold: nothing introduced later than r0171 may be imported here (read new attributes with getattr), except
+    library.services.cue_out, which imports nothing of the application itself."""
+    from library.services import cue_out
     (sample_rate, window_seconds, target_points,
      next_start_db, cue_in_db, cue_in_min) = cfg_values
     track_id, filepath, filename, duration, title, artist_name, existing_related = row
@@ -534,6 +539,7 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     tried = {"source": witness_before, "backend": backend}
     stage("analyzing")
 
+    tail = None                          # only D4-P measures the final silence
     if prepared is not None:
         if (sample_rate, window_seconds, target_points) != prepared.parameters:
             return AnalysisOutcome(False, reason="the analysis settings changed while the file was validated")
@@ -544,6 +550,7 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
         samples_left, samples_right = prepared.samples_left, prepared.samples_right
         identity, identity_problem = prepared.identity, ""
         window_seconds = getattr(prepared, "window_seconds", None) or window_seconds
+        tail = getattr(prepared, "tail", None)
     elif d4p:
         try:
             result = stereo_analysis.analyze(fp, witness_before, sample_rate, window_seconds, target_points)
@@ -562,6 +569,7 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
         identity, identity_problem = result.identity, ""
         # Shorter for short audio; recorded in the cache. An analyzer loaded before r0174 used the configured one.
         window_seconds = getattr(result, "window_seconds", window_seconds)
+        tail = getattr(result, "tail", None)
         if not waveform_cache.identity_consistent(identity, times[-1], window_seconds):
             _clear_processed_analysis_request(track_id, basis, expected_path=filepath)
             return AnalysisOutcome(False, reason="strict audio identity and analysis lengths disagree",
@@ -692,6 +700,7 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     # A detector that found nothing writes nothing: a failed detection never nulls a marker.
     calculated = {name: value for name, value in (("cue_in_seconds", cue_in), ("next_start_seconds", next_start))
                   if value is not None}
+    calculated |= cue_out.calculation(tail, identity, cue_out_settings or cue_out.settings_for_track(track_id))
     audio_revision = audio_identity.revision(identity)
     payload = None
     if samples_left and samples_right:
@@ -703,6 +712,8 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
             envelope_db=envelope_db, samples_left=samples_left, samples_right=samples_right,
             envelope_method=stereo_analysis.ENVELOPE_METHOD if d4p else None,
         )
+        if tail is not None:
+            payload["tail"] = tail       # an extra key: earlier releases read such a cache unchanged
 
     promotion, waveform_error = None, ""
     stage("publishing")

@@ -415,7 +415,8 @@ class CategoryAdmin(admin.ModelAdmin):
             "description": "Leave separation fields blank to use global defaults from Recency Configuration.",
         }),
         ("Cue-point Analysis Overrides", {
-            "fields": ["next_start_threshold_db_override", "cue_in_threshold_db_override", "analysis_backend"],
+            "fields": ["next_start_threshold_db_override", "cue_in_threshold_db_override",
+                       "cue_out_mode_override", "cue_out_threshold_db_override", "analysis_backend"],
             "description": (
                 "Per-category dBFS thresholds for the automatic cue-point "
                 "analyzer (analyze_tracks). Leave blank to use the global "
@@ -715,6 +716,15 @@ class AnalysisConfigAdmin(admin.ModelAdmin):
                 "cue_in_threshold_db",
                 "cue_in_min_seconds",
             ],
+        }),
+        ("Automatic Cue Out", {
+            "fields": ["cue_out_mode", "cue_out_threshold_db"],
+            "description": "Marks where the final silence of a track begins, keeping 0.05 s after the last sound. A tail "
+                            "shorter than 0.5 s gets no Cue Out, and neither does a file that is silent throughout. "
+                            "Nothing plays differently: playout does not use Cue Out yet. Changing these settings "
+                            "moves no existing cue point. To apply them, use Update Cue Points or Reanalyze All "
+                            "Tracks on the Categories page, or Reset Cue Points or Reanalyze Track on a track. "
+                            "Locked cue points are kept.",
         }),
         ("Analysis Parameters", {
             "fields": [

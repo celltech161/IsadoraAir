@@ -49,6 +49,14 @@ value but becomes ``review``. Only an approval recorded for exactly the new audi
 marker (edit, approve, unlock) resolve its review. Approval history is append-only (r0123 A1):
 ``approval_history`` lists every retired approval oldest first, and ``previous_approval`` is only
 its last record (an entry written before the list existed is read as a one-record history).
+
+Cue Out is the one marker analysis may also *remove* (docs/CUE_OUT.md), because a stale one could later cut audio short:
+
+* An **automatic** Cue Out (unlocked, written by analysis) belongs to one decoded-audio revision. A calculation that finds
+  none clears it, and it never survives onto other audio, whoever publishes that audio.
+* It gives way: where another cue point is later, it moves up to it, or goes if less than MINIMUM_TAIL_SECONDS remain.
+* A protected Cue Out is never replaced or cleared by analysis, new media included: a position chosen for other audio is
+  kept for ``review``. A **locked empty** Cue Out means "play to the end of the file" and holds for any audio.
 """
 from __future__ import annotations
 
@@ -80,6 +88,9 @@ SOURCES = (SOURCE_OPERATOR, SOURCE_ANALYSIS, SOURCE_GENERATED, SOURCE_UNKNOWN)
 
 #: A marker may sit this far past the stored duration (analysis and probe durations differ slightly).
 DURATION_TOLERANCE_SECONDS = 0.05
+CUE_OUT = "cue_out_seconds"
+#: An automatic Cue Out that saves less than this is not worth having (the same as library.services.cue_out's).
+MINIMUM_TAIL_SECONDS = 0.5
 #: (earlier, later, strictly): ordering wherever both markers are set and either one changes.
 ORDER = (
     ("cue_in_seconds", "cue_out_seconds", False),
@@ -241,6 +252,48 @@ def validate(final: dict, changed, duration) -> list[str]:
     return problems
 
 
+# ------------------------------------------------------------------ automatic Cue Out
+
+def automatic_cue_out(row) -> bool:
+    """The Track's Cue Out was calculated, and no operator has taken it over since."""
+    entry = (row.get("cue_marker_state") or {}).get(CUE_OUT)
+    return (row.get(CUE_OUT) is not None and isinstance(entry, dict) and entry.get("protection") == UNLOCKED
+            and entry.get("source") == SOURCE_ANALYSIS)
+
+
+def give_way(value, markers: dict, duration) -> float | None:
+    """Where an automatic Cue Out at ``value`` may stand beside the other ``markers``: never before one of them."""
+    if value is None:
+        return None
+    latest = max((float(markers[name]) for name in MARKERS if name != CUE_OUT and markers[name] is not None), default=0.0)
+    if latest <= value:
+        return value
+    known = isinstance(duration, (int, float)) and math.isfinite(duration) and duration > 0
+    return latest if known and duration - latest >= MINIMUM_TAIL_SECONDS else None
+
+
+def after_edit(final: dict, edited, row, duration) -> dict:
+    """An operator's resulting marker set, with an automatic Cue Out out of its way."""
+    if CUE_OUT in edited or not automatic_cue_out(row):
+        return final
+    return {**final, CUE_OUT: give_way(final[CUE_OUT], final, duration)}
+
+
+def calculated_cue_out(row, final: dict, values: dict, *, media_replaced, audio_revision, duration):
+    """The Cue Out an analysis leaves on an unprotected marker. ``values`` may hold a position, None (there is none) or
+    nothing (this analysis cannot tell)."""
+    value = row[CUE_OUT]
+    entry = (row.get("cue_marker_state") or {}).get(CUE_OUT)
+    automatic = automatic_cue_out(row)
+    if values.get(CUE_OUT) is not None:
+        value, automatic = values[CUE_OUT], True
+    elif media_replaced:
+        value = None                                   # an unprotected position in other audio
+    elif automatic and (CUE_OUT in values or audio_revision is None or entry.get("audio_revision") != audio_revision):
+        value = None
+    return give_way(value, final, duration) if automatic else value
+
+
 # ------------------------------------------------------------------ results
 
 @dataclass
@@ -331,7 +384,7 @@ def _without_history(entry) -> dict:
 
 #: Operator-facing marker states (``review()``'s ``display``), from most to least protected.
 DISPLAY_STATES = ("approved", "locked_unverified", "locked_other_audio", "review", "historical",
-                  "unlocked_operator", "auto", "default_zero", "unset")
+                  "plays_to_end", "unlocked_operator", "auto", "default_zero", "unset")
 _PROVENANCE_KEYS = ("source", "set_at", "set_by", "approved_at", "approved_by", "unlocked_at", "unlocked_by",
                     "review_reason", "audio_changed_at", "previous_approval", "approval_history",
                     "replaced_historical_value",
@@ -367,6 +420,8 @@ def review(row, current_audio_revision=None) -> dict:
             display = "unlocked_operator" if entry.get("unlocked_at") else "auto"
         else:
             display = "unset" if value is None else "default_zero"
+        if name == CUE_OUT and value is None:                        # not a position: it belongs to no audio
+            display = {LOCKED: "plays_to_end", UNLOCKED: "unset"}.get(protection, display)
         info["display"] = display
         info["needs_review"] = display in ("review", "locked_other_audio")
         for key in _PROVENANCE_KEYS:
@@ -441,7 +496,8 @@ def operator_edit(track_id, *, expected_revision, user, values=None, approve=(),
     them -- unless the marker is listed, i.e. the operator explicitly confirmed replacing it. The
     check runs under the row lock, against exactly the protection the revision guarantees.
     Replacing, unlocking or re-approving never discards an earlier approval: it is kept as
-    ``previous_approval``. A marker without a value can be neither approved nor unlocked."""
+    ``previous_approval``. A marker without a value can be neither approved nor unlocked -- except Cue Out:
+    approving an empty one locks "play to the end of the file"."""
     result = Result(track_id=track_id)
     values = dict(values or {})
     approve, unlock = tuple(approve), tuple(unlock)
@@ -506,7 +562,7 @@ def operator_edit(track_id, *, expected_revision, user, values=None, approve=(),
             result.changed[name] = [row[name], value]
         for name in approve:
             previous = state.get(name) or {"source": SOURCE_UNKNOWN}
-            if row[name] is None:
+            if row[name] is None and name != CUE_OUT:
                 result.skipped[name] = "no value to approve"
                 continue
             if previous.get("protection") == LOCKED and previous.get("approved_by") is not None \
@@ -520,7 +576,7 @@ def operator_edit(track_id, *, expected_revision, user, values=None, approve=(),
             result.approved.append(name)
         for name in unlock:
             previous = state.get(name) or {"source": SOURCE_UNKNOWN}
-            if row[name] is None:
+            if row[name] is None and protection_of(name, row) != LOCKED:
                 result.skipped[name] = "no value to unlock"
                 continue
             if previous.get("protection") == UNLOCKED:
@@ -530,7 +586,12 @@ def operator_edit(track_id, *, expected_revision, user, values=None, approve=(),
                 {**_resolved(previous), "protection": UNLOCKED, "unlocked_at": _now_iso(now), "unlocked_by": who},
                 previous, _retired_approval(previous, row[name], now, "unlocked", None))
             result.unlocked.append(name)
-        final = {name: new_values.get(name, row[name]) for name in MARKERS}
+        final = after_edit({name: new_values.get(name, row[name]) for name in MARKERS}, {*values, *approve}, row,
+                           row["duration_seconds"])
+        if CUE_OUT not in new_values and not _same(final[CUE_OUT], row[CUE_OUT]):
+            new_values[CUE_OUT] = final[CUE_OUT]
+            state[CUE_OUT] = {**state[CUE_OUT], "gave_way_at": _now_iso(now)}
+            result.changed[CUE_OUT] = [row[CUE_OUT], final[CUE_OUT]]
         problems = validate(final, set(new_values), row["duration_seconds"])
         if problems:
             result.ok, result.error = False, "; ".join(problems)
@@ -582,7 +643,12 @@ def apply_calculation(track_id, values: dict, *, basis_revision, source=SOURCE_A
             return result
         state = copy.deepcopy(row["cue_marker_state"] or {})
         new_values = {}
+        # Cue Out from analysis, and one nobody supplied, follow their own rule, once the other markers are known.
+        own_rule = CUE_OUT not in override and (source == SOURCE_ANALYSIS or CUE_OUT not in values)
         for name, value in values.items():
+            if name == CUE_OUT and (own_rule or (value is None and row[name] is None
+                                                 and protection_of(name, row) == LOCKED)):
+                continue
             protection = protection_of(name, row)
             previous = state.get(name) if isinstance(state.get(name), dict) else None
             replacing = media_replaced and not _approved_for(previous, audio_revision)
@@ -615,13 +681,17 @@ def apply_calculation(track_id, values: dict, *, basis_revision, source=SOURCE_A
             # audio is not an approval of this one, and every carried value is marked as older.
             for name in MARKERS:
                 previous = state.get(name) if isinstance(state.get(name), dict) else None
-                if name in values or row[name] is None or _approved_for(previous, audio_revision):
+                if (name in values and not (name == CUE_OUT and own_rule)) or row[name] is None \
+                        or _approved_for(previous, audio_revision):
                     continue
                 protection = protection_of(name, row)
-                if protection == LOCKED:
+                if name == CUE_OUT and protection == UNLOCKED:
+                    continue                           # below
+                if protection == LOCKED or (name == CUE_OUT and protection == LEGACY):
+                    kept = previous or {}
                     state[name] = _with_history(
-                        {"protection": REVIEW, "source": previous.get("source", SOURCE_UNKNOWN),
-                         "set_at": previous.get("set_at"), "set_by": previous.get("set_by"),
+                        {"protection": REVIEW, "source": kept.get("source", SOURCE_UNKNOWN),
+                         "set_at": kept.get("set_at"), "set_by": kept.get("set_by"),
                          "review_reason": "the audio was replaced after this marker was approved",
                          "audio_changed_at": _now_iso(now)},
                         previous, _retired_approval(previous, row[name], now, "new_media", audio_revision))
@@ -629,7 +699,26 @@ def apply_calculation(track_id, values: dict, *, basis_revision, source=SOURCE_A
                 else:
                     state[name] = {**(previous or {}), "audio_changed_at": _now_iso(now)}
         final = {name: new_values.get(name, row[name]) for name in MARKERS}
-        problems = validate(final, set(new_values), duration if duration is not None else row["duration_seconds"])
+        limit = duration if duration is not None else row["duration_seconds"]
+        if own_rule:
+            protection = protection_of(CUE_OUT, row)
+            if protection not in PROTECTED:
+                value = calculated_cue_out(row, final, values, media_replaced=media_replaced,
+                                           audio_revision=audio_revision, duration=limit)
+                if not _same(row[CUE_OUT], value):
+                    new_values[CUE_OUT] = final[CUE_OUT] = value
+                    result.changed[CUE_OUT] = [row[CUE_OUT], value]
+                    state[CUE_OUT] = _with_history(
+                        {"protection": UNLOCKED, "source": source, "set_at": _now_iso(now), "set_by": who,
+                         "audio_revision": audio_revision}, state.get(CUE_OUT))
+                elif value is not None and media_replaced:
+                    state[CUE_OUT] = {**state[CUE_OUT], "source": source, "set_at": _now_iso(now), "set_by": who,
+                                      "audio_revision": audio_revision}
+            elif values.get(CUE_OUT) is not None and CUE_OUT not in result.review:
+                result.preserved[CUE_OUT] = protection
+        # A position awaiting review was chosen for other audio: it cannot contradict this audio's markers.
+        reviewed = protection_of(CUE_OUT, {**row, "cue_marker_state": state}) == REVIEW
+        problems = validate({**final, CUE_OUT: None} if reviewed else final, set(new_values), limit)
         if problems:
             result.ok, result.error = False, "; ".join(problems)
             result.changed, result.superseded, result.overridden = {}, {}, []
@@ -681,15 +770,18 @@ def copy_for_equivalent_media(source_id, target_id, names, *, source_identity=No
         state = copy.deepcopy(row["cue_marker_state"] or {})
         values = {}
         for name in names:
-            if source[name] is None and name != "cue_in_seconds":
-                continue
-            values[name] = source[name]
             entry = (source["cue_marker_state"] or {}).get(name)
             entry = entry if isinstance(entry, dict) else None
-            if verified:
+            to_the_end = name == CUE_OUT and source[name] is None and (entry or {}).get("protection") == LOCKED
+            if source[name] is None and name != "cue_in_seconds" and not to_the_end:
+                continue
+            if name == CUE_OUT and not verified and automatic_cue_out(source):
+                continue                               # calculated for audio this is not proven to be
+            values[name] = source[name]
+            if verified or to_the_end:
                 # Without an entry the value stays historical (protected, unknown provenance) on the copy.
                 state[name] = copy.deepcopy(entry) if entry else {"source": SOURCE_UNKNOWN}
-                state[name]["equivalence"] = {"verified": True, "audio_revision": revision}
+                state[name]["equivalence"] = {"verified": verified, "audio_revision": revision}
             else:
                 state[name] = _with_history({"source": SOURCE_UNKNOWN, "equivalence": {"verified": False}},
                                             entry, _retired_approval(entry, source[name], now, "unverified_copy", None))
