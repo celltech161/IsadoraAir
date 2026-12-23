@@ -52,7 +52,7 @@ BASELINE_MIGRATIONS = (("aircheck", "0006_scheduled_recording"), ("library", "01
 # Migrations introduced by later releases. They are not part of r0163's contract and are not applied at its baseline.
 LATER_MIGRATIONS = (("library", "0109_mediapublicationreceipt"), ("library", "0110_category_analysis_backend"),
                     ("library", "0111_trackanalysisjob"),
-                    ("library", "0112_trackintegritycheck"),
+                    ("library", "0112_trackintegritycheck"), ("library", "0113_automatic_cue_out"),
                     ("weather", "0010_weatherconfig_iweather_alerts"),
                     ("weather", "0011_iweather_observations_identity"),
                     ("weather", "0012_weatherconfig_nws_alerts_enabled"),
