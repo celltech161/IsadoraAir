@@ -9,7 +9,10 @@ decides by its answer.
 
 ## On the Track's page
 
-**Integrity** under File Info shows the last check in plain words, and says so if the file has changed since. A check runs
+**Integrity** under File Info shows the last check, and says so if the file has changed since. Three answers stand beside each
+other, because none follows from another: **Audio completeness** (is any audio missing or broken), **Strict decoding** (does
+the whole file decode without errors) and **Verification method** (whole file, the audio alone, or none). A file can pass
+strict decoding and still be cut short, and intact audio can sit in a file that strict decoding refuses. A check runs
 
 - **by itself, once, when a background analysis is given up** because the file could not be decoded or read. The same
   unchanged file is not looked at again;

@@ -137,34 +137,40 @@ def _kept(report) -> dict:
 
 # ------------------------------------------------------------------ what an operator sees
 
-def describe(report) -> tuple[str, str, list]:
-    """``(headline, tone, details)`` in plain words; tone is ok, warn or error."""
+_COMPLETENESS = {
+    integrity.COMPLETE: ("Complete: an independent count of the audio agrees with what is here.", "ok"),
+    integrity.NO_LOSS_FOUND: ("No loss found. The file does not state its length, so a missing end cannot be ruled "
+                              "out.", "ok"),
+    integrity.INCOMPLETE: ("Damaged or cut short.", "error"),
+    integrity.UNPROVEN: ("Not proven: something in the file could not be identified or read.", "warn"),
+    integrity.NOT_ASSESSED: ("Not assessed for this format.", ""),
+}
+_ONLY_LAST_FRAME = ("The last audio frame is incomplete. No other damage was found, but the recording may have been "
+                    "cut.", "warn")
+_VERIFICATION = {
+    integrity.STRICT_FILE: ("The whole file was decoded and its audio identified.", "ok"),
+    integrity.STRICT_RANGE: ("The audio alone was decoded and identified, without the data around it.", "ok"),
+    integrity.NO_METHOD: ("None: the audio could not be verified.", "warn"),
+}
+
+
+def describe(report) -> tuple[str, list, list]:
+    """``(problem, answers, notes)`` in plain words. The three answers are separate findings and none is derived from
+    another: a file can decode without errors and still be cut short. Tone is ok, warn, error or empty."""
     if report.get("status") != integrity.INSPECTED:
         why = {integrity.SOURCE_CHANGED: "the file changed during the check",
                integrity.TIME_LIMIT: "the check took too long"}.get(report.get("status"), report.get("reason") or "unknown")
-        return f"The file could not be checked: {why}.", "warn", []
-    answer, strict = report["completeness"], report["strict"]
-    around = not strict and report["method"] == integrity.STRICT_RANGE
-    if answer == integrity.INCOMPLETE:
-        headline, tone = ("Only the last audio frame is incomplete. No other damage was found, but the recording may "
-                          "have been cut.", "warn") if report["only_last_frame"] else (
-            "The audio is damaged or cut short.", "error")
-    elif answer == integrity.COMPLETE:
-        headline, tone = "The audio is complete.", "ok"
-    elif answer == integrity.NO_LOSS_FOUND:
-        headline, tone = ("No damage was found. The file does not state its length, so a missing end cannot be "
-                          "ruled out.", "ok")
-    elif answer == integrity.NOT_ASSESSED and strict:
-        headline, tone = "The file decodes without errors. Completeness is not checked for this format.", "ok"
-    else:
-        headline, tone = "It could not be shown that the audio is complete.", "warn"
-    if around:
-        headline, tone = headline + " The problem is in the data around the audio, not in the audio.", "warn"
-    details = [_FINDINGS.get(f["code"], f["code"]) + (f" ({f['detail']})" if f["detail"] else "")
-               for f in report["findings"]]
+        return f"The file could not be checked: {why}.", [], []
+    strict = ("Passed: the whole file decodes without errors.", "ok") if report["strict"] else (
+        "Refused: the file as it is does not decode without errors.", "warn")
+    answers = [{"label": label, "text": text, "tone": tone} for label, (text, tone) in (
+        ("Audio completeness", _ONLY_LAST_FRAME if report["only_last_frame"] else _COMPLETENESS[report["completeness"]]),
+        ("Strict decoding", strict), ("Verification method", _VERIFICATION[report["method"]]))]
+    notes = [_FINDINGS.get(f["code"], f["code"]) + (f" ({f['detail']})" if f["detail"] else "")
+             for f in report["findings"]]
     if report["repairable"]:
-        details.append("A lossless repair is possible for this file.")
-    return headline, tone, details
+        notes.append("A lossless repair is possible for this file.")
+    return "", answers, notes
 
 
 def status(track) -> dict:
@@ -174,8 +180,7 @@ def status(track) -> dict:
         return {"state": "none"}
     data = {"state": check.state, "automatic": check.automatic}
     if check.state == S.DONE:
-        headline, tone, details = describe(check.report)
-        current = check.source is None or _same(check.source, audio_identity.stat_source(track.filepath))
-        data |= {"headline": headline, "tone": tone if current else "warn", "details": details, "file_unchanged": current,
-                 "finished_at": check.finished_at.isoformat()}
+        problem, answers, notes = describe(check.report)
+        data |= {"problem": problem, "answers": answers, "notes": notes, "finished_at": check.finished_at.isoformat(),
+                 "file_unchanged": check.source is None or _same(check.source, audio_identity.stat_source(track.filepath))}
     return data

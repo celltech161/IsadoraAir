@@ -1942,17 +1942,35 @@ function showIntegrity(check) {
   const btn = document.getElementById('integrityBtn');
   const waiting = check.state === 'pending' || check.state === 'running';
   if (btn) btn.disabled = waiting;
-  let text = 'Not checked', tone = '';
+  const lines = [];              // [label, text, tone]; completeness, decoding and verification are separate answers
   if (waiting) {
-    text = check.state === 'running' ? 'Checking the file…' : 'Waiting to be checked…';
+    lines.push(['', check.state === 'running' ? 'Checking the file…' : 'Waiting to be checked…', '']);
   } else if (check.state === 'done') {
-    text = [check.headline, ...check.details, 'Checked ' + new Date(check.finished_at).toLocaleString() +
-            (check.automatic ? ' after the failed analysis.' : '.'),
-            check.file_unchanged ? '' : 'The file has changed since; check it again.'].filter(Boolean).join(' ');
-    tone = check.tone;
+    if (!check.file_unchanged) lines.push(['', 'The file has changed since this check; check it again.', 'warn']);
+    if (check.problem) lines.push(['', check.problem, 'warn']);
+    check.answers.forEach(a => lines.push([a.label, a.text, a.tone]));
+    if (check.notes.length) lines.push(['Also found', check.notes.join(' '), '']);
+    lines.push(['', 'Checked ' + new Date(check.finished_at).toLocaleString() +
+                (check.automatic ? ' after the failed analysis.' : '.'), '']);
+  } else {
+    lines.push(['', 'Not checked', '']);
   }
-  if (el.textContent !== text) el.textContent = text;
-  el.style.color = tone === 'error' ? 'var(--danger)' : tone === 'warn' ? '#f59e0b' : tone === 'ok' ? 'var(--accent)' : '';
+  const key = JSON.stringify(lines);
+  if (el.dataset.shown === key) return;       // read out only when it changes
+  el.dataset.shown = key;
+  el.replaceChildren(...lines.map(([label, text, tone]) => {
+    const row = document.createElement('div');
+    if (label) {
+      const name = document.createElement('strong');
+      name.textContent = label + ': ';
+      row.append(name);
+    }
+    const value = document.createElement('span');
+    value.textContent = text;
+    value.style.color = tone === 'error' ? 'var(--danger)' : tone === 'warn' ? '#f59e0b' : tone === 'ok' ? 'var(--accent)' : '';
+    row.append(value);
+    return row;
+  }));
 }
 
 async function checkIntegrity() {
@@ -1967,6 +1985,7 @@ async function checkIntegrity() {
     if (resp.status !== 202) {
       const el = document.getElementById('integrityStatus');
       el.textContent = data.error || 'The check could not be requested.';
+      delete el.dataset.shown;
       el.style.color = 'var(--danger)';
       btn.disabled = false;
       return;

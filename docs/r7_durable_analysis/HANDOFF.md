@@ -4,7 +4,7 @@ Roadmap 2.29 R7. Accepted design `39c5ef20322ac04a865caa2c7eb62fad99ad6eb6`; bas
 `24bee4a30381b5dd1b788fb9bb59748f512f9e88` with the Gunicorn restart rule `29df28830ec71f13b52b77c4c93de8e967b7c693`.
 Operation, installation, rollback and the production checklist: [ANALYSIS_JOBS.md](../ANALYSIS_JOBS.md).
 
-Nothing is installed. **R7 is not complete until a 15-minute fallback timer is qualified at both stations.**
+Nothing is installed. **R7 is not complete until the final fallback timer is qualified at both stations** (30 minutes ± 30 s, decided 2026-12-22 instead of 15 minutes).
 
 ## What was built
 

@@ -143,15 +143,16 @@ sudo rm /etc/systemd/system/isadoraair-analyze.path /etc/systemd/system/isadoraa
 
 ## The timer
 
-It stays at one minute in the first release, to qualify the watcher. **R7 is not complete until the fallback interval is 15
-minutes at both stations.** That is a later release. What the longer interval changes:
+It stays at one minute until the watcher is qualified **at both stations**. Then it becomes the final fallback: **every 30
+minutes, plus or minus 30 seconds at random**, with the first run soon after a boot as before. There is no step in between.
+**R7 is not complete until that is installed and checked at both stations.** What the longer interval changes:
 
-| | 1 minute | 15 minutes |
+| | 1 minute | 30 minutes ± 30 s |
 |---|---|---|
-| starts by the timer per day | 1,440 | 96 |
+| starts by the timer per day | 1,440 | at most about 48 |
 | operator requests, uploads, imports, category resets | the watcher | the watcher |
-| scheduled retries | up to 1 min late | **up to 15 min late**: a "1 minute" retry may take 15 |
-| a producer that does not wake (an older or external script), a lost wake-up, first run after a boot | up to 1 min | up to 15 min (1 min after a boot) |
+| scheduled retries, and waiting for an unsettled publication | up to 1 min late | **up to about 30 min late**, unless something else starts the analyzer first |
+| a producer that does not wake (an older or external script), a lost wake-up, first run after a boot | up to 1 min | up to about 30 min (1 to 2 min after a boot) |
 
 Before it is changed, collect at each station:
 
@@ -161,6 +162,37 @@ Before it is changed, collect at each station:
 - [ ] a reboot with work pending, at a time the operator chooses
 - [ ] a scheduled retry that ran, and how late it was
 - [ ] starts per day and their CPU time (`journalctl -u isadoraair-analyze.service --since yesterday`)
+
+### Installing the 30-minute interval
+
+**Not yet:** only when it has been authorized, after both stations have qualified the watcher.
+
+It is a drop-in installed by hand, like the watcher's. The protected updater cannot do it: its signed policy does not name
+`isadoraair-analyze.timer`, so it refuses a release that changes that template, and a manifest that declares the timer is a
+manual blocker. A drop-in needs no new protected runtime and is undone by removing one file.
+
+The interval counts from the analyzer's last start, whoever started it, so the watcher's starts postpone the fallback. Each
+start does the same complete look for work. Setting an interval in a drop-in first clears the template's, the boot-time run
+included; both are therefore named:
+
+```bash
+printf '%s\n' '[Timer]' 'OnBootSec=' 'OnBootSec=1min' 'OnUnitActiveSec=29min 30s' 'RandomizedDelaySec=1min' 'AccuracySec=1s' | sudo install -D -m 644 -o root -g root /dev/stdin /etc/systemd/system/isadoraair-analyze.timer.d/20-fallback.conf && sudo systemctl daemon-reload && sudo systemctl restart isadoraair-analyze.timer
+```
+
+29 min 30 s plus a random 0 to 60 s is 30 minutes ± 30 s. The same random part applies to the run after a boot. Check that
+there are two entries, `OnBootUSec=1min` and `OnUnitActiveUSec=29min 30s`:
+
+```bash
+systemctl show isadoraair-analyze.timer -p TimersMonotonic -p RandomizedDelayUSec -p DropInPaths
+```
+
+Back to one minute:
+
+```bash
+sudo rm /etc/systemd/system/isadoraair-analyze.timer.d/20-fallback.conf && sudo systemctl daemon-reload && sudo systemctl restart isadoraair-analyze.timer
+```
+
+A restore from the repository delivers the one-minute timer; the drop-in has to be installed again.
 
 ## Later: managed by the updater (roadmap 3.3)
 

@@ -53,9 +53,11 @@ class AutomaticTests(_Checks):
             self.assertIn("File Info", status["what_to_do"])
             self.assertNotIn("check_media_integrity", status["what_to_do"])
             check = status["integrity"]
-            self.assertEqual((check["state"], check["automatic"], check["headline"], check["tone"], check["file_unchanged"]),
-                             ("done", True, "The audio is damaged or cut short.", "error", True))
-            self.assertTrue(check["details"])
+            self.assertEqual((check["state"], check["automatic"], check["problem"], check["file_unchanged"]),
+                             ("done", True, "", True))
+            self.assertEqual([(a["label"], a["tone"]) for a in check["answers"]], [
+                ("Audio completeness", "error"), ("Strict decoding", "warn"), ("Verification method", "warn")])
+            self.assertTrue(check["notes"])
             for _ in range(2):                                   # the same file is not looked at again
                 self.post(track)
                 self.run_worker()
@@ -84,7 +86,7 @@ class AutomaticTests(_Checks):
             self.assertFalse(TrackIntegrityCheck.objects.exists())          # it will be tried again
             self.due_now(track)
             self.run_worker()
-        self.assertEqual(self.integrity(track)["headline"], "The audio is complete.")
+        self.assertEqual({a["tone"] for a in self.integrity(track)["answers"]}, {"ok"})
 
 
 class OperatorTests(_Checks):
@@ -98,15 +100,15 @@ class OperatorTests(_Checks):
             self.run_worker()
         self.assertEqual(TrackIntegrityCheck.objects.get().requested_by, self.user)
         check = self.integrity(track)
-        self.assertEqual((check["headline"], check["tone"], check["automatic"]), ("The audio is complete.", "ok", False))
+        self.assertEqual(({a["tone"] for a in check["answers"]}, check["automatic"]), ({"ok"}, False))
         self.assertLessEqual(analyze.call_count, 1)              # only the Track's own first analysis
         self.assertNotIn(str(self.dir), json.dumps(check))
         os.unlink(track.filepath)
         self.ask(track)
         self.run_worker()
         check = self.integrity(track)
-        self.assertEqual((check["headline"], check["tone"]),
-                         ("The file could not be checked: cannot be opened: No such file or directory.", "warn"))
+        self.assertEqual((check["problem"], check["answers"]),
+                         ("The file could not be checked: cannot be opened: No such file or directory.", []))
 
     def test_the_order_and_repeated_clicks(self):
         first, bulk, other = (self.track(name=f"{n}.flac") for n in "abc")
@@ -166,10 +168,10 @@ class WorkerTests(_Checks):
         with self.inspections() as inspect:
             self.run_worker()
             inspect.assert_not_called()
-        self.assertIn("could not be checked: the analyzer stopped", self.integrity(track)["headline"])
+        self.assertIn("could not be checked: the analyzer stopped", self.integrity(track)["problem"])
         self.ask(track)                                          # a new request has a new allowance
         self.run_worker()
-        self.assertEqual(self.integrity(track)["tone"], "ok")
+        self.assertEqual(self.integrity(track)["problem"], "")
 
     def test_deleted_tracks_leave_nothing_behind(self):
         track = self.track()
@@ -192,24 +194,45 @@ class WorkerTests(_Checks):
     def test_every_finding_and_answer_has_words(self):
         self.assertEqual(set(integrity_checks._FINDINGS), set(media_integrity.FINDINGS))
         base = {"status": "inspected", "findings": [], "only_last_frame": False, "repairable": False}
-        for answer, strict, method, words, tone in (
-                ("complete", False, "strict_audio_range", "The audio is complete. The problem is in the data around", "warn"),
-                ("no_loss_found", True, "strict_file", "No damage was found.", "ok"),
-                ("unproven", True, "strict_file", "It could not be shown", "warn"),
-                ("not_assessed", True, "strict_file", "decodes without errors", "ok"),
-                ("not_assessed", False, "none", "It could not be shown", "warn"),
-                ("incomplete_or_damaged", True, "strict_file", "damaged or cut short", "error")):
-            headline, shown, _ = integrity_checks.describe(
-                {**base, "completeness": answer, "strict": strict, "method": method})
-            self.assertIn(words, headline)
-            self.assertEqual(shown, tone, answer)
-        headline, tone, details = integrity_checks.describe({
-            **base, "completeness": "incomplete_or_damaged", "strict": True, "method": "strict_file",
-            "only_last_frame": True, "repairable": True, "findings": [
-                {"code": "partial_final_frame", "area": "audio", "detail": "has 9 of 417 bytes"}]})
-        self.assertTrue(headline.startswith("Only the last audio frame is incomplete."))
-        self.assertEqual((tone, details), ("warn", ["The last audio frame is incomplete. (has 9 of 417 bytes)",
-                                                    "A lossless repair is possible for this file."]))
+
+        def shown(**report):
+            problem, answers, notes = integrity_checks.describe({**base, **report})
+            self.assertEqual((problem, [a["label"] for a in answers]),
+                             ("", ["Audio completeness", "Strict decoding", "Verification method"]))
+            return [a["text"].split(":")[0].split(".")[0] for a in answers], notes
+        whole, alone = "The whole file was decoded and its audio identified", \
+            "The audio alone was decoded and identified, without the data around it"
+        # Each answer stands for itself, in every combination the service can give.
+        for completeness, words in (("complete", "Complete"), ("no_loss_found", "No loss found"), ("unproven", "Not proven"),
+                                    ("incomplete_or_damaged", "Damaged or cut short"),
+                                    ("not_assessed", "Not assessed for this format")):
+            for strict, method, expected in ((True, "strict_file", ["Passed", whole]),
+                                             (False, "strict_audio_range", ["Refused", alone]), (False, "none", ["Refused", "None"])):
+                self.assertEqual(shown(completeness=completeness, strict=strict, method=method), ([words, *expected], []))
+        self.assertEqual(shown(completeness="incomplete_or_damaged", strict=True, method="strict_file", only_last_frame=True,
+                               repairable=True, findings=[
+                                   {"code": "partial_final_frame", "area": "audio", "detail": "has 9 of 417 bytes"}]),
+                         (["The last audio frame is incomplete", "Passed", whole],
+                          ["The last audio frame is incomplete. (has 9 of 417 bytes)",
+                           "A lossless repair is possible for this file."]))
+
+    def test_an_intact_range_in_a_refused_file_is_three_separate_answers(self):
+        """Real files from the integrity corpus: refused as a whole although the audio is intact, and accepted although cut."""
+        from library.tests import media_integrity_fixtures as fixtures
+        folder = self.dir / "corpus"
+        folder.mkdir()
+        fixtures.build(folder)
+        seen = set()
+        for path in sorted(p for p in folder.iterdir() if p.is_file()):
+            report = media_integrity.inspect(path)
+            if report.status != "inspected":
+                continue
+            _, answers, _ = integrity_checks.describe(json.loads(json.dumps(integrity_checks._kept(report))))
+            self.assertEqual(answers[1]["text"].startswith("Passed"), report.strict["verified"], path.name)
+            self.assertEqual(answers[2]["text"], integrity_checks._VERIFICATION[report.method][0], path.name)
+            seen.add((report.completeness, report.strict["verified"], report.method))
+        self.assertIn(("complete", False, "strict_audio_range"), seen)
+        self.assertIn(("incomplete_or_damaged", True, "strict_file"), seen)
 
 
 class CategoryButtonTests(_Checks):

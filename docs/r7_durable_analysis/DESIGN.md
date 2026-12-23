@@ -146,7 +146,7 @@ pattern accepts only `.service` and `.timer`).
 | B. Teach the updater `.path` | new protected runtime generation 17, signing, and its own qualification |
 
 **Proposed: A.** Files: a new `isadoraair-analyze.path`, and `isadoraair-analyze.service` with the two settings above. The
-timer stays at one minute in this release. Changing it to 15 minutes is a later release with evidence from both stations.
+timer stays at one minute in this release. Changing it needs evidence from both stations. (Decided 2026-12-22: 30 minutes ± 30 s, not the 15 minutes proposed here; see [ANALYSIS_JOBS.md](../ANALYSIS_JOBS.md).)
 
 ## 7. Track Detail
 
@@ -175,7 +175,7 @@ Recent Events, through the existing `emit_event`; events send no email.
 |---|---|---|
 | today | 1,440 | about 19 min |
 | this release (timer kept) | 1,440 | about 19 min |
-| later, 15-minute timer | 96 | about 1.3 min |
+| later, 15-minute timer (superseded: 30 minutes, about 48 starts) | 96 | about 1.3 min |
 
 Existing D4-P measurements (KOGR, one CPU): 4 min of music 0.8 s; 60 min 21 s; 120 min 27 s; peak memory about 245 MiB. The
 job adds four short statements per analysis. **WRJE has not been measured**; its start-up and decode times are to be taken

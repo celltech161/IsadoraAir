@@ -223,8 +223,9 @@ sudo rm /etc/systemd/system/isadoraair-analyze.path /etc/systemd/system/isadoraa
 
 ## 7. What completes R7
 
-r0172 is the implementation and its first production qualification. **R7 stays partly open until a 15-minute fallback timer
-has been qualified at both stations**, in a later release. Do not change the interval now. Collect:
+r0172 is the implementation and its first production qualification. **R7 stays partly open until the
+30-minute (± 30 s) fallback timer has been qualified at both stations** (decided 2026-12-22; it replaces the 15 minutes named
+here before). Do not change the interval now; [ANALYSIS_JOBS.md](../ANALYSIS_JOBS.md) says how it will be done. Collect:
 
 | Evidence | How | KOGR | WRJE |
 |---|---|---|---|
@@ -239,5 +240,5 @@ has been qualified at both stations**, in a later release. Do not change the int
 journalctl -u isadoraair-analyze.service --since yesterday --until today -o cat --no-pager | awk '/Consumed/{for(i=1;i<=NF;i++){if($i=="CPU")break; if($i~/^[0-9.]+ms$/)s+=$i/1000; else if($i~/^[0-9.]+min$/)s+=$i*60; else if($i~/^[0-9.]+s$/)s+=$i} n++} END{print n" runs, "s" CPU seconds"}'
 ```
 
-With 15 minutes, 96 instead of 1,440 timer runs a day are expected. A scheduled retry, a request that wakes nobody, and a
-lost wake-up may then wait up to 15 minutes.
+With 30 minutes, at most about 48 instead of 1,440 timer runs a day are expected. A scheduled retry, a request that wakes
+nobody, and a lost wake-up may then wait up to about 30 minutes.
