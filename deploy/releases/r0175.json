@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "release_id": "r0175",
+  "previous_release_id": "r0174",
+  "minimum_updater_protocol_version": 5,
+  "summary": "KanDrive road report for winter storms: snow and ice come before construction, the station's own counties first; stretches of the same highway and condition are read as one item; county lines are named as one place. No stretch or condition is left out. The new wording starts with the next scheduled road-condition run. No migration; restarts Gunicorn only. From r0174 only.",
+  "migrations_required": [],
+  "migration_compatibility": null,
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0174",
+  "protected_runtime": null
+}
