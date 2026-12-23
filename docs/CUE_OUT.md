@@ -2,8 +2,8 @@
 
 Roadmap 2.29. Analysis can set a Track's **Cue Out** where the final silence of its audio begins.
 
-**Nothing in playout uses Cue Out yet.** The engine, scheduler, log builder and hour refill do not read it: a Track still plays
-to the end of its file. The marker is information until a later release adds that behavior, with its own switch.
+By itself the marker is information: a Track plays to the end of its file unless the station has switched on
+[playout](#playout) as well.
 
 ## Settings
 
@@ -58,6 +58,35 @@ After giving way, a Cue Out stays there until the next analysis or recalculation
 
 "Plays to end" is a decision about the Track, not about one recording, so it survives new audio. For replaced audio, a
 protected Cue Out awaiting review does not stop the new Next Start from being stored, even if that lies behind it.
+
+## Playout
+
+The engine can end a Track at its Cue Out instead of the end of its file. That has its own switch, **off by default**, apart
+from the settings above, which only decide whether analysis *writes* Cue Outs:
+
+```
+PLAYOUT_CUE_OUT_ENABLED=True        # station .env; restart isadoraair-engine
+```
+
+`engine_state.json` shows what the running engine uses (`cue_out_playout`) and where each deck will end (`cue_out`).
+To go back, remove the line and restart the engine. No marker, waveform or file changes either way.
+
+At Cue Out the deck finishes exactly as at the end of its file: same completion, same next step, deck free. The segment
+records `cue_out` as its reason. Cue In, Next Start and Cue Out stay independent: Next Start alone decides when the following
+item starts; without one, it starts at Cue Out.
+
+A Track plays to the end of its **file** when
+
+- it has no Cue Out, or is locked to the end;
+- an automatic Cue Out is not proven to be from the present file (trusted waveform, same file witness, same audio);
+- an approved one is awaiting review, or was approved for audio that the present file is not proven to be;
+- it contradicts another cue point or the length of the file, or lies before the Next Start the engine has queued;
+- the operator seeks more than 0.5 s behind it;
+- the deck was started by a seek, resume or restart and the file is not FLAC, WAV or M4A: positions in the others are not
+  exact then;
+- anything goes wrong while reading it.
+
+`library/services/playout_end.py` decides this once per deck, while the file is opened under the publication locks.
 
 ## Saved form
 
