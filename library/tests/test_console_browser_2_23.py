@@ -717,6 +717,15 @@ class _ConsoleBrowserBase:
         sent = json.loads(self.posts[-1][1])
         self.assertAlmostEqual(sent["position"], 0.5 * DURATION, delta=DURATION / canvas["width"] + 0.01)
 
+    def test_without_next_start_the_countdown_ends_at_cue_out(self):
+        live = self.state["decks"]["A"]
+        live.update(next_start=None, cue_out=100.0)
+        page = self.open_console(self.superuser)
+        self.assertEqual(page.evaluate("deckState.A.localNextStart"), 100)
+        live["cue_out"] = None
+        page.evaluate("poll()")
+        page.wait_for_function("deckState.A.localNextStart === deckState.A.localDuration")
+
     # -- Codex Phase 1 P2: exception-safe, latest-request-wins feedback -------
     # Engine-command POSTs are replaced IN THE PAGE by deferred promises the
     # test resolves/rejects explicitly, in any order -- no real-network timing.
