@@ -295,6 +295,27 @@
 
       <div class="cat-form-two">
         <div class="cat-form-row">
+          <label for="fCueOutMode">Automatic Cue Out</label>
+          <select class="pl-select" id="fCueOutMode">
+            <option value="">Global default</option>
+            <option value="off">Off</option>
+            <option value="digital">Digital silence only</option>
+            <option value="threshold">Below threshold</option>
+          </select>
+        </div>
+        <div class="cat-form-row">
+          <label for="fCueOutThresh">Cue Out Threshold (dBFS)</label>
+          <input type="number" class="pl-input" id="fCueOutThresh" placeholder="Global default" min="-110" max="-60" step="1">
+        </div>
+      </div>
+      <div class="cat-form-hint">
+        Marks where the final silence of a track begins. The threshold (-110 to -60) is used only with Below threshold.
+        Changing either moves no cue point by itself: use Update Cue Points, or Reanalyze All Tracks for tracks not
+        analyzed since this setting was introduced. Playout does not use Cue Out yet.
+      </div>
+
+      <div class="cat-form-two">
+        <div class="cat-form-row">
           <label for="fRbdsPty">RBDS PTY Override</label>
           <select class="pl-select" id="fRbdsPty">
             {% for value, label in pty_choices %}
@@ -318,9 +339,9 @@
         <button type="button" class="pl-btn danger" id="deleteCategoryBtn" onclick="deleteCurrentCategory()" style="display:none;">Delete</button>
         <button type="button" class="pl-btn" onclick="newCategory()">Clear</button>
         <button type="button" class="pl-btn" id="reanalyzeCategoryBtn" onclick="reanalyzeCategoryTracks()" style="display:none;"
-                title="Fast-repicks cue points from every track's saved envelope data using the thresholds above. Any track whose JSON pre-dates envelope persistence auto-falls back to a full re-analyze in the background.">Update Cue Points</button>
+                title="Re-picks Cue In, Next Start and automatic Cue Out from every track's saved analysis using the settings above, without decoding. A track without a verified saved analysis is left unchanged and counted; use Reanalyze All Tracks for those.">Update Cue Points</button>
         <button type="button" class="pl-btn" id="reanalyzeAllBtn" onclick="reanalyzeAllTracks()" style="display:none;"
-                title="Decodes every track in this category again in the background: new waveforms, Cue In and Next Start. Slower than Update Cue Points; use it when the audio or the analysis method changed.">Reanalyze All Tracks</button>
+                title="Decodes every track in this category again in the background: new waveforms, Cue In, Next Start and automatic Cue Out. Slower than Update Cue Points; use it when the audio or the analysis method changed.">Reanalyze All Tracks</button>
       </div>
     </form>
 
@@ -408,6 +429,8 @@ function newCategory() {
   document.getElementById('fTitleSep').value = '';
   document.getElementById('fNextStartThresh').value = '';
   document.getElementById('fCueInThresh').value = '';
+  document.getElementById('fCueOutMode').value = '';
+  document.getElementById('fCueOutThresh').value = '';
   document.getElementById('fRbdsPty').value = '';
   document.getElementById('fRbdsPtyn').value = '';
   document.getElementById('deleteCategoryBtn').style.display = 'none';
@@ -434,6 +457,8 @@ function editCategory(id) {
   document.getElementById('fTitleSep').value = c.title_separation != null ? c.title_separation : '';
   document.getElementById('fNextStartThresh').value = c.next_start_threshold_db_override != null ? c.next_start_threshold_db_override : '';
   document.getElementById('fCueInThresh').value = c.cue_in_threshold_db_override != null ? c.cue_in_threshold_db_override : '';
+  document.getElementById('fCueOutMode').value = c.cue_out_mode_override || '';
+  document.getElementById('fCueOutThresh').value = c.cue_out_threshold_db_override != null ? c.cue_out_threshold_db_override : '';
   document.getElementById('fRbdsPty').value = c.rbds_pty_override != null ? c.rbds_pty_override : '';
   document.getElementById('fRbdsPtyn').value = c.rbds_ptyn || '';
   document.getElementById('deleteCategoryBtn').style.display = '';
@@ -484,6 +509,8 @@ async function saveCategory() {
     title_separation: document.getElementById('fTitleSep').value === '' ? null : parseFloat(document.getElementById('fTitleSep').value),
     next_start_threshold_db_override: document.getElementById('fNextStartThresh').value === '' ? null : parseFloat(document.getElementById('fNextStartThresh').value),
     cue_in_threshold_db_override: document.getElementById('fCueInThresh').value === '' ? null : parseFloat(document.getElementById('fCueInThresh').value),
+    cue_out_mode_override: document.getElementById('fCueOutMode').value || null,
+    cue_out_threshold_db_override: document.getElementById('fCueOutThresh').value === '' ? null : parseFloat(document.getElementById('fCueOutThresh').value),
     rbds_pty_override: document.getElementById('fRbdsPty').value === '' ? null : parseInt(document.getElementById('fRbdsPty').value),
     rbds_ptyn: document.getElementById('fRbdsPtyn').value.trim(),
   };
@@ -540,10 +567,9 @@ async function reanalyzeCategoryTracks() {
   const trackCount = c && c.track_count != null ? c.track_count : '?';
   if (!confirm(
     `Update cue points on every track in "${label}" (${trackCount} track(s))?\n\n` +
-    `Tracks with envelope data land instantly (seconds per hundred). ` +
-    `Tracks whose JSON pre-dates envelope persistence auto-queue for a ` +
-    `full re-analyze in the background -- those catch up over the next few ` +
-    `minutes. Manual intro/outro/hook marks are NOT touched either way.`
+    `This uses each track's saved analysis (seconds per hundred tracks). Tracks without a verified ` +
+    `one are left unchanged and counted; Reanalyze All Tracks renews them. Locked and historical cue points ` +
+    `are kept, and intro, outro and hook marks are not touched.`
   )) return;
 
   // Save first if the operator has unsaved threshold edits -- otherwise
@@ -573,7 +599,7 @@ async function reanalyzeAllTracks() {
   if (!confirm(
     `Reanalyze all ${count} track(s) in "${c ? c.code : 'this category'}"?\n\n` +
     `Every file is decoded again in the background, one at a time. A large category can take a long time. ` +
-    `Cue In and Next Start may change slightly; locked and historical cue points are kept, and ` +
+    `Cue In, Next Start and automatic Cue Out may change; locked and historical cue points are kept, and ` +
     `intro, outro and hook marks are not touched.\n\nThe settings on this page are saved first.`
   )) return;
   const btn = document.getElementById('reanalyzeAllBtn');
