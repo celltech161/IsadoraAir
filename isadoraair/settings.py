@@ -308,6 +308,13 @@ WEB_REQUESTS_INGEST_MAX_RESPONSE_BYTES = config(
 HOUR_REFILL_INSTALL_ARMED = config('HOUR_REFILL_INSTALL_ARMED', default=False, cast=bool)
 HOUR_REFILL_PSA_CATEGORY_ID = config('HOUR_REFILL_PSA_CATEGORY_ID', default='')
 
+# Roadmap 2.29 Cue Out: whether the engine ends a Track at its Cue Out instead of
+# the end of its file. Separate from the settings that decide whether analysis
+# writes Cue Outs. Set it only under an approved station rollout and restart the
+# engine; removing it and restarting restores the old behavior. No marker changes
+# either way. See docs/CUE_OUT.md.
+PLAYOUT_CUE_OUT_ENABLED = config('PLAYOUT_CUE_OUT_ENABLED', default=False, cast=bool)
+
 # Persistent (survives reboot, unlike /run's tmpfs) last-known-good
 # encoder configuration state -- see encoders/services/lkg.py. Contains
 # the exact rendered Liquidsoap script (with credentials embedded, since

@@ -71,7 +71,7 @@ from library.services.remote_dj_stats import (
 from library.services.remote_dj_quality import RemoteDJQualityTracker
 from library.services import audio_recovery
 from library.services import dst_fallback
-from library.services import media_publication, wx_alert_playout
+from library.services import media_publication, playout_end, wx_alert_playout
 from library.services import deck_fade
 from library.services.fade_to_stop import FadeToStopTransport
 from library.services import fade_to_stop_identity
@@ -928,6 +928,8 @@ CLAIM_CONTENTION_MAX_ATTEMPTS = 8
 CLAIM_CONTENTION_RETRY_MS = 300
 _TRANSIENT_LOCK_SQLSTATES = frozenset({"55P03", "40P01"})   # lock_not_available, deadlock_detected
 SILENCE_PRIME_SECONDS = 0.3
+# 2.29 Cue Out: how long after the running time of a Cue Out the live deck mixer has certainly mixed everything before it.
+CUE_OUT_MIXED_NS = 100 * Gst.MSECOND
 # Roadmap 1.21-B1: a fresh ordinary primed deck generation opened by an unattended automatic start must
 # dispatch its first real post-primer buffer within this many seconds of opening (the interval includes
 # the SILENCE_PRIME_SECONDS primer), or it is retired and its exact claimed occurrence is retried once in
@@ -1853,12 +1855,20 @@ def _vtt_num(value):
     return float(value)
 
 
-def _vtt_track_markers(track):
-    """vt_transition.Markers of a Track as stored (media positions)."""
+def _deck_end_seconds(deck):
+    """The media position where a deck ends: its Cue Out if it has one (2.29), else the stored length of the file."""
+    end = _vtt_num(getattr(deck, "cue_out_seconds", None))
+    return end if end is not None else (deck.track.duration_seconds or 0)
+
+
+def _vtt_track_markers(track, cue_out=None):
+    """vt_transition.Markers of a Track as stored (media positions). ``cue_out``: where an outgoing deck ends (2.29);
+    without a Next Start that is where the next item starts, as the end of the file is without one."""
+    next_start = _vtt_num(getattr(track, "next_start_seconds", None))
     return vt_transition.Markers(
         duration=_vtt_num(getattr(track, "duration_seconds", None)),
         cue_in=_vtt_num(getattr(track, "cue_in_seconds", None)),
-        next_start=_vtt_num(getattr(track, "next_start_seconds", None)),
+        next_start=_vtt_num(cue_out) if next_start is None else next_start,
         outro_starts=_vtt_num(getattr(track, "outro_starts_seconds", None)),
         intro_until=_vtt_num(getattr(track, "intro_until_seconds", None)),
     )
@@ -2106,6 +2116,10 @@ class Deck:
         # dispatch an air start.
         self.first_audio_attempt = 0
         self.first_audio_fenced = False
+        # Roadmap 2.29 Cue Out: the media position where this generation ends, or None for the end of the file
+        # (library.services.playout_end). ``cue_out_reached`` is set by the streaming thread, once.
+        self.cue_out_seconds = None
+        self.cue_out_reached = False
 
     def mark_milestone(self, name, *, state=None, now=None):
         current = time.monotonic() if now is None else now
@@ -8643,6 +8657,14 @@ class PlaybackEngine(FadeToStopTransport):
             self._write_now_playing(track)
             self._write_rbds_category_state(track)
 
+        # 2.29: where this generation ends. Read while the publication locks of this open are held, so it belongs to the
+        # audio opened below.
+        cue_out = self._cue_out_of(track)
+        if cue_out is not None and resume_position_ns is not None:
+            cue_out, reason = playout_end.after_seek(cue_out, resume_position_ns / Gst.SECOND, filepath)
+            if cue_out is None:
+                print(f"  [{slot}] Track {track.id} plays to the end of its file: {reason}")
+
         src = Gst.ElementFactory.make("filesrc", None)
         src.set_property("location", filepath)
 
@@ -8865,13 +8887,36 @@ class PlaybackEngine(FadeToStopTransport):
 
             return probe
 
+        # 2.29 Cue Out: this pad's segment turns a buffer's timestamp into its media position, also after a seek and behind
+        # the silence prime, and stands still while the deck does. No clock or position estimate is involved.
+        cue_out_ns = None if cue_out is None else int(round(cue_out * Gst.SECOND))
+        output_segment = None
+
+        def at_cue_out(buffer):
+            if output_segment is None or buffer is None or buffer.pts == Gst.CLOCK_TIME_NONE:
+                return False
+            position = output_segment.to_stream_time(Gst.Format.TIME, buffer.pts)
+            if position == Gst.CLOCK_TIME_NONE:
+                return False
+            length = buffer.duration if buffer.duration != Gst.CLOCK_TIME_NONE else 0
+            return position + length >= cue_out_ns and (
+                concat is None or concat.get_property("active-pad") == real_concat_sink)
+
         # Block EOS from reaching audiomixer. The streaming-thread probe only
         # records bounded state and hands completion to the GLib thread.
         def eos_probe(pad, info):
+            nonlocal output_segment
             if info.type & Gst.PadProbeType.BUFFER:
                 deck.mark_program_buffer(info.get_buffer())
+                if cue_out_ns is not None and not deck.cue_out_reached and at_cue_out(info.get_buffer()):
+                    # Audio keeps flowing until the deck is retired: if that ever fails, the file simply plays on.
+                    deck.cue_out_reached = True
+                    deck.mark_milestone("CUE_OUT_REACHED")
+                    GLib.idle_add(self._on_deck_cue_out, deck)
                 return Gst.PadProbeReturn.OK
             event = info.get_event()
+            if cue_out_ns is not None and event is not None and event.type == Gst.EventType.SEGMENT:
+                output_segment = event.parse_segment().copy()
             if event is not None and event.type == Gst.EventType.EOS:
                 deck.mark_milestone("E_DECK_GHOST_SRC_EOS")
                 deck.mark_milestone("F_EOS_PROBE_ENTERED")
@@ -9016,6 +9061,7 @@ class PlaybackEngine(FadeToStopTransport):
         )
         deck.probe_handles = probe_handles
         deck.signal_handles = signal_handles
+        deck.cue_out_seconds = cue_out
         deck.occurrence_order = self._assign_occurrence_order(
             log_item, continuation=continuation_reason is not None or reopen
         )
@@ -9852,7 +9898,7 @@ class PlaybackEngine(FadeToStopTransport):
         return True
 
     @staticmethod
-    def _sanitize_resume_position(log_item, saved_position):
+    def _sanitize_resume_position(log_item, saved_position, cue_out=None):
         """Return a conservative, bounded seek target for one occurrence.
 
         The last snapshot is already at most one 250 ms poll old during a
@@ -9867,6 +9913,9 @@ class PlaybackEngine(FadeToStopTransport):
         recovered position.  What automation does after recovery remains the
         engine's normal next-start logic.  An unknown duration means no safe
         bound exists and fails safely to the same item at zero.
+
+        ``cue_out`` (2.29) ends the media earlier: a position in the tail
+        behind it resumes just before it, so the item finishes at once.
         """
         try:
             saved = float(saved_position)
@@ -9883,12 +9932,13 @@ class PlaybackEngine(FadeToStopTransport):
         if duration is None or not math.isfinite(duration) or duration <= 0:
             return 0.0, "same_item_zero_missing_duration"
 
-        latest_safe = max(0.0, duration - RESUME_END_GUARD_SECONDS)
+        ends_at_cue_out = cue_out is not None and cue_out < duration
+        latest_safe = max(0.0, (cue_out if ends_at_cue_out else duration) - RESUME_END_GUARD_SECONDS)
         wanted = max(0.0, saved - RESUME_REPLAY_OVERLAP_SECONDS)
         target = min(wanted, latest_safe)
         reason = "saved_position_with_overlap"
         if target < wanted:
-            reason = "clamped_before_media_end"
+            reason = "clamped_before_cue_out" if ends_at_cue_out else "clamped_before_media_end"
         return round(target, 3), reason
 
     def _legacy_resume_candidate(self, data):
@@ -10073,7 +10123,7 @@ class PlaybackEngine(FadeToStopTransport):
                 "saved_position", candidate.get("position")
             )
             target, position_policy = self._sanitize_resume_position(
-                item, saved_position
+                item, saved_position, self._cue_out_of(item.track)
             )
             capture_kind = (
                 "graceful_shutdown"
@@ -11499,7 +11549,7 @@ class PlaybackEngine(FadeToStopTransport):
                 record.outro_reason = record.outro_reason or "timing_unverified"
                 self._vtt_release(record, "timing_unverified")
             return
-        markers = _vtt_track_markers(deck.track)
+        markers = _vtt_track_markers(deck.track, getattr(deck, "cue_out_seconds", None))
         next_start = vt_transition.effective_next_start(markers)
         if next_start is None or vt_transition.effective_cue_in(markers) is None:
             if record is not None:
@@ -13180,7 +13230,8 @@ class PlaybackEngine(FadeToStopTransport):
         segue_ns = now_ns + lead_ns
         a_seg = None
         if outgoing is not None and not (record is not None and record.outgoing_ended):
-            out_next = vt_transition.effective_next_start(_vtt_track_markers(outgoing.track))
+            out_next = vt_transition.effective_next_start(
+                _vtt_track_markers(outgoing.track, getattr(outgoing, "cue_out_seconds", None)))
             if out_next is not None and self._vtt_media_zero_ns(outgoing) is not None:
                 # Exact mapping only (B5): the ordinary trigger fires about C
                 # before A_seg -- land exactly when that is still ahead.
@@ -19645,7 +19696,7 @@ class PlaybackEngine(FadeToStopTransport):
 
         next_start = track.next_start_seconds
         if next_start is None:
-            next_start = track.duration_seconds or 0
+            next_start = _deck_end_seconds(leading)
 
         # Sanity: position must be reasonable (> 5s, < track duration + buffer)
         max_pos = (track.duration_seconds or 3600) + 10
@@ -19720,6 +19771,42 @@ class PlaybackEngine(FadeToStopTransport):
 
         self._write_state()
         return True
+
+    def _cue_out_of(self, track):
+        """Where playout ends this Track (2.29), or None for the end of its file. Never prevents the deck from opening."""
+        if not playout_end.enabled():
+            return None
+        try:
+            end, reason = playout_end.resolve(track)
+        except Exception as exc:  # noqa: BLE001 -- doubt means the end of the file
+            end, reason = None, f"its Cue Out could not be read: {exc!r}"
+        if end is None and reason != "no Cue Out":
+            print(f"  Track {track.id} plays to the end of its file: {reason}")
+        return end
+
+    @_glib_safe(default_return=False)
+    def _on_deck_cue_out(self, deck):
+        """This generation reaches its Cue Out (2.29): finish it exactly as the end of its file would.
+
+        The deck delivers audio ahead of the mixer, so the end waits until the mixer has passed Cue Out as well. Whichever of Cue Out, EOS, error, Eject, Start Next, fade or watchdog claims the completion first wins."""
+        if deck.finished or deck.retirement_started or self._deck_bin_map.get(id(deck.pipeline)) is not deck:
+            return
+        if deck.paused:
+            # Pause came first and stays a pause. Resume opens a new generation at this position, which ends at once.
+            return
+        if deck.gated_seek is not None or getattr(deck, "admission_state", None) in ("preparing", "scheduled"):
+            deck.cue_out_reached = False         # not on air yet: the next buffer decides again
+            return
+        left_ns = self._vtt_running_for_media(deck, deck.cue_out_seconds) + CUE_OUT_MIXED_NS - self._vt2_running_ns()
+        if left_ns > 0:
+            GLib.timeout_add(int(left_ns // Gst.MSECOND) + 1, self._on_deck_cue_out, deck)
+            return
+        if not deck.claim_completion("cue_out"):
+            deck.mark_milestone("I_DUPLICATE_COMPLETION_IGNORED")
+            return
+        deck.mark_milestone("I_CUE_OUT_ACCEPTED")
+        print(f"  [{deck.slot}] Cue Out at {deck.cue_out_seconds:.1f}s on {_deck_air_label(deck)} {_deck_identifiers(deck)}")
+        self._handle_deck_finished(deck)
 
     @_glib_safe(default_return=False)
     def _on_deck_eos_probed(self, deck_bin, expected_deck=None):
@@ -20387,7 +20474,7 @@ class PlaybackEngine(FadeToStopTransport):
                 if lt is None:
                     continue
                 lpos = self._get_deck_position(d)
-                l_effective = lt.next_start_seconds if lt.next_start_seconds is not None else (lt.duration_seconds or 0)
+                l_effective = lt.next_start_seconds if lt.next_start_seconds is not None else _deck_end_seconds(d)
                 etas.append(max(0.0, l_effective - lpos))
             except Exception as exc:
                 print(f"  _leading_deck_eta_seconds: failed reading deck {slot} (non-fatal, skipping): {exc}")
@@ -20692,6 +20779,8 @@ class PlaybackEngine(FadeToStopTransport):
                     "position": round(pos, 1),
                     "duration": t.duration_seconds or 0,
                     "next_start": t.next_start_seconds,
+                    # 2.29: where this deck ends, None for the end of the file.
+                    "cue_out": _vtt_num(getattr(deck, "cue_out_seconds", None)),
                     "cue_in": t.cue_in_seconds or 0,
                     "category": t.category.code if t.category else "",
                     "format": t.format or "",
@@ -20777,6 +20866,7 @@ class PlaybackEngine(FadeToStopTransport):
                     if getattr(self, "_schedule_authority_cache", None) is not None
                     else None
                 ),
+                "cue_out_playout": playout_end.enabled(),
                 "manual_mode": self.manual_mode,
                 "manual_from_mic": self._manual_from_mic,
                 # Cached from the last mic/PTT transition (see

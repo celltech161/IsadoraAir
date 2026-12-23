@@ -5084,7 +5084,7 @@ function renderDeckLive(slot, deck, transport) {
 
   st.localPosition = deck.position || 0;
   st.localDuration = deck.duration || 0;
-  st.localNextStart = deck.next_start || st.localDuration;
+  st.localNextStart = deck.next_start || deck.cue_out || st.localDuration;
   st.lastPollTime = Date.now();
 }
 

@@ -569,6 +569,9 @@ def configure_settings(namespace_settings, environ=None):
         environ[name] = ""
     namespace_settings["HOUR_REFILL_INSTALL_ARMED"] = False
     environ["HOUR_REFILL_INSTALL_ARMED"] = "false"
+    # A station's playout switch must not change what the engine tests mean; tests that need it override it.
+    namespace_settings["PLAYOUT_CUE_OUT_ENABLED"] = False
+    environ["PLAYOUT_CUE_OUT_ENABLED"] = "false"
     for name, filename in SOCKET_SETTINGS.items():
         configured = namespace_settings.get(name)
         if name in NEVER_INHERITED_SOCKETS and configured:
