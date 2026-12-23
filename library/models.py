@@ -182,6 +182,9 @@ class CategoryKind(models.Model):
 
 #: Values of Category.analysis_backend; library.services.analysis_backend resolves them.
 ANALYSIS_BACKEND_CHOICES = [("legacy", "Legacy"), ("d4p", "D4-P")]
+#: Automatic Cue Out (library.services.cue_out).
+CUE_OUT_MODE_CHOICES = [("off", "Off"), ("digital", "Digital silence only"), ("threshold", "Below threshold")]
+CUE_OUT_THRESHOLD_VALIDATORS = [MinValueValidator(-110), MaxValueValidator(-60)]
 
 
 class Category(models.Model):
@@ -231,6 +234,20 @@ class Category(models.Model):
                    "global. Same reasoning as Next Start Threshold above -- "
                    "quiet material needs a quieter threshold, otherwise the "
                    "cue-in lands too far into the intro.",
+    )
+    cue_out_mode_override = models.CharField(
+        max_length=10, null=True, blank=True, default=None, choices=CUE_OUT_MODE_CHOICES,
+        verbose_name="Automatic Cue Out",
+        help_text="Override: whether analysis sets Cue Out where the final silence of a track in this category "
+                   "begins. Blank = use the global Analysis Configuration. Changing it moves no cue point by itself: "
+                   "use Update Cue Points or Reanalyze.",
+    )
+    cue_out_threshold_db_override = models.FloatField(
+        null=True, blank=True, validators=CUE_OUT_THRESHOLD_VALIDATORS,
+        verbose_name="Cue Out Threshold (dBFS)",
+        help_text="Override: audio that stays at or below this level to the end of the file counts as silence, -110 to "
+                   "-60. Used only when the automatic Cue Out in effect is Below threshold. Blank = use the global "
+                   "threshold.",
     )
     analysis_backend = models.CharField(
         max_length=8, null=True, blank=True, default=None,
@@ -1241,6 +1258,19 @@ class AnalysisConfig(models.Model):
         default=0.1,
         verbose_name="Cue In minimum (seconds)",
         help_text="Cue-in values smaller than this are treated as 0.",
+    )
+    cue_out_mode = models.CharField(
+        max_length=10, default="off", choices=CUE_OUT_MODE_CHOICES,
+        verbose_name="Automatic Cue Out",
+        help_text="Whether D4-P analysis sets Cue Out where the final silence of a track begins. Digital silence only: the "
+                   "tail holds no sound at all. Below threshold: every sample of the tail is at or below the Cue Out "
+                   "threshold.",
+    )
+    cue_out_threshold_db = models.FloatField(
+        default=-90.0, validators=CUE_OUT_THRESHOLD_VALIDATORS,
+        verbose_name="Cue Out threshold (dBFS)",
+        help_text="-110 to -60. Used only with Below threshold. Measured on sample peaks in either channel, not on the "
+                   "RMS level the other two thresholds use.",
     )
     analysis_sample_rate = models.PositiveIntegerField(
         default=4410,

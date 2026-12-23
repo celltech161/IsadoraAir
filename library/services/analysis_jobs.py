@@ -24,7 +24,7 @@ from django.db.models.functions import Least
 from django.utils import timezone
 
 from library.models import AnalysisConfig, Track, TrackAnalysisJob
-from library.services import analysis_backend, audio_identity, cue_markers, integrity_checks, waveform_cache
+from library.services import analysis_backend, audio_identity, cue_markers, cue_out, integrity_checks, waveform_cache
 
 logger = logging.getLogger(__name__)
 S, O = TrackAnalysisJob.State, TrackAnalysisJob.Origin
@@ -166,10 +166,12 @@ def analysis_values(config: AnalysisConfig, category) -> tuple:
                                      category.cue_in_threshold_db_override)
 
 
-def configuration(values, category) -> dict:
+def configuration(values, category, config=None) -> dict:
+    """``config``: the AnalysisConfig, when the caller has it already."""
     names = ("sample_rate", "window_seconds", "waveform_points", "next_start_db", "cue_in_db", "cue_in_min_seconds")
     return {"backend": analysis_backend.resolve(category.analysis_backend if category else None),
-            **{name: float(value) for name, value in zip(names, values)}}
+            **{name: float(value) for name, value in zip(names, values)},
+            **cue_out.job_settings(cue_out.settings_for(category, config))}
 
 
 def _same_file(a, b) -> bool:
@@ -209,6 +211,19 @@ def analyzed_since(track, values, config, requested_at) -> bool:
     except LookupError:
         return False
     row = cue_markers.snapshot(track.pk)
+    # The job's own settings, as the analysis would use them. The tail table must answer them, or the work is not done.
+    settings = (config.get("cue_out", cue_out.OFF), config.get("cue_out_db"))
+    if config.get("cue_out_detector", cue_out.VERSION) != cue_out.VERSION:
+        return False
+    identity = payload["audio_identity"]
+    proposed = cue_out.calculation(payload.get("tail"), identity, settings)
+    if not proposed and config["backend"] == "d4p":
+        return False
+    if row is not None and cue_markers.protection_of(cue_markers.CUE_OUT, row) not in cue_markers.PROTECTED:
+        left = cue_markers.calculated_cue_out(row, row, proposed, media_replaced=False, duration=payload["analysis_duration"],
+                                              audio_revision=audio_identity.revision(identity))
+        if not cue_markers._same(left, row[cue_markers.CUE_OUT]):
+            return False
     return row is not None and all(
         value is None or cue_markers._same(row[name], value)
         or cue_markers.protection_of(name, row) in cue_markers.PROTECTED
@@ -243,7 +258,9 @@ def _needs_another_look(job, config) -> bool:
     current = audio_identity.stat_source(job.track.filepath)
     if not _same_file(job.source, current):
         return _quiet(current)
-    return job.configuration != configuration(analysis_values(config, category), category)
+    # Another Cue Out setting is no reason: it changes markers only when an operator asks, and mends no failure.
+    return cue_out.without_job_settings(job.configuration) != cue_out.without_job_settings(
+        configuration(analysis_values(config, category), category, config))
 
 
 # ------------------------------------------------------------------ attempts (the worker only)
@@ -267,7 +284,8 @@ def claim() -> TrackAnalysisJob | None:
         track = Track.objects.select_related("category").filter(pk=job.track_id).first()
         if track is not None:
             job.source = audio_identity.stat_source(track.filepath)
-            job.configuration = configuration(analysis_values(AnalysisConfig.load(), track.category), track.category)
+            config = AnalysisConfig.load()
+            job.configuration = configuration(analysis_values(config, track.category), track.category, config)
             job.backend = job.configuration["backend"]
         job.save(update_fields=["state", "attempt_token", "attempt_serial", "attempts", "started_at", "finished_at",
                                 "next_attempt_at", "stage", "source", "configuration", "backend"])

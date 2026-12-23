@@ -7,7 +7,7 @@ import time
 from django.db import DatabaseError, ProgrammingError, connection
 
 from library.models import AnalysisConfig, Track, TrackAnalysisJob, TrackIntegrityCheck
-from library.services import analysis_jobs as jobs, audio_identity, integrity_checks, media_publication
+from library.services import analysis_jobs as jobs, audio_identity, cue_out, integrity_checks, media_publication
 
 LOCK = (0x414E4C5A, 1)                                   # "ANLZ"; a PostgreSQL session advisory lock
 #: After this the worker hands over to a new process, which runs the code installed by then.
@@ -93,8 +93,9 @@ class _Worker:
             return
         media_publication.recover_all(prune=False)       # an interrupted delivery does not wait for the batch
         operator = job.origin == jobs.O.OPERATOR
-        values = jobs.analysis_values(AnalysisConfig.load(), track.category)
-        config = jobs.configuration(values, track.category)
+        settings = AnalysisConfig.load()
+        values = jobs.analysis_values(settings, track.category)
+        config = jobs.configuration(values, track.category, settings)
         source = audio_identity.stat_source(track.filepath)
         TrackAnalysisJob.objects.filter(pk=job.pk).update(source=source, configuration=config,
                                                           backend=config["backend"])
@@ -115,7 +116,8 @@ class _Worker:
         try:
             outcome = analyze_tracks.analyze_one_track(
                 row, values, analyze_tracks.get_waveforms_dir(), operator,
-                existing_artist_names_casefolded=self.names, on_stage=lambda name: jobs.set_stage(job, name), **extra)
+                existing_artist_names_casefolded=self.names, on_stage=lambda name: jobs.set_stage(job, name),
+                cue_out_settings=cue_out.settings_for(track.category, settings), **extra)
         except Exception as exc:                         # one Track's fault never ends the queue
             if not connection.is_usable():
                 raise                                    # the lock went with the connection; the next run recovers
