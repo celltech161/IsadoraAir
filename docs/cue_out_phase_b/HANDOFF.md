@@ -3,6 +3,12 @@
 Detection, configuration and marker integration. **No playout change.** Baseline r0174 (`0c25b07`), on the accepted Phase A
 investigation (`8a53201`). Operation and rules: [CUE_OUT.md](../CUE_OUT.md).
 
+> **Correction after the independent review (B1).** An analysis that found exactly the position a Track already had left the
+> old record when the audio had been replaced outside the guarded publisher, or when an operator had set and then unlocked
+> that position. Both now become automatic for the current audio (`cue_markers.restates_cue_out`), and a waiting job is not
+> counted as answered until then. Repeating a calculation on the same audio still changes nothing. The accepted commits
+> were carried onto r0175 unchanged; hashes below are those of the reviewed branch.
+
 ## What changed
 
 | File | Change |

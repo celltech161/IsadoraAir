@@ -44,6 +44,7 @@ nothing and never sets a Cue Out.
 | Situation | Result |
 |---|---|
 | analysis finds an ending | an unlocked Cue Out, shown as **Auto** |
+| analysis finds the position the Track already has | nothing, if it is recorded as calculated from this audio. Otherwise (other audio before, or a value an operator unlocked) it becomes **Auto** for this audio |
 | analysis finds none, or the setting is Off | an earlier *automatic* Cue Out is cleared. One an operator typed and unlocked stays |
 | the saved analysis cannot answer | unchanged |
 | locked, approved or historical value | kept |

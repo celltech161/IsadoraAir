@@ -533,6 +533,67 @@ class StationTests(Station, TestCase):
             media_replaced=True, duration=12).ok)
         self.assertEqual(self.display(), "plays_to_end")
 
+    # -------------------------------------------------- the same position, calculated again
+
+    def other_sound(self):
+        """Other audio in the same file, ending at the same place, put there without the guarded publisher."""
+        write(self.path, np.concatenate([tone(8, -20, hz=700), silence(4)]), RATE, 2, "-sample_fmt", "s32")
+
+    def test_the_same_position_in_replaced_audio_belongs_to_the_new_audio(self):
+        old = self.analyze().audio_revision
+        before = self.row()
+        self.other_sound()
+        new = self.analyze().audio_revision
+        after = self.row()
+        self.assertNotEqual(old, new)
+        self.assertEqual((after.cue_out_seconds, self.entry()["audio_revision"], self.entry()["source"], self.display()),
+                         (before.cue_out_seconds, new, "analysis", "auto"))
+        self.assertEqual(after.cue_marker_revision, before.cue_marker_revision + 1)
+        for again in (self.analyze, self.repick):
+            again()
+            self.assertEqual(self.row().cue_marker_revision, after.cue_marker_revision)
+        with override_settings(TRACK_ANALYSIS_BACKEND="legacy"):           # cannot tell, but knows it is the same audio
+            self.analyze()
+        self.assertEqual(self.row().cue_out_seconds, before.cue_out_seconds)
+
+    def test_a_calculation_takes_over_an_unlocked_position_it_agrees_with(self):
+        self.analyze()
+        value = self.row().cue_out_seconds
+        self.setting("off")
+        self.repick()
+        self.assertIsNone(self.row().cue_out_seconds)
+        self.setting("threshold")
+        for recalculate in (self.analyze, self.repick):
+            for typed in ([value + 1, value], [value]):                    # typed, and only locked where it stood
+                for position in typed:
+                    self.edit(cue_out_seconds=position)
+                recalculate()
+                self.assertEqual(self.entry()["protection"], "locked")
+                self.edit(unlock=[OUT])
+                history, revision = cue_markers.approval_history(self.entry()), self.row().cue_marker_revision
+                self.assertEqual((self.display(), history[-1]["value"]), ("unlocked_operator", value))
+                recalculate()
+                entry = self.entry()
+                self.assertEqual((self.row().cue_out_seconds, entry["protection"], entry["source"], self.display()),
+                                 (value, "unlocked", "analysis", "auto"))
+                self.assertEqual(entry["audio_revision"], audio_identity.revision(self.cache()["audio_identity"]))
+                self.assertEqual(cue_markers.approval_history(entry), history)
+                self.assertEqual(self.row().cue_marker_revision, revision + 1)
+                recalculate()
+                self.assertEqual(self.row().cue_marker_revision, revision + 1)
+        self.setting("off")
+        self.repick()
+        self.assertIsNone(self.row().cue_out_seconds)                      # automatic, so switching off clears it
+
+    def test_an_edit_before_the_calculation_is_applied_still_wins_at_the_same_position(self):
+        self.analyze()
+        row = self.row()
+        self.edit(cue_out_seconds=row.cue_out_seconds)
+        result = cue_markers.apply_calculation(self.track.pk, {OUT: row.cue_out_seconds}, audio_revision="f" * 64,
+                                               basis_revision=row.cue_marker_revision)
+        self.assertFalse(result.ok)
+        self.assertEqual(self.entry()["protection"], "locked")
+
     def test_synchronous_import_of_replaced_audio(self):
         self.analyze()
         self.audio(self.path, 5)
@@ -618,6 +679,22 @@ class StationTests(Station, TestCase):
         self.analyze()
         self.edit(cue_out_seconds=9.0)
         self.assertTrue(self.settled())                                    # protected: nothing would change
+
+    def test_a_job_is_not_satisfied_while_the_same_position_has_another_origin(self):
+        self.analyze()
+        self.edit(cue_out_seconds=self.row().cue_out_seconds)
+        self.assertTrue(self.settled())                                    # locked: an analysis would change nothing
+        self.edit(unlock=[OUT])
+        self.assertFalse(self.settled())
+        self.analyze()
+        self.assertTrue(self.settled())
+        state = self.row().cue_marker_state
+        state[OUT]["audio_revision"] = "0" * 64                            # calculated for the audio before this one
+        with cue_markers._authorized():
+            Track.objects.filter(pk=self.track.pk).update(cue_marker_state=state)
+        self.assertFalse(self.settled())
+        self.analyze()
+        self.assertTrue(self.settled())
 
     def test_legacy_requests_do_not_wait_for_evidence_legacy_never_has(self):
         with override_settings(TRACK_ANALYSIS_BACKEND="legacy"):

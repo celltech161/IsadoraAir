@@ -294,6 +294,14 @@ def calculated_cue_out(row, final: dict, values: dict, *, media_replaced, audio_
     return give_way(value, final, duration) if automatic else value
 
 
+def restates_cue_out(row, values: dict, audio_revision) -> bool:
+    """A calculated position equal to the stored one is still news if the stored one is not already recorded as calculated
+    from this audio: it was calculated for the audio before, or an operator set it and has unlocked it since."""
+    entry = (row.get("cue_marker_state") or {}).get(CUE_OUT)
+    return values.get(CUE_OUT) is not None and not (
+        automatic_cue_out(row) and not entry.get("unlocked_at") and entry.get("audio_revision") == audio_revision)
+
+
 # ------------------------------------------------------------------ results
 
 @dataclass
@@ -705,15 +713,14 @@ def apply_calculation(track_id, values: dict, *, basis_revision, source=SOURCE_A
             if protection not in PROTECTED:
                 value = calculated_cue_out(row, final, values, media_replaced=media_replaced,
                                            audio_revision=audio_revision, duration=limit)
-                if not _same(row[CUE_OUT], value):
+                moved = not _same(row[CUE_OUT], value)
+                if moved:
                     new_values[CUE_OUT] = final[CUE_OUT] = value
                     result.changed[CUE_OUT] = [row[CUE_OUT], value]
+                if moved or (value is not None and (media_replaced or restates_cue_out(row, values, audio_revision))):
                     state[CUE_OUT] = _with_history(
                         {"protection": UNLOCKED, "source": source, "set_at": _now_iso(now), "set_by": who,
                          "audio_revision": audio_revision}, state.get(CUE_OUT))
-                elif value is not None and media_replaced:
-                    state[CUE_OUT] = {**state[CUE_OUT], "source": source, "set_at": _now_iso(now), "set_by": who,
-                                      "audio_revision": audio_revision}
             elif values.get(CUE_OUT) is not None and CUE_OUT not in result.review:
                 result.preserved[CUE_OUT] = protection
         # A position awaiting review was chosen for other audio: it cannot contradict this audio's markers.

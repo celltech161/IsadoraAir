@@ -220,9 +220,11 @@ def analyzed_since(track, values, config, requested_at) -> bool:
     if not proposed and config["backend"] == "d4p":
         return False
     if row is not None and cue_markers.protection_of(cue_markers.CUE_OUT, row) not in cue_markers.PROTECTED:
+        revision = audio_identity.revision(identity)
         left = cue_markers.calculated_cue_out(row, row, proposed, media_replaced=False, duration=payload["analysis_duration"],
-                                              audio_revision=audio_identity.revision(identity))
-        if not cue_markers._same(left, row[cue_markers.CUE_OUT]):
+                                              audio_revision=revision)
+        if not cue_markers._same(left, row[cue_markers.CUE_OUT]) or (
+                left is not None and cue_markers.restates_cue_out(row, proposed, revision)):
             return False
     return row is not None and all(
         value is None or cue_markers._same(row[name], value)
