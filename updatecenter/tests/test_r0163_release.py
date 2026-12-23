@@ -51,6 +51,7 @@ MIGRATIONS = ("aircheck.0007_manualrecordingissueacknowledgement", "library.0108
 BASELINE_MIGRATIONS = (("aircheck", "0006_scheduled_recording"), ("library", "0107_remove_track_file_hash"))
 # Migrations introduced by later releases. They are not part of r0163's contract and are not applied at its baseline.
 LATER_MIGRATIONS = (("library", "0109_mediapublicationreceipt"), ("library", "0110_category_analysis_backend"),
+                    ("library", "0111_trackanalysisjob"),
                     ("weather", "0010_weatherconfig_iweather_alerts"),
                     ("weather", "0011_iweather_observations_identity"),
                     ("weather", "0012_weatherconfig_nws_alerts_enabled"),

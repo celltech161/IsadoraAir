@@ -135,7 +135,8 @@ class SignedPolicyStillAuthorizesThemTests(SimpleTestCase):
     def test_the_four_templates_were_the_only_deploy_unit_changes(self):
         changed = git("diff", "--name-only", R0152, "--", "deploy").decode().split()
         units = sorted(p for p in changed if re.fullmatch(r"deploy/[^/]+\.(service|timer|path)", p))
-        self.assertEqual(units, sorted(f"deploy/{u}" for u in UNITS))
+        # r0172 adds the analyzer's watcher, which an operator installs by hand; the updater does not manage .path units.
+        self.assertEqual(units, sorted([f"deploy/{u}" for u in UNITS] + ["deploy/isadoraair-analyze.path"]))
 
 
 class ReconcileUnderGenerationSixteenTests(SimpleTestCase):
