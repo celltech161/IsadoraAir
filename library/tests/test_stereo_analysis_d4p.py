@@ -59,7 +59,8 @@ class MediaTests(SimpleTestCase):
                 digest = hashlib.sha256()
 
                 def capture(windows, block):
-                    digest.update(block)
+                    if windows.kept is not None:          # what was decoded, not its second measurement
+                        digest.update(block)
                     windows_add(windows, block)
 
                 with patch.object(stereo_analysis._StereoWindows, "add", capture), patch.object(
@@ -70,7 +71,7 @@ class MediaTests(SimpleTestCase):
                 self.assertEqual(digest.digest(), hashlib.sha256(expected).digest())
                 self.assertEqual(result.stereo_frames, len(expected) // 4)
                 self.assertEqual((result.samples_left, result.samples_right),
-                                 analyze_tracks.compute_stereo_waveform(expected, *CFG[:3]))
+                                 analyze_tracks.compute_stereo_waveform(expected, 4410, 0.01, 1000))
                 self.assertEqual(result.strategy == "single", single)
                 self.assertEqual(decode.call_count + separate.call_count, 1 if single else 2)
 
@@ -120,7 +121,7 @@ class MediaTests(SimpleTestCase):
         path = make_audio(self.root / "audio.flac", "-ar", "48000")
         cfg = (4410, 0.05, 12)
         witness = audio_identity.stat_source(path)
-        for extra, accepted in ((0, True), (661, True), (-661, True), (662, False), (-662, False)):
+        for extra, accepted in ((0, True), (308, True), (-308, True), (309, False), (-309, False)):
             with self.subTest(extra=extra):
                 def decode(source, fd, sample_rate, stream, windows, deadline, native):
                     native.add(bytes(48000 * audio_identity.BYTES_PER_FRAME))
@@ -132,7 +133,7 @@ class MediaTests(SimpleTestCase):
                             stereo_analysis.analyze(path, witness, *cfg)
                         continue
                     result = stereo_analysis.analyze(path, witness, *cfg)
-                width = int(cfg[0] * cfg[1])
+                width = 44                               # 10 ms: the audio is one second long
                 self.assertEqual(result.identity["sample_rate"], 48000)
                 self.assertEqual(result.stereo_frames, 4410 + extra)
                 self.assertNotEqual(result.stereo_frames % width, 0)
@@ -249,7 +250,12 @@ class PublicationTests(TransactionTestCase):
         self.assertTrue(current.trusted, current)
         self.assertEqual(current.payload["schema_version"], 3)
         self.assertEqual(current.payload["analysis"]["envelope_method"], "stereo_m2_v1")
-        self.assertEqual(previous.payload["samples_left"], current.payload["samples_left"])
+        # The same display calculation on both backends; D4-P's window is shorter for short audio.
+        pcm = analyze_tracks.decode_audio_to_pcm_stereo(self.path, CFG[0])
+        for payload, window in ((previous.payload, 0.05), (current.payload, 0.01)):
+            self.assertEqual(payload["analysis"]["window_seconds"], window)
+            self.assertEqual((payload["samples_left"], payload["samples_right"]),
+                             analyze_tracks.compute_stereo_waveform(pcm, CFG[0], window, CFG[2]))
         for payload in (previous.payload, current.payload):
             self.assertEqual(
                 analyze_tracks.repick_from_payload(payload, *CFG[3:]),

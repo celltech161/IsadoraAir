@@ -94,12 +94,13 @@ class Prepared:
     witness: dict
     started_ns: int
     backend: str
-    parameters: tuple                    # analysis sample rate, window seconds, waveform points
+    parameters: tuple                    # the configured analysis sample rate, window seconds and waveform points
     times: list = field(repr=False)
     envelope_db: list = field(repr=False)
     samples_left: list = field(repr=False)
     samples_right: list = field(repr=False)
     identity: dict = field(repr=False)
+    window_seconds: float | None = None  # the window used, when D4-P chose a shorter one for short audio
     prior: dict | None = None            # witness of the file it replaces, taken before preparation
     prior_track_id: int | None = None
     prior_digest: str | None = None
@@ -382,7 +383,7 @@ def _decode(staged: Path, dest: Path, parameters, backend) -> Prepared:
         except stereo_analysis.AnalysisFailed as exc:
             raise PublicationFailed("validation", f"the audio did not decode cleanly: {exc}") from exc
         times, levels, left, right = result.times, result.envelope_db, result.samples_left, result.samples_right
-        identity = result.identity
+        identity, window = result.identity, result.window_seconds
     elif backend == "legacy":
         try:
             identity = audio_identity.compute(staged)
@@ -398,7 +399,8 @@ def _decode(staged: Path, dest: Path, parameters, backend) -> Prepared:
         raise PublicationFailed("validation", "the audio is too short or its decoded length is inconsistent")
     if not audio_identity.same_witness(witness, audio_identity.stat_source(staged)):
         raise PublicationFailed("validation", "the staged file changed while it was validated")
-    return Prepared(dest, staged, witness, started_ns, backend, parameters, times, levels, left, right, identity)
+    return Prepared(dest, staged, witness, started_ns, backend, parameters, times, levels, left, right, identity,
+                    window_seconds=window)
 
 
 def _prepare(source, dest: Path, folder: Path, *, mtime_after_ns=None) -> Prepared:

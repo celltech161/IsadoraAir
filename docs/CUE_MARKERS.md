@@ -182,7 +182,7 @@ Version 2 adds the following to the legacy fields, which are kept for existing r
 * `audio_identity` (or `null` when it couldn't be established);
 * `source`, the witness of the file the identity came from: path, device, inode, size,
   `mtime_ns` and `ctime_ns`;
-* `analysis`: rate, window and points;
+* `analysis`: rate, points and the window that was used (see [ANALYSIS_WINDOWS.md](ANALYSIS_WINDOWS.md));
 * `generation`: writer and decode start in nanoseconds;
 * `markers` and `marker_revision`: the Track's markers *at promotion*.
 

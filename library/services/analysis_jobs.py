@@ -194,8 +194,13 @@ def analyzed_since(track, values, config, requested_at) -> bool:
     payload, analysis = verdict.payload, verdict.payload["analysis"]
     if payload["generation"]["started_ns"] < requested_at.timestamp() * 1e9:
         return False
+    window = config["window_seconds"]
+    if config["backend"] == "d4p":          # the settings name the window for long audio; D4-P shortens it by one rule
+        from library.services import stereo_analysis
+        window = stereo_analysis.effective_window(
+            config["sample_rate"], window, stereo_analysis.audio_seconds(payload["audio_identity"]))
     if (float(analysis["sample_rate"]), float(analysis["window_seconds"]), float(analysis["waveform_points"])) != (
-            config["sample_rate"], config["window_seconds"], config["waveform_points"]):
+            config["sample_rate"], window, config["waveform_points"]):
         return False
     if ("envelope_method" in analysis) != (config["backend"] == "d4p"):
         return False

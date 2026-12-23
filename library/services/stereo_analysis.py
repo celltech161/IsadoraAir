@@ -17,6 +17,25 @@ PCM_BLOCK_BYTES = 256 << 10
 STEREO_FRAME_BYTES = 4
 DB_FLOOR = -120.0
 
+#: Shorter audio gets a shorter window, so that its waveform and cue points are finer: (below this many seconds, window).
+#: Only with the settings D4-P is qualified for; a station that has chosen others gets exactly those.
+DEFAULT_SETTINGS = (4410, 0.05)
+SHORT_WINDOWS = ((20, 0.01), (50, 0.02))
+
+
+def effective_window(rate, window_seconds, duration) -> float:
+    """The RMS window D4-P uses for audio of ``duration`` seconds: the one rule, for analysis and for every comparison.
+    ``duration`` is the exact length of the decoded audio (its strict identity), never a tag or a database value."""
+    if (rate, window_seconds) == DEFAULT_SETTINGS:
+        for below, window in SHORT_WINDOWS:
+            if duration < below:
+                return window
+    return window_seconds
+
+
+def audio_seconds(identity) -> float:
+    return identity["frames"] / identity["sample_rate"]
+
 
 @dataclass
 class Result:
@@ -27,6 +46,7 @@ class Result:
     identity: dict
     stereo_frames: int
     strategy: str
+    window_seconds: float                # the window used, which effective_window chose
 
 
 class AnalysisFailed(Exception):
@@ -72,12 +92,13 @@ def _wave(left, right, target):
 class _StereoWindows:
     """Accumulate complete windows with bounded PCM and int32 scratch storage."""
 
-    def __init__(self, rate, seconds, target):
+    def __init__(self, rate, seconds, target, *, adaptive=True):
         # Load only for the opted-in backend. A broken install fails D4-P analysis.
         import numpy
 
         self.numpy = numpy
         self.rate = rate
+        self.seconds = seconds
         self.target = target
         self.width = max(1, int(rate * seconds))
         if self.width > SCRATCH_BYTES // 8 or target < 1:
@@ -90,9 +111,18 @@ class _StereoWindows:
         self.pending = bytearray()
         self.left, self.right, self.m2 = [], [], []
         self.pcm_bytes = 0
+        # The length is known only at the end. Until the audio is too long for a shorter window its PCM is kept (under
+        # 1 MB), to be measured again without another decode. Longer audio takes the same path as ever.
+        self.kept = bytearray() if adaptive and (rate, seconds) == DEFAULT_SETTINGS else None
+        self.keep_bytes = (SHORT_WINDOWS[-1][0] + 1) * rate * STEREO_FRAME_BYTES
 
     def add(self, data):
         self.pcm_bytes += len(data)
+        if self.kept is not None:
+            if self.pcm_bytes <= self.keep_bytes:
+                self.kept.extend(data)
+            else:
+                self.kept = None
         self.pending.extend(data)
         while len(self.pending) >= self.block_bytes:
             self._reduce(len(self.scratch))
@@ -120,9 +150,16 @@ class _StereoWindows:
             self._reduce(windows)
         if not self.m2:
             raise AnalysisFailed("no complete analysis window", "no_audio")
+        if self.kept is not None:
+            window = effective_window(self.rate, self.seconds, audio_seconds(identity))
+            if window != self.seconds:
+                shorter = _StereoWindows(self.rate, window, self.target, adaptive=False)
+                shorter.add(self.kept)
+                return shorter.finish(identity, strategy)
         times = [(index * self.width + self.width / 2.0) / float(self.rate) for index in range(len(self.m2))]
         left, right = _wave(self.left, self.right, self.target)
-        return Result(times, self.m2, left, right, identity, self.pcm_bytes // STEREO_FRAME_BYTES, strategy)
+        return Result(times, self.m2, left, right, identity, self.pcm_bytes // STEREO_FRAME_BYTES, strategy,
+                      self.seconds)
 
 
 def _probe(source, fd, timeout):
@@ -246,7 +283,7 @@ def analyze(path, witness, rate, window_seconds, target, *, timeout=audio_identi
             result = windows.finish(identity, strategy)
             # Count every received stereo frame, including the tail discarded by
             # the envelope. The caller also checks the published envelope midpoint.
-            if not audio_identity.duration_matches(identity, result.stereo_frames / rate, window_seconds):
+            if not audio_identity.duration_matches(identity, result.stereo_frames / rate, result.window_seconds):
                 raise AnalysisFailed("strict audio identity and stereo branch lengths disagree", "inconsistent_length")
             if not audio_identity.same_witness(witness, audio_identity.stat_source_fd(fd, path)):
                 raise AnalysisFailed("source changed during decoding", "source_changed")

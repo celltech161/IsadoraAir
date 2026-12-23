@@ -722,6 +722,9 @@ class AnalysisConfigAdmin(admin.ModelAdmin):
                 "analysis_window_seconds",
                 "waveform_points",
             ],
+            "description": "With the default 4410 Hz and 0.05 s, D4-P analysis uses a shorter window for short "
+                            "audio: 0.01 s under 20 seconds and 0.02 s under 50 seconds. If either value is "
+                            "changed, the values here are used for every length.",
         }),
         ("Waveform Display", {
             "fields": [
