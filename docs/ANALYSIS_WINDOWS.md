@@ -41,3 +41,23 @@ another analysis only if that used the window this rule gives for the audio.
   and legacy cue points stay as they are.
 - Files that the analyzer refused before are still refused. The two ways of measuring a file's length must now agree within
   70 ms (under 20 s) or 90 ms (under 50 s) instead of 150 ms; the largest difference found in 150 Tracks was 0.2 ms.
+
+## Qualification (engineering candidate, 2026-12-22)
+
+Old and new analyzer on the same KOGR files, read-only, with the station's global thresholds:
+
+| Length | Tracks | Median points | Mean time per file | Next Start moved (median, range) | Cue In moved (median, range) |
+|---|---|---|---|---|---|
+| under 20 s | 60 | 96 to 478 | 0.099 s, 0.101 s | -20 ms, -60 to +220 ms | 0, -224 to +20 ms |
+| 20 s to under 50 s | 60 | 604 to 1,000 | 0.170 s, 0.179 s | -5 ms, -45 to +1,112 ms | 0, -2,429 to +25 ms |
+| 50 s to 15 min | 30 | 1,000 | 0.506 s, 0.506 s | identical | identical |
+
+- In each short group 8 of 60 Next Starts moved by more than 50 ms.
+- For the 30 longer Tracks, and for a 34-minute MP3 and a 57-minute FLAC, times, levels, waveform and audio identity (the
+  identity not compared for the last two) were equal value for value. Mean times of those two: 2.8 s before and 2.6 s now,
+  3.4 s and 3.4 s.
+- No file was refused by either version.
+- Tests with generated audio cover one sample either side of 20 s and 50 s at 44.1 and 48 kHz, FLAC, MP3 and AAC, exact window
+  times to the end of the file, other settings, legacy, guarded publication, synchronous import, job settlement, Repick and
+  protected cue points.
+- **Not measured:** WRJE, and announcements heard on the air with the finer cue points.
