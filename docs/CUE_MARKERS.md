@@ -27,8 +27,12 @@ therefore classifies those two `AddField` operations as **manual**.
 | value is NULL | `unset` | yes (nothing to destroy) |
 | Cue In = 0 on a Track never analyzed (`waveform_path` empty) | `unset` | yes (the column default, not a decision) |
 | state entry `review` (Package B: approved for audio that has since been replaced) | protected | no; but it is **not** an approval of the current audio |
+| Cue Out: entry `locked`, value NULL | protected: "plays to the end of the file" | no |
 
 Nothing infers authorship.
+
+An **automatic Cue Out** (unlocked, written by analysis) has rules of its own: a finding of "no silent ending" clears it, it
+gives way to later markers, and it never carries over to new audio. See [CUE_OUT.md](CUE_OUT.md).
 
 ### Approvals and audio revisions (Package B)
 
@@ -124,6 +128,7 @@ changes.
   Tracks (Categories page) sets `analysis_requested_at` and no longer nulls Next Start. Nothing destructive is queued.
   Protected markers survive the resulting analysis.
 * A detector that finds nothing writes nothing: failed detection never nulls a marker.
+  The exception is an automatic Cue Out, which a completed measurement may clear ([CUE_OUT.md](CUE_OUT.md)).
 * Repick (Track and Category) recalculates only from a **trusted** waveform cache. Otherwise
   it abstains, changes nothing, never writes the cache, and reports the Track as skipped with
   a reason. A Category repick handles each Track independently and returns `repicked`,

@@ -1,6 +1,6 @@
 # Background analysis jobs
 
-Roadmap 2.29 R7. How a Track's waveform, Cue In and Next Start are calculated in the background, what an operator sees,
+Roadmap 2.29 R7. How a Track's waveform, Cue In, Next Start and automatic Cue Out are calculated in the background, what an operator sees,
 and how the station's units are installed, checked and removed.
 
 Publishers whose audio must be complete before it airs do **not** use this: Weather and AMBER, road reports, syndicated
@@ -48,7 +48,7 @@ whole library directly, as before, without jobs.
 A **failed** Track is not decoded again until
 
 - its file changes, and has then been left alone for 5 minutes;
-- its effective settings change (backend, analysis settings, category thresholds); or
+- its effective settings change (backend, analysis settings, category thresholds; not the Cue Out settings alone); or
 - an operator clicks **Reanalyze Track**, which also restores the full retry allowance.
 
 Finding out costs one `stat` per failed job per run, no decoding.
