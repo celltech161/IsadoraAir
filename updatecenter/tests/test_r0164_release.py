@@ -54,6 +54,7 @@ BASELINE_MIGRATIONS = (("library", "0108_tuneinconfig_api_url"),)
 # Migrations introduced by later releases. They are not part of r0164's contract and are not applied at its baseline;
 # apps whose current leaf is such a migration are held at their state before it.
 LATER_MIGRATIONS = (("library", "0110_category_analysis_backend"), ("library", "0111_trackanalysisjob"),
+                    ("library", "0112_trackintegritycheck"),
                     ("weather", "0010_weatherconfig_iweather_alerts"),
                     ("weather", "0011_iweather_observations_identity"),
                     ("weather", "0012_weatherconfig_nws_alerts_enabled"),

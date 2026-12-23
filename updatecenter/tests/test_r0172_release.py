@@ -68,6 +68,9 @@ MIGRATION = "library.0111_trackanalysisjob"
 RESTARTS = ("isadoraair-gunicorn",)
 UNITS = ("isadoraair-analyze.path", "isadoraair-analyze.service", "isadoraair-analyze.timer")
 TABLE = "library_trackanalysisjob"
+# Migrations introduced by later releases. They are not part of r0172's contract and are not applied at its baseline.
+LATER_MIGRATIONS = (("library", "0112_trackintegritycheck"),)
+LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)
 
 
 def release_identity():
@@ -224,7 +227,7 @@ class R0172MigrationContractTests(TransactionTestCase):
         executor = MigrationExecutor(connection)
         leaves = executor.loader.graph.leaf_nodes()
         node = tuple(MIGRATION.split(".", 1))
-        baseline = sorted(set(leaves) - {node} | {("library", "0110_category_analysis_backend")})
+        baseline = sorted(set(leaves) - {node, *LATER_MIGRATIONS} | {("library", "0110_category_analysis_backend")})
         try:
             executor.migrate(baseline)
             self.assertNotIn(TABLE, connection.introspection.table_names())
@@ -237,7 +240,10 @@ class R0172MigrationContractTests(TransactionTestCase):
             raw = build_probe_payload(release_id="r0172", target_commit=release)
             probe = _strict_probe(json.dumps(raw).encode(), review_context=True)
             self.assertEqual(probe["manifest_sha256"], hashlib.sha256((ROOT / MANIFEST).read_bytes()).hexdigest())
-            self.assertEqual([entry["ref"] for entry in probe["plan"]], [MIGRATION])
+            # The probe describes the whole checkout, which may be newer than r0172 (as in r0166's test).
+            self.assertEqual(sorted(entry["ref"] for entry in probe["plan"]), sorted((MIGRATION, *LATER_REFS)))
+            probe = dict(probe, plan=[entry for entry in probe["plan"] if entry["ref"] == MIGRATION],
+                         nodes={ref: parents for ref, parents in probe["nodes"].items() if ref not in LATER_REFS})
             operations = probe["plan"][0]["operations"]
             self.assertEqual({operation["operation"] for operation in operations} - {"AddIndex"}, {"CreateModel"})
             self.assertTrue(all(operation["classification"] == "additive" for operation in operations))
@@ -263,7 +269,7 @@ class R0172MigrationContractTests(TransactionTestCase):
             kept = track.objects.get(pk=old.pk)
             self.assertEqual((kept.next_start_seconds, kept.analysis_requested_at), (180.5, asked))
             final = build_probe_payload(release_id="r0172", target_commit=release)
-            self.assertEqual((final["plan"], final["applied"]), ([], sorted(probe["applied"] + [MIGRATION])))
+            self.assertEqual((final["plan"], final["applied"]), ([], sorted(probe["applied"] + [MIGRATION, *LATER_REFS])))
             # The guide's job list works on the migrated table.
             job.objects.create(track_id=old.pk, state="completed", origin="operator", requested_at=asked,
                                started_at=asked, finished_at=asked)

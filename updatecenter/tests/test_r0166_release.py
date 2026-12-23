@@ -64,6 +64,7 @@ BASELINE_MIGRATIONS = (("library", "0109_mediapublicationreceipt"),
                        ("rbds", "0016_rename_dynamic_ps_mode_4"))
 # Migrations introduced by later releases. They are not part of r0166's contract and are not applied at its baseline.
 LATER_MIGRATIONS = (("library", "0111_trackanalysisjob"),
+                    ("library", "0112_trackintegritycheck"),
                     ("weather", "0011_iweather_observations_identity"),
                     ("weather", "0012_weatherconfig_nws_alerts_enabled"),
                     ("weather", "0013_weatherconfig_forecast_music_bed"),

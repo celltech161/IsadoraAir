@@ -152,7 +152,7 @@ for j in J.objects.order_by("-requested_at")[:10]:
 | 5 | Reanalyze a Track with a locked Next Start | it keeps its value; the page says it was protected | | |
 | 6 | Change a cue point without saving, then click Reanalyze Track | refused with "Save or revert"; the edit is still there | | |
 | 7 | Upload one ordinary song | analyzed within seconds, with a waveform and Next Start | | |
-| 8 | Reset Analysis on **one small category** (at most about 20 Tracks) and at once Reanalyze a Track of another category | the operator's Track is next after the file being analyzed; then the category completes | | |
+| 8 | Reanalyze **one small category** (at most about 20 Tracks; command below, r0172 has no button for it) and at once Reanalyze a Track of another category | the operator's Track is next after the file being analyzed; then the category completes | | |
 | 9 | Failure and explicit retry (below) | failed once, not repeated; the retry succeeds | | |
 | 10 | Recent Events after test 9 | one "Track analysis failed", one "Track analysis recovered"; **no email or SMS** | | |
 | 11 | A request that wakes nobody (below) | completed by the timer within about 2 minutes | | |
@@ -162,6 +162,13 @@ for j in J.objects.order_by("-requested_at")[:10]:
 | 15 | At the end: failed services, Monitoring, engine PID and InvocationID | none failed, all OK, the engine unchanged since part 1, playout normal | | |
 
 Tests 13 and 14 need no artificial alerts or messages; the release can be accepted before they occur.
+
+**Test 8.** Replace `CATEGORY` with the category's code. It prints the number of Tracks. Unprotected cue points may change
+slightly:
+
+```bash
+(cd /opt/isadoraair && ./venv/bin/python -B manage.py shell -v 0 -c 'from library.models import Track; from library.services import cue_markers; print(cue_markers.request_analysis(Track.objects.filter(category__code="CATEGORY")))')
+```
 
 **Test 9.** Replace `FILE` with the test Track's own file (shown as Filename in Track Detail, inside its category folder) and
 check it twice: this damages that file.
