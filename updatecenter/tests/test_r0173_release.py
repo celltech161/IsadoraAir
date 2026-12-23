@@ -49,7 +49,7 @@ MIGRATION = "library.0112_trackintegritycheck"
 RESTARTS = ("isadoraair-gunicorn",)
 TABLE = "library_trackintegritycheck"
 # Migrations introduced by later releases. They are not part of r0173's contract and are not applied at its baseline.
-LATER_MIGRATIONS = ()
+LATER_MIGRATIONS = (("library", "0113_automatic_cue_out"),)
 LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)
 
 
