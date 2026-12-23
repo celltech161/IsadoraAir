@@ -111,7 +111,7 @@ All in the isolated runner with a disposable database and generated audio.
 |---|---|---|
 | New: real pipeline (transitions 14, operator controls 10, voice tracks 2), database, publication and accounting 3, rules and stored markers 9 | 38 | pass |
 | 101 related files: engine, voice tracks, transport, refill, log builder, publication, state, isolation | 2609 | see below |
-| Console, Start Next, Fade to Stop, log display in Chromium, with a new countdown test | 144 | pass |
+| Console, Start Next, Fade to Stop, log display in Chromium, with a new countdown test | 142 | pass |
 | Migration drift, Django check, r0176 contract, Gunicorn rule | | no drift, pass |
 
 Failures in the 101 files, each group repeated on exact r0176:
