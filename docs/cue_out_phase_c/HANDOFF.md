@@ -3,6 +3,13 @@
 Cue Out as the logical end of a Track during playout, off by default. Baseline r0176 (`460424329b2c7e884bbcb6e9d675d086e89a5d12`).
 Operation and rules: [CUE_OUT.md](../CUE_OUT.md), section Playout.
 
+> **Corrections after the independent review.** C1: restart recovery moved a saved position back to a Cue Out that the
+> resumed deck then ignored because of its file format (an MP3 saved at 130 s with a Cue Out at 100 s resumed at 99.75 s
+> instead of 129.75 s). It now asks the same rule first. C2: the test for a seek well behind Cue Out used a Track without
+> one; it now starts with a valid Cue Out and shows that the new deck drops it and plays to the end of the file. The engine
+> already did that. New: uninterrupted playout of generated MP3s (constant rate, variable rate, variable rate without a seek
+> table) with the Cue Out that analysis measured on them. Each ended there with all of its sound heard.
+
 ## Lifecycle audit
 
 | Stage | Today | With Cue Out |
@@ -109,7 +116,7 @@ All in the isolated runner with a disposable database and generated audio.
 
 | Group | Tests | Result |
 |---|---|---|
-| New: real pipeline (transitions 14, operator controls 10, voice tracks 2), database, publication and accounting 3, rules and stored markers 9 | 38 | pass |
+| New: real pipeline (transitions 14, operator controls 10, voice tracks 2), database, publication, MP3 and accounting 6, rules and stored markers 9 | 41 | pass |
 | 101 related files: engine, voice tracks, transport, refill, log builder, publication, state, isolation | 2609 | see below |
 | Console, Start Next, Fade to Stop, log display in Chromium, with a new countdown test | 142 | pass |
 | Migration drift, Django check, r0176 contract, Gunicorn rule | | no drift, pass |
@@ -147,7 +154,10 @@ The complete suite was not run; that belongs to the release candidate.
 ## Limitations
 
 - MP3 and other formats end at the file's end after a seek, pause or restart.
-- Elements under 5 s gain a free deck, but no overlap (existing rule).
+- Elements under 5 s gain a free deck, but no overlap: the position poll ignores Next Start until a deck is 5 s old. **Future
+  investigation, separate from this release:** why that limit exists, what depends on it, and whether short elements could
+  use their Next Start.
+- Tracks without a Next Start are still planned with their file length (see Scheduling); accepted for now.
 - After a file swap by hand, analysis refuses a Next Start behind an approved Cue Out, as in Phase B; the Track plays to its end meanwhile.
 - MP3 sound comes out 25 ms later than analysis measured it (decoder delay), within the detector's 50 ms.
 - The mixer's 0.1 s was measured on an idle KOGR; a mixer that ran later than that could lose the end of the 50 ms margin.

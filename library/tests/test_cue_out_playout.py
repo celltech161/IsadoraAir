@@ -20,7 +20,7 @@ from library.services.engine import PlaybackEngine
 from library.tests._transport_harness import start_next_command
 from library.tests._vt_b0_lab import GLib, Lab, pump, wait_until
 from library.tests._vt_integration_lab import HEAD, POLL_STUBS, TAIL, IntegrationLab, fake_voicetrack
-from library.tests.test_cue_out import OUT, Station
+from library.tests.test_cue_out import OUT, RATE, Station, np, silence, tone, write
 
 SONG, IMAGE, IMAGE2, NEXT, LATE = 400, 1200, 1500, 700, 900
 ON = override_settings(PLAYOUT_CUE_OUT_ENABLED=True)
@@ -259,13 +259,18 @@ class PlayoutOperatorTests(_Playout):
         self.assertEqual((self.reasons(1)[-1], self.starts()[:2]), ("cue_out", [1, 2]))
 
     def test_seek_well_behind_cue_out_plays_to_the_end_of_the_file(self):
-        self.cue_outs.clear()
-        self.playing(self.song(1, 4, 6), self.song(2, 5, 0, NEXT, cue_out=None))
+        self.playing(self.song(1, 4, 7), self.song(2, 5, 0, NEXT, cue_out=None))
+        first = self.i.deck_of(1)
+        self.assertEqual(first.cue_out_seconds, 4.05)
         self.engine.manual_mode = True                              # Next Start is behind it too: keep to this deck
         self.seek(8.0)
-        self.assertIsNone(self.i.deck_of(1).cue_out_seconds)
+        deck, sought = self.i.deck_of(1), time.monotonic()
+        self.assertGreater(deck.generation, first.generation)
+        self.assertEqual((self.cue_outs[1], deck.cue_out_seconds), (4.05, None))    # the Track still has it, this deck not
         self.assertTrue(wait_until(self.gone(1), 6))
-        self.assertEqual(self.reasons(1)[-1], "eos")
+        self.assertGreater(time.monotonic() - sought, 2.5)          # 8 s to the end of the file at 11 s
+        self.assertEqual((self.reasons(1)[-1], self.terminal(1)), ("eos", 1))
+        self.assertNotIn("cue_out", self.reasons(1))
 
     def test_pause_and_resume_keep_the_cue_out(self):
         self.playing(self.song(1, 4, 8), self.song(2, 5, 0, NEXT, cue_out=None))
@@ -434,7 +439,7 @@ class StoredPlayoutTests(Station, TransactionTestCase):
     """Database, analysis, publication and accounting are real as well."""
 
     def play(self, *tracks):
-        i = Lab(self)
+        i = self.lab = Lab(self)
         engine = i.engine
         engine._vtt_lookup_inline = True
         for name in POLL_STUBS:
@@ -473,6 +478,29 @@ class StoredPlayoutTests(Station, TransactionTestCase):
         self.assertAlmostEqual(segments[0][1], 3.1, delta=0.4)
         event = PlayEvent.objects.get()
         self.assertEqual(event.duration_evidence_state, "complete")
+
+    def mp3(self, *options):
+        """Uninterrupted playout of an MP3 with the Cue Out that analysis measured on it."""
+        path = write(self.path.with_suffix(".mp3"), np.concatenate([tone(4, -20), silence(6)]), RATE, 2, *options)
+        track = self.track
+        track.filepath, track.filename, track.duration_seconds, track.format = str(path), path.name, 10, "mp3"
+        track.save(update_fields=["filepath", "filename", "duration_seconds", "format"])
+        self.assertTrue(self.analyze())
+        row = self.row()
+        self.assertAlmostEqual(row.cue_out_seconds, 4.05, delta=0.06)
+        (events, segments), = self.play(row)
+        self.assertEqual((events, [reason for reason, _t in segments]), (1, ["cue_out"]))
+        self.assertAlmostEqual(segments[0][1], row.cue_out_seconds, delta=0.4)
+        self.assertGreater(self.lab.trace().present(1000, 0, 60), 3.98)             # all of its sound was heard
+
+    def test_mp3_of_constant_rate(self):
+        self.mp3("-b:a", "192k")
+
+    def test_mp3_of_variable_rate(self):
+        self.mp3("-q:a", "4")
+
+    def test_mp3_of_variable_rate_without_a_seek_table(self):
+        self.mp3("-q:a", "4", "-write_xing", "0")
 
     def test_a_guarded_replacement_published_after_the_hour_was_loaded_is_never_cut(self):
         queued = self.track_of(3, 9)

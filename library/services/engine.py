@@ -10122,9 +10122,9 @@ class PlaybackEngine(FadeToStopTransport):
             saved_position = candidate.get(
                 "saved_position", candidate.get("position")
             )
-            target, position_policy = self._sanitize_resume_position(
-                item, saved_position, self._cue_out_of(item.track)
-            )
+            # 2.29: only a Cue Out that the resumed deck will honor may bound the position (its file format decides).
+            cue_out, _reason = playout_end.after_seek(self._cue_out_of(item.track), 0.0, item.track.filepath)
+            target, position_policy = self._sanitize_resume_position(item, saved_position, cue_out)
             capture_kind = (
                 "graceful_shutdown"
                 if data.get("transport") == "STOPPED"

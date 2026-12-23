@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from django.test import TransactionTestCase
+from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
 
 import library.services.engine as eng_module
@@ -344,6 +344,20 @@ class ResumePositionPolicyTests(RestartResumeFixture):
         engine = self.engine()
         engine._read_resume_hint()
         self.assertEqual(engine._resume_hint["position"], 204.75)
+
+    def test_a_cue_out_bounds_recovery_only_in_a_format_that_will_honor_it(self):
+        # The deck created next drops the Cue Out for an MP3, so the saved position must not be moved to it either.
+        for suffix, expected in ((".wav", 99.75), (".mp3", 129.75)):
+            with self.subTest(suffix=suffix), override_settings(PLAYOUT_CUE_OUT_ENABLED=True), \
+                    patch.object(eng_module.playout_end, "resolve", return_value=(100.0, "")):
+                path = Path(self.track_n.filepath).with_suffix(suffix)
+                path.touch()
+                Track.objects.filter(pk=self.track_n.pk).update(filepath=str(path))
+                self.write_resume_state(saved_position=130.0, transport="PLAYING")
+                engine = self.engine()
+                engine._cue_out_of = PlaybackEngine._cue_out_of.__get__(engine)
+                engine._read_resume_hint()
+                self.assertEqual(engine._resume_hint["position"], expected)
 
     def test_invalid_position_is_rejected(self):
         for value in (-1, float("inf"), float("nan"), "invalid"):
