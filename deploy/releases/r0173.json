@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "release_id": "r0173",
+  "previous_release_id": "r0172",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Media integrity on Track Detail: when a background analysis is given up because a file cannot be decoded or read, the file is inspected once and File Info shows completeness, strict decoding and verification method; a Check Media Integrity button for any Track; a Reanalyze All Tracks button for a category. Checks only report. One additive migration; restarts Gunicorn only. No unit files change. From r0172 only.",
+  "migrations_required": [
+    "library.0112_trackintegritycheck"
+  ],
+  "migration_compatibility": "additive",
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0172",
+  "protected_runtime": null
+}
