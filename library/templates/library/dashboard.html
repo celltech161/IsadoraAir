@@ -559,6 +559,18 @@
       display: none !important;
     }
     .console-remote_dj .deck-panel.deck-mode-preview { padding: 0.6rem 0.9rem; }
+    /* "Starts at" shares the pills' row, so the album line doesn't make
+       this compact card taller. */
+    .console-remote_dj .deck-panel.deck-mode-preview .np-meta {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      column-gap: 0.6rem;
+      align-content: start;
+      align-items: center;
+    }
+    .console-remote_dj .deck-panel.deck-mode-preview .np-title,
+    .console-remote_dj .deck-panel.deck-mode-preview .np-artist,
+    .console-remote_dj .deck-panel.deck-mode-preview .np-album { grid-column: 1 / -1; }
   }
 
   /* Remote DJ view: transport buttons render on both deck panels
@@ -751,6 +763,13 @@
     color: var(--text-muted);
     opacity: 0.7;
     margin-top: 0.1rem;
+  }
+  /* One line on Up Next, like its title and artist: a long album title
+     can't change the card's height. */
+  .deck-panel.deck-mode-preview .np-album {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .np-pills {
@@ -2277,7 +2296,7 @@ SLOTS.forEach(s => {
 
 const waveformState = {};
 SLOTS.forEach(s => {
-  waveformState[s] = { samplesLeft: null, samplesRight: null, cueIn: null, nextStart: null, analysisDuration: null };
+  waveformState[s] = { samplesLeft: null, samplesRight: null, markers: {}, analysisDuration: null };
 });
 
 function fmtDur(sec) {
@@ -4549,6 +4568,19 @@ async function fetchStatus() {
   }
 }
 
+// The Track's cue markers in Track Detail's order and colors (CUE_FIELDS in
+// track_detail.html; a test keeps the two lists identical).
+const DECK_CUE_MARKERS = [
+  { key: 'cue_in_seconds',       color: '#3b82f6' },
+  { key: 'cue_out_seconds',      color: '#f59e0b' },
+  { key: 'next_start_seconds',   color: '#f97373' },
+  { key: 'intro_until_seconds',  color: '#a855f7' },
+  { key: 'sweep_start_seconds',  color: '#eab308' },
+  { key: 'outro_starts_seconds', color: '#ec4899' },
+  { key: 'hook_in_seconds',      color: '#22d3ee' },
+  { key: 'hook_out_seconds',     color: '#14b8a6' },
+];
+
 // Per-slot token so a slow waveform fetch for a track that has since left
 // the deck can't paint the wrong envelope (same pattern as album art).
 const waveformLoadTokens = { A: 0, B: 0 };
@@ -4557,19 +4589,20 @@ async function loadWaveform(slot, trackId) {
   const myToken = ++waveformLoadTokens[slot];
   // Until the new track's data arrives, draw no envelope rather than the
   // previous track's.
-  waveformState[slot] = { samplesLeft: null, samplesRight: null, cueIn: null, nextStart: null, analysisDuration: null };
+  waveformState[slot] = { samplesLeft: null, samplesRight: null, markers: {}, analysisDuration: null };
   drawWaveform(slot);
   try {
     const resp = await fetch(`/api/waveform/${trackId}/`);
     if (myToken !== waveformLoadTokens[slot]) return;
-    if (!resp.ok) return;
     const data = await resp.json();
     if (myToken !== waveformLoadTokens[slot]) return;
+    // Sent even when the Track has no waveform (404), so read it first.
+    showPreviewAlbum(slot, data.album);
+    if (!resp.ok) return;
     waveformState[slot] = {
       samplesLeft: data.samples_left,
       samplesRight: data.samples_right,
-      cueIn: data.cue_in_seconds,
-      nextStart: data.next_start,
+      markers: data.markers || {},
       analysisDuration: data.analysis_duration,
     };
     drawWaveform(slot);
@@ -4578,9 +4611,19 @@ async function loadWaveform(slot, trackId) {
   }
 }
 
+// The Up Next card's album title. The engine's queue doesn't carry it, so it
+// arrives with the waveform response, under the same stale-response token. A
+// live deck shows the album the engine reports instead.
+function showPreviewAlbum(slot, album) {
+  const albumEl = document.getElementById(`npAlbum-${slot}`);
+  if (!albumEl || deckState[slot].mode !== 'preview') return;
+  albumEl.textContent = album || '';
+  albumEl.style.display = album ? '' : 'none';
+}
+
 // --- Deck waveform renderer (roadmap 2.23) ---
 // ONE renderer per deck canvas, modelled on Track Detail's drawWaveform():
-// the static layer (stereo envelope + cue-in + next-start markers) is
+// the static layer (stereo envelope + every stored cue marker) is
 // painted into an offscreen canvas at device-pixel resolution once per
 // track/size/scale, and drawWaveform() composites that layer and then the
 // playhead -- a 2px white line with 8x5 white triangles at top and bottom
@@ -4654,8 +4697,13 @@ function renderWaveformLayer(slot, width, height, dpr, scale) {
     ctx.stroke();
     ctx.setLineDash([]);
   };
-  if (wf.cueIn && wf.cueIn > 0) drawMarker(wf.cueIn, '#3b82f6');
-  if (wf.nextStart) drawMarker(wf.nextStart, '#f97373');
+  // Unset markers are null, except Cue In, whose unset default is 0.
+  for (const { key, color } of DECK_CUE_MARKERS) {
+    const seconds = wf.markers[key];
+    if (typeof seconds !== 'number' || seconds < 0) continue;
+    if (key === 'cue_in_seconds' && seconds === 0) continue;
+    drawMarker(seconds, color);
+  }
   return layer;
 }
 
@@ -4682,7 +4730,7 @@ function drawWaveform(slot) {
   const wf = waveformState[slot];
   const scale = waveformTimeScale(slot);
   if (wf.samplesLeft && wf.samplesLeft.length) {
-    const key = [canvas.width, canvas.height, dpr, scale, wf.cueIn, wf.nextStart].join('|');
+    const key = [canvas.width, canvas.height, dpr, scale].join('|');
     let layer = waveformLayers[slot];
     if (!layer || layer.data !== wf || layer.key !== key) {
       layer = waveformLayers[slot] = {
@@ -5005,12 +5053,12 @@ function renderDeckPreview(slot, track, serverTimestamp) {
 
   if (track.track_id !== st.lastTrackId) {
     st.lastTrackId = track.track_id;
+    showPreviewAlbum(slot, '');   // until this Track's own album arrives
     loadWaveform(slot, track.track_id);
     fetchDeckArt(slot, track.track_id);
 
     document.getElementById(`npTitle-${slot}`).textContent = track.title || '';
     document.getElementById(`npArtist-${slot}`).textContent = track.artist || '';
-    document.getElementById(`npAlbum-${slot}`).style.display = 'none';
     const catEl = document.getElementById(`npCategory-${slot}`);
     catEl.textContent = track.category || '';
     catEl.style.display = track.category ? '' : 'none';

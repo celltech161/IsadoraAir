@@ -4924,29 +4924,33 @@ def api_waveform(request, track_id):
     """The Track's waveform cache for display. Any readable cache is shown (a legacy one too), but
     its marker fields are never authoritative: ``cue_in_seconds``/``next_start``/``markers`` are the
     Track's current markers from the database, and ``trust`` says whether the waveform is verified
-    for the current audio (r0123 Package B). The source witness (path, inode) is not exposed."""
+    for the current audio (r0123 Package B). The source witness (path, inode) is not exposed.
+    ``album`` is the Track's library album title for the Console's Up Next card, sent with the
+    error responses too: a Track without a waveform still has an album."""
     from django.conf import settings as django_settings
 
     from library.services import audio_identity, cue_markers, waveform_cache
-    track = get_object_or_404(Track, pk=track_id)
+    track = get_object_or_404(Track.objects.select_related("album"), pk=track_id)
+    album = track.album.title if track.album else ""
     wave_dir = Path(getattr(django_settings, "WAVEFORMS_DIR", "/srv/isadoraair/waveforms"))
     wave_file = wave_dir / f"{track_id}.json"
 
     if not wave_file.is_file():
-        return JsonResponse({"error": "Waveform not found"}, status=404)
+        return JsonResponse({"error": "Waveform not found", "album": album}, status=404)
 
     try:
         data = json.loads(wave_file.read_text(encoding="utf-8"))
     except Exception:
-        return JsonResponse({"error": "Failed to read waveform"}, status=500)
+        return JsonResponse({"error": "Failed to read waveform", "album": album}, status=500)
     if not isinstance(data, dict):
-        return JsonResponse({"error": "Failed to read waveform"}, status=500)
+        return JsonResponse({"error": "Failed to read waveform", "album": album}, status=500)
 
     data.pop("source", None)
     verdict = waveform_cache.validate(track, wave_file)
     current_revision = (audio_identity.revision(verdict.payload["audio_identity"]) if verdict.trusted else None)
     row = cue_markers.snapshot(track.pk)
     data.update({
+        "album": album,
         "cue_in_seconds": track.cue_in_seconds, "next_start": track.next_start_seconds,
         "markers": {name: getattr(track, name) for name in cue_markers.MARKERS},
         "marker_revision": track.cue_marker_revision,
