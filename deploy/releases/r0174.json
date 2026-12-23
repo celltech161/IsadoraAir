@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "release_id": "r0174",
+  "previous_release_id": "r0173",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Finer waveforms and cue points for short audio: with the default settings D4-P measures audio under 20 seconds in 10 ms windows and audio under 50 seconds in 20 ms windows. Longer audio, legacy analysis, protected markers and existing waveforms are unchanged, and nothing is reanalyzed by the update. No migration; restarts Gunicorn and the Active Message worker. The operator restarts the Aircheck recorder later, when it is idle. From r0173 only.",
+  "migrations_required": [],
+  "migration_compatibility": null,
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-active-message-worker"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0173",
+  "protected_runtime": null
+}
