@@ -79,8 +79,13 @@ class TimeAndMiscNormalizationTests(SimpleTestCase):
     def test_slash_between_county_names(self):
         self.assertEqual(
             normalize_time_and_misc("Clay County Line/Dickinson County Line"),
-            "Clay County Line and Dickinson County Line",
+            "the Clay-Dickinson county line",
         )
+
+    def test_county_line_after_an_intersecting_route(self):
+        self.assertEqual(
+            normalize_time_and_misc("Between KS 194; Cloud County Line/Mitchell County Line and US 81"),
+            "Between KS 194 at the Cloud-Mitchell county line and US 81")
 
     def test_slash_between_digits_is_untouched(self):
         # Only fires between two alphabetic words, never between digits
@@ -247,7 +252,7 @@ class FullPipelineIntegrationTests(SimpleTestCase):
         result = normalize_for_speech(raw)
         self.assertEqual(
             result,
-            "Kansas Highway 14: Bridge construction. Between Lincoln County Line and Mitchell County Line "
+            "Kansas Highway 14: Bridge construction. Between the Lincoln-Mitchell county line "
             "and U.S. 24 (Beloit). Bridge construction work is in progress. Width limit 12'0\"",
         )
 

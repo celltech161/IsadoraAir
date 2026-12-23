@@ -1,0 +1,898 @@
+[
+ {
+  "event-id": "CARS5-11168",
+  "headline": {
+   "code": "bridge construction",
+   "category": "roadwork"
+  },
+  "priority": 5,
+  "counties": [
+   "Cloud"
+  ],
+  "description": "US 24: Bridge construction. Between KS 194; Cloud County Line/Mitchell County Line and US 81 (2 miles east of the Asherville area). Bridge construction work is in progress. Road construction work is in progress. Speed limit 40 mph. Comment: US 24, between KS 194; Cloud County Line/Mitchell County Line and US 81 (2 miles east of the Asherville area). Bridge construction work is in progress. Road construction work is in progress. Shoofly in effect. Speed limit 40 MPH. Next update time 7:26 AM CST, 11/5/26.",
+  "update-time": {
+   "time": 1797536905491,
+   "nanos": 491273000,
+   "utcOffset": -21600000,
+   "timeZoneId": "America/Chicago"
+  },
+  "update-number": 29,
+  "details": [
+   {
+    "start-time": {
+     "time": 1781499600000,
+     "utcOffset": -18000000,
+     "timeZoneId": "America/Chicago"
+    },
+    "locations": [
+     {
+      "location-type": "LinkLocation",
+      "link-direction": "NOT_DIRECTIONAL",
+      "primary-location": {
+       "geo-location": {
+        "latitude": 39.40798056110099,
+        "longitude": -97.91929348593375,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 232.75896944607896
+      },
+      "route-designator": "US 24",
+      "secondary-location": {
+       "geo-location": {
+        "latitude": 39.40797777871112,
+        "longitude": -97.91965804221715,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 232.73950491624018
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "event-id": "CARS5-12004",
+  "headline": {
+   "code": "bridge construction",
+   "category": "roadwork"
+  },
+  "priority": 5,
+  "counties": [
+   "Cloud"
+  ],
+  "description": "US 24: Bridge construction. Between KS 194; Cloud County Line/Mitchell County Line and US 81 (1 mile east of the Glasco area). Bridge construction work is in progress. There is a width restriction in effect. Speed limit 45 mph. Width limit 12'0\". Comment: US 24, between KS 194; Cloud County Line/Mitchell County Line and US 81 (1 mile east of the Glasco area). Bridge construction work is in progress. There is a width restriction in effect. Speed limit 45 MPH. Width limit 12'0\". Next update time 7:57 AM CDT, 7/15/26.",
+  "update-time": {
+   "time": 1797536936368,
+   "nanos": 368425000,
+   "utcOffset": -21600000,
+   "timeZoneId": "America/Chicago"
+  },
+  "update-number": 22,
+  "details": [
+   {
+    "start-time": {
+     "time": 1773118800000,
+     "utcOffset": -18000000,
+     "timeZoneId": "America/Chicago"
+    },
+    "locations": [
+     {
+      "location-type": "LinkLocation",
+      "link-direction": "NOT_DIRECTIONAL",
+      "primary-location": {
+       "geo-location": {
+        "latitude": 39.364691101448784,
+        "longitude": -97.81799692838541,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 239.02604790515525
+      },
+      "route-designator": "US 24",
+      "secondary-location": {
+       "geo-location": {
+        "latitude": 39.36473877749031,
+        "longitude": -97.81137530856186,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 239.39667143681416
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "event-id": "KSSEG-81919",
+  "headline": {
+   "code": "Icy Spots",
+   "category": "cdot-road-conditions"
+  },
+  "priority": 6,
+  "counties": [
+   "Saline",
+   "Dickinson"
+  ],
+  "description": "I-70: Icy Spots. Between KS 143 (6 miles east of the Salina area) and Dickinson County Line/Geary County Line (near Chapman). Icy Spots. The road is wet.",
+  "update-time": {
+   "time": 1798000413126,
+   "nanos": 126000000,
+   "utcOffset": -21600000,
+   "timeZoneId": "America/Chicago"
+  },
+  "update-number": 1,
+  "details": [
+   {
+    "locations": [
+     {
+      "location-type": "LinkLocation",
+      "link-direction": "NOT_DIRECTIONAL",
+      "primary-location": {
+       "geo-location": {
+        "latitude": 38.90701651789772,
+        "longitude": -97.48298273824592,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 260.10182476928264
+      },
+      "route-designator": "I-70",
+      "secondary-location": {
+       "geo-location": {
+        "latitude": 38.989754328820695,
+        "longitude": -97.02409693283023,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 286.0610523403815
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "event-id": "KSSEG-81930",
+  "headline": {
+   "code": "Icy Spots",
+   "category": "cdot-road-conditions"
+  },
+  "priority": 6,
+  "counties": [
+   "Geary",
+   "Dickinson"
+  ],
+  "description": "KS 18: Icy Spots. Between KS 15 (12 miles west of the Junction City area) and US 77 (near Junction City). Icy Spots. The road is wet. The pavement has been treated.",
+  "update-time": {
+   "time": 1798000749185,
+   "nanos": 185000000,
+   "utcOffset": -21600000,
+   "timeZoneId": "America/Chicago"
+  },
+  "update-number": 1,
+  "details": [
+   {
+    "locations": [
+     {
+      "location-type": "LinkLocation",
+      "link-direction": "NOT_DIRECTIONAL",
+      "primary-location": {
+       "geo-location": {
+        "latitude": 39.03191756407741,
+        "longitude": -97.13024686615023,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 152.691753
+      },
+      "route-designator": "KS 18",
+      "secondary-location": {
+       "geo-location": {
+        "latitude": 39.03006343603019,
+        "longitude": -96.86674306254487,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 166.9123506050532
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "event-id": "KSSEG-81956",
+  "headline": {
+   "code": "Icy Spots",
+   "category": "cdot-road-conditions"
+  },
+  "priority": 4,
+  "counties": [
+   "Lincoln",
+   "Saline",
+   "Ellsworth"
+  ],
+  "description": "I-70: Icy Spots. Between KS 232 (19 miles east of the Dorrance area) and Lincoln County Line/Saline County Line (16 miles west of the Salina area). Icy Spots. The road is wet. Expect blowing snow. Visibility is reduced. The snow has cleared.",
+  "update-time": {
+   "time": 1797994574388,
+   "nanos": 388000000,
+   "utcOffset": -21600000,
+   "timeZoneId": "America/Chicago"
+  },
+  "update-number": 1,
+  "details": [
+   {
+    "locations": [
+     {
+      "location-type": "LinkLocation",
+      "link-direction": "NOT_DIRECTIONAL",
+      "primary-location": {
+       "geo-location": {
+        "latitude": 38.84799535441465,
+        "longitude": -98.22507377993509,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 219.05886406890107
+      },
+      "route-designator": "I-70",
+      "secondary-location": {
+       "geo-location": {
+        "latitude": 38.87853205047386,
+        "longitude": -97.92867656092058,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 235.4271461
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "event-id": "KSSEG-81987",
+  "headline": {
+   "code": "partially covered with snow",
+   "category": "pavement-condition"
+  },
+  "priority": 4,
+  "counties": [
+   "Russell",
+   "Lincoln",
+   "Ottawa"
+  ],
+  "description": "KS 18: Roadway is partially covered with snow. Between US 281 (Luray) and US 81 (4 miles west of the Bennington area). The roadway is partially covered with snow.",
+  "update-time": {
+   "time": 1798002320683,
+   "nanos": 683000000,
+   "utcOffset": -21600000,
+   "timeZoneId": "America/Chicago"
+  },
+  "update-number": 1,
+  "details": [
+   {
+    "locations": [
+     {
+      "location-type": "LinkLocation",
+      "link-direction": "NOT_DIRECTIONAL",
+      "primary-location": {
+       "geo-location": {
+        "latitude": 39.118215885332404,
+        "longitude": -98.694653658464,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 63.0294558
+      },
+      "route-designator": "KS 18",
+      "secondary-location": {
+       "geo-location": {
+        "latitude": 39.01628516495442,
+        "longitude": -97.64149670528863,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 123.63038104143632
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "event-id": "KSSEG-82010",
+  "headline": {
+   "code": "Icy Spots",
+   "category": "cdot-road-conditions"
+  },
+  "priority": 4,
+  "counties": [
+   "Osborne",
+   "Cloud",
+   "Mitchell"
+  ],
+  "description": "US 24: Icy Spots. Between KS 181 (Downs) and KS 194; Cloud County Line/Mitchell County Line (1 mile east of the Asherville area). Icy Spots. Expect blowing snow. Expect plowed snow on the roadway.",
+  "update-time": {
+   "time": 1798002622507,
+   "nanos": 507000000,
+   "utcOffset": -21600000,
+   "timeZoneId": "America/Chicago"
+  },
+  "update-number": 1,
+  "details": [
+   {
+    "locations": [
+     {
+      "location-type": "LinkLocation",
+      "link-direction": "NOT_DIRECTIONAL",
+      "primary-location": {
+       "geo-location": {
+        "latitude": 39.50928166016177,
+        "longitude": -98.54433200625631,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 196.3126724847821
+      },
+      "route-designator": "US 24",
+      "secondary-location": {
+       "geo-location": {
+        "latitude": 39.40791900131875,
+        "longitude": -97.92945309960187,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 232.2153414
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "event-id": "KSSEG-82018",
+  "headline": {
+   "code": "partially covered with mixed snow ice or slush",
+   "category": "pavement-condition"
+  },
+  "priority": 4,
+  "counties": [
+   "Saline"
+  ],
+  "description": "I-70: Roadway is partially covered with mixed snow ice or slush. Between Lincoln County Line/Saline County Line and US 81 (1 to 16 miles west of the Salina area). The roadway is partially covered with mixed snow ice or slush. The road is wet. Expect blowing snow. Expect plowed snow on the roadway. The pavement has been treated.",
+  "update-time": {
+   "time": 1798003482463,
+   "nanos": 463000000,
+   "utcOffset": -21600000,
+   "timeZoneId": "America/Chicago"
+  },
+  "update-number": 1,
+  "details": [
+   {
+    "locations": [
+     {
+      "location-type": "LinkLocation",
+      "link-direction": "NOT_DIRECTIONAL",
+      "primary-location": {
+       "geo-location": {
+        "latitude": 38.87853205047386,
+        "longitude": -97.92867656092058,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 235.4271461
+      },
+      "route-designator": "I-70",
+      "secondary-location": {
+       "geo-location": {
+        "latitude": 38.8744088216568,
+        "longitude": -97.64542841967639,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 250.90803951556958
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "event-id": "KSSEG-81906",
+  "headline": {
+   "code": "completely covered with snow",
+   "category": "pavement-condition"
+  },
+  "priority": 3,
+  "counties": [
+   "Ottawa"
+  ],
+  "description": "KS 106: Roadway is completely covered with snow. Between KS 18 (6 miles west of the Minneapolis area) and the end of KS 106 (7 miles east of the Minneapolis area). The roadway is completely covered with snow. The road is wet. Expect blowing snow. The road is slippery. Expect plowed snow on the roadway. Visibility is reduced.",
+  "update-time": {
+   "time": 1798002514088,
+   "nanos": 88000000,
+   "utcOffset": -21600000,
+   "timeZoneId": "America/Chicago"
+  },
+  "update-number": 2,
+  "details": [
+   {
+    "locations": [
+     {
+      "location-type": "LinkLocation",
+      "link-direction": "NOT_DIRECTIONAL",
+      "primary-location": {
+       "geo-location": {
+        "latitude": 39.01631268243953,
+        "longitude": -97.7240541185623,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 0.0
+      },
+      "route-designator": "KS 106",
+      "secondary-location": {
+       "geo-location": {
+        "latitude": 39.1079092494882,
+        "longitude": -97.57337399069311,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 16.1222262
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "event-id": "KSSEG-81908",
+  "headline": {
+   "code": "completely covered with snow",
+   "category": "pavement-condition"
+  },
+  "priority": 3,
+  "counties": [
+   "Ottawa"
+  ],
+  "description": "KS 41: Roadway is completely covered with snow. Between the start of KS 41 and US 81 (4 miles east of the Delphos area). The roadway is completely covered with snow. The road is wet. Expect blowing snow. The road is slippery. Expect plowed snow on the roadway. Visibility is reduced.",
+  "update-time": {
+   "time": 1798002514088,
+   "nanos": 88000000,
+   "utcOffset": -21600000,
+   "timeZoneId": "America/Chicago"
+  },
+  "update-number": 2,
+  "details": [
+   {
+    "locations": [
+     {
+      "location-type": "LinkLocation",
+      "link-direction": "NOT_DIRECTIONAL",
+      "primary-location": {
+       "geo-location": {
+        "latitude": 39.277548061975374,
+        "longitude": -97.7589879231519,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 0.0
+      },
+      "route-designator": "KS 41",
+      "secondary-location": {
+       "geo-location": {
+        "latitude": 39.27750172487653,
+        "longitude": -97.66823950799095,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 4.889853901425713
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "event-id": "KSSEG-81909",
+  "headline": {
+   "code": "completely covered with snow",
+   "category": "pavement-condition"
+  },
+  "priority": 3,
+  "counties": [
+   "Ottawa",
+   "Cloud",
+   "Saline"
+  ],
+  "description": "US 81: Roadway is completely covered with snow. Between I-70 (14 miles south of the Minneapolis area) and US 24 (12 miles south of the Concordia area). The roadway is completely covered with snow. The road is wet. Expect blowing snow. The road is slippery. Expect plowed snow on the roadway. Visibility is reduced.",
+  "update-time": {
+   "time": 1798002514088,
+   "nanos": 88000000,
+   "utcOffset": -21600000,
+   "timeZoneId": "America/Chicago"
+  },
+  "update-number": 2,
+  "details": [
+   {
+    "locations": [
+     {
+      "location-type": "LinkLocation",
+      "link-direction": "NOT_DIRECTIONAL",
+      "primary-location": {
+       "geo-location": {
+        "latitude": 38.92863440706769,
+        "longitude": -97.64314688105902,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 155.71974167155784
+      },
+      "route-designator": "US 81",
+      "secondary-location": {
+       "geo-location": {
+        "latitude": 39.364867934705984,
+        "longitude": -97.6660795987823,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 186.30221027822944
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "event-id": "KSSEG-81946",
+  "headline": {
+   "code": "completely covered with snow",
+   "category": "pavement-condition"
+  },
+  "priority": 3,
+  "counties": [
+   "Cloud",
+   "Clay"
+  ],
+  "description": "US 24: Roadway is completely covered with snow. Between US 81 (9 miles east of the Glasco area) and Clay County Line/Cloud County Line (5 miles east of the Miltonvale area). The roadway is completely covered with snow. Expect blowing snow. The pavement has been treated.",
+  "update-time": {
+   "time": 1798003322673,
+   "nanos": 673000000,
+   "utcOffset": -21600000,
+   "timeZoneId": "America/Chicago"
+  },
+  "update-number": 2,
+  "details": [
+   {
+    "locations": [
+     {
+      "location-type": "LinkLocation",
+      "link-direction": "NOT_DIRECTIONAL",
+      "primary-location": {
+       "geo-location": {
+        "latitude": 39.364867934705984,
+        "longitude": -97.6660795987823,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 247.3021572131185
+      },
+      "route-designator": "US 24",
+      "secondary-location": {
+       "geo-location": {
+        "latitude": 39.37826310122876,
+        "longitude": -97.36938089927669,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 263.5848814
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "event-id": "KSSEG-81972",
+  "headline": {
+   "code": "completely covered with snow",
+   "category": "pavement-condition"
+  },
+  "priority": 3,
+  "counties": [
+   "Ottawa"
+  ],
+  "description": "KS 18: Roadway is completely covered with snow. Between KS 106 (4 miles west of the Bennington area) and Dickinson County Line/Ottawa County Line (Bennington). The roadway is completely covered with snow. The road is wet. Expect blowing snow. The road is slippery. Expect plowed snow on the roadway. Visibility is reduced.",
+  "update-time": {
+   "time": 1798002514088,
+   "nanos": 88000000,
+   "utcOffset": -21600000,
+   "timeZoneId": "America/Chicago"
+  },
+  "update-number": 2,
+  "details": [
+   {
+    "locations": [
+     {
+      "location-type": "LinkLocation",
+      "link-direction": "NOT_DIRECTIONAL",
+      "primary-location": {
+       "geo-location": {
+        "latitude": 39.01628516495442,
+        "longitude": -97.64149670528863,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 123.63038104143632
+      },
+      "route-designator": "KS 18",
+      "secondary-location": {
+       "geo-location": {
+        "latitude": 39.03053639882772,
+        "longitude": -97.59108330022237,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 127.74279412167056
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "event-id": "KSSEG-82011",
+  "headline": {
+   "code": "completely covered with snow",
+   "category": "pavement-condition"
+  },
+  "priority": 3,
+  "counties": [
+   "Ottawa",
+   "Dickinson"
+  ],
+  "description": "KS 18: Roadway is completely covered with snow. Between US 81 (Bennington) and Dickinson County Line/Ottawa County Line (6 miles west of the Talmage area). The roadway is completely covered with snow.",
+  "update-time": {
+   "time": 1798002687786,
+   "nanos": 786000000,
+   "utcOffset": -21600000,
+   "timeZoneId": "America/Chicago"
+  },
+  "update-number": 1,
+  "details": [
+   {
+    "locations": [
+     {
+      "location-type": "LinkLocation",
+      "link-direction": "NOT_DIRECTIONAL",
+      "primary-location": {
+       "geo-location": {
+        "latitude": 39.03053639882772,
+        "longitude": -97.59108330022237,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 127.74279412167056
+      },
+      "route-designator": "KS 18",
+      "secondary-location": {
+       "geo-location": {
+        "latitude": 39.03045550165829,
+        "longitude": -97.37119729963234,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 139.7282506
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "event-id": "KSSEG-82012",
+  "headline": {
+   "code": "completely covered with snow",
+   "category": "pavement-condition"
+  },
+  "priority": 3,
+  "counties": [
+   "Dickinson"
+  ],
+  "description": "KS 18: Roadway is completely covered with snow. Between Dickinson County Line/Ottawa County Line (6 miles west of the Talmage area) and KS 15 (3 miles east of the Talmage area). The roadway is completely covered with snow. Expect blowing snow. The pavement has been treated.",
+  "update-time": {
+   "time": 1798003322673,
+   "nanos": 673000000,
+   "utcOffset": -21600000,
+   "timeZoneId": "America/Chicago"
+  },
+  "update-number": 2,
+  "details": [
+   {
+    "locations": [
+     {
+      "location-type": "LinkLocation",
+      "link-direction": "NOT_DIRECTIONAL",
+      "primary-location": {
+       "geo-location": {
+        "latitude": 39.03045550165829,
+        "longitude": -97.37119729963234,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 139.7282506
+      },
+      "route-designator": "KS 18",
+      "secondary-location": {
+       "geo-location": {
+        "latitude": 39.03136997927196,
+        "longitude": -97.20387038292561,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 148.7304872
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "event-id": "KSSEG-82028",
+  "headline": {
+   "code": "completely covered with snow",
+   "category": "pavement-condition"
+  },
+  "priority": 3,
+  "counties": [
+   "Cloud"
+  ],
+  "description": "US 81: Roadway is completely covered with snow. Between US 24 (12 miles south of the Concordia area) and KS 9 (near Concordia). The roadway is completely covered with snow. Expect blowing snow. Expect plowed snow on the roadway.",
+  "update-time": {
+   "time": 1798004044642,
+   "nanos": 642000000,
+   "utcOffset": -21600000,
+   "timeZoneId": "America/Chicago"
+  },
+  "update-number": 1,
+  "details": [
+   {
+    "locations": [
+     {
+      "location-type": "LinkLocation",
+      "link-direction": "NOT_DIRECTIONAL",
+      "primary-location": {
+       "geo-location": {
+        "latitude": 39.364867934705984,
+        "longitude": -97.6660795987823,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 186.30221027822944
+      },
+      "route-designator": "US 81",
+      "secondary-location": {
+       "geo-location": {
+        "latitude": 39.5462956730859,
+        "longitude": -97.65741853806381,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 198.9604311121942
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "event-id": "KSSEG-82029",
+  "headline": {
+   "code": "completely covered with snow",
+   "category": "pavement-condition"
+  },
+  "priority": 3,
+  "counties": [
+   "Cloud"
+  ],
+  "description": "US 24: Roadway is completely covered with snow. Between KS 194; Cloud County Line/Mitchell County Line (1 mile east of the Asherville area) and US 81 (9 miles east of the Glasco area). The roadway is completely covered with snow. Expect blowing snow. Expect plowed snow on the roadway.",
+  "update-time": {
+   "time": 1798004134111,
+   "nanos": 111000000,
+   "utcOffset": -21600000,
+   "timeZoneId": "America/Chicago"
+  },
+  "update-number": 1,
+  "details": [
+   {
+    "locations": [
+     {
+      "location-type": "LinkLocation",
+      "link-direction": "NOT_DIRECTIONAL",
+      "primary-location": {
+       "geo-location": {
+        "latitude": 39.40791900131875,
+        "longitude": -97.92945309960187,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 232.2153416
+      },
+      "route-designator": "US 24",
+      "secondary-location": {
+       "geo-location": {
+        "latitude": 39.364867934705984,
+        "longitude": -97.6660795987823,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 247.3021572131185
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "event-id": "KSSEG-81888",
+  "headline": {
+   "code": "Icy Spots",
+   "category": "cdot-road-conditions"
+  },
+  "priority": 2,
+  "counties": [
+   "Saline"
+  ],
+  "description": "US 81: Icy Spots. Between I-135 and KS 143 (14 to 18 miles south of the Minneapolis area). Icy Spots. Look out for icy bridges. Expect blowing snow. Visibility is reduced.",
+  "update-time": {
+   "time": 1797998522354,
+   "nanos": 354000000,
+   "utcOffset": -21600000,
+   "timeZoneId": "America/Chicago"
+  },
+  "update-number": 1,
+  "details": [
+   {
+    "locations": [
+     {
+      "location-type": "LinkLocation",
+      "link-direction": "NOT_DIRECTIONAL",
+      "primary-location": {
+       "geo-location": {
+        "latitude": 38.87086796907596,
+        "longitude": -97.64532449043095,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 151.7261317729978
+      },
+      "route-designator": "US 81",
+      "secondary-location": {
+       "geo-location": {
+        "latitude": 38.92863440706769,
+        "longitude": -97.64314688105902,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 155.71974167155784
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "event-id": "KSSEG-82019",
+  "headline": {
+   "code": "Icy Spots",
+   "category": "cdot-road-conditions"
+  },
+  "priority": 2,
+  "counties": [
+   "Saline"
+  ],
+  "description": "I-70: Icy Spots. Between Lincoln County Line/Saline County Line (1 mile west of the Salina area) and Dickinson County Line/Saline County Line (6 miles east of the Salina area). Icy Spots. Look out for icy bridges. Expect blowing snow. Visibility is reduced.",
+  "update-time": {
+   "time": 1797998522354,
+   "nanos": 354000000,
+   "utcOffset": -21600000,
+   "timeZoneId": "America/Chicago"
+  },
+  "update-number": 1,
+  "details": [
+   {
+    "locations": [
+     {
+      "location-type": "LinkLocation",
+      "link-direction": "NOT_DIRECTIONAL",
+      "primary-location": {
+       "geo-location": {
+        "latitude": 38.8744088216568,
+        "longitude": -97.64542841967639,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 250.90803951556958
+      },
+      "route-designator": "I-70",
+      "secondary-location": {
+       "geo-location": {
+        "latitude": 38.90701651789772,
+        "longitude": -97.48298273824592,
+        "location-type": "GeoLocation"
+       },
+       "linear-reference": 260.10182476928264
+      }
+     }
+    ]
+   }
+  ]
+ }
+]

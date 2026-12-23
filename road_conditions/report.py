@@ -24,19 +24,12 @@ applied where they genuinely help without weakening content:
      dataset) is the one length reduction implemented so far, and it
      is lossless -- every fact stated exactly once, none removed.
 
-  2. Route-based grouping (the task's second suggested technique,
-     merging repeated route/county framing across adjacent events on
-     the same route) was evaluated against the live dataset and NOT
-     implemented this round: only two small groups exist (I-135's 3
-     closure-tier events; U.S. 24's 2 roadwork events), and in both
-     cases nearly all of each event's own word count is genuinely
-     distinct content (different mileposts, different restrictions,
-     different dates) -- the shared "On <route>, in <county>, KDOT
-     reports:" framing this would collapse is a small fraction of the
-     total, so the realistic saving is on the order of 15-20 words,
-     not enough to materially change the report's length, while adding
-     real design complexity and a new way to misattribute a detail
-     between events if done carelessly.
+  2. Grouping by highway and condition, for snow and ice only
+     (surface.py). Construction and closure records differ too much
+     from one another to gain from it. In a storm, though, KDOT files
+     one identically worded record per stretch: the first real one
+     (December 22, 2026) had 19 events and ran 7 min 18 s. Every
+     stretch and every detail is still spoken.
 
 Splitting into multiple files/tracks (the task's fourth technique) was
 already rejected architecturally in the output-unit design (see
@@ -62,6 +55,7 @@ from datetime import timedelta
 
 from django.utils import timezone as dj_timezone
 
+from . import surface
 from .models import RoadConditionsConfiguration, RoadEvent
 from .synthesis import AUDIO_FORMAT_VERSION
 from .text_normalize import normalize_for_speech, normalize_route_notation
@@ -99,8 +93,9 @@ ANNOUNCER_PLACEHOLDER = "{announcer_name}"
 EXCLUDED_HEADLINE_CATEGORIES = {"device-status"}
 
 # Coarse severity tiers, matching the task's own suggested order
-# (1 full closures, 2 serious restrictions/hazards, 3 significant
-# construction, 4 routine construction, 5 planned future work) --
+# (1 full closures, 2 serious restrictions/hazards, 3 snow and ice on
+# the road, 4 significant construction, 5 routine construction,
+# 6 planned future work) --
 # "planned" is checked FIRST and always sorts last regardless of
 # category, per "distinguish future work from a restriction already in
 # effect." Within a tier, RoadEvent.priority (KDOT's own 1-10 signal)
@@ -109,9 +104,10 @@ EXCLUDED_HEADLINE_CATEGORIES = {"device-status"}
 # normalize_event docstring on the same principle).
 _TIER_CLOSURE = 0
 _TIER_SERIOUS = 1
-_TIER_SIGNIFICANT_CONSTRUCTION = 2
-_TIER_ROUTINE_CONSTRUCTION = 3
-_TIER_PLANNED = 4
+_TIER_SURFACE = 2
+_TIER_SIGNIFICANT_CONSTRUCTION = 3
+_TIER_ROUTINE_CONSTRUCTION = 4
+_TIER_PLANNED = 5
 
 # Priority (1-10) at or above which an in-effect roadwork/mobile-
 # situation/special-event record counts as "significant" rather than
@@ -181,8 +177,20 @@ def select_events(now=None):
     # Dataset size here is small (low hundreds of rows at reconnaissance
     # time), so a Python-level filter is not a real cost.
     events = [e for e in qs if _effective_category(e) not in EXCLUDED_HEADLINE_CATEGORIES]
-    events.sort(key=lambda e: (_severity_tier(e, now), -(e.priority or 0), e.external_id))
+    home = {c.lower() for c in RoadConditionsConfiguration.load().counties_set}
+    events.sort(key=lambda e: _order(e, now, home))
     return events
+
+
+def _order(event, now, home):
+    """Snow and ice: the station's own counties first, then the worst. KDOT numbers these the other way round from
+    construction: on December 22, 2026 icy bridges were 2, completely covered 3, partially covered 4, wet with icy
+    spots 6."""
+    tier = _severity_tier(event, now)
+    if tier == _TIER_SURFACE:
+        away = not home & {str(c).lower() for c in event.counties or ()}
+        return tier, away, event.priority if event.priority is not None else 99, event.external_id
+    return tier, False, -(event.priority or 0), event.external_id
 
 
 def _effective_category(event):
@@ -230,6 +238,8 @@ def _severity_tier(event, now):
         return _TIER_CLOSURE
     if category in ("warning", "restriction"):
         return _TIER_SERIOUS
+    if category in surface.CATEGORIES:
+        return _TIER_SURFACE
     if category in ("roadwork", "mobile-situation", "special-event"):
         priority = event.priority if event.priority is not None else _SIGNIFICANT_PRIORITY_THRESHOLD
         return _TIER_SIGNIFICANT_CONSTRUCTION if priority >= _SIGNIFICANT_PRIORITY_THRESHOLD else _TIER_ROUTINE_CONSTRUCTION
@@ -310,6 +320,10 @@ def build_event_script(event, now=None):
     normalized_description = normalize_for_speech(event.description)
     route_display = _format_routes(event)
     county_display = _format_counties(event.counties)
+    if route_display and normalized_description.startswith(f"{route_display}: "):
+        normalized_description = normalized_description[len(route_display) + 2:]      # the lead-in names it already
+    if normalized_description and normalized_description[-1] not in ".!?":
+        normalized_description += "."                      # or it runs into the next item
 
     lead_bits = []
     if route_display:
@@ -342,8 +356,10 @@ class ReportBuildError(Exception):
 
 
 def build_event_scripts(events, now=None):
-    """Every event's own script, in the already-sorted order -- the same
-    per-event pieces build_full_report() joins into one string, exposed
+    """Every item's script, in the already-sorted order. An item is one
+    event, except that snow and ice records of the same highway and
+    condition share one, at the first one's place (surface.py). The same
+    pieces build_full_report() joins into one string, exposed
     separately for callers that need the individual audio-segment
     boundaries (e.g. inserting a transition sound effect between items --
     see synthesis.py's synthesize_road_report() `segments` argument and
@@ -359,10 +375,20 @@ def build_event_scripts(events, now=None):
     though the practical effect (this generation cycle produces nothing)
     is the same as any other complete failure."""
     now = now or dj_timezone.now()
-    scripts = []
+    scripts, groups = [], {}
     for event in events:
         try:
-            scripts.append(build_event_script(event, now))
+            stretch = surface.parse(event) if not has_detour(event) else None
+            if stretch is None:
+                scripts.append(build_event_script(event, now))
+                continue
+            key = (stretch.route, stretch.condition, stretch.is_roadway)
+            if key not in groups:
+                groups[key] = (len(scripts), [])
+                scripts.append(None)
+            place, stretches = groups[key]
+            stretches.append(stretch)
+            scripts[place] = surface.build_script(stretches, _format_counties)
         except Exception as exc:
             raise ReportBuildError(
                 f"Failed to build script for event {event.external_id!r}: {exc!r}"

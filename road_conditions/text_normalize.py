@@ -75,6 +75,11 @@ _TWENTY_FOUR_SEVEN_RE = re.compile(r"\b24/7\b")
 # genuine fraction-like token is left alone.
 _SLASH_BETWEEN_WORDS_RE = re.compile(r"(?<=[A-Za-z])/(?=[A-Za-z])")
 
+# One place, named from both sides: "Cloud County Line/Mitchell County Line". Read with "and" it sounds like two places,
+# most of all inside "Between X and Y". An intersecting route comes first: "KS 194; Cloud County Line/...".
+# Kansas has no county name of more than one word.
+_COUNTY_LINE_RE = re.compile(r"(;\s*)?\b([A-Za-z]+) County Line/([A-Za-z]+) County Line\b")
+
 # Kokoro's phonemizer treats "." between two digits as a sentence-end
 # pause (same issue weather's own PRONUNCIATION_MAP documents for
 # decimal numbers like "20.2 feet") -- spell out "point" so a width
@@ -309,6 +314,8 @@ def normalize_time_and_misc(text):
     route/direction substitutions, since none of those introduce the
     patterns this step targets."""
     text = _TWENTY_FOUR_SEVEN_RE.sub("twenty four seven", text)
+    text = _COUNTY_LINE_RE.sub(
+        lambda m: f"{' at ' if m.group(1) else ''}the {m.group(2)}-{m.group(3)} county line", text)
     text = _SLASH_BETWEEN_WORDS_RE.sub(" and ", text)
     text = _DECIMAL_POINT_RE.sub(" point ", text)
     text = _TIME_AMPM_RE.sub(lambda m: f"{m.group(1)} {m.group(2).upper()}M", text)

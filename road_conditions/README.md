@@ -296,6 +296,13 @@ road-condition operations.
 
 ### KanDrive audio generation
 
+Order: closures, restrictions and warnings, snow and ice, construction, planned
+work. Snow and ice start with the configured Counties, then the lower KDOT
+priority number, which is the worse condition for these records (the reverse of
+construction). Records of the same highway and condition become one spoken item
+(`surface.py`); a record that is not in KDOT's fixed form keeps its own wording.
+The introduction is the operator's own `report_preamble` setting.
+
 `deploy/isadoraair-generate-road-condition-audio.service` runs
 `generate_road_condition_audio --dispatched`. Successful authoritative
 sync commits supply the request timestamp, including when no events

@@ -277,8 +277,9 @@ class Command(BaseCommand):
 
         config = RoadConditionsConfiguration.load()
 
-        # Item transition sound -- only meaningful with 2+ events (no
-        # boundary to insert one at with 0 or 1). A missing/unreadable
+        # Item transition sound -- only meaningful with 2+ items (no
+        # boundary to insert one at with 0 or 1; several events can
+        # share an item). A missing/unreadable
         # file degrades gracefully to plain synthesis (same shape as
         # the KNS show ingest script's own woosh handling) rather than
         # failing the whole cycle; a present-but-corrupt file instead
@@ -286,7 +287,7 @@ class Command(BaseCommand):
         # same as any other synthesis failure.
         transition_sound_path = None
         transition_sound_fingerprint = None
-        if len(events) >= 2 and config.transition_sound_enabled:
+        if len(event_scripts) >= 2 and config.transition_sound_enabled:
             candidate = (config.transition_sound_path or "").strip()
             problem = f"Transition sound enabled but not found/readable at {candidate!r} -- generating without it."
             if candidate and os.path.exists(candidate):
