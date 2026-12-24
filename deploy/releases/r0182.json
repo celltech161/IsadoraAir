@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "release_id": "r0182",
+  "previous_release_id": "r0181",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Background D4-P can analyze intact audio in files that the strict decoder refuses only because of other data around it, such as old lyrics tags. Such Tracks are marked as range verified; their Cue Outs are not used on air yet. Damaged or unclear files stay refused. Clean files, Ready to Air, publishing and failed jobs are unchanged. No migration; restarts Gunicorn, not the audio engine. From r0181 only.",
+  "migrations_required": [],
+  "migration_compatibility": null,
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0181",
+  "protected_runtime": null
+}
