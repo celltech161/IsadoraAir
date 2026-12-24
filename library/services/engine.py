@@ -928,6 +928,7 @@ CLAIM_CONTENDED = object()
 CLAIM_CONTENTION_MAX_ATTEMPTS = 8
 # Occurrences this process has opened, remembered so that a later hold does not reach them (_note_occurrence_opened).
 OPENED_OCCURRENCES_KEPT = 256
+HOLDS_CONFIRMED_SECONDS = 1.0         # how long one reading of the held rows serves a walk (_queue_row_playable)
 CLAIM_CONTENTION_RETRY_MS = 300
 _TRANSIENT_LOCK_SQLSTATES = frozenset({"55P03", "40P01"})   # lock_not_available, deadlock_detected
 SILENCE_PRIME_SECONDS = 0.3
@@ -7515,19 +7516,26 @@ class PlaybackEngine(FadeToStopTransport):
 
     def _queue_row_playable(self, item):
         """_log_item_playable for the row at the cursor. A mark can be some seconds old, so before a row is passed over for
-        a hold, the database is asked: it may have been released, or the row swapped to another Track."""
+        a hold, the database is asked: it may have been released, or the row swapped to another Track. One reading serves
+        all rows of the walk."""
         playable, reason = _log_item_playable(item)
         if playable or reason != media_holds.REASON:
             return playable, reason
+        read_at, rows = self.__dict__.get("_holds_confirmed", (0.0, ()))
+        if item.id in rows and time.monotonic() - read_at < HOLDS_CONFIRMED_SECONDS:
+            return False, reason
         try:
             _close_old_connections()
-            track_id = LogItem.objects.filter(pk=item.id).values_list("track_id", flat=True).first()
-            if track_id is None or media_holds.is_held(track_id):
-                return False, reason
+            items = [item, *(row for row in self.log_items if getattr(row, "media_hold", False) is True and row is not item)]
+            tracks = dict(LogItem.objects.filter(pk__in=[row.id for row in items]).values_list("id", "track_id"))
+            held = media_holds.held_among(tracks.values())
         except Exception as exc:  # noqa: BLE001 -- keep what was read last
-            print(f"  Hold of log item id={item.id} could not be read again: {exc!r}")
+            print(f"  Holds could not be read again: {exc!r}")
             return False, reason
-        item.media_hold = False
+        for row in items:
+            if row.id in tracks:
+                row.media_hold = tracks[row.id] in held
+        self._holds_confirmed = (time.monotonic(), {row.id for row in items if row.media_hold})
         return _log_item_playable(item)
 
     def _note_occurrence_opened(self, log_item):
