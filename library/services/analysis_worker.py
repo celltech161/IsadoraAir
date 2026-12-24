@@ -117,7 +117,7 @@ class _Worker:
             outcome = analyze_tracks.analyze_one_track(
                 row, values, analyze_tracks.get_waveforms_dir(), operator,
                 existing_artist_names_casefolded=self.names, on_stage=lambda name: jobs.set_stage(job, name),
-                cue_out_settings=cue_out.settings_for(track.category, settings), **extra)
+                cue_out_settings=cue_out.settings_for(track.category, settings), backend=config["backend"], **extra)
         except Exception as exc:                         # one Track's fault never ends the queue
             if not connection.is_usable():
                 raise                                    # the lock went with the connection; the next run recovers

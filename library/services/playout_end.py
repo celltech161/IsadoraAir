@@ -3,8 +3,10 @@
 The engine asks once per deck, while it opens the file (``resolve``), under the same publication locks. Anything doubtful
 means the end of the file: a Track that plays a silent tail is a nuisance, a Track that is cut short is a fault on air.
 
-``settings.PLAYOUT_CUE_OUT_ENABLED`` (station ``.env``, off by default) is read by each process when it starts. Off, nothing
-here reads the database or a file."""
+Whether Cue Outs count at all is the station's choice in Django Admin > Analysis Configuration
+(``AnalysisConfig.cue_out_playout``); while that says "follow", ``settings.PLAYOUT_CUE_OUT_ENABLED`` (station ``.env``, off by
+default, read when the process starts). The engine reads it when it loads a Track and keeps the answer for that
+occurrence, so a change never moves the end of a Track that is already on a deck."""
 from __future__ import annotations
 
 import math
@@ -21,8 +23,23 @@ BEYOND_SECONDS = 0.5
 EXACT_AFTER_SEEK = {".flac", ".wav", ".m4a"}
 
 
-def enabled() -> bool:
+SOURCE_ADMIN, SOURCE_ENV = "admin", "env"
+
+
+def environment_setting() -> bool:
     return bool(getattr(settings, "PLAYOUT_CUE_OUT_ENABLED", False))
+
+
+def setting(config=None) -> tuple[bool, str]:
+    """``(enabled, source)`` now. ``config``: the AnalysisConfig, if the caller has it; otherwise one primary-key read."""
+    if config is None:
+        from library.models import AnalysisConfig
+
+        config = AnalysisConfig._base_manager.filter(pk=1).first()
+    chosen = getattr(config, "cue_out_playout", None)
+    if chosen in ("enabled", "disabled"):
+        return chosen == "enabled", SOURCE_ADMIN
+    return environment_setting(), SOURCE_ENV
 
 
 def _position(value):
@@ -68,8 +85,6 @@ def resolve(track) -> tuple[float | None, str]:
     from library.models import Track
     from library.services import waveform_cache
 
-    if not enabled():
-        return None, "Cue Out playout is off"
     fresh = Track._base_manager.filter(pk=track.pk).first()
     if fresh is None or fresh.filepath != track.filepath:
         return None, "the Track was removed or moved"

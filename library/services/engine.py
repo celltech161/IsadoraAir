@@ -2540,6 +2540,7 @@ class PlaybackEngine(FadeToStopTransport):
         self._read_resume_hint()
         self._audio_gap_diagnostics_enabled = (
             self._resolve_audio_gap_diagnostics_enabled())
+        self._read_cue_out_playout()
         self._build_main_pipeline()
         # Starts only after the StereoTool slot and its persistent queue exist.
         # With no StereoTool output configured there is no relevant bridge to
@@ -8662,7 +8663,7 @@ class PlaybackEngine(FadeToStopTransport):
 
         # 2.29: where this generation ends. Read while the publication locks of this open are held, so it belongs to the
         # audio opened below.
-        cue_out = self._cue_out_of(track)
+        cue_out = self._cue_out_of(log_item)
         if cue_out is not None and resume_position_ns is not None:
             cue_out, reason = playout_end.after_seek(cue_out, resume_position_ns / Gst.SECOND, filepath)
             if cue_out is None:
@@ -10139,7 +10140,7 @@ class PlaybackEngine(FadeToStopTransport):
                 "saved_position", candidate.get("position")
             )
             # 2.29: only a Cue Out that the resumed deck will honor may bound the position (its file format decides).
-            cue_out, _reason = playout_end.after_seek(self._cue_out_of(item.track), 0.0, item.track.filepath)
+            cue_out, _reason = playout_end.after_seek(self._cue_out_of(item), 0.0, item.track.filepath)
             target, position_policy = self._sanitize_resume_position(item, saved_position, cue_out)
             capture_kind = (
                 "graceful_shutdown"
@@ -19788,9 +19789,35 @@ class PlaybackEngine(FadeToStopTransport):
         self._write_state()
         return True
 
-    def _cue_out_of(self, track):
+    def _read_cue_out_playout(self):
+        """Whether Cue Outs count from now on (2.29; Analysis Configuration). If it cannot be read, as last known."""
+        try:
+            self._cue_out_playout = playout_end.setting()
+        except Exception as exc:  # noqa: BLE001 -- the deck must open
+            print(f"  The Cue Out playout setting could not be read; keeping the last one: {exc!r}")
+        return self._cue_out_playout_known()[0]
+
+    def _cue_out_playout_known(self):
+        """(enabled, source) as last read. Memory only, for the state writer."""
+        return getattr(self, "_cue_out_playout", None) or (playout_end.environment_setting(), playout_end.SOURCE_ENV)
+
+    def _cue_out_counts_for(self, log_item):
+        """The setting is read when an occurrence is first loaded. A seek, pause, resume or re-admission of the same
+        occurrence opens another deck but keeps that answer, so changing the setting never moves a playing Track's end."""
+        kept = self.__dict__.setdefault("_cue_out_playout_of", {})
+        key = (log_item.id, log_item.track.id)
+        if key not in kept:
+            if len(kept) >= 16:
+                on_deck = {(d.log_item.id, d.track.id) for d in list(self.decks.values()) if d is not None}
+                for old in [k for k in kept if k not in on_deck]:
+                    del kept[old]
+            kept[key] = self._read_cue_out_playout()
+        return kept[key]
+
+    def _cue_out_of(self, log_item):
         """Where playout ends this Track (2.29), or None for the end of its file. Never prevents the deck from opening."""
-        if not playout_end.enabled():
+        track = log_item.track
+        if not self._cue_out_counts_for(log_item):
             return None
         try:
             end, reason = playout_end.resolve(track)
@@ -20882,7 +20909,9 @@ class PlaybackEngine(FadeToStopTransport):
                     if getattr(self, "_schedule_authority_cache", None) is not None
                     else None
                 ),
-                "cue_out_playout": playout_end.enabled(),
+                # As the engine last read it: when it started or loaded a Track.
+                "cue_out_playout": self._cue_out_playout_known()[0],
+                "cue_out_playout_source": self._cue_out_playout_known()[1],
                 "manual_mode": self.manual_mode,
                 "manual_from_mic": self._manual_from_mic,
                 # Cached from the last mic/PTT transition (see

@@ -169,7 +169,7 @@ def analysis_values(config: AnalysisConfig, category) -> tuple:
 def configuration(values, category, config=None) -> dict:
     """``config``: the AnalysisConfig, when the caller has it already."""
     names = ("sample_rate", "window_seconds", "waveform_points", "next_start_db", "cue_in_db", "cue_in_min_seconds")
-    return {"backend": analysis_backend.resolve(category.analysis_backend if category else None),
+    return {"backend": analysis_backend.resolve(category.analysis_backend if category else None, config),
             **{name: float(value) for name, value in zip(names, values)},
             **cue_out.job_settings(cue_out.settings_for(category, config))}
 

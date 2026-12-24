@@ -33,6 +33,16 @@ A Track with no job, no waveform and no Next Start has never been analyzed.
 `manage.py analyze_tracks` still works by hand: it runs the queue (`--limit N` for at most N jobs). `--force` analyzes the
 whole library directly, as before, without jobs.
 
+## Which backend
+
+The category's own **Analysis backend**, or else **Track analysis backend** in Django Admin > Analysis Configuration: D4-P,
+Legacy, or Follow legacy configuration (the default), which means `TRACK_ANALYSIS_BACKEND` in the environment or `.env` of
+the process doing the analysis. It is resolved once, when an analysis begins, and recorded with the job; an analysis that is
+already running finishes with what it began with. Every caller uses `library/services/analysis_backend.py`.
+
+Changing it never repeats a successful analysis. It counts as a change of settings below, so failed Tracks, and Tracks in
+which no Next Start was found, are tried once with the new backend.
+
 ## Failures and retries
 
 | Class | Examples | Policy |

@@ -40,6 +40,8 @@ class _Playout(SimpleTestCase):
             self.resolved.append(track.id)
             return self.cue_outs.get(track.id - 1000), "test"
         self.enterContext(patch.object(playout_end, "resolve", new=resolve))
+        # No database here: the station follows its environment (ON).
+        self.enterContext(patch.object(playout_end, "setting", new=lambda: (playout_end.environment_setting(), "env")))
 
     def song(self, item_id, tone=6.0, tail=8.0, freq=SONG, cue_out=0.05, next_start=0.0, **kwargs):
         """``tone`` seconds of sound and a silent ``tail``; markers relative to the end of the sound (None: unset)."""
@@ -383,11 +385,18 @@ class StoredTests(Station, TestCase):
     def end(self, track=None):
         return playout_end.resolve(track or self.row())[0]
 
-    def test_off_reads_nothing(self):
+    def test_off_reads_only_the_setting(self):
         self.analyze()
-        row = self.row()
-        with override_settings(PLAYOUT_CUE_OUT_ENABLED=False), self.assertNumQueries(0):
-            self.assertIsNone(self.end(row))
+        item = SimpleNamespace(id=1, track=self.row())
+        engine = SimpleNamespace(decks={})
+        for name in ("_cue_out_of", "_cue_out_counts_for", "_read_cue_out_playout", "_cue_out_playout_known"):
+            setattr(engine, name, getattr(eng_module.PlaybackEngine, name).__get__(engine))
+        with override_settings(PLAYOUT_CUE_OUT_ENABLED=False), patch.object(playout_end, "resolve") as resolve:
+            with self.assertNumQueries(1):
+                self.assertIsNone(engine._cue_out_of(item))
+            with self.assertNumQueries(0):
+                self.assertIsNone(engine._cue_out_of(item))
+        resolve.assert_not_called()
 
     def test_an_automatic_cue_out_counts_only_for_the_file_it_was_measured_on(self):
         self.analyze()

@@ -14,7 +14,7 @@ from django.template.loader import render_to_string
 from django.template.response import TemplateResponse
 from django.urls import path, reverse
 from django.utils import timezone
-from django.utils.html import escape, format_html
+from django.utils.html import escape, format_html, format_html_join
 from django.utils.safestring import mark_safe
 
 from authz.admin import TalentAssignmentInline
@@ -707,9 +707,25 @@ class PlaylistLogAdmin(admin.ModelAdmin):
     inlines = [LogItemInline]
 
 
+_ANALYSIS_CONFIG_AUDIT_FIELDS = ("track_analysis_backend", "cue_out_playout")
+_ANALYSIS_CONFIG_APPLY_MODES = {
+    "track_analysis_backend": "next_analysis",
+    # The engine reads it when it loads a Track and keeps the answer for that occurrence.
+    "cue_out_playout": "next_track_loaded_by_engine",
+}
+
+
 @admin.register(AnalysisConfig)
 class AnalysisConfigAdmin(admin.ModelAdmin):
+    readonly_fields = ("backend_status", "cue_out_playout_status")
+    radio_fields = {"track_analysis_backend": admin.VERTICAL, "cue_out_playout": admin.VERTICAL}
     fieldsets = [
+        ("Track Analysis Backend", {
+            "fields": ["track_analysis_backend", "backend_status"],
+            "description": "Follow legacy configuration uses TRACK_ANALYSIS_BACKEND from the station's .env file. "
+                            "D4-P and Legacy ignore that file. A category with an analysis backend of its own always "
+                            "keeps it.",
+        }),
         ("Detection Thresholds", {
             "fields": [
                 "next_start_threshold_db",
@@ -717,14 +733,23 @@ class AnalysisConfigAdmin(admin.ModelAdmin):
                 "cue_in_min_seconds",
             ],
         }),
-        ("Automatic Cue Out", {
+        ("Cue Out Detection", {
             "fields": ["cue_out_mode", "cue_out_threshold_db"],
-            "description": "Marks where the final silence of a track begins, keeping 0.05 s after the last sound. A tail "
+            "description": "Detection decides whether analysis WRITES an automatic Cue Out. Whether the audio engine "
+                            "uses it is decided separately under Cue Out Playout. "
+                            "It marks where the final silence of a track begins, keeping 0.05 s after the last sound. A tail "
                             "shorter than 0.5 s gets no Cue Out, and neither does a file that is silent throughout. "
-                            "Nothing plays differently: playout does not use Cue Out yet. Changing these settings "
+                            "Changing these settings "
                             "moves no existing cue point. To apply them, use Update Cue Points or Reanalyze All "
                             "Tracks on the Categories page, or Reset Cue Points or Reanalyze Track on a track. "
                             "Locked cue points are kept.",
+        }),
+        ("Cue Out Playout", {
+            "fields": ["cue_out_playout", "cue_out_playout_status"],
+            "description": "Playout decides whether the audio engine HONORS a Track's Cue Out, automatic or set by hand. "
+                            "Off, every Track plays to the end of its file. Changing it needs no restart and no "
+                            "reanalysis, and changes no cue point. Follow legacy configuration uses "
+                            "PLAYOUT_CUE_OUT_ENABLED from the station's .env file; Enabled and Disabled ignore it.",
         }),
         ("Analysis Parameters", {
             "fields": [
@@ -751,6 +776,67 @@ class AnalysisConfigAdmin(admin.ModelAdmin):
         if db_field.name in ("waveform_left_color", "waveform_right_color"):
             kwargs["widget"] = forms.TextInput(attrs={"type": "color"})
         return super().formfield_for_dbfield(db_field, request, **kwargs)
+
+    def save_model(self, request, obj, form, change):
+        before = (_persisted_singleton_config_snapshot(AnalysisConfig, obj, _ANALYSIS_CONFIG_AUDIT_FIELDS)
+                  if change else None)
+        super().save_model(request, obj, form, change)
+        _audit_library_singleton_config_change(
+            request=request, action="update" if change else "create", before=before,
+            after=_current_singleton_config_snapshot(obj, _ANALYSIS_CONFIG_AUDIT_FIELDS),
+            fields=_ANALYSIS_CONFIG_AUDIT_FIELDS, title="Analysis configuration updated",
+            object_type="library.AnalysisConfig", object_name="Analysis Configuration",
+            apply_modes=_ANALYSIS_CONFIG_APPLY_MODES,
+        )
+
+    # -- what the SAVED settings mean (never the unsaved form) ---------------
+
+    _SOURCES = {"admin": "this page", "env": "the station's .env file"}
+
+    @staticmethod
+    def _status(pairs):
+        return format_html("<table>{}</table>", format_html_join("", "<tr><th>{}</th><td>{}</td></tr>", pairs))
+
+    @staticmethod
+    def _saved():
+        return AnalysisConfig.objects.filter(pk=1).first()
+
+    @admin.display(description="In effect")
+    def backend_status(self, obj):
+        from library.services import analysis_backend
+
+        names = {"d4p": "D4-P", "legacy": "Legacy"}
+        backend, source = analysis_backend.station_default(self._saved())
+        env = analysis_backend.environment_default()
+        own = [f"{code} ({names.get(value, value)})" for code, value in Category.objects.filter(
+            analysis_backend__isnull=False).order_by("code").values_list("code", "analysis_backend")]
+        return self._status([
+            ("Backend", names.get(backend, f"{backend!r}: not supported, analysis is refused")),
+            ("Decided by", self._SOURCES[source]),
+            (".env file (this web process)", names.get(env, repr(env))),
+            ("Categories with their own", ", ".join(own) or "none"),
+        ])
+
+    @admin.display(description="In effect")
+    def cue_out_playout_status(self, obj):
+        from library.services import engine_restart_safety, playout_end
+
+        enabled, source = playout_end.setting(self._saved())
+        engine = "unknown: the engine is not reporting"
+        state = engine_restart_safety.read_engine_state()[0] or {}
+        stamp = state.get("timestamp")
+        fresh = (isinstance(stamp, (int, float))
+                 and abs(timezone.now().timestamp() - stamp) <= engine_restart_safety.ENGINE_STATE_MAX_AGE_SECONDS)
+        if fresh and isinstance(state.get("cue_out_playout"), bool):
+            engine = "enabled" if state["cue_out_playout"] else "disabled"
+            if state.get("cue_out_playout_source") in self._SOURCES:
+                engine += f", decided by {self._SOURCES[state['cue_out_playout_source']]}"
+        return self._status([
+            ("Cue Out playout", "enabled" if enabled else "disabled"),
+            ("Decided by", self._SOURCES[source]),
+            ("Engine, when it last loaded a Track", engine),
+            (".env file (this web process)", "enabled" if playout_end.environment_setting() else "disabled"),
+        ])
 
     def has_add_permission(self, request):
         return not AnalysisConfig.objects.exists()

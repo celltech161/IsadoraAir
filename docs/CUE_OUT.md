@@ -61,15 +61,22 @@ protected Cue Out awaiting review does not stop the new Next Start from being st
 
 ## Playout
 
-The engine can end a Track at its Cue Out instead of the end of its file. That has its own switch, **off by default**, apart
-from the settings above, which only decide whether analysis *writes* Cue Outs:
+The engine can end a Track at its Cue Out instead of the end of its file. That has its own setting, **off by default**, apart
+from the settings above, which only decide whether analysis *writes* Cue Outs: **Cue Out playout** in Django Admin >
+Analysis Configuration.
 
-```
-PLAYOUT_CUE_OUT_ENABLED=True        # station .env; restart isadoraair-engine
-```
+| Choice | Effect |
+|---|---|
+| Follow legacy configuration (default) | `PLAYOUT_CUE_OUT_ENABLED` in the station's `.env`, read when the engine starts |
+| Enabled / Disabled | that, whatever `.env` says |
 
-`engine_state.json` shows what the running engine uses (`cue_out_playout`) and where each deck will end (`cue_out`).
-To go back, remove the line and restart the engine. No marker, waveform or file changes either way.
+The engine reads the setting once for each Track it loads, so a change needs no restart. A Track that is already on a deck
+ends as planned, also after a seek, pause or resume; after an engine restart a resumed Track goes by the setting at that
+time. If the setting cannot be read, the engine keeps the last answer. No marker, waveform or file changes either way, and
+nothing is analyzed again.
+
+`engine_state.json` shows what the engine last read (`cue_out_playout`, `cue_out_playout_source`) and where each deck will
+end (`cue_out`); the Admin page shows the first two as well.
 
 At Cue Out the deck finishes exactly as at the end of its file: same completion, same next step, deck free. The segment
 records `cue_out` as its reason. Cue In, Next Start and Cue Out stay independent: Next Start alone decides when the following

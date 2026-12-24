@@ -355,7 +355,8 @@ class ResumePositionPolicyTests(RestartResumeFixture):
                 Track.objects.filter(pk=self.track_n.pk).update(filepath=str(path))
                 self.write_resume_state(saved_position=130.0, transport="PLAYING")
                 engine = self.engine()
-                engine._cue_out_of = PlaybackEngine._cue_out_of.__get__(engine)
+                for name in ("_cue_out_of", "_cue_out_counts_for", "_read_cue_out_playout", "_cue_out_playout_known"):
+                    setattr(engine, name, getattr(PlaybackEngine, name).__get__(engine))
                 engine._read_resume_hint()
                 self.assertEqual(engine._resume_hint["position"], expected)
 

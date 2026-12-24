@@ -255,8 +255,8 @@ class Category(models.Model):
         verbose_name="Analysis backend",
         help_text="Override: the audio analysis used for tracks in this category -- guarded "
                    "publication, library synchronization, periodic analysis and Re-analyze. "
-                   "Blank = the station-wide TRACK_ANALYSIS_BACKEND setting of the process doing "
-                   "the analysis. Changing it re-analyzes nothing by itself; it applies to the "
+                   "Blank = the station's Track analysis backend in Analysis Configuration. "
+                   "Changing it re-analyzes nothing by itself; it applies to the "
                    "next analysis of each track. Weather categories are set to D4-P by their "
                    "first native Weather publication.",
     )
@@ -1304,6 +1304,24 @@ class AnalysisConfig(models.Model):
         default="#38bdf8",
         verbose_name="Right channel color",
         help_text="Waveform color for the right channel (drawn below the zero line).",
+    )
+    #: library.services.analysis_backend and library.services.playout_end resolve these two. "follow": the station's .env.
+    track_analysis_backend = models.CharField(
+        max_length=10, default="follow",
+        choices=[("follow", "Follow legacy configuration (the station's .env file)"), ("d4p", "D4-P"),
+                 ("legacy", "Legacy")],
+        verbose_name="Track analysis backend",
+        help_text="How audio is analyzed in every category without an analysis backend of its own. Applies to analyses "
+                   "that start after saving. Finished analyses are kept; only Tracks whose last analysis failed or "
+                   "found no Next Start are tried again.",
+    )
+    cue_out_playout = models.CharField(
+        max_length=10, default="follow",
+        choices=[("follow", "Follow legacy configuration (the station's .env file)"), ("enabled", "Enabled"),
+                 ("disabled", "Disabled")],
+        verbose_name="Cue Out playout",
+        help_text="Whether the audio engine ends a Track at its Cue Out instead of the end of its file. Applies to each "
+                   "Track the engine loads after saving, without a restart; a Track already on a deck ends as planned.",
     )
 
     class Meta:

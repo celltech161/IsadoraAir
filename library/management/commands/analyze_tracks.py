@@ -446,7 +446,7 @@ def _clear_processed_analysis_request(track_id, basis, *, expected_path=None):
 def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_casefolded=None, *,
                       media_replaced=False, source=cue_markers.SOURCE_ANALYSIS, requested_by=None,
                       override=(), override_confirmed=False, keep_previous_waveform=False, update_track_metadata=True,
-                      prepared=None, on_stage=None, override_revision=None, cue_out_settings=None):
+                      prepared=None, on_stage=None, override_revision=None, cue_out_settings=None, backend=None):
     """Analyze exactly one track (waveform + cue points + related artists),
     writing results directly to the DB and a waveform JSON file. `row` is
     (track_id, filepath, filename, duration, title, artist_name,
@@ -484,6 +484,8 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     ``cue_out_settings``: the automatic Cue Out settings (library.services.cue_out); default: the Track's own now.
     Only a D4-P analysis can propose a Cue Out. One that finds none clears an earlier automatic one.
 
+    ``backend``: what the caller already resolved and recorded for this attempt; default: the Track's own now.
+
     ``on_stage(name)`` is told when converting, analyzing and publishing begin.
 
     Services that an update does not restart load this file beside the older library modules they already
@@ -501,7 +503,7 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     if override_expired:
         override, override_confirmed = (), False
 
-    backend = prepared.backend if prepared is not None else analysis_backend.for_track(track_id)
+    backend = prepared.backend if prepared is not None else backend or analysis_backend.for_track(track_id)
     if backend not in ("legacy", "d4p"):
         return AnalysisOutcome(False, reason=f"Unsupported TRACK_ANALYSIS_BACKEND {backend!r}",
                                code="unsupported_settings")
