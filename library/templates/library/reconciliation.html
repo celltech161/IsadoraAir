@@ -1847,7 +1847,7 @@ function reviewCard(t) {
     t.last_played_at ? `last ${mrWhen(t.last_played_at)}` : null, t.inspected ? null : 'no integrity check yet'].filter(Boolean);
   const found = mrEl('div');
   found.dataset.found = '';
-  t.findings.forEach(f => found.append(mrLine(f.label, f.text + (f.outdated ? ' This was an earlier file; check again.' : ''), 'mr-' + (f.outdated ? 'muted' : f.tone))));
+  t.findings.forEach(f => found.append(mrLine(f.label, f.text + (f.outdated ? ' The file was changed or moved since; check again.' : ''), 'mr-' + (f.outdated ? 'muted' : f.tone))));
   if (t.review) found.append(mrLine('Last decision', `${t.review.label}, by ${t.review.reviewer}, ${mrWhen(t.review.at)}${t.review.reason ? '. Reason: ' + t.review.reason : ''}`));
   const panel = mrEl('div');
   panel.dataset.panel = '';

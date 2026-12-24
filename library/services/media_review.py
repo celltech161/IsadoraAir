@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import time
 
@@ -25,6 +26,7 @@ from library.models import (LogItem, MediaPlaybackIncident, MediaReview, Playlis
                             TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck)
 from library.services import audio_identity, integrity_checks, library_audit, media_integrity, native_flac, waveform_cache
 
+log = logging.getLogger(__name__)
 D, NEED = MediaReview.Decision, MediaReview.Need
 NEEDS_REVIEW, NONE = "needs_review", "none"
 
@@ -57,6 +59,9 @@ ADVERSE = tuple(code for code, entry in FINDINGS.items() if entry[3])
 
 
 def _same(a, b) -> bool:
+    """For findings of the analyzer and the integrity check, as their own services compare: a rename keeps them. Not enough
+    for a decision or a playback check, which use the complete witness (``audio_identity.same_witness``): a file rewritten
+    in place can keep its size and get its modification time back, but not its change time."""
     return bool(a and b) and audio_identity.same_content_witness(a, b)
 
 
@@ -100,16 +105,22 @@ def _sources() -> dict:
     return {code: Q(pk__in=rows.order_by().values("track_id")) for code, rows in sets.items()}
 
 
-def _entry(code, *, detail="", at=None, outdated=False) -> dict:
+def _entry(code, *, detail="", at=None, outdated=False, superseded=False) -> dict:
+    """``open``: it counts. One about an earlier file does until a successful analysis of another one supersedes it."""
     label, text, tone, adverse = FINDINGS[code]
     return {"code": code, "label": label, "text": text, "tone": tone, "detail": detail,
-            "adverse": adverse and not outdated, "outdated": outdated, "at": at.isoformat() if at else None}
+            "adverse": adverse and not outdated, "outdated": outdated,
+            "open": adverse and not (outdated and superseded), "at": at.isoformat() if at else None}
 
 
 def findings(track, witness, *, flac=True, incidents=None) -> list:
     """What is known about the file as it is now (``witness``). A finding about an earlier file is marked and not counted."""
     found = []
     job = getattr(track, "analysis_job", None)
+
+    def superseded(at, size, mtime_ns):                  # as in ``_present``, for the list
+        return bool(job and job.state == "completed" and job.source and at and job.finished_at and job.finished_at > at
+                    and (job.source.get("size"), job.source.get("mtime_ns")) != (size, mtime_ns))
     if witness is None:
         found.append(_entry("missing"))
     if job is not None and job.state == "failed" and job.error_code != "missing_file":
@@ -127,20 +138,26 @@ def findings(track, witness, *, flac=True, incidents=None) -> list:
         elif report.get("completeness") == media_integrity.UNPROVEN:
             code = "unproven"
         if code:
-            found.append(_entry(code, at=check.finished_at, outdated=old))
+            source = check.source or {}
+            found.append(_entry(code, at=check.finished_at, outdated=old, superseded=superseded(
+                check.finished_at, source.get("size"), source.get("mtime_ns"))))
     played = getattr(track, "playback_check", None)
     if played is not None and played.state == "done" and played.outcome == "refused":
+        source = played.source or {}
         found.append(_entry("decoder_refused", detail=played.detail, at=played.finished_at,
-                            outdated=not _same(played.source, witness)))
+                            outdated=not audio_identity.same_witness(played.source, witness), superseded=superseded(
+                                played.finished_at, source.get("size"), source.get("mtime_ns"))))
     if incidents is None:
         incidents = track.media_playback_incidents.filter(classification__in=INCIDENTS)[:1]
     for incident in incidents:
         old = witness is None or (incident.file_size_snapshot, incident.file_mtime_ns_snapshot) != (
             witness["size"], witness["mtime_ns"])
-        found.append(_entry("playback_failed", at=incident.detected_at, outdated=old))
+        found.append(_entry("playback_failed", at=incident.detected_at, outdated=old, superseded=superseded(
+            incident.detected_at, incident.file_size_snapshot, incident.file_mtime_ns_snapshot)))
     if flac and native_flac.is_flac(track):
-        if any(answer["tone"] == "warn" for answer in _flac_answers(track)):
-            found.append(_entry("flac_mismatch"))
+        wrong = [f"{answer['label']}: {answer['text']}" for answer in _flac_answers(track) if answer["tone"] == "warn"]
+        if wrong:
+            found.append(_entry("flac_mismatch", detail=" ".join(wrong)))
     return found
 
 
@@ -150,10 +167,11 @@ def _flac_answers(track):
 
 
 def _examined(track, witness) -> bool:
-    """Whether an analysis or an integrity check has looked at the file as it is now."""
+    """Whether an analysis or an integrity check has looked at exactly the file as it is now."""
+    same = audio_identity.same_witness
     job, check = getattr(track, "analysis_job", None), getattr(track, "integrity_check", None)
-    return bool(job and job.state in ("completed", "failed") and _same(job.source, witness)
-                or check and check.state == "done" and _same(check.source, witness))
+    return bool(job and job.state in ("completed", "failed") and same(job.source, witness)
+                or check and check.state == "done" and same(check.source, witness))
 
 
 # --------------------------------------------------------------- the state
@@ -163,27 +181,27 @@ def current(track_id):
 
 
 def still_applies(review, track, witness) -> bool:
-    """Whether the decision is about the file as it is now: the same file (also after a move within the Library), or
-    another with proven equal audio. Equal content is established only on request (``confirm_same_file``)."""
+    """Whether the decision is about the file as it is now: the untouched file, one whose content was since proven equal
+    (``file_moved``), or one with proven equal audio: the waveform file names both the decoded audio and the complete
+    witness of the file it came from, and counts only while that is the present file. Reads no audio."""
     if witness is None:
         return False
-    if _same(review.source, witness):
+    if any(audio_identity.same_witness(known, witness) for known in (review.source, review.verified_source)):
         return True
     return bool(review.audio_revision) and waveform_cache.measured_audio_revision(track) == review.audio_revision
 
 
 def state_of(track, review, found, witness) -> tuple[str, bool]:
     """``(state, stale)``. A hold lasts until an operator ends it, whatever happens to the file."""
-    adverse = any(f["adverse"] for f in found)
+    counts = any(f["open"] for f in found)
     if review is not None and review.decision == D.HELD:
         return D.HELD, not still_applies(review, track, witness)
     if review is not None and review.decision == D.ACCEPTED:
         if still_applies(review, track, witness):
             return D.ACCEPTED, False
         # Another file. Without any answer about it, nobody knows yet that it is better.
-        return NEEDS_REVIEW if adverse or not _examined(track, witness) else NONE, True
-    # A finding about an earlier file counts until something has looked at the present one, as in the list.
-    if adverse or any(f["outdated"] and FINDINGS[f["code"]][3] for f in found) and not _examined(track, witness):
+        return NEEDS_REVIEW if counts or not _examined(track, witness) else NONE, True
+    if counts:
         return NEEDS_REVIEW, False
     return (D.RESOLVED if review is not None else NONE), False
 
@@ -194,11 +212,15 @@ def revision_token(witness) -> str:
         if witness else ""
 
 
-def _token(review, found, witness) -> str:
-    """Names everything a decision is based on: the file, the findings and the decision it replaces."""
+def _token(track, review, found, witness) -> str:
+    """Names everything a decision is based on: the file, the decision it replaces, Ready to Air, each finding as it was
+    shown, and the answers of the checks (a new answer counts even if it says the same)."""
+    checks = [[getattr(row, "error_code", ""), getattr(row, "outcome", ""), row.finished_at.isoformat()]
+              if row is not None and row.finished_at else None
+              for row in (getattr(track, name, None) for name in ("analysis_job", "integrity_check", "playback_check"))]
     return hashlib.sha256(json.dumps([
-        review.pk if review else None, revision_token(witness),
-        sorted((f["code"], f["outdated"]) for f in found)]).encode()).hexdigest()[:32]
+        review.pk if review else None, revision_token(witness), track.ready2air, checks,
+        sorted([f["code"], f["outdated"], f["detail"], f["at"] or ""] for f in found)]).encode()).hexdigest()[:32]
 
 
 def owner(track) -> str | None:
@@ -257,13 +279,13 @@ def describe(track_id) -> dict | None:
     return {
         "track_id": track.pk, "title": track.title, "artist": track.artist.name if track.artist_id else "",
         "format": track.format, "duration_seconds": track.duration_seconds, "ready2air": track.ready2air,
-        "state": state, "stale": stale, "token": _token(review, found, witness),
+        "state": state, "stale": stale, "token": _token(track, review, found, witness),
         "audio_revision": revision_token(witness), "file_present": witness is not None, "findings": found,
         "integrity": integrity_checks.status(track), "playback": {
             "state": played.state if played else "none", "outcome": played.outcome if played else "",
             "detail": played.detail if played else "",
             "finished_at": played.finished_at.isoformat() if played and played.finished_at else None,
-            "file_unchanged": bool(played) and _same(played.source, witness)},
+            "file_unchanged": bool(played) and audio_identity.same_witness(played.source, witness)},
         "managed_by": managed, "current": _decision(review) if review else None,
         "history": [_decision(r) for r in MediaReview.objects.filter(track_id=track.pk).order_by("-id")[:10]],
         "can_accept": managed is None and (adverse or state == D.HELD) and _unusable(track, found, witness) is None,
@@ -290,7 +312,8 @@ def _unusable(track, found, witness) -> str | None:
     if any(f["code"] == "decoder_refused" and not f["outdated"] for f in found):
         return "The on-air decoder cannot play this file."
     job, played = getattr(track, "analysis_job", None), getattr(track, "playback_check", None)
-    plays = played is not None and played.outcome == "played" and _same(played.source, witness)
+    plays = played is not None and played.outcome == "played" and audio_identity.same_witness(
+        played.source, witness)
     if job is not None and job.state == "failed" and job.error_code == "no_audio" and _same(job.source, witness) and not plays:
         return "No usable audio was found in the file. Run the on-air playback check; if it plays, it can be accepted."
     return None
@@ -323,15 +346,12 @@ def decide(track_id, action, *, user, token, reason="", need="", ready=None) -> 
     track = _load(track_id)
     if track is None:
         raise Refused("The Track no longer exists.", 404)
-    managed = owner(track)
-    if managed:
-        raise Refused(f"This audio is managed by another part of the system ({managed}), which has its own recall.")
     # Before any lock: it can take seconds. The file is checked against it again under the lock.
     witness = audio_identity.stat_source(track.filepath)
     digest = _sha256(track.filepath, witness) if action == "accept" and witness else ""
 
     def check(track, review, found, witness, state):
-        if _token(review, found, witness) != token:
+        if _token(track, review, found, witness) != token:
             raise Refused(CHANGED)
         if action == "release" and state != D.HELD:
             raise Refused("This Track is not held.")
@@ -361,10 +381,27 @@ def confirm_same_file(track_id, *, user, token) -> dict:
         raise Refused("The file is not the one that was accepted. Review it again.")
 
     def check(track, now, found, witness, state):
-        if _token(now, found, witness) != token:
+        if _token(track, now, found, witness) != token:
             raise Refused(CHANGED)
     return _record(track.pk, D.ACCEPTED, user=user, expected=witness, check=check, digest=review.file_sha256, ready=None,
                    reason=f"Same file content as accepted by {_name(review)} on {review.created_at:%Y-%m-%d}.", need="")
+
+
+def file_moved(track_id) -> None:
+    """After the Library moved a Track's file (``media_relocation``), which changes the path and the change time: let an
+    acceptance continue if every byte is still the accepted one. Reads the file once, within the limits of ``_sha256``, and
+    only for an accepted Track; otherwise the acceptance is stale and can be compared on the page."""
+    try:
+        review, track = current(track_id), _load(track_id)
+        if track is None or review is None or review.decision != D.ACCEPTED or not review.file_sha256:
+            return
+        witness = audio_identity.stat_source(track.filepath)
+        if witness is None or still_applies(review, track, witness) \
+                or _sha256(track.filepath, witness) != review.file_sha256:
+            return
+        MediaReview.objects.filter(pk=review.pk, current=True).update(verified_source=witness)
+    except Exception:                                    # the move stands whatever happens here
+        log.exception("media review of track %s not carried over a file move", track_id)
 
 
 def _record(track_id, decision, *, user, expected, check, reason, need, digest, ready) -> dict:
@@ -376,6 +413,9 @@ def _record(track_id, decision, *, user, expected, check, reason, need, digest, 
         witness = audio_identity.stat_source(track.filepath)
         if witness != expected:
             raise Refused(CHANGED)
+        managed = owner(track)                           # it may have been taken over since the page was shown
+        if managed:
+            raise Refused(f"This audio is managed by another part of the system ({managed}), which has its own recall.")
         found = findings(track, witness)
         state, _stale = state_of(track, review, found, witness)
         check(track, review, found, witness, state)
@@ -481,7 +521,7 @@ def changed_since_accepted(track_ids=None) -> tuple[set, bool]:
         if number == ACCEPTED_MAX or time.monotonic() > deadline:
             return changed, False
         witness = audio_identity.stat_source(review.track.filepath)
-        if _same(review.source, witness):
+        if any(audio_identity.same_witness(known, witness) for known in (review.source, review.verified_source)):
             continue
         track = _load(review.track_id)
         if track is not None and state_of(track, review, findings(track, witness), witness)[0] == NEEDS_REVIEW:

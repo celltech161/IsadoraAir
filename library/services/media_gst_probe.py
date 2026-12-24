@@ -21,6 +21,15 @@ def _bounded(value, limit=4096):
     return text[:limit]
 
 
+def _kind(error):
+    """What kind of error GStreamer reports, e.g. ``stream.decode`` or ``resource.not-found``; "" if unknown."""
+    for name, codes in (("stream", Gst.StreamError), ("resource", Gst.ResourceError), ("core", Gst.CoreError),
+                        ("library", Gst.LibraryError)):
+        if error.matches(codes.quark(), error.code):
+            return f"{name}.{codes(error.code).value_nick}"
+    return ""
+
+
 def probe(path, timeout_seconds):
     Gst.init(None)
     pipeline = Gst.Pipeline.new("isolated-media-validator")
@@ -43,13 +52,14 @@ def probe(path, timeout_seconds):
         pipeline.set_state(Gst.State.NULL)
         return {"status": "infrastructure_error", "error": "failed to link validator topology"}
 
-    linked_audio = {"value": False}
+    linked_audio = {"value": False, "seen": False}
     buffers = {"count": 0}
 
     def on_pad_added(_decoder, pad):
         caps = pad.get_current_caps() or pad.query_caps(None)
         structure = caps.get_structure(0) if caps and caps.get_size() else None
         if structure and structure.get_name().startswith("audio/"):
+            linked_audio["seen"] = True
             sink_pad = convert.get_static_pad("sink")
             if not sink_pad.is_linked() and pad.link(sink_pad) == Gst.PadLinkReturn.OK:
                 linked_audio["value"] = True
@@ -68,6 +78,10 @@ def probe(path, timeout_seconds):
         change = pipeline.set_state(Gst.State.PLAYING)
         if change == Gst.StateChangeReturn.FAILURE:
             result = {"status": "error", "eos": False, "error": "pipeline failed to enter PLAYING"}
+            message = bus.pop_filtered(Gst.MessageType.ERROR)
+            if message is not None:
+                error, debug = message.parse_error()
+                result |= {"error": _bounded(error), "debug": _bounded(debug), "error_kind": _kind(error)}
         else:
             mask = Gst.MessageType.ERROR | Gst.MessageType.EOS
             while time.monotonic() - started < timeout_seconds:
@@ -83,6 +97,7 @@ def probe(path, timeout_seconds):
                     "eos": False,
                     "error": _bounded(error),
                     "debug": _bounded(debug),
+                    "error_kind": _kind(error),
                 }
                 break
     finally:
@@ -97,6 +112,7 @@ def probe(path, timeout_seconds):
         result["status"] = "error"
         result["eos"] = False
         result["error"] = "no decoded audio buffers"
+        result["error_kind"] = "" if linked_audio["seen"] and not linked_audio["value"] else "no-audio"
     return result
 
 

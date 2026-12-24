@@ -3539,7 +3539,8 @@ class TrackPlaybackCheck(models.Model):
 
 class MediaReview(models.Model):
     """One operator decision about a Track's media (docs/MEDIA_REVIEW.md). Rows are added by
-    ``library.services.media_review`` and never changed, except that ``current`` moves to the newest one.
+    ``library.services.media_review`` and never changed, except that ``current`` moves to the newest one and
+    ``verified_source`` names the present file once its content was proven to be the accepted one.
 
     Only a decision is stored. That a Track needs review follows from the technical findings, which are kept elsewhere
     and are never altered by a decision; ``findings`` is a copy of what they said when it was made.
@@ -3567,6 +3568,7 @@ class MediaReview(models.Model):
     findings = models.JSONField(default=list, blank=True)
     # The media this decision is about.
     source = models.JSONField(null=True, blank=True)
+    verified_source = models.JSONField(null=True, blank=True)
     file_sha256 = models.CharField(max_length=64, blank=True)
     audio_revision = models.CharField(max_length=80, blank=True)
     ready_before = models.BooleanField()

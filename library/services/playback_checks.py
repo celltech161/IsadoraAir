@@ -13,6 +13,11 @@ from django.utils import timezone
 from library.models import Track, TrackPlaybackCheck
 from library.services import audio_identity, media_health
 
+#: GStreamer errors that are about the file itself. Any other (memory, files, elements, negotiation, a general "failed")
+#: may come from this system, so it is no answer about the file.
+MEDIA_ERRORS = frozenset(("stream.type-not-found", "stream.wrong-type", "stream.decode", "stream.demux", "stream.format",
+                          "stream.decrypt", "stream.decrypt-nokey", "no-audio"))
+NO_DECODER = frozenset(("stream.codec-not-found", "core.missing-plugin"))
 S, R = TrackPlaybackCheck.State, TrackPlaybackCheck.Outcome
 MAX_ATTEMPTS = 2                                         # an interrupted check is started once more
 
@@ -60,8 +65,8 @@ def run_next() -> bool:
 
 
 def play(path):
-    """``(witness, outcome, detail)``. Refused only if the decoder said so twice; a timeout or a fault of this host says
-    nothing about the file."""
+    """``(witness, outcome, detail)``. Refused only if the decoder twice reported an error of the file itself; a timeout, a
+    fault of this host or an error of unknown origin says nothing about the file."""
     from library.services.analysis_jobs import operator_text
     source = audio_identity.stat_source(path)
     if source is None:
@@ -77,9 +82,15 @@ def play(path):
 def _once(path):
     result = media_health._gstreamer_decode(path, None)
     probe = result.get("probe") or {}
-    if probe.get("status") == "eos":
+    if result["status"] == "ok" and probe.get("status") == "eos":
         return R.PLAYED, ""
-    if probe.get("status") == "error":
-        return R.REFUSED, probe.get("error", "")
-    return R.INCONCLUSIVE, "it took too long" if "timeout" in (result["status"], probe.get("status")) else \
-        "the check could not be run on this system"
+    if "timeout" in (result["status"], probe.get("status")):
+        return R.INCONCLUSIVE, "it took too long"
+    kind, error = probe.get("error_kind", ""), probe.get("error", "")
+    if result["status"] == "ok" and probe.get("status") == "error":
+        if kind in MEDIA_ERRORS:
+            return R.REFUSED, error
+        if kind in NO_DECODER:
+            return R.INCONCLUSIVE, "GStreamer on this system has no decoder for this format"
+        return R.INCONCLUSIVE, f"GStreamer stopped, but did not name the file as the cause: {error or 'no reason given'}"
+    return R.INCONCLUSIVE, "the check could not be run on this system"

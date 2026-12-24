@@ -55,7 +55,8 @@ Category is right.
    ``committed_cleanup_required`` (with the quarantine location of anything kept there): the move committed and
    is valid.  Nothing is ever retried automatically.
 
-The audio is never decoded, re-encoded, tagged or hashed: the inode moves, so its content is unchanged.  Every
+The audio is never decoded, re-encoded or tagged, and hashed only for a Track an operator accepted in media review
+(``media_review.file_moved``, after everything else and without any lock).  Every
 outcome is audited (``library_audit``, ``relocation.track``) with the operation's origin.
 
 Waveform caches: a cache records the path and the six-field witness of the file it was decoded from
@@ -883,6 +884,7 @@ def execute(*, track_id, source, destination, origin, user, write, check=None, e
             result.outcome, result.message = _failure(exc, destination)
             result.error = f"{type(exc).__name__}: {exc}"
             _audit(result, origin, user, audit)
+            _keep_review(track_id, destination)          # staging and unwinding changed the file's change time
             return result
         # Committed, then an on_commit callback raised: the move stands; clean up and report it.
         result.error = f"post-commit: {type(exc).__name__}: {exc}"
@@ -909,7 +911,14 @@ def execute(*, track_id, source, destination, origin, user, write, check=None, e
             result.message = ("The move committed: the Track now names its new path and the file is there. The old "
                               f"directory entry needs attention ({result.cleanup_message}). It is not retried.")
     _audit(result, origin, user, audit)
+    _keep_review(track_id, destination)
     return result
+
+
+def _keep_review(track_id, destination) -> None:
+    if destination is not None:
+        from library.services import media_review
+        media_review.file_moved(track_id)
 
 
 def _failure(exc, destination) -> tuple[str, str]:

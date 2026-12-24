@@ -41,6 +41,7 @@ class Migration(migrations.Migration):
                 ('reason', models.CharField(blank=True, max_length=500)),
                 ('findings', models.JSONField(blank=True, default=list)),
                 ('source', models.JSONField(blank=True, null=True)),
+                ('verified_source', models.JSONField(blank=True, null=True)),
                 ('file_sha256', models.CharField(blank=True, max_length=64)),
                 ('audio_revision', models.CharField(blank=True, max_length=80)),
                 ('ready_before', models.BooleanField()),

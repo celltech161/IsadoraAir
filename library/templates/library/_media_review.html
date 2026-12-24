@@ -106,7 +106,7 @@ class MediaReviewPanel {
     const d = this.data, out = [], [label, cls] = MEDIA_REVIEW_STATE[d.state];
     out.push(mrEl('h4', 'Technical findings'));
     d.findings.forEach(f => out.push(mrLine(f.label, f.text + (f.detail ? ` (${f.detail})` : '') +
-      (f.outdated ? ' This was an earlier file; check again.' : ''), 'mr-' + (f.outdated ? 'muted' : f.tone))));
+      (f.outdated ? ' The file was changed or moved since; check again.' : ''), 'mr-' + (f.outdated ? 'muted' : f.tone))));
     if (!d.findings.length) out.push(mrEl('p', 'No adverse finding is known.', 'mr-muted'));
     if (this.options.showIntegrity) {
       const i = d.integrity;
@@ -124,8 +124,8 @@ class MediaReviewPanel {
       const c = d.current;
       out.push(mrEl('p', `${c.label}${c.need_label ? ' (' + c.need_label.toLowerCase() + ')' : ''} by ${c.reviewer}, ${mrWhen(c.at)}.` +
         (c.reason ? ` Reason: ${c.reason}` : '')));
-      if (d.stale) out.push(mrEl('p', c.decision === 'held' ? 'The file has changed since the hold. The hold stays until you release it.'
-        : 'That decision was about an earlier file and does not count for this one.', 'mr-warn'));
+      if (d.stale) out.push(mrEl('p', c.decision === 'held' ? 'The file was changed, moved or replaced since the hold. The hold stays until you release it.'
+        : 'The file was changed, moved or replaced since that decision, and is not proven to be the same. The decision does not count for it.', 'mr-warn'));
       if (d.state === 'accepted') out.push(mrEl('p', 'Accepted for use by an operator. The findings above still stand.', 'mr-muted'));
     }
     if (d.held_but_ready) out.push(mrEl('p', 'Ready to Air is on again although the Track is held: a delivery or another process ' +
@@ -176,7 +176,7 @@ class MediaReviewPanel {
       row.append(button('Check media integrity again', `/api/tracks/${this.id}/check-integrity/`, busy(d.integrity.state) || !d.file_present));
     }
     const text = busy(p.state) ? 'Waiting for the background analyzer…' : p.state === 'none' ? 'Not checked.'
-      : !p.file_unchanged && p.outcome !== 'inconclusive' ? 'The file changed since this check.'
+      : !p.file_unchanged && p.outcome !== 'inconclusive' ? 'The file was changed or moved since this check.'
       : {played: 'GStreamer, which plays audio on air, played the file to its end.', refused: 'GStreamer could not play the file.',
          inconclusive: 'No answer'}[p.outcome] + (p.detail ? ` (${p.detail})` : '') + (p.outcome === 'inconclusive' ? '.' : '');
     this.parts.checks.replaceChildren(mrEl('h4', 'Playback'),
@@ -192,7 +192,7 @@ class MediaReviewPanel {
       row.append(b);
     };
     if (d.can_accept) add('Accept as-is…', () => this.open('accept'));
-    if (d.can_compare) add('Compare with the accepted file', () => this.decide({action: 'confirm_same_file'}));
+    if (d.can_compare) add('Compare with the accepted file', () => this.decide({action: 'confirm_same_file'}, d.token));
     if (d.can_hold || d.held_but_ready && !d.managed_by) add('Hold: needs repair or replacement…', () => this.open('hold'));
     if (d.can_release) add('Release hold…', () => this.open('release'));
     this.parts.actions.replaceChildren(...(row.childElementCount ? [mrEl('h4', 'Decide'), row] : []));
@@ -237,7 +237,7 @@ class MediaReviewPanel {
     form.addEventListener('submit', event => {
       event.preventDefault();
       go.disabled = true;
-      this.decide({action, reason: reason.value.trim(), need: need ? need.value : '', ready2air: ready ? ready.checked : null});
+      this.decide({action, reason: reason.value.trim(), need: need ? need.value : '', ready2air: ready ? ready.checked : null}, d.token);
     });
     this.parts.form.replaceChildren(form);
     (need || reason).focus();
@@ -254,13 +254,14 @@ class MediaReviewPanel {
     if (u.rotations.length) item(`It has a fixed place in these rotations: ${u.rotations.join(', ')}.`);
     item('It can still be inserted by hand on the console, in a log or in a playlist.');
     item('If it belongs to a recurring program, the next delivery makes it Ready to Air again.');
-    item('If it is playing now, it plays on.');
+    item('A sound effects cart that uses this file still plays it.');
+    item('A deck that has already loaded it or is playing it is not interrupted.');
     box.append(list);
     return box;
   }
-  async decide(body) {
+  async decide(body, token) {      // token: of the state the operator saw when opening the form, not of a later answer
     this.say('Saving…', 'mr-muted');
-    const answer = await this.send(`/api/tracks/${this.id}/review/`, {...body, token: this.data.token});
+    const answer = await this.send(`/api/tracks/${this.id}/review/`, {...body, token});
     if (!answer) return;
     if (answer.resp.ok) {
       this.parts.form.replaceChildren();
