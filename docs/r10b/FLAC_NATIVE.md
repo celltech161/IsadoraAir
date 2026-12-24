@@ -8,7 +8,7 @@ published or installed.
 The prototype gave every FLAC a third FFmpeg output with FFmpeg's `md5` writer. Production calculates the digest in Python:
 
 - stereo needs no additional output: the strict identity's PCM is the file's own, shifted. Nearly the whole library is stereo;
-- an analysis cannot fail because of the check. A third FFmpeg output with another encoder and writer could have failed it;
+- a fault in the calculation cannot fail an analysis. For the additional output of mono files, see the corrections below;
 - 12 and 20 bits work too. FFmpeg's writers cannot give what FLAC digests there.
 
 ## Changed files
@@ -77,7 +77,7 @@ All in the isolated runner, on this branch. The full suite was not run.
 
 | Suites | Result |
 |---|---|
-| `test_native_flac` (new) | 25 passed |
+| `test_native_flac` (new) | 25 passed, 39 with the corrections |
 | range analysis | 41 passed |
 | jobs, integrity checks, inspector | 89 passed |
 | D4-P, mono, windows, imports, road conditions | 760 passed |
@@ -93,8 +93,25 @@ All in the isolated runner, on this branch. The full suite was not run.
 So Active Message publication was not tested with this change by its own suite. `sync_track_file`, which it uses, was.
 A guard that lists every user of the range capability had to learn one more: the reader of the findings, which only displays.
 
+## Corrections after the review of `a6083353`
+
+| Finding | Before | Now |
+|---|---|---|
+| B1: the additional output for mono files | an error in it failed the analysis | the analysis is made without it (guide, *How it works*) |
+| B2: malformed findings in a waveform cache | wrong types caused an HTTP 500 on the Track's page, contradictory values were shown | *not verified*; the waveform stays trusted |
+| B3: reading STREAMINFO | walked all metadata blocks: 60,008 reads for 60,000 blocks | at most 42 bytes of the FLAC, after the ID3 headers |
+
+B1 was reproduced with real limits of open files. With 11 or 12 left, r0182 analyzes a mono FLAC, `a6083353` failed, and this version
+analyzes it with the checksum *failed*. With fewer, all three fail; with more, the checksum is verified.
+
+All three have regression tests (14 new, 39 in `test_native_flac`). Run again with the corrections: native FLAC, range analysis, guarded
+publication, waveform integrity, D4-P, mono, windows, jobs, integrity checks, Weather publication, Cue Out and the browser suites; all
+passed. The other suites above ran before them. A successful decode runs the same command as before the corrections, in the same time.
+
 ## Limits
 
+- If FFmpeg is killed or the time runs out while it also writes the additional output, nobody can tell whether that output was the
+  cause. There is no second attempt then: the analysis fails, and a job's usual retries apply.
 - No checksum for the kinds listed in the guide; the sample count is there for all of them.
 - A wrong STREAMINFO and changed audio look the same. Only the checksum's disagreement is known, not which side is wrong.
 - Waveforms made before the update have no findings until something else analyzes the Track.

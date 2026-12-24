@@ -52,7 +52,12 @@ A checksum that would need another decode is never made: Check Media Integrity d
 - **Stereo:** the strict identity's PCM already is the file's own. The FFmpeg command is the one of r0182.
 - **Mono:** the identity's PCM is stereo and 3 dB lower, so the same FFmpeg process gets a third output, with the encoder and
   format the identity's output uses. Not if the file has no checksum.
-- STREAMINFO is read by the media structure parser (`media_structure.streaminfo`) from the open file that is decoded.
+  **If that output fails**, or may have, the file is decoded once more by the command of r0182, from the same open file, after another
+  check that it did not change, and within the same time limit. What that strict decode says is final; the checksum is *failed*. If only
+  the pipe for the output cannot be made, the first decode already runs without it.
+- There is no second decode if the decoder refused the file, was killed, or the time ran out.
+- STREAMINFO is read by the media structure parser (`media_structure.streaminfo`) from the open file that is decoded: the headers of
+  at most 8 ID3 tags and the first 42 bytes of the FLAC, however much metadata follows.
 - A fault in the check costs the finding (*failed*) and is logged. It cannot fail the analysis.
 
 ## What is stored
@@ -70,7 +75,8 @@ A checksum that would need another decode is never made: Check Media Integrity d
 
 `native_flac.current(track)` returns it only if the waveform is measurable for the Track's file as it is now, by the usual file
 witness, and the finding names the same audio. Replaced audio therefore never has the findings of the earlier file. A waveform without
-the field, or with another version, is as valid as before. r0182 and older ignore it.
+the field, with another version, or with values of a wrong type or that contradict each other, is as valid as before, and the
+findings read as *not verified*. r0182 and older ignore it.
 
 ## For R10-C
 

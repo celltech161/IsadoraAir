@@ -1,8 +1,13 @@
 """FLAC's own checksum and sample count, from the decode D4-P makes anyway (docs/FLAC_VERIFICATION.md). The reference is the
 ``flac`` program, and for the checksum also the samples the file was made from. Generated media only."""
+import contextlib
+import errno
 import hashlib
 import json
+import os
 import random
+import selectors
+import shutil
 import struct
 import subprocess
 from pathlib import Path
@@ -80,6 +85,24 @@ def unchecked(path):
     """The analysis as it is without the check: the commands and values of r0182."""
     with mock.patch.object(media_structure, "streaminfo", return_value=None):
         return analyze(path)[0]
+
+
+@contextlib.contextmanager
+def pipe_fails(raises=OSError(errno.EMFILE, os.strerror(errno.EMFILE))):
+    """No second pipe for a decode, as at the limit of open files. Pipes made elsewhere, by the probe too, are not counted."""
+    real_pipe, real_decode, made = os.pipe, sa._decode, []
+
+    def pipe():
+        made.append(real_pipe() if len(made) != 1 else None)
+        if made[-1] is None:
+            raise raises
+        return made[-1]
+
+    def decode(*args, **kwargs):
+        with mock.patch("os.pipe", pipe):
+            return real_decode(*args, **kwargs)
+    with mock.patch.object(sa, "_decode", decode):
+        yield
 
 
 def answers(result):
@@ -285,6 +308,152 @@ class FaultTests(_Files, SimpleTestCase):
             self.assertEqual(analyze(self.path)[2].code, "source_changed")
 
 
+class OwnOutputTests(_Files, SimpleTestCase):
+    """The additional output for a mono FLAC. If it may be what failed, the established command, strict as ever, decides."""
+
+    def setUp(self):
+        self.files()
+        self.path = self.scratch / "mono.flac"
+        flac(self.path, channels=1, seconds=3)
+        self.plain = measures(unchecked(self.path))
+        self.real = shutil.which("ffmpeg")
+
+    def run_it(self, path=None, timeout=60):
+        commands, real = [], sa._command
+        with mock.patch.object(sa, "_command", side_effect=lambda *a: commands.append(real(*a)) or commands[-1]):
+            result, found, refused = analyze(path or self.path, timeout)
+        return result, found, refused, ["[samples]" in " ".join(command) for command in commands]
+
+    def recovered(self, started):
+        with self.assertLogs("library.services.native_flac", "WARNING"):
+            result, _found, refused, commands = self.run_it()
+        self.assertIsNone(refused)
+        self.assertEqual((answers(result), measures(result)), ((nf.FAILED, nf.MATCHES), self.plain))
+        self.assertEqual(commands, started)
+
+    def failing_pipe(self):
+        """The second pipe of a decode is the additional output's."""
+        return pipe_fails()
+
+    def only_with_samples(self, body):
+        """An FFmpeg that does ``body`` if it was asked for the additional output, and is the real one otherwise."""
+        return self.stub(ffmpeg=f'case "$*" in *"[samples]"*) {body} ;; esac\nexec {self.real} "$@"')
+
+    def test_no_pipe_for_it(self):
+        with self.failing_pipe():
+            self.recovered([False])                                # nothing was started in vain
+
+    def test_no_descriptor_left_to_start_the_decoder(self):
+        real = subprocess.Popen
+
+        def start(cmd, *args, **kwargs):
+            if "[samples]" in " ".join(map(str, cmd)):
+                raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+            return real(cmd, *args, **kwargs)
+        with mock.patch.object(sa.subprocess, "Popen", start):
+            self.recovered([True, False])
+
+    def test_the_decoder_refuses_it(self):
+        with self.only_with_samples("echo '[out#2/s32le @ 0x55d0] Error opening output pipe:9: Bad file descriptor' >&2; exit 1"):
+            self.recovered([True, False])
+
+    def test_it_fails_after_everything_was_read(self):
+        """What the first attempt had measured must not be counted twice."""
+        with self.only_with_samples(f"{self.real} \"$@\"; echo '[aost#2:0/pcm_s32le @ 0x55d0] Error submitting a packet' >&2; exit 1"):
+            self.recovered([True, False])
+
+    def test_reading_it_fails(self):
+        real_register, real_read, broken = selectors.DefaultSelector.register, os.read, []
+
+        def register(pipes, fd, events, data=None):
+            if getattr(data, "__self__", None).__class__ is nf.Check:
+                broken.append(fd)
+            return real_register(pipes, fd, events, data)
+
+        def read(fd, size):
+            if fd in broken:
+                broken.remove(fd)
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            return real_read(fd, size)
+        with mock.patch.object(selectors.DefaultSelector, "register", register), mock.patch("os.read", read):
+            self.recovered([True, False])
+
+    def test_a_refused_file_stays_refused_and_is_not_tried_again(self):
+        data = bytearray(self.path.read_bytes())
+        data[len(data) // 2:len(data) // 2 + 64] = bytes(64)
+        self.path.write_bytes(data)
+        result, _found, refused, commands = self.run_it()
+        self.assertIsNone(result)
+        self.assertEqual((refused.code, refused.refuses_file, commands[0], commands.count(False)), ("undecodable", True, True, 0))
+        for patch in (self.failing_pipe(), self.only_with_samples("echo '[out#2/s32le] no' >&2; exit 1")):
+            with patch, self.assertLogs("library.services.native_flac", "WARNING"):    # the strict command refuses it, too
+                result, _found, refused, commands = self.run_it()
+            self.assertIsNone(result)
+            self.assertEqual((refused.code, refused.refuses_file), ("undecodable", True))
+
+    def test_a_decoder_that_always_fails_is_started_twice_at_most(self):
+        with self.stub(ffmpeg="echo 'something unknown' >&2; exit 1"), mock.patch.object(
+                test_range_analysis.range_analysis, "after_refusal") as look:
+            look.return_value = SimpleNamespace(result=None)
+            self.assertEqual(self.run_it()[3], [True, False])
+
+    def test_no_second_attempt_for_a_killed_or_slow_decoder(self):
+        for body, timeout, code in (("kill -9 $$", 60, "decoder_killed"), ("exec sleep 30", 1, "time_limit")):
+            with self.subTest(code), self.only_with_samples(body):
+                _result, _found, refused, commands = self.run_it(timeout=timeout)
+                self.assertEqual((refused.code, commands), (code, [True]))
+
+    def test_a_file_replaced_before_the_second_attempt(self):
+        with self.only_with_samples(f"touch -d 2001-01-01 {self.path}; echo '[out#2/s32le] no' >&2; exit 1"):
+            _result, _found, refused, commands = self.run_it()
+        self.assertEqual((refused.code, commands), ("source_changed", [True]))
+
+    def test_through_the_audio_range(self):
+        whole = self.path.read_bytes()
+        self.path.write_bytes(whole + fixtures.id3v1())
+        with self.only_with_samples("echo '[out#2/s32le] no' >&2; exit 1"):
+            result, found, _refused, _commands = self.run_it()
+        self.assertEqual(found.verification["method"], integrity.STRICT_RANGE)
+        self.assertEqual((answers(result), measures(result)), ((nf.FAILED, nf.MATCHES), self.plain))
+
+
+class HeaderReadTests(_Files, SimpleTestCase):
+    def setUp(self):
+        self.files()
+
+    def test_only_the_first_block_is_read_whatever_follows(self):
+        path = self.scratch / "a.flac"
+        flac(path)
+        whole = path.read_bytes()
+        with open(path, "rb") as handle:
+            expected = media_structure.structure(handle.fileno()).facts
+        blocks = (b"\x01\0\0\0" * 60000)                          # empty padding blocks, before the file's own others
+        for label, data in (("as it is", whole), ("many blocks", whole[:42] + blocks + whole[42:]),
+                            ("ID3 before it", b"ID3\x04\0\0\0\0\0\x0a" + bytes(10) + whole),
+                            ("no end of the metadata", whole[:42] + blocks)):
+            with self.subTest(label):
+                path.write_bytes(data)
+                real = os.pread
+                with open(path, "rb") as handle, mock.patch("os.pread", side_effect=real) as reads:
+                    found = media_structure.streaminfo(handle.fileno())
+                self.assertEqual({k: found[k] for k in ("rate", "channels", "bits", "total_samples", "md5")},
+                                 {k: expected[k] for k in ("rate", "channels", "bits", "total_samples", "md5")})
+                self.assertLessEqual(reads.call_count, 12)
+                self.assertLessEqual(sum(call.args[1] for call in reads.call_args_list), 200)
+
+    def test_what_is_no_streaminfo(self):
+        path = self.scratch / "a.flac"
+        flac(path)
+        whole = path.read_bytes()
+        for label, data in (("another first block", whole[:4] + b"\x01" + whole[5:]), ("another length", whole[:7] + b"\x21" + whole[8:]),
+                            ("cut", whole[:30]), ("empty", b""), ("tag longer than the file", b"ID3\x04\0\0\x7f\x7f\x7f\x7f" + whole),
+                            ("many tags", b"ID3\x04\0\0\0\0\0\0" * 5000 + whole)):
+            with self.subTest(label):
+                path.write_bytes(data)
+                with open(path, "rb") as handle:
+                    self.assertIsNone(media_structure.streaminfo(handle.fileno()))
+
+
 class StationTests(_Station):
     def flac_track(self, name="a.flac", **change):
         path = self.media / name
@@ -367,6 +536,32 @@ class StationTests(_Station):
                 self.assertIsNone(nf.current(track))
                 self.assertEqual(self.status(track)["native_flac"][0]["text"][:13], "Not verified.")
 
+    def test_malformed_findings_are_no_findings(self):
+        """Each kind of value in each field: the page answers, and the waveform stays what it is."""
+        track = self.flac_track()
+        self.queue(track)
+        self.run_worker()
+        track.refresh_from_db()
+        path = Path(track.waveform_path)
+        payload, _ = waveform_cache.read(path)
+        table, status = payload[nf.KEY], waveform_cache.validate(track).status
+        self.assertTrue(nf.usable(table, payload["audio_identity"]))
+        wrong = [(name, value) for name in table for value in ([], {}, ["verified"], None, True, 1.5, -1, "x", 10 ** 30)]
+        wrong += [("samples", nf.SHORTER), ("samples", nf.LONGER), ("samples", nf.UNAVAILABLE), ("checksum", nf.MISMATCH),
+                  ("decoded_samples", table["decoded_samples"] + 1), ("stated_samples", 0), ("decoded_md5", "0" * 32)]
+        for name, value in wrong:
+            with self.subTest(field=name, value=value):
+                path.write_text(json.dumps({**payload, nf.KEY: {**table, name: value}}))
+                self.assertEqual(waveform_cache.validate(track).status, status)
+                answer = self.client.get(f"/api/tracks/{track.pk}/analysis/")
+                self.assertEqual(answer.status_code, 200)
+                self.assertTrue(all(row["text"].startswith("Not verified.") for row in answer.json()["native_flac"]))
+        for name in table:
+            path.write_text(json.dumps({**payload, nf.KEY: {k: v for k, v in table.items() if k != name}}))
+            self.assertIsNone(nf.current(track))
+        path.write_text(json.dumps(payload))
+        self.assertEqual(answers_of(track), (nf.VERIFIED, nf.MATCHES))
+
     def test_failed_jobs_stay_closed_and_a_flac_in_a_range_gets_findings(self):
         damaged, wrapped = self.refused("flac-damaged.flac"), self.refused("flac-id3-both.flac")
         for track in (damaged, wrapped):
@@ -411,6 +606,14 @@ class PublicationTests(Fixture, TransactionTestCase):
                 self.consistent("show.flac")
         self.settled()
         self.assertEqual(self.sent, [])
+
+    def test_a_mono_delivery_without_a_pipe_for_the_checksum_is_published(self):
+        source = make(self.src / "mono.flac", "-ac", "1", "-sample_fmt", "s16")
+        with pipe_fails():
+            media_publication.publish([(source, self.dest("show.flac"))])
+        self.assertEqual(answers_of(Track.objects.get(filepath=str(self.dest("show.flac")))), (nf.FAILED, nf.MATCHES))
+        self.consistent("show.flac")
+        self.settled()
 
     def test_an_analyzer_without_findings_still_publishes(self):
         """A service that was not restarted may still have the older analyzer."""

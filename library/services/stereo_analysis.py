@@ -261,7 +261,8 @@ def _command(source, sample_rate, stream, identity_fd=None, samples_fd=None):
 
 
 def _decode(source, fds, sample_rate, stream, windows, deadline, native=None, samples=None):
-    """``native`` gets the identity's PCM and ``samples``, if given too, the decoder's own; without them only the waveform."""
+    """``native`` gets the identity's PCM and ``samples``, if given too, the decoder's own; without them only the waveform.
+    ``samples`` is optional: without a pipe for it, this is the decode without it."""
     errors = bytearray()
 
     def retain_error(block):
@@ -275,7 +276,13 @@ def _decode(source, fds, sample_rate, stream, windows, deadline, native=None, sa
         outputs = []
         for receiver in (native, samples):
             if receiver is not None:
-                read_fd, write_fd = os.pipe()
+                try:
+                    read_fd, write_fd = os.pipe()
+                except OSError as exc:
+                    if receiver is not samples:
+                        raise
+                    samples.give_up(exc)
+                    continue
                 resources.callback(os.close, read_fd)
                 write_ends.callback(os.close, write_fd)
                 outputs.append(write_fd)
@@ -308,8 +315,17 @@ def _decode(source, fds, sample_rate, stream, windows, deadline, native=None, sa
                              refuses_file=native is not None and decoder_errors.refuses_input(status, errors))
 
 
+def _output_may_have_failed(exc) -> bool:
+    """Whether a decode that also wrote the optional samples may have failed for them. Not if the decoder refused the file,
+    and not if it was killed or the time ran out: the decode without them would end the same way, or has no time left."""
+    if isinstance(exc, AnalysisFailed):
+        return not exc.refuses_file and exc.code != "decoder_killed"
+    return isinstance(exc, (OSError, MemoryError, subprocess.SubprocessError)) and _code(exc) != "time_limit"
+
+
 def analyze(path, witness, rate, window_seconds, target, *, timeout=audio_identity.DEFAULT_TIMEOUT_SECONDS):
-    """Read one pinned regular file throughout. Never retry a failed combined decode."""
+    """Read one pinned regular file throughout. Never retry a failed combined decode, except once without the optional
+    output for a mono FLAC's checksum: that is the established command, and what it says about the file is final."""
     deadline = time.monotonic() + timeout
 
     def run():
@@ -361,14 +377,29 @@ def _measure(fd, path, witness, windows, deadline, part=None):
     if stream["codec_name"] == demuxer == "flac":
         flac = native_flac.Check(fd, stream, strategy == "single")
     if strategy == "single":
-        own_output = flac is not None and flac.wants_output
+        def decode(windows, tail):
+            own_output = flac is not None and flac.wants_output
 
-        def observe(chunk):
-            tail.add(chunk)
-            if flac is not None and not own_output:
-                flac.add(chunk)                  # stereo: the identity's PCM is the file's own
-        native = _WatchedIdentity(native_rate, observe)
-        _decode(source, fds, rate, stream, windows, deadline, native, **({"samples": flac} if own_output else {}))
+            def observe(chunk):
+                tail.add(chunk)
+                if flac is not None and not own_output:
+                    flac.add(chunk)              # stereo: the identity's PCM is the file's own
+            native = _WatchedIdentity(native_rate, observe)
+            _decode(source, fds, rate, stream, windows, deadline, native, **({"samples": flac} if own_output else {}))
+            return native
+        try:
+            native = decode(windows, tail)
+        except Exception as exc:
+            if flac is None or not flac.wants_output or not _output_may_have_failed(exc):
+                raise
+            flac.give_up(exc)
+            audio_identity._remaining(deadline, "decoding without the FLAC checksum")
+            if not audio_identity.same_witness(witness, audio_identity.stat_source_fd(fd, path)):
+                raise AnalysisFailed("source changed during decoding", "source_changed") from exc
+            # Nothing measured so far is kept.
+            windows = _StereoWindows(rate, windows.seconds, windows.target)
+            tail = cue_out.TailScan(native_rate, stream.get("channels"), len(streams))
+            native = decode(windows, tail)
         identity = native.finish()
     else:
         left = audio_identity._remaining(deadline, "identifying audio")

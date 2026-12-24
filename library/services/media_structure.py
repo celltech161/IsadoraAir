@@ -369,6 +369,13 @@ def walk_mpeg(f, s, block=1 << 20):
             s.facts["declared_frames"] = int.from_bytes(head[50:54], "big")
 
 
+def _streaminfo(info):
+    """The facts in the 34 bytes of a STREAMINFO block."""
+    packed = int.from_bytes(info[10:18], "big")
+    return {"rate": packed >> 44, "channels": (packed >> 41 & 7) + 1, "bits": (packed >> 36 & 31) + 1,
+            "total_samples": packed & (1 << 36) - 1, "md5": info[18:34].hex()}
+
+
 def _flac(f, s):
     pos, blocks = s.start + 4, []
     while True:
@@ -381,13 +388,10 @@ def _flac(f, s):
         pos += 4 + length
         if head[0] & 0x80:
             break
-    info = f.at(s.start + 8, 34)
     if blocks[0][0] != 0 or blocks[0][2] != 38:
         s.problems.append(("flac_structure", "no STREAMINFO"))
         return
-    packed = int.from_bytes(info[10:18], "big")
-    s.facts.update(blocks=blocks, frames_start=pos, rate=packed >> 44, channels=(packed >> 41 & 7) + 1,
-                   bits=(packed >> 36 & 31) + 1, total_samples=packed & (1 << 36) - 1, md5=info[18:34].hex())
+    s.facts.update(blocks=blocks, frames_start=pos, **_streaminfo(f.at(s.start + 8, 34)))
     if f.at(pos, 2) not in (b"\xff\xf8", b"\xff\xf9"):
         s.problems.append(("flac_structure", "no audio frame after the metadata"))
 
@@ -413,14 +417,16 @@ def _mp4(f, s):
 
 def streaminfo(fd):
     """What the native FLAC in this open file states about its audio (``rate``, ``channels``, ``bits``, ``total_samples``,
-    ``md5``), or None. Reads a few bytes of the leading metadata only, and judges nothing else."""
+    ``md5``), or None. Reads the headers of at most ``MAX_TAGS`` ID3 tags before it and its first block, however much
+    metadata there is, and judges nothing else."""
     f = _File(fd)
     s = Structure(f.size)
     _leading_id3(f, s)
-    if f.at(s.start, 4) != b"fLaC":
+    head = f.at(s.start, 42)
+    # The first block is STREAMINFO (0, last or not) of 34 bytes.
+    if len(head) < 42 or head[:4] != b"fLaC" or head[4] & 0x7F or head[5:8] != b"\0\0\x22":
         return None
-    _flac(f, s)
-    return s.facts if "md5" in s.facts else None
+    return _streaminfo(head[8:])
 
 
 def structure(fd, deadline=None):

@@ -4,12 +4,13 @@ STREAMINFO, the header of every FLAC, states how many samples each channel has a
 channel order, little endian, signed, each in as many whole bytes as the file's precision needs. FFmpeg gives the samples as
 32-bit numbers with the file's precision in the upper bits; shifted down again they are what FLAC digested.
 
-**Report only.** Nothing here can refuse, change or delay an analysis: a fault costs the finding. The two answers are
+**Report only.** Nothing here can refuse or change an analysis: a fault costs the finding, and at most one more decode. The two answers are
 independent of each other, of the audio identity, and of readiness to air. ``current`` is the reader for later policy."""
 from __future__ import annotations
 
 import hashlib
 import logging
+import re
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,7 @@ CHECKSUMS = {VERIFIED, MISMATCH, UNAVAILABLE, NOT_VERIFIED, FAILED}
 SAMPLES = {MATCHES, SHORTER, LONGER, UNAVAILABLE, NOT_VERIFIED, FAILED}
 #: Why something is not verified.
 DECODE_PATH, STREAMINFO, PRECISION = "decode_path", "streaminfo", "precision"
+_MD5 = re.compile("(?:[0-9a-f]{32})?")
 
 
 class Check:
@@ -61,6 +63,11 @@ class Check:
     def _fail(self):
         self.checksum, self.digest = FAILED, None
         logger.exception("the FLAC checksum could not be checked; the analysis continues without it")
+
+    def give_up(self, exc):
+        """The decoder's additional output for ``add`` failed, or may have: no statement about the checksum."""
+        self.checksum, self.digest, self.wants_output = FAILED, None, False
+        logger.warning("the additional output for the FLAC checksum failed; the analysis continues without it: %s", exc)
 
     def add(self, chunk):
         """The next native samples, as little-endian 32-bit numbers. Never raises."""
@@ -120,10 +127,28 @@ class Check:
 
 
 def usable(table, identity) -> bool:
-    """Findings of this version about exactly this decoded audio."""
-    return (isinstance(table, dict) and isinstance(identity, dict) and table.get("version") == VERSION
-            and bool(identity.get("sha256")) and table.get("audio_sha256") == identity["sha256"]
-            and table.get("checksum") in CHECKSUMS and table.get("samples") in SAMPLES)
+    """Findings of this version about exactly this decoded audio, whose values have their types and agree with each other.
+    ``table`` may be anything that JSON can hold."""
+    if not isinstance(table, dict) or not isinstance(identity, dict):
+        return False
+    texts = [table.get(name) for name in ("audio_sha256", "checksum", "samples", "reason", "stated_md5", "decoded_md5")]
+    numbers = [table.get(name) for name in ("version", "stated_samples", "decoded_samples", "bits")]
+    if any(type(value) is not str for value in texts) or any(type(value) is not int for value in numbers):
+        return False                                 # not isinstance: True is no number here
+    audio, checksum, samples, reason, stated_md5, decoded_md5 = texts
+    version, stated, decoded, bits = numbers
+    if (version != VERSION or not audio or audio != identity.get("sha256") or decoded != identity.get("frames")
+            or checksum not in CHECKSUMS or samples not in SAMPLES or reason not in ("", *_NOT_VERIFIED)
+            or not 0 <= stated < 1 << 36 or not 0 <= bits <= 32 or not all(_MD5.fullmatch(md5) for md5 in (stated_md5, decoded_md5))):
+        return False
+    if checksum in (VERIFIED, MISMATCH):
+        if not stated_md5 or not decoded_md5 or (stated_md5 == decoded_md5) != (checksum == VERIFIED):
+            return False
+    elif decoded_md5:
+        return False
+    if samples in (NOT_VERIFIED, FAILED, UNAVAILABLE):
+        return not stated
+    return stated > 0 and samples == (MATCHES if decoded == stated else SHORTER if decoded < stated else LONGER)
 
 
 # ------------------------------------------------------------------ reading
