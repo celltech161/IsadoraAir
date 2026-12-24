@@ -68,7 +68,7 @@ IsadoraAir is developed around, and runs, a working radio station. It is publish
 - An hour can be blank (the prior program continues) or partial (for example a lone `11:30 Rotation B`); transitions occur at natural track boundaries and never chop audio at the clock minute
 - Rotations are ordered category slots; Playlists are hand-built ordered lists; holiday-themed weighting has configurable ramps
 - The log builder generates one log per wall-clock hour with configurable recency and artist separation (including related-artist identity), lands each hour against the real next-hour boundary, and tops up short hours. Generated logs are created Approved; the Logs page lets an operator review, edit, swap items, and revert a log to draft
-- **Hour Refill** (installed, *default Off*) can propose, and once separately enabled install, up to two music tracks when an eject, Start Next, request substitution, skipped missing media or media failure leaves an hour short. Each station needs its own audit, dry-run and arming ([`docs/roadmap/2_27_PHASE_D_ROLLOUT_PACKET.md`](docs/roadmap/2_27_PHASE_D_ROLLOUT_PACKET.md))
+- **Hour Refill** (installed, *default Off*) can propose, and once separately enabled install, up to two music tracks when an eject, Start Next, request substitution, Song Swap, skipped missing media or media failure leaves an hour short. It is switched on, observed and allowed to install entirely in Django Admin > Hour Refill Policy ([`docs/roadmap/2_27_GENERAL_AVAILABILITY.md`](docs/roadmap/2_27_GENERAL_AVAILABILITY.md))
 
 **Voice tracking and production tools**
 - Browser-recorded and edited intro/outro voice tracks (waveform trim, undo, peak normalize) sequenced against each track's cue markers and gated on those markers being set

@@ -1,5 +1,9 @@
 # Roadmap 2.27: station rollout and timing-validation packet
 
+> **Amended by [`2_27_GENERAL_AVAILABILITY.md`](2_27_GENERAL_AVAILABILITY.md).** Host arming is now the Installation
+> setting in Django Admin; `HOUR_REFILL_INSTALL_ARMED` is only its legacy fallback. A sixth cause, `operator_swap`, exists.
+> The rest of this document still applies.
+
 **Status: the software is released; field activation has not been authorized.**
 
 Hour Refill shipped default-Off in two accepted releases:

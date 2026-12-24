@@ -130,5 +130,9 @@ read is detected; one committing in the sub-millisecond window between that read
 replacement that leaves enough runway adds nothing; a longer one creates no deficit. If the next hour's log
 is already approved, the existing early-rollover policy applies instead, as for any other underrun.
 
-Roadmap 2.27 Hour Refill is unchanged: a Swap is not a `request_substitution` cause, records no refill
-evidence, and does not touch its policy, dry-run or arming controls.
+### Hour Refill (roadmap 2.27)
+
+The first live Swap of a row stores what the row held (`LogItem.swap_original_track_id` and that track's effective
+airtime). While the **Song Swap cause** is switched on (default Off), a Swap that leaves the row shorter than that
+original also records one `operator_swap` cause, in the Swap's own transaction. Failing to record it never fails the
+Swap. Nothing the operator sees changes. See [`roadmap/2_27_GENERAL_AVAILABILITY.md`](roadmap/2_27_GENERAL_AVAILABILITY.md).
