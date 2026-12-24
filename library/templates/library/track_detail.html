@@ -731,6 +731,17 @@
       <label>Integrity</label>
       <span class="field-static" id="integrityStatus" role="status" aria-live="polite" style="white-space:normal;">Not checked</span>
     </div>
+    {% if not is_library_read_only %}
+    <div class="field-row">
+      <label>Media Review</label>
+      <div class="field-static" id="mediaReview" style="white-space:normal;flex:1;min-width:0;"></div>
+    </div>
+    {% elif track.uploaded_by_id == request.user.id %}
+    <div class="field-row">
+      <label>Media Review</label>
+      <span class="field-static" id="ownReview"></span>
+    </div>
+    {% endif %}
     <div class="field-row" id="flacRow" style="display:none;">
       <label title="Compared with what the FLAC says about itself, whenever the track is analyzed. Only reported: nothing about the track or its use on air changes.">FLAC Verification</label>
       <span class="field-static" id="flacStatus" role="status" aria-live="polite" style="white-space:normal;"></span>
@@ -822,6 +833,7 @@
 {% endblock %}
 
 {% block extra_js %}
+{% if not is_library_read_only %}{% include "library/_media_review.html" %}{% endif %}
 <script>
 const TRACK_ID = {{ track.id }};
 
@@ -1395,6 +1407,19 @@ async function saveTrack() {
     body.confirm_override = protectedEdits;
   }
 
+  // Only a reminder: approval stays the operator's decision, and nothing is refused because of a finding.
+  if (body.ready2air && !readyStored) {
+    const reasons = [];
+    if (reviewPanel && reviewPanel.data && reviewPanel.data.state === 'needs_review') {
+      reasons.push('This Track needs media review:\n' + reviewPanel.data.findings.filter(f => f.adverse).map(f => `  • ${f.label}: ${f.text}`).join('\n'));
+    }
+    if (analysisUnfinished) reasons.push('Its analysis has not finished, so its file has not been checked yet.');
+    if (reasons.length && !confirm(reasons.join('\n\n') + '\n\nSwitch Ready to Air on all the same?')) {
+      fail('Not saved: Ready to Air was not switched on', 4000);
+      return;
+    }
+  }
+
   let resp, err;
   try {
     resp = await fetch(`/api/tracks/${TRACK_ID}/`, {
@@ -1485,6 +1510,8 @@ async function saveTrack() {
     fileNote = ' (file tags: write failed)';
   }
 
+  readyStored = body.ready2air;
+  if (reviewPanel) reviewPanel.refresh();        // the file's tags may have been written
   msg.textContent = 'Saved' + fileNote;
   msg.style.color = fileOk ? 'var(--accent)' : 'var(--danger)';
   msg.classList.add('show');
@@ -1953,6 +1980,9 @@ async function followAnalysis() {
     if (!resp.ok) throw new Error(String(resp.status));
     const job = await resp.json();
     if (check !== analysisCheck) return;
+    analysisUnfinished = ['pending', 'running', 'retry'].includes(job.state);
+    const known = [job.state, job.finished_at, job.integrity.state, job.integrity.finished_at].join();
+    if (reviewPanel && known !== reviewedWith) { reviewedWith = known; reviewPanel.refresh(); }
     showIntegrity(job.integrity);
     if (job.native_flac) {
       document.getElementById('flacRow').style.display = '';
@@ -2076,6 +2106,24 @@ async function reanalyzeTrack() {
     btn.disabled = false;
     followAnalysis();             // the request may have arrived; the server knows
   }
+}
+
+// --- Media review (the panel is shared with Library Reconciliation) ---
+let readyStored = {{ track.ready2air|yesno:"true,false" }}, reviewPanel = null, reviewedWith = null, analysisUnfinished = false;
+if (document.getElementById('mediaReview')) {
+  reviewPanel = new MediaReviewPanel(document.getElementById('mediaReview'), TRACK_ID, {onData: data => {
+    if (data.ready2air !== readyStored) {              // a decision, here or elsewhere, changed it
+      readyStored = data.ready2air;
+      document.getElementById('f_ready2air').checked = readyStored;
+    }
+  }});
+  reviewPanel.refresh();
+}
+if (document.getElementById('ownReview')) {          // a Contributor's own upload: the state only
+  fetch(`/api/tracks/${TRACK_ID}/review/`).then(r => r.ok ? r.json() : null).then(data => {
+    document.getElementById('ownReview').textContent = data ? {needs_review: 'Needs review by the station', accepted: 'Accepted by the station',
+      held: 'On hold: the file needs repair or replacement', resolved: 'Reviewed', none: 'Nothing to review'}[data.state] : '';
+  }).catch(() => {});
 }
 
 document.addEventListener('visibilitychange', () => { if (!document.hidden) followAnalysis(); });

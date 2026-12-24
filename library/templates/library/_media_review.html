@@ -1,0 +1,289 @@
+{# Media review panel (docs/MEDIA_REVIEW.md), shared by Library Reconciliation and Track Detail. #}
+<style>
+  .mr-panel { font-size: 0.8rem; overflow-wrap: anywhere; }
+  .mr-panel h4 { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); margin: 0.7rem 0 0.25rem; }
+  .mr-panel p { margin: 0.2rem 0; }
+  .mr-panel ul { margin: 0.2rem 0; padding-left: 1.1rem; }
+  .mr-state { font-weight: 600; }
+  .mr-ok { color: #22c55e; } .mr-warn { color: #f59e0b; } .mr-error { color: var(--danger); } .mr-muted { color: var(--text-muted); }
+  .mr-row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0.3rem 0; }
+  .mr-row audio { flex: 1 1 14rem; min-width: 0; max-width: 100%; height: 2.2rem; }
+  .mr-btn {
+    background: var(--bg-dark); border: 1px solid var(--border-subtle); border-radius: 6px; color: var(--text-main);
+    padding: 0.35rem 0.7rem; font-size: 0.78rem; cursor: pointer;
+  }
+  .mr-btn:hover { border-color: var(--accent); }
+  .mr-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .mr-form { border: 1px solid var(--accent); border-radius: 8px; padding: 0.6rem 0.8rem; margin: 0.5rem 0; }
+  .mr-form input[type=text], .mr-form select {
+    background: var(--bg-dark); border: 1px solid var(--border-subtle); border-radius: 6px; color: var(--text-main);
+    padding: 0.35rem 0.5rem; font-size: 0.8rem; width: 100%; max-width: 32rem; box-sizing: border-box;
+  }
+  .mr-form label { display: block; margin: 0.45rem 0 0.15rem; }
+  .mr-limits { border-left: 3px solid #f59e0b; padding: 0.1rem 0.6rem; margin: 0.5rem 0; }
+</style>
+<script>
+// Everything shown is text from the server and is only ever inserted with textContent. Findings (what the checks say) and
+// the disposition (what an operator decided) are separate lines and stay separate.
+const MEDIA_REVIEW_STATE = {
+  needs_review: ['Needs review', 'mr-warn'], accepted: ['Accepted as-is', ''], held: ['Held: needs repair or replacement', 'mr-error'],
+  resolved: ['Resolved', ''], none: ['Nothing to review', 'mr-muted'],
+};
+function mrEl(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  if (cls) node.className = cls;
+  return node;
+}
+function mrLine(label, text, cls) {
+  const p = mrEl('p');
+  p.append(mrEl('strong', label + ': '), mrEl('span', text, cls));
+  return p;
+}
+function mrWhen(iso) { return iso ? new Date(iso).toLocaleString() : ''; }
+function mrCookie(name) {
+  const hit = document.cookie.split(';').map(c => c.trim()).find(c => c.startsWith(name + '='));
+  return hit ? decodeURIComponent(hit.slice(name.length + 1)) : '';
+}
+
+// options: onData(data) after every answer, onDecision(data) after a recorded decision, showIntegrity (Track Detail shows it itself)
+class MediaReviewPanel {
+  constructor(root, trackId, options = {}) {
+    this.root = root; this.id = trackId; this.options = options; this.generation = 0; this.timer = null; this.data = null;
+    this.audio = null; this.closed = false;
+    this.parts = {};
+    root.classList.add('mr-panel');
+    root.replaceChildren(...['message', 'summary', 'listen', 'checks', 'actions', 'form', 'history'].map(name => {
+      const part = mrEl('div');
+      part.dataset.part = name;
+      return this.parts[name] = part;
+    }));
+    this.parts.message.setAttribute('role', 'status');
+    this.parts.message.setAttribute('aria-live', 'polite');
+  }
+  close() { this.closed = true; clearTimeout(this.timer); if (this.audio) this.audio.pause(); }
+  say(text, cls) { this.parts.message.replaceChildren(...(text ? [mrEl('p', text, cls)] : [])); }
+
+  async send(url, body) {
+    const generation = ++this.generation;
+    clearTimeout(this.timer);
+    let resp = {ok: false, status: 0}, data = {};
+    try {
+      resp = await fetch(url, body === undefined ? {headers: {Accept: 'application/json'}} : {
+        method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRFToken': mrCookie('csrftoken')}, body: JSON.stringify(body)});
+      data = await resp.json().catch(() => ({}));
+    } catch (e) { /* no answer */ }
+    if (this.closed || generation !== this.generation) return null;      // a newer request owns the panel
+    return {resp, data};
+  }
+  async refresh() {
+    const answer = await this.send(`/api/tracks/${this.id}/review/`);
+    if (!answer) return;
+    if (answer.resp.ok) this.show(answer.data);
+    else this.say(answer.data.error || 'The review is unavailable right now.', 'mr-warn');
+  }
+  async ask(url) {                 // a check in the background
+    const answer = await this.send(url, {});
+    if (!answer) return;
+    if (!answer.resp.ok) this.say(answer.data.error || 'The check could not be requested.', 'mr-error');
+    await this.refresh();
+  }
+
+  show(data) {
+    const before = this.data;
+    this.data = data;
+    if (before && before.token !== data.token && this.parts.form.childElementCount) {
+      this.parts.form.replaceChildren();
+      this.say('The file, the findings or the review changed meanwhile. Look again before you decide.', 'mr-warn');
+    }
+    this.showSummary(); this.showListen(before); this.showChecks(); this.showActions(); this.showHistory();
+    if (this.options.onData) this.options.onData(data);
+    const busy = [data.integrity.state, data.playback.state].some(s => s === 'pending' || s === 'running');
+    clearTimeout(this.timer);
+    if (busy) this.timer = setTimeout(() => this.refresh(), 2000);
+  }
+  showSummary() {
+    const d = this.data, out = [], [label, cls] = MEDIA_REVIEW_STATE[d.state];
+    out.push(mrEl('h4', 'Technical findings'));
+    d.findings.forEach(f => out.push(mrLine(f.label, f.text + (f.detail ? ` (${f.detail})` : '') +
+      (f.outdated ? ' This was an earlier file; check again.' : ''), 'mr-' + (f.outdated ? 'muted' : f.tone))));
+    if (!d.findings.length) out.push(mrEl('p', 'No adverse finding is known.', 'mr-muted'));
+    if (this.options.showIntegrity) {
+      const i = d.integrity;
+      if (i.state === 'done') {
+        if (i.problem) out.push(mrLine('Integrity check', i.problem, 'mr-warn'));
+        i.answers.forEach(a => out.push(mrLine(a.label + ' (integrity check)', a.text, 'mr-' + (a.tone || 'muted'))));
+        if (i.notes.length) out.push(mrLine('Also found', i.notes.join(' ')));
+      } else {
+        out.push(mrLine('Integrity check', {none: 'Not done.', pending: 'Waiting…', running: 'Checking the file…'}[i.state], 'mr-muted'));
+      }
+    }
+    out.push(mrEl('h4', 'Administrative disposition'));
+    out.push(mrEl('p', label, 'mr-state ' + cls));
+    if (d.current) {
+      const c = d.current;
+      out.push(mrEl('p', `${c.label}${c.need_label ? ' (' + c.need_label.toLowerCase() + ')' : ''} by ${c.reviewer}, ${mrWhen(c.at)}.` +
+        (c.reason ? ` Reason: ${c.reason}` : '')));
+      if (d.stale) out.push(mrEl('p', c.decision === 'held' ? 'The file has changed since the hold. The hold stays until you release it.'
+        : 'That decision was about an earlier file and does not count for this one.', 'mr-warn'));
+      if (d.state === 'accepted') out.push(mrEl('p', 'Accepted for use by an operator. The findings above still stand.', 'mr-muted'));
+    }
+    if (d.held_but_ready) out.push(mrEl('p', 'Ready to Air is on again although the Track is held: a delivery or another process ' +
+      'switched it on. Hold it again to switch it off.', 'mr-error'));
+    out.push(mrLine('Ready to Air', d.ready2air ? 'Yes' : 'No'));
+    if (d.managed_by) out.push(mrEl('p', `This audio is managed elsewhere (${d.managed_by}) and is not reviewed here.`, 'mr-muted'));
+    if (d.cannot_accept) out.push(mrEl('p', d.cannot_accept + ' It cannot be accepted as it is.', 'mr-error'));
+    this.parts.summary.replaceChildren(...out);
+  }
+  showListen(before) {
+    const d = this.data;
+    if (before && before.audio_revision === d.audio_revision) return;       // never interrupts the same file
+    if (this.audio) this.audio.pause();
+    this.audio = null;
+    if (!d.file_present) { this.parts.listen.replaceChildren(); return; }
+    const audio = this.audio = mrEl('audio'), note = mrEl('p', null, 'mr-warn'), row = mrEl('div', null, 'mr-row');
+    audio.controls = true;
+    audio.preload = 'none';
+    audio.src = `/api/tracks/${this.id}/audio/?revision=${encodeURIComponent(d.audio_revision)}`;
+    audio.setAttribute('aria-label', 'Listen to this file');
+    audio.addEventListener('error', () => { note.textContent = 'This browser could not play the file, or the file has just changed. ' +
+      'Browsers do not play every format; use the on-air playback check.'; this.refresh(); });
+    const button = (text, seek) => {
+      const b = mrEl('button', text, 'mr-btn');
+      b.type = 'button';
+      b.addEventListener('click', () => {
+        const go = () => { audio.currentTime = seek(audio.duration); audio.play().catch(() => {}); };
+        if (audio.readyState >= 1) go();
+        else { audio.addEventListener('loadedmetadata', go, {once: true}); audio.preload = 'metadata'; audio.load(); }
+      });
+      return b;
+    };
+    row.append(audio, button('Start', () => 0), button('Last 20 seconds', length => Number.isFinite(length) ? Math.max(0, length - 20) : 0));
+    this.parts.listen.replaceChildren(mrEl('h4', 'Listen'), row, note);
+  }
+  showChecks() {
+    const d = this.data, p = d.playback, row = mrEl('div', null, 'mr-row');
+    const busy = s => s === 'pending' || s === 'running';
+    const button = (text, url, disabled) => {
+      const b = mrEl('button', text, 'mr-btn');
+      b.type = 'button';
+      b.disabled = disabled;
+      b.addEventListener('click', () => { b.disabled = true; this.ask(url); });
+      return b;
+    };
+    row.append(button('Check on-air playback', `/api/tracks/${this.id}/playback-check/`, busy(p.state) || !d.file_present));
+    if (this.options.showIntegrity) {
+      row.append(button('Check media integrity again', `/api/tracks/${this.id}/check-integrity/`, busy(d.integrity.state) || !d.file_present));
+    }
+    const text = busy(p.state) ? 'Waiting for the background analyzer…' : p.state === 'none' ? 'Not checked.'
+      : !p.file_unchanged && p.outcome !== 'inconclusive' ? 'The file changed since this check.'
+      : {played: 'GStreamer, which plays audio on air, played the file to its end.', refused: 'GStreamer could not play the file.',
+         inconclusive: 'No answer'}[p.outcome] + (p.detail ? ` (${p.detail})` : '') + (p.outcome === 'inconclusive' ? '.' : '');
+    this.parts.checks.replaceChildren(mrEl('h4', 'Playback'),
+      mrLine('On-air decoder', text, p.outcome === 'refused' && p.file_unchanged ? 'mr-error' : ''), row,
+      mrEl('p', 'Playing in the browser and playing on air are two different tests. Neither shows that the recording is complete.', 'mr-muted'));
+  }
+  showActions() {
+    const d = this.data, row = mrEl('div', null, 'mr-row');
+    const add = (text, run) => {
+      const b = mrEl('button', text, 'mr-btn');
+      b.type = 'button';
+      b.addEventListener('click', run);
+      row.append(b);
+    };
+    if (d.can_accept) add('Accept as-is…', () => this.open('accept'));
+    if (d.can_compare) add('Compare with the accepted file', () => this.decide({action: 'confirm_same_file'}));
+    if (d.can_hold || d.held_but_ready && !d.managed_by) add('Hold: needs repair or replacement…', () => this.open('hold'));
+    if (d.can_release) add('Release hold…', () => this.open('release'));
+    this.parts.actions.replaceChildren(...(row.childElementCount ? [mrEl('h4', 'Decide'), row] : []));
+  }
+  open(action) {
+    const d = this.data, form = mrEl('form', null, 'mr-form'), name = `mr-${this.id}-`;
+    const text = {accept: ['Accept this file as it is', 'You have listened to it and find it fit for use. This does not verify the ' +
+                           'audio: the findings stay as they are. It counts for this file only.'],
+                  hold: ['Hold this Track', 'It is not to be used until its file has been repaired or replaced. The Track, its ' +
+                         'category and its file stay where they are.'],
+                  release: ['Release the hold', 'The hold ends. If the file still has findings, the Track needs review again.']}[action];
+    form.append(mrEl('strong', text[0]), mrEl('p', text[1]));
+    let need = null, ready = null;
+    if (action === 'hold') {
+      const label = mrEl('label', 'The file needs');
+      need = mrEl('select');
+      need.id = label.htmlFor = name + 'need';
+      [['replace', 'Replacement'], ['repair', 'Repair']].forEach(([v, t]) => { const o = mrEl('option', t); o.value = v; need.append(o); });
+      form.append(label, need, this.limits());
+    } else if (!d.ready2air && d.file_present) {
+      const label = mrEl('label');
+      ready = mrEl('input');
+      ready.type = 'checkbox';
+      ready.name = 'ready2air';
+      ready.checked = d.state === 'held' && d.current.ready_before;
+      label.append(ready, ' Switch Ready to Air on' + (ready.checked ? ' again, as it was before the hold' : ''));
+      form.append(label);
+    } else {
+      form.append(mrEl('p', d.ready2air ? 'Ready to Air stays on.' : 'Ready to Air stays off.', 'mr-muted'));
+    }
+    const reasonLabel = mrEl('label', 'Reason (optional)'), reason = mrEl('input');
+    reason.type = 'text';
+    reason.maxLength = 500;
+    reason.id = reasonLabel.htmlFor = name + 'reason';
+    const go = mrEl('button', {accept: 'Accept as-is', hold: 'Hold', release: 'Release'}[action], 'mr-btn'), cancel = mrEl('button', 'Cancel', 'mr-btn');
+    go.type = 'submit';
+    cancel.type = 'button';
+    cancel.addEventListener('click', () => this.parts.form.replaceChildren());
+    const row = mrEl('div', null, 'mr-row');
+    row.append(go, cancel);
+    form.append(reasonLabel, reason, row);
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      go.disabled = true;
+      this.decide({action, reason: reason.value.trim(), need: need ? need.value : '', ready2air: ready ? ready.checked : null});
+    });
+    this.parts.form.replaceChildren(form);
+    (need || reason).focus();
+  }
+  limits() {                       // what a hold does not do in this release
+    const u = this.data.upcoming, box = mrEl('div', null, 'mr-limits');
+    box.append(mrEl('p', 'A hold switches Ready to Air off, so the Track is no longer chosen for rotation, fill or requests. ' +
+                         'It is not a complete block:'));
+    const list = mrEl('ul');
+    const item = text => list.append(mrEl('li', text));
+    item(u.times.length ? `Hours already built still play it: ${u.times.map(mrWhen).join(', ')}${u.more ? ', and later' : ''}. Change those ` +
+                          'log entries or swap the song yourself.' : 'It is in no hour built so far. An hour that contains it would still play it.');
+    if (u.playlists.length) item(`These playlists still play it: ${u.playlists.join(', ')}.`);
+    if (u.rotations.length) item(`It has a fixed place in these rotations: ${u.rotations.join(', ')}.`);
+    item('It can still be inserted by hand on the console, in a log or in a playlist.');
+    item('If it belongs to a recurring program, the next delivery makes it Ready to Air again.');
+    item('If it is playing now, it plays on.');
+    box.append(list);
+    return box;
+  }
+  async decide(body) {
+    this.say('Saving…', 'mr-muted');
+    const answer = await this.send(`/api/tracks/${this.id}/review/`, {...body, token: this.data.token});
+    if (!answer) return;
+    if (answer.resp.ok) {
+      this.parts.form.replaceChildren();
+      this.say('Recorded.', 'mr-ok');
+      this.show(answer.data);
+      if (this.options.onDecision) this.options.onDecision(answer.data);
+      return;
+    }
+    const error = answer.data.error || (answer.resp.status ? 'Nothing was recorded.' : 'No answer; the current state is shown below.');
+    this.parts.form.replaceChildren();
+    await this.refresh();
+    this.say(error, 'mr-error');
+  }
+  showHistory() {
+    const h = this.data.history;
+    if (h.length < 2) { this.parts.history.replaceChildren(); return; }
+    const details = mrEl('details'), list = mrEl('ul');
+    details.open = !!this.parts.history.querySelector('details[open]');
+    details.append(mrEl('summary', `Earlier decisions (${h.length - 1}${h.length === 10 ? ' or more' : ''})`));
+    h.slice(1).forEach(r => list.append(mrEl('li', `${mrWhen(r.at)}: ${r.label}${r.need_label ? ' (' + r.need_label.toLowerCase() + ')' : ''} by ${r.reviewer}.` +
+      (r.reason ? ` Reason: ${r.reason}` : '') + (r.findings.length ? ` Findings then: ${r.findings.join(' ')}` : ''))));
+    details.append(list);
+    this.parts.history.replaceChildren(details);
+  }
+}
+</script>

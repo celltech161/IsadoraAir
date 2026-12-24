@@ -66,6 +66,14 @@
   .rc-ok { color: #22c55e; }
   .rc-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-top: 0.5rem; }
   .rc-manual-warning { border-left: 3px solid #f59e0b; padding: 0.3rem 0.6rem; margin: 0.4rem 0; color: #f59e0b; }
+  .rc-tabs { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.75rem; }
+  .rc-tabs .rc-btn { font-size: 0.85rem; padding: 0.45rem 0.9rem; }
+  .rc-tabs .rc-btn[aria-selected="true"] { border-color: var(--accent); color: var(--accent); }
+  #rvFilters label { max-width: 100%; }
+  #rvFilters select { max-width: min(100%, 22rem); }
+  #rvList h3 a { color: var(--accent); }
+  #rvStatus { font-size: 0.85rem; }
+  .rv-facts { color: var(--text-muted); margin: 0.2rem 0; }
   #resolveBar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
 </style>
 {% endblock %}
@@ -76,6 +84,40 @@
   <a href="{% url 'library:library' %}">&larr; Library</a>
 </div>
 
+<div class="rc-tabs" role="tablist" aria-label="Reconciliation sections">
+  <button class="rc-btn" type="button" role="tab" id="tabFiles" aria-controls="filesSection" aria-selected="true">Files and duplicates</button>
+  <button class="rc-btn" type="button" role="tab" id="tabReview" aria-controls="reviewSection" aria-selected="false">Media review</button>
+</div>
+
+<section id="reviewSection" role="tabpanel" aria-labelledby="tabReview" hidden>
+  <div class="rc-box">
+    <p>Tracks whose file was refused, damaged or not proven by a check, and what operators decided about them. A finding does not mean
+       that the file fails on air. Nothing happens to a Track unless you decide it here.</p>
+    <p class="rc-muted">This list needs no scan and starts none. It reads no audio.</p>
+  </div>
+  <div class="rc-chips" id="rvStates" aria-label="Review status"></div>
+  <div class="rc-filters" id="rvFilters">
+    <label class="rc-muted">Finding <select id="rvFinding"><option value="">Any</option>
+      {% for code, text in review_findings %}<option value="{{ code }}" data-text="{{ text }}">{{ text }}</option>{% endfor %}
+      <option value="not_inspected" data-text="No integrity check yet">No integrity check yet</option></select></label>
+    <label class="rc-muted">Category <select id="rvCategory"><option value="">Any</option>
+      {% for c in categories %}<option value="{{ c.id }}">{{ c.code }}</option>{% endfor %}</select></label>
+    <label class="rc-muted">Ready to Air <select id="rvReady"><option value="">Any</option><option value="yes">Yes</option><option value="no">No</option></select></label>
+    <label class="rc-muted">Format <select id="rvFormat"><option value="">Any</option>
+      {% for f in formats %}<option value="{{ f }}">{{ f }}</option>{% endfor %}</select></label>
+    <label class="rc-muted">Sort <select id="rvSort">{% for code, text in review_sorts.items %}<option value="{{ code }}">{{ text }}</option>{% endfor %}</select></label>
+    <input type="text" id="rvSearch" placeholder="Track ID, title, artist or file name" aria-label="Search media review">
+  </div>
+  <p id="rvStatus" class="rc-muted" role="status" aria-live="polite"></p>
+  <div id="rvList"></div>
+  <div class="rc-pager">
+    <button class="rc-btn" id="rvPrev" type="button">&lsaquo; Prev</button>
+    <span id="rvPage" class="rc-muted"></span>
+    <button class="rc-btn" id="rvNext" type="button">Next &rsaquo;</button>
+  </div>
+</section>
+
+<section id="filesSection" role="tabpanel" aria-labelledby="tabFiles">
 <div class="rc-run">
   <button class="rc-btn" id="runBtn" type="button" disabled>Run reconciliation</button>
   <span id="runStatus" role="status" aria-live="polite"></span>
@@ -106,6 +148,7 @@
   <span id="pageInfo" class="rc-muted"></span>
   <button class="rc-btn" id="nextBtn" type="button">Next &rsaquo;</button>
 </div>
+</section>
 {% endblock %}
 
 {% block extra_js %}
@@ -1737,5 +1780,120 @@ document.getElementById('prevBtn').addEventListener('click', () => navigate(() =
 document.getElementById('nextBtn').addEventListener('click', () => navigate(() => { page += 1; }));
 refreshRun();
 loadFindings();
+</script>
+{% include "library/_media_review.html" %}
+<script>
+// ---- Media review: lists what the database knows; the panel (shared with Track Detail) shows and decides about one Track.
+const REVIEW_STATES = [{% for code, text in review_states.items %}['{{ code|escapejs }}', '{{ text|escapejs }}'], {% endfor %}];
+const review = {state: 'needs_review', page: 1, pages: 1, generation: 0, panel: null, opened: null, debounce: null, loaded: false};
+
+function showTab(name) {
+  const files = name !== 'review';
+  document.getElementById('filesSection').hidden = !files;
+  document.getElementById('reviewSection').hidden = files;
+  document.getElementById('tabFiles').setAttribute('aria-selected', String(files));
+  document.getElementById('tabReview').setAttribute('aria-selected', String(!files));
+  history.replaceState(null, '', files ? location.pathname : '#media-review');
+  if (files) closeReview(); else if (!review.loaded) loadReview();
+}
+function closeReview() {
+  if (review.panel) review.panel.close();
+  if (review.opened) {
+    review.opened.querySelector('[data-panel]').replaceChildren();
+    review.opened.querySelector('[data-found]').hidden = false;
+    review.opened.querySelector('[data-open]').setAttribute('aria-expanded', 'false');
+  }
+  review.panel = review.opened = null;
+}
+function openReview(card) {
+  const same = review.opened === card;
+  closeReview();
+  if (same) return;
+  const box = document.createElement('div');
+  card.querySelector('[data-panel]').append(box);
+  card.querySelector('[data-open]').setAttribute('aria-expanded', 'true');
+  card.querySelector('[data-found]').hidden = true;            // the panel shows them
+  review.opened = card;
+  review.panel = new MediaReviewPanel(box, Number(card.dataset.track), {
+    showIntegrity: true, onData: data => reviewBadge(card, data.state, data.ready2air),
+    onDecision: data => {
+      card.dataset.decided = '1';
+      document.getElementById('rvStatus').textContent = `Track #${data.track_id}: ${MEDIA_REVIEW_STATE[data.state][0]}.`;
+      const next = [...document.querySelectorAll('#rvList .rc-card')].slice([...card.parentNode.children].indexOf(card) + 1)
+        .find(c => !c.dataset.decided);
+      if (next && data.state !== 'needs_review') { openReview(next); next.scrollIntoView({block: 'nearest'}); }
+    }});
+  review.panel.refresh();
+}
+function reviewBadge(card, state, ready) {
+  const badge = card.querySelector('[data-state]');
+  badge.textContent = MEDIA_REVIEW_STATE[state][0];
+  card.querySelector('[data-ready]').textContent = ready ? 'Ready to Air' : 'Not ready';
+}
+function reviewCard(t) {
+  const card = mrEl('div', null, 'rc-card'), head = mrEl('h3'), link = mrEl('a', `#${t.id}`), open = mrEl('button', 'Review', 'rc-btn');
+  card.dataset.track = t.id;
+  link.href = `/track/${encodeURIComponent(t.id)}/`;
+  const state = mrEl('span', REVIEW_STATES.find(s => s[0] === review.state)[1], 'rc-badge t-uncertain'), ready = mrEl('span', t.ready2air ? 'Ready to Air' : 'Not ready', 'rc-badge');
+  state.dataset.state = ready.dataset.ready = '';
+  open.type = 'button';
+  open.dataset.open = '';
+  open.setAttribute('aria-expanded', 'false');
+  open.setAttribute('aria-label', `Review Track ${t.id}`);
+  open.addEventListener('click', () => openReview(card));
+  head.append(state, ready, link, mrEl('span', `${t.title}${t.artist ? ' — ' + t.artist : ''}`), open);
+  const facts = [t.category || 'no category', t.format, t.duration_seconds === null ? null : `${Math.floor(Math.round(t.duration_seconds) / 60)}:${String(Math.round(t.duration_seconds) % 60).padStart(2, '0')}`,
+    t.next_air ? `next on air ${mrWhen(t.next_air)}` : 'in no upcoming hour', `played ${t.play_count}×`,
+    t.last_played_at ? `last ${mrWhen(t.last_played_at)}` : null, t.inspected ? null : 'no integrity check yet'].filter(Boolean);
+  const found = mrEl('div');
+  found.dataset.found = '';
+  t.findings.forEach(f => found.append(mrLine(f.label, f.text + (f.outdated ? ' This was an earlier file; check again.' : ''), 'mr-' + (f.outdated ? 'muted' : f.tone))));
+  if (t.review) found.append(mrLine('Last decision', `${t.review.label}, by ${t.review.reviewer}, ${mrWhen(t.review.at)}${t.review.reason ? '. Reason: ' + t.review.reason : ''}`));
+  const panel = mrEl('div');
+  panel.dataset.panel = '';
+  card.append(head, mrEl('p', facts.join(' · '), 'rv-facts'), found, panel);
+  return card;
+}
+async function loadReview() {
+  const generation = ++review.generation, value = id => document.getElementById(id).value, status = document.getElementById('rvStatus');
+  review.loaded = true;
+  closeReview();
+  status.textContent = 'Loading…';
+  const query = new URLSearchParams({state: review.state, page: review.page, finding: value('rvFinding'), category: value('rvCategory'),
+    ready: value('rvReady'), format: value('rvFormat'), sort: value('rvSort'), q: value('rvSearch').trim()});
+  let resp = {ok: false}, data = {};
+  try {
+    resp = await fetch('/api/tracks/media-review/?' + query);
+    data = await resp.json().catch(() => ({}));
+  } catch (e) { /* no answer */ }
+  if (generation !== review.generation) return;
+  if (!resp.ok) { status.textContent = data.error || 'The list is unavailable right now. Try again.'; return; }
+  review.page = data.page;
+  review.pages = data.pages;
+  document.getElementById('rvStates').replaceChildren(...REVIEW_STATES.map(([code, text]) => {
+    const chip = mrEl('button', `${text}: ${data.counts[code].toLocaleString()}`, 'rc-chip');
+    chip.type = 'button';
+    chip.setAttribute('aria-pressed', String(code === review.state));
+    chip.addEventListener('click', () => { review.state = code; review.page = 1; loadReview(); });
+    return chip;
+  }));
+  document.querySelectorAll('#rvFinding option[data-text]').forEach(o => { o.textContent = `${o.dataset.text} (${(data.findings[o.value] || 0).toLocaleString()})`; });
+  status.textContent = (data.total ? `${data.total.toLocaleString()} Track(s).` : 'No Tracks match.') +
+    (data.accepted_all_compared ? '' : ' Not every accepted file could be compared with its acceptance just now; reload to continue.');
+  document.getElementById('rvList').replaceChildren(...data.tracks.map(reviewCard));
+  document.getElementById('rvPage').textContent = `Page ${data.page} of ${data.pages}`;
+  document.getElementById('rvPrev').disabled = data.page <= 1;
+  document.getElementById('rvNext').disabled = data.page >= data.pages;
+}
+['rvFinding', 'rvCategory', 'rvReady', 'rvFormat', 'rvSort'].forEach(id => document.getElementById(id).addEventListener('change', () => { review.page = 1; loadReview(); }));
+document.getElementById('rvSearch').addEventListener('input', () => {
+  clearTimeout(review.debounce);
+  review.debounce = setTimeout(() => { review.page = 1; loadReview(); }, 300);
+});
+document.getElementById('rvPrev').addEventListener('click', () => { review.page -= 1; loadReview(); });
+document.getElementById('rvNext').addEventListener('click', () => { review.page += 1; loadReview(); });
+document.getElementById('tabFiles').addEventListener('click', () => showTab('files'));
+document.getElementById('tabReview').addEventListener('click', () => showTab('review'));
+if (location.hash === '#media-review') showTab('review');
 </script>
 {% endblock %}
