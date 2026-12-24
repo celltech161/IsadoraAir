@@ -85,11 +85,11 @@ from library.services.hour_refill_causality import (
     automatic_skip_evidence_from_engine,
     eject_evidence_from_engine,
     media_failure_evidence_from_engine,
-    record_interrupted_playback,
     start_next_evidence_from_engine,
 )
 from library.services.hour_refill_evidence import HourRefillEvidenceRecorder
 from library.services.hour_refill_install import RefillCoordinator
+from library.services.hour_refill_interrupted import record_interrupted_playback
 from library.services.hour_refill_runner import HourRefillRunner
 from isadoraair.engine_commands import (
     ENGINE_COMMAND_BATCH_SIZE,

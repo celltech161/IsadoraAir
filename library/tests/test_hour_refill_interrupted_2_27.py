@@ -19,8 +19,8 @@ import library.services.engine as eng_module
 from library.models import (
     HourRefillCause, HourRefillInstall, HourRefillPolicy, LogItem, PlayEvent, PlayEventSegment, Track,
 )
-from library.services import hour_refill_causality as causality
 from library.services import hour_refill_install as inst
+from library.services import hour_refill_interrupted as interrupted
 from library.services import hour_refill_projection as proj
 from library.services import hour_refill_proposal as svc
 from library.services import hour_refill_runner as runner_mod
@@ -141,7 +141,7 @@ class CaptureTests(RecoveryFixtures, TestCase):
         self.assert_no_cause()
 
     def test_an_orderly_restart_is_never_a_cause(self):
-        self.aired(self.interrupted, 750.0, state="complete", reason="engine_shutdown")
+        self.aired(self.interrupted, 750.0, state="complete", reason="clean_shutdown")
         self.assertIsNone(self.start()._resume_item)
         self.assert_no_cause()
 
@@ -151,7 +151,7 @@ class CaptureTests(RecoveryFixtures, TestCase):
         self.start()
         self.policy()
         LogItem.objects.filter(pk=self.report.pk).update(played_at=timezone.now())
-        self.aired(self.report, 100.0, state="complete", reason="engine_shutdown")
+        self.aired(self.report, 100.0, state="complete", reason="clean_shutdown")
         self.start()
         self.assert_no_cause()
 
@@ -221,9 +221,9 @@ class CaptureTests(RecoveryFixtures, TestCase):
         self.aired(self.interrupted, 750.0)
         for name, broken in {
             "policy read": patch.object(HourRefillPolicy, "captures_interrupted_playback", side_effect=broken_sql),
-            "preparation": patch.object(causality, "scheduled_occurrence", side_effect=ValueError("bad")),
+            "preparation": patch.object(interrupted, "scheduled_occurrence", side_effect=ValueError("bad")),
             "insert": patch.object(HourRefillCause.objects, "create", side_effect=broken_sql),
-            "insert and event": patch.multiple(causality, _prepare_interrupted_playback=MagicMock(side_effect=broken_sql),
+            "insert and event": patch.multiple(interrupted, _prepare_interrupted_playback=MagicMock(side_effect=broken_sql),
                                                _emit_capture_failure=MagicMock(side_effect=RuntimeError("down"))),
             "call": patch.object(eng_module, "record_interrupted_playback", side_effect=RuntimeError("bad")),
         }.items():

@@ -57,7 +57,7 @@ unchanged.
   restarted engine did not resume, in the hour it recovered into. The type case is KOGR, 2026-12-23 01:13.
 * **Where:** `PlaybackEngine.start()`, after `_reconcile_playback_duration_state()` has marked the unfinished play
   `interrupted` and the resume decision and queue position are settled, and before the first deck exists
-  (`hour_refill_causality.record_interrupted_playback`).
+  (`hour_refill_interrupted.record_interrupted_playback`).
 * **Evidence:** the NEWEST play record, only if its latest segment ended as `process_interrupted`. An orderly stop closes
   that segment, and anything aired since is a newer record, so ordinary restarts and older interruptions never count.
 * **Not a cause:** the song is being resumed or is still queued; it belongs to another hour's log; it was not a
