@@ -39,7 +39,7 @@ for number, path in enumerate(files, 1):
             analysis={"sample_rate": RATE, "window_seconds": result.window_seconds, "waveform_points": POINTS},
             analysis_duration=result.times[-1], times=result.times, envelope_db=result.envelope_db,
             samples_left=result.samples_left, samples_right=result.samples_right, envelope_method=sa.ENVELOPE_METHOD),
-            "tail": result.tail, **evidence, "marker_revision": 0,
+            "tail": result.tail, "native_flac": getattr(result, "native_flac", None), **evidence, "marker_revision": 0,
             "markers": {name: {"cue_out_seconds": 5.0}.get(name) for name in cue_markers.MARKERS}}))
         continue
     payload = json.loads(cache.read_text())

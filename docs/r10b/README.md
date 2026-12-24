@@ -3,7 +3,8 @@
 Roadmap 2.29. Baseline r0181 `9f55f164a3889db553a3de9211958dfb47fe7d8a`. **This is the accepted investigation, as of commit
 `512811006a299e3eea6eb8875505836df2033a80`.** What was built from it is in [IMPLEMENTATION.md](IMPLEMENTATION.md) and
 [../RANGE_ANALYSIS.md](../RANGE_ANALYSIS.md). The prototype of the fallback was replaced by the production code; that commit has
-it, with its scripts. Only the FLAC checksum prototype is still here (section 4), with `library/tests/test_r10b_prototype.py`.
+it, with its scripts. The FLAC checksum (section 4) followed in its own phase, in another way than its prototype:
+[FLAC_NATIVE.md](FLAC_NATIVE.md).
 
 ## Summary
 

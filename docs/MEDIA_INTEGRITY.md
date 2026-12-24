@@ -24,6 +24,9 @@ operators' analyses and before new Tracks and category reanalyses; one after a f
 analysis is due. One file gets at most 10 minutes, during which nothing else is analyzed. An interrupted check is started
 once more. There is one row per Track in `library_trackintegritycheck`, without paths or tag contents; it is not a history.
 
+**FLAC Verification**, the field below it, is something else: what every D4-P analysis of a FLAC finds out on the way
+([FLAC_VERIFICATION.md](FLAC_VERIFICATION.md)). It needs no check, and a check does not change it.
+
 ## Checking files
 
 ```
@@ -145,7 +148,8 @@ for FLAC. Median 1.0 s per refused file at WRJE and at most 7.2 s; about 0.5 s a
 
 - **R7:** a durable job can store `status`, `completeness`, `method`, the finding codes and `witness` once, instead of
   decoding a refused file every minute. `witness` tells whether the answer still belongs to the file.
-- **R10-B:** implemented, [RANGE_ANALYSIS.md](RANGE_ANALYSIS.md). FLAC's MD5 from D4-P's own decode is a later phase.
+- **R10-B:** implemented, [RANGE_ANALYSIS.md](RANGE_ANALYSIS.md). FLAC's own checksum and sample count come from D4-P's decode:
+  [FLAC_VERIFICATION.md](FLAC_VERIFICATION.md). That needs no inspection, and this service does not read it.
 - **R10-C/D, FLAC-I/J:** admission, quarantine and operator review should decide from these fields and not add their own
   detection. Range verification must stay visible as such and must not pass for a strict identity.
 
