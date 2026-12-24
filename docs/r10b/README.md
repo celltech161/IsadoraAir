@@ -1,7 +1,9 @@
 # R10-B: strict-first, format-aware D4-P. Investigation, prototype and design
 
-Roadmap 2.29. Baseline r0181 `9f55f164a3889db553a3de9211958dfb47fe7d8a`. **Nothing here is used by the application.** No product
-file is changed; the prototype is in `prototype/`, its tests in `library/tests/test_r10b_prototype.py`.
+Roadmap 2.29. Baseline r0181 `9f55f164a3889db553a3de9211958dfb47fe7d8a`. **This is the accepted investigation, as of commit
+`512811006a299e3eea6eb8875505836df2033a80`.** What was built from it is in [IMPLEMENTATION.md](IMPLEMENTATION.md) and
+[../RANGE_ANALYSIS.md](../RANGE_ANALYSIS.md). The prototype of the fallback was replaced by the production code; that commit has
+it, with its scripts. Only the FLAC checksum prototype is still here (section 4), with `library/tests/test_r10b_prototype.py`.
 
 ## Summary
 
@@ -245,10 +247,6 @@ EOF
 
 ## Reproducing
 
-```
-production/tests/run_with_validation_service.sh /path/to/venv/bin/python -B manage.py test library.tests.test_r10b_prototype
-/path/to/venv/bin/python -B docs/r10b/scripts/real.py OUT.json range|strict FILE...
-/path/to/venv/bin/python -B docs/r10b/scripts/perf.py released|prototype|inspect|md5|flac FILE
-```
+At the commit named above. The scripts here now measure the production code; see [IMPLEMENTATION.md](IMPLEMENTATION.md).
 
 Evidence at KOGR, not committed: `/home/jreed/isadoraair-r10b-evidence/` (files named PRIVATE contain library paths).

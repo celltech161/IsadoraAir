@@ -48,11 +48,11 @@ which no Next Start was found, are tried once with the new backend.
 | Class | Examples | Policy |
 |---|---|---|
 | source | the audio does not decode cleanly, no audio stream, inconsistent length, conversion target already exists | failed at once |
-| ambiguous | ffprobe could not read the file (also said when ffprobe itself crashes) | again after 1 min, then failed |
+| ambiguous | ffprobe could not read the file; the waveform could not be measured although the audio is not shown to be damaged | again after 1 min, then failed |
 | missing | the file is not there | after 1, 5 and 15 min, then failed |
 | changed | the file was replaced, or the Track moved, during the analysis | 3 times at once, then 3 times after 5 min, then failed |
 | waiting | a guarded publication of the file is not settled | every minute; not counted as an attempt |
-| operational | time limit, decoder killed, disk full, database | after 1, 5, 15 and 60 min, then failed |
+| operational | time limit, decoder killed or not startable, no memory, disk full, database | after 1, 5, 15 and 60 min, then failed |
 | interrupted | the worker died or the host restarted | twice, then failed, so that one file cannot stop the queue |
 
 A **failed** Track is not decoded again until
@@ -63,9 +63,10 @@ A **failed** Track is not decoded again until
 
 Finding out costs one `stat` per failed job per run, no decoding.
 
-Repairs are never automatic. When a file is given up because it could not be decoded or read, the analyzer looks at it once
-and **Integrity** under File Info says what is wrong ([MEDIA_INTEGRITY.md](MEDIA_INTEGRITY.md)). The check changes neither
-the job nor the Track.
+Repairs are never automatic. When D4-P refuses a file's contents, the worker looks at its structure in the same attempt. If
+the audio inside it is intact, that audio is analyzed and the job is completed as `range_verified`
+([RANGE_ANALYSIS.md](RANGE_ANALYSIS.md)). If not, the job fails, and **Integrity** under File Info says what is wrong
+([MEDIA_INTEGRITY.md](MEDIA_INTEGRITY.md)). An unchanged file is not looked at again unless an operator asks.
 
 ## Track Detail
 

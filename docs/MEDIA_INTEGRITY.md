@@ -4,8 +4,9 @@ A read-only service that says whether a media file's audio is whole and what sur
 and two lossless repairs that are written *beside* the library, never into it. Roadmap 2.29 (FLAC-F/H, R10-A).
 The research behind it is in [flac_fh_r10a/REPORT.md](flac_fh_r10a/REPORT.md).
 
-**It only reports.** Successful analysis, imports, publication, reconciliation and playout never call it, and nothing
-decides by its answer.
+**It only reports.** Imports, publication, reconciliation and playout never call it. One caller goes by its answer: background
+D4-P, after it has refused a file, analyzes the audio alone if the answer is `strict_audio_range`
+([RANGE_ANALYSIS.md](RANGE_ANALYSIS.md)). A file that passes is never inspected.
 
 ## On the Track's page
 
@@ -14,8 +15,8 @@ other, because none follows from another: **Audio completeness** (is any audio m
 the whole file decode without errors) and **Verification method** (whole file, the audio alone, or none). A file can pass
 strict decoding and still be cut short, and intact audio can sit in a file that strict decoding refuses. A check runs
 
-- **by itself, once, when a background analysis is given up** because the file could not be decoded or read. The same
-  unchanged file is not looked at again;
+- **by itself, as part of a background analysis** that D4-P refused. The same unchanged file is not looked at again;
+- **by itself, once, when a background analysis is given up** without such an answer (the legacy backend, for example);
 - **when an operator clicks Check Media Integrity**, for any Track (needs the permission to manage Tracks).
 
 The background analyzer runs it (`library.services.integrity_checks`), one file at a time. An operator's check goes after
@@ -130,10 +131,10 @@ complete, or hide the finding. Whether such a Track may be admitted is a separat
 Time limits include every subprocess. An `ffmpeg` or `flac` that is missing, killed or timed out, and an `ffprobe` that
 is missing or timed out, give `operational_failure` or `time_limit`, never "damaged".
 
-**One exception:** the strict identity helper reports every other `ffprobe` failure as "ffprobe could not read the file".
-An `ffprobe` that crashed or was killed, for example for lack of memory, therefore looks like an unreadable file, and the
-answer can be `unproven` or `incomplete_or_damaged`. If a file gets that reason unexpectedly, inspect it again before
-acting on it. The helper is unchanged here, because its contract is shared with analysis and publication.
+An `ffprobe` or `ffmpeg` that is killed, cannot start, or names an error of the host (no memory, too many open files, and so
+on; `library/services/decoder_errors.py`) is an `operational_failure` too. **One exception remains:** an `ffprobe` that fails
+without saying why, or with an input/output error, still looks like an unreadable file, because FFmpeg says the same of a file
+that ends too early. If a file gets that reason unexpectedly, inspect it again before acting on it.
 
 The strict decode is `audio_identity`'s own code, used unchanged for the file and for the range.
 
@@ -144,8 +145,7 @@ for FLAC. Median 1.0 s per refused file at WRJE and at most 7.2 s; about 0.5 s a
 
 - **R7:** a durable job can store `status`, `completeness`, `method`, the finding codes and `witness` once, instead of
   decoding a refused file every minute. `witness` tells whether the answer still belongs to the file.
-- **R10-B:** D4-P can read `audio_range()` as its source. Its probe must use the same range. FLAC's MD5 can be computed
-  from its native samples for stereo files without another decode; mono needs its native channel.
+- **R10-B:** implemented, [RANGE_ANALYSIS.md](RANGE_ANALYSIS.md). FLAC's MD5 from D4-P's own decode is a later phase.
 - **R10-C/D, FLAC-I/J:** admission, quarantine and operator review should decide from these fields and not add their own
   detection. Range verification must stay visible as such and must not pass for a strict identity.
 
