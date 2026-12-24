@@ -65,6 +65,7 @@ BASELINE_MIGRATIONS = (("library", "0109_mediapublicationreceipt"),
 # Migrations introduced by later releases. They are not part of r0166's contract and are not applied at its baseline.
 LATER_MIGRATIONS = (("library", "0111_trackanalysisjob"),
                     ("library", "0112_trackintegritycheck"), ("library", "0113_automatic_cue_out"),
+                    ("library", "0114_hour_refill_swap_and_arming"),
                     ("weather", "0011_iweather_observations_identity"),
                     ("weather", "0012_weatherconfig_nws_alerts_enabled"),
                     ("weather", "0013_weatherconfig_forecast_music_bed"),
@@ -252,13 +253,12 @@ class R0166MigrationContractTests(TransactionTestCase):
             probe = _strict_probe(json.dumps(raw).encode(), review_context=True)
             self.assertEqual(probe["manifest_sha256"], hashlib.sha256((ROOT / MANIFEST).read_bytes()).hexdigest())
             # The probe describes the whole checkout, which may be newer than r0166. Everything it plans beyond
-            # r0166's own migrations must be exactly the later releases' migrations, additive like these; r0166's
+            # r0166's own migrations must be exactly the later releases' migrations; r0166's
             # contract is then verified on its own entries.
             self.assertEqual(sorted(entry["ref"] for entry in probe["plan"]), sorted(MIGRATIONS + LATER_REFS))
-            self.assertEqual({operation["classification"] for entry in probe["plan"]
-                              for operation in entry["operations"]}, {"additive"})
             probe = dict(probe, plan=[entry for entry in probe["plan"] if entry["ref"] in MIGRATIONS],
-                         nodes={ref: parents for ref, parents in probe["nodes"].items() if ref not in LATER_REFS})
+                         nodes={ref: parents for ref, parents in probe["nodes"].items() if ref not in LATER_REFS},
+                         manual_operations=[entry for entry in probe["manual_operations"] if entry["ref"] not in LATER_REFS])
             for entry, expected in zip(probe["plan"], OPERATIONS, strict=True):
                 self.assertEqual([operation["operation"] for operation in entry["operations"]], expected)
                 self.assertTrue(all(operation["classification"] == "additive" for operation in entry["operations"]))

@@ -69,7 +69,7 @@ RESTARTS = ("isadoraair-gunicorn",)
 UNITS = ("isadoraair-analyze.path", "isadoraair-analyze.service", "isadoraair-analyze.timer")
 TABLE = "library_trackanalysisjob"
 # Migrations introduced by later releases. They are not part of r0172's contract and are not applied at its baseline.
-LATER_MIGRATIONS = (("library", "0112_trackintegritycheck"), ("library", "0113_automatic_cue_out"))
+LATER_MIGRATIONS = (("library", "0112_trackintegritycheck"), ("library", "0113_automatic_cue_out"), ("library", "0114_hour_refill_swap_and_arming"))
 LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)
 
 
@@ -243,7 +243,8 @@ class R0172MigrationContractTests(TransactionTestCase):
             # The probe describes the whole checkout, which may be newer than r0172 (as in r0166's test).
             self.assertEqual(sorted(entry["ref"] for entry in probe["plan"]), sorted((MIGRATION, *LATER_REFS)))
             probe = dict(probe, plan=[entry for entry in probe["plan"] if entry["ref"] == MIGRATION],
-                         nodes={ref: parents for ref, parents in probe["nodes"].items() if ref not in LATER_REFS})
+                         nodes={ref: parents for ref, parents in probe["nodes"].items() if ref not in LATER_REFS},
+                         manual_operations=[entry for entry in probe["manual_operations"] if entry["ref"] not in LATER_REFS])
             operations = probe["plan"][0]["operations"]
             self.assertEqual({operation["operation"] for operation in operations} - {"AddIndex"}, {"CreateModel"})
             self.assertTrue(all(operation["classification"] == "additive" for operation in operations))

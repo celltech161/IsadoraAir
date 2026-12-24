@@ -53,6 +53,7 @@ BASELINE_MIGRATIONS = (("aircheck", "0006_scheduled_recording"), ("library", "01
 LATER_MIGRATIONS = (("library", "0109_mediapublicationreceipt"), ("library", "0110_category_analysis_backend"),
                     ("library", "0111_trackanalysisjob"),
                     ("library", "0112_trackintegritycheck"), ("library", "0113_automatic_cue_out"),
+                    ("library", "0114_hour_refill_swap_and_arming"),
                     ("weather", "0010_weatherconfig_iweather_alerts"),
                     ("weather", "0011_iweather_observations_identity"),
                     ("weather", "0012_weatherconfig_nws_alerts_enabled"),
@@ -230,7 +231,8 @@ class R0163MigrationContractTests(TransactionTestCase):
             # verified on its own entries.
             self.assertEqual(sorted(entry["ref"] for entry in probe["plan"]), sorted(MIGRATIONS + LATER_REFS))
             probe = dict(probe, plan=[entry for entry in probe["plan"] if entry["ref"] in MIGRATIONS],
-                         nodes={ref: parents for ref, parents in probe["nodes"].items() if ref not in LATER_REFS})
+                         nodes={ref: parents for ref, parents in probe["nodes"].items() if ref not in LATER_REFS},
+                         manual_operations=[entry for entry in probe["manual_operations"] if entry["ref"] not in LATER_REFS])
             self.assertEqual(tuple(entry["ref"] for entry in probe["plan"]), MIGRATIONS)
             for entry, expected in zip(probe["plan"], (["CreateModel"], ["AddField"]), strict=True):
                 self.assertEqual([operation["operation"] for operation in entry["operations"]], expected)

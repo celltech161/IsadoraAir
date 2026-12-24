@@ -1193,7 +1193,7 @@ class AdminSurfaceTests(RunnerFixtures, TestCase):
         response = self.client.get(self.url)
         self.assertEqual(response.status_code, 200)
         for text in ("Off: no policy row", "Master switch", "unknown (missing status)",
-                     "Host armed (this web process)"):
+                     "Installation allowed (saved settings)"):
             self.assertContains(response, text)
         self.assertNotContains(response, f'href="{add_url}"')
         self.assertFalse(HourRefillPolicy.objects.exists())
@@ -1208,8 +1208,8 @@ class AdminSurfaceTests(RunnerFixtures, TestCase):
         self.client.force_login(self.admin)
         HourRefillPolicy(enabled=True, capture_operator_eject=True).save()
         page = self.client.get(reverse("admin:library_hourrefillpolicy_change", args=[1])).content.decode()
-        for text in ("Observation (dry run): advisory proposals only", "Master switch", "Observation only (dry run)",
-                     "removed by reviewed migration 0096", "Host armed (this web process)", "unknown (missing status)",
+        for text in ("Observation Only: advisory proposals", "Master switch", "Observation only (dry run)",
+                     "removed by reviewed migration 0096", "Installation allowed (saved settings)", "unknown (missing status)",
                      "greater than 60 s", "greater than 30 s", "provisional engineering margin, not measured",
                      "Only an existing play record shows that a row aired"):
             self.assertIn(text, page)
@@ -1230,7 +1230,8 @@ class AdminSurfaceTests(RunnerFixtures, TestCase):
         HourRefillPolicy().save()
         change = reverse("admin:library_hourrefillpolicy_change", args=[1])
         with patch("library.admin.emit_config_change_event") as audit, self.captureOnCommitCallbacks(execute=True):
-            response = self.client.post(change, {"enabled": "on", "capture_operator_eject": "on"})
+            response = self.client.post(change, {"enabled": "on", "capture_operator_eject": "on",
+                                                  "install_arming": "legacy"})
         self.assertEqual(response.status_code, 302)
         self.assertEqual(audit.call_args.kwargs["changed_fields"], ["enabled", "capture_operator_eject", "dry_run_only"])
         self.assertEqual(audit.call_args.kwargs["apply_modes"]["dry_run_only"],
@@ -1238,10 +1239,10 @@ class AdminSurfaceTests(RunnerFixtures, TestCase):
         row = HourRefillPolicy.objects.get()
         self.assertEqual((row.enabled, row.dry_run_only), (True, False))  # unchecked box clears dry run
         page = self.client.get(change).content.decode()
-        self.assertIn("Install requested, but this host is not armed", page)
+        self.assertIn("installation is not allowed", page)
         with ARMED:
             page = self.client.get(change).content.decode()
-        self.assertIn("Install permitted", page)
+        self.assertIn("Live Installation", page)
 
     def test_status_panel_reads_runner_status_without_requester_data(self):
         self.client.force_login(self.admin)

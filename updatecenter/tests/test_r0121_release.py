@@ -323,8 +323,8 @@ class R0121VerifySqlTests(TransactionTestCase):
             self.assertNotIn(unavailable, policy)
 
     def test_read_only_sql_executes_against_genuine_0098_postinstall_schema(self):
-        self.migrate_library("0098_hour_refill_automatic_failure_cause")
-        HourRefillPolicy.objects.create()
+        historical_apps = self.migrate_library("0098_hour_refill_automatic_failure_cause")
+        historical_apps.get_model("library", "HourRefillPolicy").objects.create()
         results = self.execute_script()
         self.assertEqual(results[0], [("library", ref.split(".", 1)[1]) for ref in PLAN])
         self.assertEqual({row[0] for row in results[1]}, {

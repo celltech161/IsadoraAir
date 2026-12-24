@@ -44,7 +44,8 @@ class HourRefillAdminScreenshots(StaticLiveServerTestCase):
         self.status_file.write_text(json.dumps({
             "schema": 1, "written_at": now.isoformat(),
             "runner": {"running": True, "last_check_at": now.isoformat(), "check_interval_seconds": 15.0},
-            "policy": {"mode": outcome.pop("mode"), "host_armed": outcome.pop("armed", False)},
+            "policy": {"mode": outcome.pop("mode"), "host_armed": False, "install_armed": outcome.pop("armed", False),
+                       "arming_source": outcome.pop("source", "legacy_env")},
             "psa_residual": "off", "last_outcome": outcome,
             "counters": {"installed": outcome.get("status") == "installed" and 1 or 0, "advisory_proposals": 3,
                          "skipped_policy_off": 0, "live_fill_conflicts": 1, "errors": 0},
@@ -83,22 +84,24 @@ class HourRefillAdminScreenshots(StaticLiveServerTestCase):
         page.goto(url)
         page.screenshot(path=str(self.shots / "03-install-requested-host-not-armed.png"), full_page=True)
 
+        HourRefillPolicy(enabled=True, dry_run_only=False, capture_request_substitution=True, capture_operator_eject=True,
+                         capture_operator_swap=True, install_arming="allow").save()
         install = HourRefillInstall.objects.create(
             install_key="refill:log812:causes:screenshot", playlist_log_id_snapshot=812, log_date="2027-06-01",
             log_hour=14, cause_ids=[41], placement_mode="tail_append", installed_log_item_ids=[90001, 90002],
             track_ids=[5101, 5102], net_before_seconds=389.25, residual_after_seconds=1.75,
             safety_budget_seconds=7.0, snapshot_digest="0" * 64)
         PlayEvent.objects.create(log_item_id_snapshot=90001, started_at=install.committed_at + timedelta(minutes=4))
-        self._status(mode="install", armed=True, at=timezone.localtime().isoformat(), kind="committed",
+        self._status(mode="install", armed=True, source="admin", at=timezone.localtime().isoformat(), kind="committed",
                      status="installed", reasons=["committed"], log_id=812, log_date="2027-06-01", log_hour=14,
                      cause_types={"operator_eject": 1}, cause_ids=[41], net_shortage_seconds=389.25,
                      threshold_seconds=30.0, safety_budget_seconds=7.0, residual_beyond_budget_seconds=1.75,
                      placement_mode="tail_append", track_ids=[5101, 5102], category_ids=[7, 7],
                      installed_log_item_ids=[90001, 90002])
-        with override_settings(HOUR_REFILL_INSTALL_ARMED=True):
-            page.goto(url)
-            page.screenshot(path=str(self.shots / "04-install-permitted-committed-vs-aired.png"), full_page=True)
-            text = page.inner_text("body")
-        self.assertIn("Install permitted", text)
+        page.goto(url)
+        page.screenshot(path=str(self.shots / "04-install-permitted-committed-vs-aired.png"), full_page=True)
+        text = page.inner_text("body")
+        self.assertIn("Live Installation", text)
+        self.assertIn("decided by the Installation setting on this page", text)
         self.assertIn("no play record", text)
         self.assertIn("aired", text)

@@ -50,7 +50,7 @@ PRODUCT = {
 }
 RESTARTS = ("isadoraair-gunicorn", "isadoraair-active-message-worker")
 # Migrations introduced by later releases. They are not part of r0176's contract and are not applied at its baseline.
-LATER_MIGRATIONS = ()
+LATER_MIGRATIONS = (("library", "0114_hour_refill_swap_and_arming"),)
 LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)
 
 
@@ -213,7 +213,8 @@ class R0176MigrationContractTests(TransactionTestCase):
             # The probe describes the whole checkout, which may be newer than r0176.
             self.assertEqual(sorted(entry["ref"] for entry in probe["plan"]), sorted((MIGRATION, *LATER_REFS)))
             probe = dict(probe, plan=[entry for entry in probe["plan"] if entry["ref"] == MIGRATION],
-                         nodes={ref: parents for ref, parents in probe["nodes"].items() if ref not in LATER_REFS})
+                         nodes={ref: parents for ref, parents in probe["nodes"].items() if ref not in LATER_REFS},
+                         manual_operations=[entry for entry in probe["manual_operations"] if entry["ref"] not in LATER_REFS])
             operations = probe["plan"][0]["operations"]
             self.assertEqual([(entry["operation"], entry["classification"]) for entry in operations],
                              [("AddField", "additive")] * 4)

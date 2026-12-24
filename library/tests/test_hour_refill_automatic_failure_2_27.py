@@ -912,10 +912,13 @@ class AutomaticMigrationTests(TransactionTestCase):
         self.assertEqual(HourRefillPolicy.capture_switches(), (True, True, True))   # r0121 Start Next reader intact
         call_command("migrate", "library", "0098", verbosity=0)
         self.assertEqual(HourRefillPolicy.capture_switches(include_automatic=True), (True, True, True, False, False))
-        HourRefillCause.objects.create(**_skip_evidence().cause_fields())
+        # The model of that schema: today's has a column (0114) it lacks.
+        cause = (MigrationLoader(connection).project_state(("library", "0098_hour_refill_automatic_failure_cause"))
+                 .apps.get_model("library", "HourRefillCause"))
+        cause.objects.create(**_skip_evidence().cause_fields())
         with self.assertRaises(IntegrityError):
             call_command("migrate", "library", "0097", verbosity=0)
-        self.assertEqual(HourRefillCause.objects.filter(cause_type="automatic_skip").count(), 1)   # kept
+        self.assertEqual(cause.objects.filter(cause_type="automatic_skip").count(), 1)   # kept
 
 
 # ---------------------------------------------------------------------------
