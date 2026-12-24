@@ -111,7 +111,7 @@ class MediaReviewBrowserTests(StaticLiveServerTestCase):
         card.get_by_role("button", name="Hold: needs repair or replacement…").click()
         text = card.locator("form").inner_text()
         for limit in ("not a complete block", "no hour built",
-                      "recurring program", "plays on"):
+                      "recurring program", "sound effects cart", "already loaded it or is playing it is not interrupted"):
             self.assertIn(limit, text)
         self.shot(page, "hold")
         card.get_by_role("button", name="Hold", exact=True).click()
@@ -139,6 +139,25 @@ class MediaReviewBrowserTests(StaticLiveServerTestCase):
         page.get_by_role("button", name=f"Review Track {track.pk}", exact=True).click()
         page.get_by_role("button", name="Accept as-is…").click()
         _audio(Path(track.filepath), seconds=24)
+        page.get_by_role("button", name="Accept as-is", exact=True).click()
+        page.get_by_text("Nothing was recorded.").wait_for()
+        self.assertFalse(MediaReview.objects.exists())
+        self.assertEqual(self.errors, [])
+
+    def test_a_form_decides_only_about_what_it_was_opened_for(self):
+        track = self.suspect("shared")
+        page = self.open("/library/reconciliation/#media-review")
+        page.get_by_role("button", name=f"Review Track {track.pk}", exact=True).click()
+        page.get_by_role("button", name="Accept as-is…").click()
+        Track.objects.filter(pk=track.pk).update(ready2air=False)                # withdrawn by somebody else
+        page.evaluate("review.panel.refresh()")                                  # as the panel's own polling does
+        page.get_by_text("Look again before you decide.").wait_for()
+        self.assertEqual(page.locator(".mr-form").count(), 0)
+        # A later answer that arrives without closing the form does not lend it a newer token either.
+        page.get_by_role("button", name="Accept as-is…").click()
+        Track.objects.filter(pk=track.pk).update(ready2air=True)
+        page.evaluate("""async () => { const r = await fetch(`/api/tracks/${review.panel.id}/review/`);
+                                       review.panel.data = await r.json(); }""")
         page.get_by_role("button", name="Accept as-is", exact=True).click()
         page.get_by_text("Nothing was recorded.").wait_for()
         self.assertFalse(MediaReview.objects.exists())

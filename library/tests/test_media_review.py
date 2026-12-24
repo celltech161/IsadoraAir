@@ -1,6 +1,7 @@
 """Operator review of suspect media (docs/MEDIA_REVIEW.md).
 
 Real audio is generated into per-test temporary directories; no station media, database or service is touched."""
+import io
 import json
 import os
 import shutil
@@ -22,8 +23,8 @@ from django.utils import timezone
 from authz.models import Capability
 from library.models import (Artist, Category, CategoryKind, LogItem, MediaPlaybackIncident, MediaReview, Playlist, PlaylistItem, PlaylistLog,
                             Track, TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck)
-from library.services import (audio_identity, integrity_checks, media_health, media_integrity, media_review,
-                              playback_checks)
+from library.services import (audio_identity, integrity_checks, media_health, media_integrity, media_relocation,
+                              media_review, playback_checks)
 from library.tests.test_integrity_checks import _Checks
 from library.tests.test_waveform_integrity_package_b import _Base
 from monitoring.models import SystemEvent
@@ -73,9 +74,9 @@ class _Review(_Checks):
             Track.objects.filter(pk=track.pk).update(ready2air=value)
         return Track.objects.values_list("ready2air", flat=True).get(pk=track.pk)
 
-    def suspect(self, *, ready=True):
+    def suspect(self, *names, ready=True):
         """A ready Track whose file is really damaged, with real findings."""
-        track = self.track()
+        track = self.track(*names)
         self.ready(track, ready)
         self.damage(track)
         self.post(track)
@@ -194,13 +195,133 @@ class RevisionTests(_Review):
         self.assertEqual((self.listed(), self.listed("accepted")), ({track.pk}, set()))
         self.assertEqual(MediaReview.objects.filter(current=True, decision=D.ACCEPTED).count(), 1)
 
-    def test_a_move_in_the_library_keeps_it(self):
+    def rewrite(self, path):
+        """Change one byte in place and put the size and the modification time back, as a careless or hostile tool can."""
+        before = os.stat(path)
+        content = bytearray(Path(path).read_bytes())
+        content[len(content) // 2] ^= 0xFF
+        with open(path, "r+b") as target:
+            target.write(content)
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        after = os.stat(path)
+        self.assertEqual((before.st_ino, before.st_size, before.st_mtime_ns), (after.st_ino, after.st_size, after.st_mtime_ns))
+
+    def test_a_rewrite_with_the_old_size_and_time_ends_the_acceptance(self):
         track = self.accepted()
-        moved = Path(track.filepath).with_name("moved" + Path(track.filepath).suffix)
-        os.link(track.filepath, moved)
-        os.unlink(track.filepath)
-        Track.objects.filter(pk=track.pk).update(filepath=str(moved), filename=moved.name)
-        self.assertEqual((self.look(track)["state"], self.listed()), ("accepted", set()))
+        self.rewrite(track.filepath)
+        data = self.look(track)
+        self.assertEqual((data["state"], data["stale"], self.listed("accepted")), ("needs_review", True, set()))
+        self.assertEqual(self.act(track, "confirm_same_file").status_code, 409)
+        self.assertEqual(self.look(track)["state"], "needs_review")
+
+    def test_and_ends_a_playback_check(self):
+        for outcome in ("played", "refused"):
+            track = self.track(f"{outcome}.wav")
+            TrackPlaybackCheck.objects.create(track=track, state="done", outcome=outcome, requested_at=timezone.now(),
+                                              finished_at=timezone.now(), source=audio_identity.stat_source(track.filepath))
+            self.assertTrue(self.look(track)["playback"]["file_unchanged"])
+            self.rewrite(track.filepath)
+            data = self.look(track)
+            self.assertFalse(data["playback"]["file_unchanged"])
+            self.assertIsNone(data["cannot_accept"])
+            # A refusal of the earlier file stays on the list, marked, until something has looked at this one.
+            self.assertEqual((data["state"], self.listed() == {track.pk}), (("none", False), ("needs_review", True))[
+                outcome == "refused"])
+
+    def test_and_a_played_check_of_the_earlier_file_does_not_make_this_one_acceptable(self):
+        track = self.track()
+        now, source = timezone.now(), audio_identity.stat_source(track.filepath)
+        TrackAnalysisJob.objects.create(track=track, state="failed", origin="operator", requested_at=now, finished_at=now,
+                                        error_code="no_audio", error_class="source", source=source)
+        TrackPlaybackCheck.objects.create(track=track, state="done", outcome="played", requested_at=now, finished_at=now,
+                                          source=source)
+        self.assertTrue(self.look(track)["can_accept"])
+        self.rewrite(track.filepath)
+        self.assertFalse(self.look(track)["can_accept"])
+
+    def move(self, track, folder, **values):
+        """The station's own move (media_relocation), as Track Detail and Reconciliation make it."""
+        target = self.media / folder / Path(track.filepath).name
+        target.parent.mkdir(exist_ok=True)
+
+        def write(row, path):
+            row.filepath = path
+            row.save(update_fields=["filepath"])
+        with override_settings(LIBRARY_ROOT=str(self.media)):
+            result = media_relocation.execute(track_id=track.pk, source=track.filepath, destination=str(target),
+                                              origin="track_detail", user=self.user, strict=False,
+                                              write=values.get("write", write))
+        track.refresh_from_db()
+        return result
+
+    def in_a_category(self):
+        track = self.accepted()
+        folder = self.media / "ONE"
+        folder.mkdir()
+        os.rename(track.filepath, folder / Path(track.filepath).name)
+        Track.objects.filter(pk=track.pk).update(filepath=str(folder / Path(track.filepath).name))
+        track.refresh_from_db()
+        self.assertEqual(self.look(track)["state"], "needs_review")              # moved by hand: nothing proves it is the same
+        self.assertEqual(self.act(track, "confirm_same_file").json()["state"], "accepted")
+        return track
+
+    def test_a_move_by_the_station_keeps_it_because_every_byte_is_equal(self):
+        track = self.in_a_category()
+        reviews = MediaReview.objects.count()
+        self.assertEqual(self.move(track, "TWO").outcome, "moved")
+        self.assertIn("/TWO/", track.filepath)
+        self.assertEqual((self.look(track)["state"], self.listed("accepted")), ("accepted", {track.pk}))
+        self.assertEqual(MediaReview.objects.count(), reviews)                   # no new decision
+        self.rewrite(track.filepath)
+        self.assertEqual(self.look(track)["state"], "needs_review")
+
+    def test_also_after_a_move_that_failed_and_was_undone(self):
+        track = self.in_a_category()
+
+        def fail(row, path):
+            raise RuntimeError("injected")
+        self.assertEqual(self.move(track, "TWO", write=fail).outcome, "failed_before_commit")
+        self.assertEqual(self.look(track)["state"], "accepted")
+
+    def test_a_move_does_not_cover_a_file_that_was_rewritten_before_it(self):
+        track = self.in_a_category()
+        self.rewrite(track.filepath)
+        self.assertEqual(self.move(track, "TWO").outcome, "moved")
+        self.assertEqual(self.look(track)["state"], "needs_review")
+
+    def test_a_problem_with_the_review_never_affects_the_move(self):
+        track = self.in_a_category()
+        with patch.object(media_review, "_sha256", side_effect=RuntimeError("injected")), \
+                self.assertLogs(media_review.log, "ERROR"):
+            self.assertEqual(self.move(track, "TWO").outcome, "moved")
+
+    def test_moving_a_track_without_an_acceptance_reads_nothing(self):
+        track = self.in_a_category()
+        self.act(track, "hold", need="replace")
+        with patch.object(media_review, "_sha256", side_effect=AssertionError("read")):
+            media_review.file_moved(track.pk)
+
+    def test_equal_decoded_audio_needs_a_waveform_of_the_present_file(self):
+        """A readable file with an adverse finding (it failed on air), through real analyses."""
+        from mutagen.flac import FLAC
+        track = self.track("tagged.flac")
+        self.post(track)
+        self.run_worker()
+        stat = audio_identity.stat_source(track.filepath)
+        MediaPlaybackIncident.objects.create(
+            track=track, filepath_snapshot=track.filepath, slot="A", deck_generation=1, trigger="watchdog_stall",
+            classification=media_review.INCIDENTS[0], file_size_snapshot=stat["size"], file_mtime_ns_snapshot=stat["mtime_ns"])
+        self.assertEqual(self.act(track, "accept").json()["state"], "accepted")
+        self.assertTrue(MediaReview.objects.get().audio_revision)
+        tags = FLAC(track.filepath)
+        tags["title"] = "Another title"
+        tags.save()
+        self.assertEqual(self.look(track)["state"], "needs_review")              # the waveform is of the earlier file
+        self.post(track)
+        self.run_worker()
+        self.assertEqual((self.look(track)["state"], self.listed("accepted")), ("accepted", {track.pk}))
+        self.rewrite(track.filepath)                                             # same size and time: not current evidence
+        self.assertNotEqual(self.look(track)["state"], "accepted")
 
     def test_the_same_bytes_from_a_backup_count_again_after_a_comparison_on_request(self):
         track = self.accepted()
@@ -258,6 +379,60 @@ class RevisionTests(_Review):
         TrackPlaybackCheck.objects.create(track=track, state="done", outcome="refused", requested_at=timezone.now(),
                                           source=audio_identity.stat_source(track.filepath))
         self.assertEqual(self.act(track, "accept", token=token).status_code, 409)
+
+    def test_whatever_the_page_showed_must_still_be_so(self):
+        """Every change between showing and deciding refuses the decision, also one that keeps the finding's code."""
+        now = timezone.now()
+
+        def again(track):
+            TrackAnalysisJob.objects.filter(track=track).update(finished_at=now + timedelta(minutes=1))
+
+        def reason(track):
+            TrackAnalysisJob.objects.filter(track=track).update(reason="another reason")
+
+        def checked(track):
+            TrackIntegrityCheck.objects.filter(track=track).update(finished_at=now + timedelta(minutes=1))
+
+        def played(track):
+            TrackPlaybackCheck.objects.create(track=track, state="done", outcome="played", requested_at=now, finished_at=now,
+                                              source=audio_identity.stat_source(track.filepath))
+        track = self.suspect()
+        changes = {
+            "withdrawn": lambda t: self.ready(t, False), "approved": lambda t: self.ready(t, True), "analyzed again": again,
+            "another reason": reason, "checked again": checked, "played": played,
+            "held": lambda t: self.act(t, "hold", need="repair"), "released": lambda t: self.act(t, "release")}
+        for name, change in changes.items():
+            with self.subTest(name):
+                token, count = self.look(track)["token"], MediaReview.objects.count()
+                change(track)
+                ready, now_there = self.ready(track), MediaReview.objects.count()
+                self.assertEqual(self.act(track, "accept", token=token, ready2air=True).status_code, 409)
+                self.assertEqual(self.act(track, "hold", token=token, need="replace").status_code, 409)
+                self.assertEqual((self.ready(track), MediaReview.objects.count()), (ready, now_there))
+                self.assertIn(now_there - count, (0, 1))
+        token = self.look(track)["token"]
+        self.assertEqual(token, self.look(track)["token"])                       # and nothing else changes it
+
+    def test_an_owner_who_took_over_meanwhile_is_respected_under_the_lock(self):
+        track, real = self.suspect(), media_review._sha256
+        owners = []
+
+        def take_over(path, witness):
+            owners.append("Active Messages")
+            return real(path, witness)
+        with patch.object(media_review, "owner", side_effect=lambda t: owners[0] if owners else None), \
+                patch.object(media_review, "_sha256", side_effect=take_over):
+            answer = self.act(track, "accept")
+        self.assertEqual((answer.status_code, MediaReview.objects.count()), (409, 0))
+        self.assertIn("Active Messages", answer.json()["error"])
+        self.act(track, "accept")
+        os.utime(track.filepath, ns=(5, 5))
+        owners.clear()
+        token = self.look(track)["token"]
+        with patch.object(media_review, "owner", side_effect=lambda t: owners[0] if owners else None), \
+                patch.object(media_review, "_sha256", side_effect=take_over):
+            self.assertEqual(self.act(track, "confirm_same_file", token=token).status_code, 409)
+        self.assertEqual(MediaReview.objects.count(), 1)
 
     def test_a_large_file_is_bound_without_a_hash(self):
         track = self.suspect()
@@ -410,7 +585,7 @@ class UnplayableTests(_Review):
 
     def test_only_a_repeated_refusal_of_the_decoder_counts(self):
         path = self.track().filepath
-        refused = {"status": "ok", "probe": {"status": "error", "error": "bad /srv/x.mp3"}}
+        refused = {"status": "ok", "probe": {"status": "error", "error": "bad /srv/x.mp3", "error_kind": "stream.decode"}}
         for answers, outcome in (([refused, refused], "refused"), ([refused, {"status": "ok", "probe": {"status": "eos"}}], "played"),
                                  ([{"status": "timeout"}], "inconclusive"), ([{"status": "unavailable"}], "inconclusive"),
                                  ([refused, {"status": "timeout"}], "inconclusive")):
@@ -418,6 +593,38 @@ class UnplayableTests(_Review):
                 _source, got, detail = playback_checks.play(path)
             self.assertEqual(got, outcome)
             self.assertNotIn("/srv", detail)
+
+    def test_only_errors_about_the_file_are_refusals(self):
+        track = self.suspect()
+        for kind, outcome in (
+                ("stream.decode", "refused"), ("stream.demux", "refused"), ("stream.type-not-found", "refused"),
+                ("stream.wrong-type", "refused"), ("no-audio", "refused"),
+                ("stream.failed", "inconclusive"), ("stream.codec-not-found", "inconclusive"),
+                ("core.missing-plugin", "inconclusive"), ("core.negotiation", "inconclusive"),
+                ("resource.open-read", "inconclusive"), ("resource.no-space-left", "inconclusive"),
+                ("library.init", "inconclusive"), ("", "inconclusive"), (None, "inconclusive")):
+            probe = {"status": "error", "error": "x", **({} if kind is None else {"error_kind": kind})}
+            for status, probe, expected in (("ok", probe, outcome), ("ok", {"status": "infrastructure_error"}, "inconclusive"),
+                                            ("ok", {"status": "timeout"}, "inconclusive"), ("failed", probe, "inconclusive"),
+                                            ("unavailable", {}, "inconclusive")):
+                TrackPlaybackCheck.objects.update_or_create(track=track, defaults=dict(
+                    state="pending", outcome="", requested_at=timezone.now(), attempts=0))
+                with patch.object(media_health, "_gstreamer_decode", return_value={"status": status, "probe": probe}):
+                    playback_checks.run_next()
+                data = self.look(track)
+                self.assertEqual((data["playback"]["outcome"], data["can_accept"]), (expected, expected != "refused"),
+                                 (kind, status))
+        self.assertEqual(self.act(track, "accept").status_code, 200)             # an inconclusive check is no obstacle
+
+    def test_a_system_problem_with_the_real_decoder(self):
+        track = self.track("locked.flac")
+        if playback_checks.play(track.filepath)[1] == "inconclusive":
+            self.skipTest("GStreamer is not available here")
+        os.chmod(track.filepath, 0)
+        self.addCleanup(os.chmod, track.filepath, 0o600)
+        if os.access(track.filepath, os.R_OK):
+            self.skipTest("this account can read everything")
+        self.assertEqual(playback_checks.play(track.filepath)[1], "inconclusive")
 
     def test_with_the_real_decoder(self):
         """GStreamer plays a whole file, refuses one that is no audio, and plays a cut one: no proof of completeness."""
@@ -587,7 +794,21 @@ class ConcurrencyTests(TransactionTestCase):
                 lambda: self.act(one, "hold", token, need="replace"),
                 lambda: two.patch(f"/api/tracks/{self.subject.pk}/", data=json.dumps({"ready2air": True}),
                                   content_type="application/json").status_code)
-            self.assertEqual((hold, approve in (200, 409), self.ready(self.subject)), (200, True, False))
+            # Either the hold came first and the approval is refused, or the page of the one who holds is out of date.
+            self.assertIn((hold, approve, self.ready(self.subject), MediaReview.objects.count()),
+                          ((200, 409, False, 1), (409, 200, True, 0)))
+
+    def test_a_withdrawal_at_the_same_time_is_never_undone(self):
+        one, two = self.client_for(), self.client_for()
+        for _ in range(12):
+            MediaReview.objects.all().delete()
+            self.ready(self.subject, True)
+            token = self.token()
+            accept, withdraw = self.race(
+                lambda: self.act(one, "accept", token, ready2air=True),
+                lambda: two.patch(f"/api/tracks/{self.subject.pk}/", data=json.dumps({"ready2air": False}),
+                                  content_type="application/json").status_code)
+            self.assertEqual((withdraw, accept in (200, 409), self.ready(self.subject)), (200, True, False))
 
     def test_a_replacement_during_the_decision_is_refused(self):
         client, token, real = self.client_for(), self.token(), media_review._sha256
@@ -631,6 +852,36 @@ class ListTests(_Review):
         self.client.get("/library/reconciliation/")
         self.assertEqual((TrackAnalysisJob.objects.count(), TrackIntegrityCheck.objects.count(), self.wake.exists(),
                           MediaReview.objects.count(), Track.objects.filter(ready2air=True).count()), (jobs, checks, False, 0, 330))
+
+    def test_accepted_moved_and_rewritten_files_are_listed_without_reading_them(self):
+        accepted, moved, rewritten = (self.suspect(f"{n}.flac") for n in range(3))
+        for track in (accepted, moved, rewritten):
+            self.act(track, "accept")
+        path = Path(moved.filepath)
+        os.rename(path, path.with_name("elsewhere" + path.suffix))
+        Track.objects.filter(pk=moved.pk).update(filepath=str(path.with_name("elsewhere" + path.suffix)))
+        os.utime(rewritten.filepath, ns=(4, 4))
+        rows = list(MediaReview.objects.order_by("pk").values())
+        for guard in _no_audio_work():
+            self.enterContext(guard)
+        opened = []                                                              # the waveform file may be read, audio not
+
+        def spy(real):
+            def call(file, *args, **kwargs):
+                opened.append(str(file))
+                return real(file, *args, **kwargs)
+            return call
+        with patch("builtins.open", spy(open)), patch("io.open", spy(io.open)), patch("os.open", spy(os.open)):
+            Path(accepted.filepath).read_bytes()
+            self.assertEqual(opened, [accepted.filepath])                        # the spy sees a read
+            opened.clear()
+            self.assertEqual((self.listed("accepted"), self.listed()), ({accepted.pk}, {moved.pk, rewritten.pk}))
+            for state in media_review.STATES:
+                self.listing(state=state)
+            for track in (accepted, moved, rewritten):
+                self.look(track)
+        self.assertFalse([name for name in opened if name.startswith(str(self.media))])
+        self.assertEqual(list(MediaReview.objects.order_by("pk").values()), rows)
 
     def test_paging_shows_every_track_once_in_every_order(self):
         tracks = self.seed(60)

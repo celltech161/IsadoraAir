@@ -59,7 +59,8 @@ A refused file usually has no decoded-audio identity, so that alone cannot be us
 
 | Now | Decision |
 |---|---|
-| same inode, size and modification time (also after a move between categories) | valid |
+| same complete witness (path, inode, size, modification **and change** time) | valid |
+| moved by the station, same SHA-256 (read once after the move) | valid |
 | file differs, but the audio revision is equal and known on both sides (a tag edit of a readable file) | valid |
 | file differs, same SHA-256 (restored from backup) | valid |
 | anything else, also a tag edit of an *unreadable* file | **stale** |
@@ -243,6 +244,7 @@ r0184 is described in [MEDIA_REVIEW.md](../MEDIA_REVIEW.md).
 | **FLAC-G:** refresh waveform without changing any of the eight markers, approval or Ready to Air; one Track, then a selection | **after r0186, before legacy retirement**, as its own release. It uses the existing analysis job, not a second queue. An r0186 repair needs the same "analysis without cue points" step, so that is built there first |
 | **Bounded, resumable integrity census,** opt-in, results tied to the file witness (FLAC-J) | **after r0187**, as its own release: it adds checks to the store and list of r0184. Needs its own limits for WRJE's hard disk |
 | Waveform trust and evidence in the reconciliation scan (FLAC-J) | with FLAC-G, which is the action for it |
+| **FLAC checksum and length mismatches in the review list** (FLAC-J). r0184 shows them on the Track only | with that same scan step: it reads the existing waveform files, decodes nothing, and stores the answer for the list |
 | Refused deliveries kept and reviewable; critical alert for failed publication (FLAC-I/J, 2.7) | r0187 |
 | Protected *Quarantine* category (FLAC-I, R10-C text) | **replaced** by the separate hold record, as accepted |
 | Metadata synchronization and lifecycle policy (3.11) | not part of R10-C |
