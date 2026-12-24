@@ -85,7 +85,7 @@ class HourRefillAdminScreenshots(StaticLiveServerTestCase):
         page.screenshot(path=str(self.shots / "03-install-requested-host-not-armed.png"), full_page=True)
 
         HourRefillPolicy(enabled=True, dry_run_only=False, capture_request_substitution=True, capture_operator_eject=True,
-                         capture_operator_swap=True, install_arming="allow").save()
+                         capture_operator_swap=True, capture_interrupted_playback=True, install_arming="allow").save()
         install = HourRefillInstall.objects.create(
             install_key="refill:log812:causes:screenshot", playlist_log_id_snapshot=812, log_date="2027-06-01",
             log_hour=14, cause_ids=[41], placement_mode="tail_append", installed_log_item_ids=[90001, 90002],

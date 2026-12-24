@@ -580,12 +580,11 @@ class ArmingAdminTests(TestCase):
 # ---------------------------------------------------------------------------
 
 class MigrationClassificationTests(TestCase):
-    def test_only_the_three_constraint_operations_need_an_authorization(self):
+    def test_only_the_four_constraint_operations_need_an_authorization(self):
         plan = _serialize_exact_plan(MigrationLoader(connection), [MIGRATION])
         self.assertEqual([(op["operation"], op["classification"]) for op in plan[0]["operations"]],
-                         [("AddField", "additive")] * 4 + [("AlterField", "additive"), ("AddField", "additive"),
-                          ("AlterField", "additive"), ("RemoveConstraint", "manual"), ("AddConstraint", "manual"),
-                          ("AddConstraint", "manual")])
+                         [("AddField", "additive")] * 5 + [("AlterField", "additive"), ("AddField", "additive"),
+                          ("AlterField", "additive"), ("RemoveConstraint", "manual")] + [("AddConstraint", "manual")] * 3)
 
     def test_it_has_no_data_operation(self):
         operations = import_module(MIGRATION.replace("library.", "library.migrations.", 1)).Migration.operations
@@ -615,8 +614,8 @@ class MigrationStateTests(TransactionTestCase):
                 self.assertEqual(runner_mod.read_policy_state().reason, "policy_unreadable")
                 call_command("migrate", "library", "0114", verbosity=0)
                 row = HourRefillPolicy.objects.get()
-                self.assertEqual((row.install_arming, row.capture_operator_swap, row.dry_run_only),
-                                 ("legacy", False, dry_run))
+                self.assertEqual((row.install_arming, row.capture_operator_swap, row.capture_interrupted_playback,
+                                  row.dry_run_only), ("legacy", False, False, dry_run))
                 self.assertEqual(runner_mod.read_policy_state().mode, mode)
                 self.assertEqual(inst.install_permitted(cause_types=(EJECT,)), mode == "install")
                 self.assertFalse(inst.install_permitted(cause_types=(SWAP,)))

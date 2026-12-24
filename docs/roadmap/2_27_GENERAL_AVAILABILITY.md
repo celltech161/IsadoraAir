@@ -1,4 +1,4 @@
-# Roadmap 2.27: Song Swap cause and general availability
+# Roadmap 2.27: Song Swap and Interrupted Playback Recovery causes, and general availability
 
 Base: r0178 (`ec23a58`). This amends the Phase A-D contracts; everything they say about the other five causes,
 category choice, eligibility, placement, timing margins and install protections still holds.
@@ -48,7 +48,27 @@ Its own switch, **Song Swap cause**, is off by default everywhere, including on 
 * **Threshold:** strictly more than 60 s of the hour's **actual net** shortage, alone or mixed with any other cause. The
   shortage is always recalculated from the decks, the queue and the next hour; recorded shortenings are never added up.
 
-## 3. Hour Refill and operational Cue Out
+## 3. The Interrupted Playback Recovery cause (`interrupted_playback_recovery`)
+
+Its own switch, **Interrupted Playback Recovery cause**, is off by default everywhere. Playback recovery itself is
+unchanged.
+
+* **What counts:** a scheduled music song that was on the air when the engine died (power loss, crash, kill) and that the
+  restarted engine did not resume, in the hour it recovered into. The type case is KOGR, 2026-12-23 01:13.
+* **Where:** `PlaybackEngine.start()`, after `_reconcile_playback_duration_state()` has marked the unfinished play
+  `interrupted` and the resume decision and queue position are settled, and before the first deck exists
+  (`hour_refill_causality.record_interrupted_playback`).
+* **Evidence:** the NEWEST play record, only if its latest segment ended as `process_interrupted`. An orderly stop closes
+  that segment, and anything aired since is a newer record, so ordinary restarts and older interruptions never count.
+* **Not a cause:** the song is being resumed or is still queued; it belongs to another hour's log; it was not a
+  generated music row; its row holds another track now; or it had already played its effective airtime.
+* **Once per occurrence:** the key is the LogItem and its play record, so repeated recoveries write one row.
+* **If recording fails,** only its savepoint rolls back, Monitoring gets "Hour-refill cause capture failed", and startup
+  goes on. With the cause off this costs one primary-key read.
+* **Threshold:** strictly more than 60 s of the hour's actual net shortage, alone or in any mix. Neither the outage nor
+  the unplayed part of the song is used as the shortage.
+
+## 4. Hour Refill and operational Cue Out
 
 No change was needed.
 
@@ -58,7 +78,12 @@ No change was needed.
   hour then looks longer than it plays: a refill can be missed or come out short, never too long. Analysis gives normal
   tracks a Next Start, so this is the scheduler limitation already accepted for r0177.
 
-## 4. Known limits
+## 5. Known limits
+
+* Only a song that aired under the crashed process counts. The switch must be on when the engine starts: turning it on
+  afterwards does not record that crash.
+* After a seek, the recorded unplayed time can be wrong, because it is counted from confirmed audio. A song replayed for
+  at least its full airtime is then no cause. The shortage calculation does not use this figure.
 
 * If a listener request takes over a row that was swapped shorter, only the request's own shortening (against the swapped
   song) counts.
@@ -68,35 +93,36 @@ No change was needed.
 * The engine drops what is left of an hour's queue when it changes hour early (about 20 s before). Accepted for
   noncritical closing items.
 
-## 5. Migration `library.0114_hour_refill_swap_and_arming`
+## 6. Migration `library.0114_hour_refill_swap_and_arming`
 
-Seven operations are additive. Three need the release's reviewed authorization companion
+Eight operations are additive. Four need the release's reviewed authorization companion
 (`deploy/migration_authorizations/<release>.json`):
 
 | Index | Operation | Why |
 |---|---|---|
-| 7 | `RemoveConstraint hour_refill_cause_known_type` | replaced by index 8 |
-| 8 | `AddConstraint hour_refill_cause_known_type` | the same list plus `operator_swap` |
-| 9 | `AddConstraint hour_refill_cause_operator_swap_fields` | requires that cause's identity |
+| 8 | `RemoveConstraint hour_refill_cause_known_type` | replaced by index 9 |
+| 9 | `AddConstraint hour_refill_cause_known_type` | the same list plus the two new types |
+| 10 | `AddConstraint hour_refill_cause_operator_swap_fields` | requires that cause's identity |
+| 11 | `AddConstraint hour_refill_cause_interrupted_fields` | requires that cause's track, position and reason |
 
 Restarts: Gunicorn and the engine. An engine from before the restart keeps working on the new schema, but it does not know
 the Installation setting: **do not rely on Disallow until the engine has restarted.**
 
-## 6. Moving a station to Admin control
+## 7. Moving a station to Admin control
 
 1. Open Django Admin > Hour Refill Policy and read **Mode** and **Installation allowed (saved settings)**.
 2. Choose what matches: **Allow installation** if it says yes, **Disallow installation** if it says no. Save.
 3. Within 15 s, **Installation allowed (as the engine reports)** must say the same, "decided by the Installation setting
    on this page". The mode must not have changed.
-4. Optionally switch on **Song Swap cause**.
+4. Optionally switch on **Song Swap cause** and **Interrupted Playback Recovery cause**.
 5. `HOUR_REFILL_INSTALL_ARMED` in `.env` no longer matters and can stay.
 
-## 7. Turning it off and rolling back
+## 8. Turning it off and rolling back
 
 * **Stop installing at once:** choose Disallow installation, or check Observation only.
 * **Stop everything:** clear the master switch.
-* **Song Swap only:** clear its switch. While an hour has a Swap cause that still applies, that hour gets no refill,
-  because a mixed set is never reduced to a subset.
-* **Code:** r0178 code works on this schema, but it knows neither the Installation setting nor the Song Swap cause and
+* **One cause only:** clear its switch. While an hour has a recorded cause of that type that still applies, that hour gets
+  no refill, because a mixed set is never reduced to a subset.
+* **Code:** r0178 code works on this schema, but it knows neither the Installation setting nor the two new causes and
   goes by `.env` again (and it cannot create a missing policy row). **Before going back, make `.env` say what you want.** Do not reverse the migration: it is refused
-  while Song Swap evidence exists.
+  while evidence of either new cause exists.

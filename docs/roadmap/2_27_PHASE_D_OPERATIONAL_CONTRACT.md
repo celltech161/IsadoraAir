@@ -1,7 +1,8 @@
 # Roadmap 2.27 Phase D: dormant operational integration
 
 > **Amended by [`2_27_GENERAL_AVAILABILITY.md`](2_27_GENERAL_AVAILABILITY.md).** Host arming is now the Installation
-> setting in Django Admin; `HOUR_REFILL_INSTALL_ARMED` is only its legacy fallback. A sixth cause, `operator_swap`, exists.
+> setting in Django Admin; `HOUR_REFILL_INSTALL_ARMED` is only its legacy fallback. Two more causes exist: `operator_swap`
+> and `interrupted_playback_recovery`.
 > The rest of this document still applies.
 
 Status: **Phase D engineering, dormant.** Base: accepted Phase C `9bb844c`
