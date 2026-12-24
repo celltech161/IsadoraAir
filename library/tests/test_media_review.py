@@ -102,7 +102,7 @@ class FindingTests(_Review):
 
     def test_acceptance_keeps_the_findings_the_file_and_the_approval(self):
         track = self.suspect()
-        before, stat = self.full_row(track), os.stat(track.filepath)
+        before, stat = self.full_row(track), audio_identity.stat_source(track.filepath)
         findings = self.look(track)["findings"]
         checks = TrackIntegrityCheck.objects.values().get(track_id=track.pk), TrackAnalysisJob.objects.values().get(track_id=track.pk)
         answer = self.act(track, "accept", reason="Sounds fine to the end")
@@ -114,7 +114,7 @@ class FindingTests(_Review):
                          {("Strict decoding", "Failed."), ("Audio completeness", "Incomplete or damaged.")})
         self.assertNotIn("omplete: an", json.dumps(data["integrity"]["answers"]))
         self.assertEqual(self.full_row(track), before)                    # not one column of the Track
-        self.assertEqual(os.stat(track.filepath), stat)
+        self.assertEqual(audio_identity.stat_source(track.filepath), stat)
         self.assertEqual(checks, (TrackIntegrityCheck.objects.values().get(track_id=track.pk),
                                   TrackAnalysisJob.objects.values().get(track_id=track.pk)))
         self.assertEqual((self.listed(), self.listed("accepted")), (set(), {track.pk}))
@@ -353,6 +353,23 @@ class HoldTests(_Review):
                                        content_type="application/json")
         self.assertEqual((answer.status_code, self.ready(track)), (200, False), answer.content)
 
+    def test_a_process_of_the_older_release_can_still_delete_the_track(self):
+        """It does not know the new tables: no constraint may stop it, and the rows it leaves behind disturb nothing."""
+        track, other = self.suspect(), self.track("other.wav")
+        self.act(track, "hold", need="replace")
+        TrackPlaybackCheck.objects.create(track=track, state="pending", requested_at=timezone.now())
+        TrackAnalysisJob.objects.filter(track=track).delete()
+        TrackIntegrityCheck.objects.filter(track=track).delete()
+        with connection.cursor() as cursor:
+            cursor.execute("DELETE FROM library_track WHERE id = %s", [track.pk])
+            cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
+            cursor.execute("SET CONSTRAINTS ALL DEFERRED")
+        self.assertEqual((MediaReview.objects.count(), self.listing()["total"], self.listed("held")), (1, 0, set()))
+        self.assertEqual(self.client.get(reverse("admin:library_mediareview_changelist")).status_code, 200)
+        self.assertEqual(self.look(other)["state"], "none")
+        self.run_worker()                                                          # drops the check without a Track
+        self.assertFalse(TrackPlaybackCheck.objects.exists())
+
     def test_audio_of_other_owners_is_left_to_them(self):
         track = self.suspect()
         with patch.object(media_review, "owner", return_value="Weather/AMBER alerts"):
@@ -401,6 +418,15 @@ class UnplayableTests(_Review):
                 _source, got, detail = playback_checks.play(path)
             self.assertEqual(got, outcome)
             self.assertNotIn("/srv", detail)
+
+    def test_with_the_real_decoder(self):
+        """GStreamer plays a whole file, refuses one that is no audio, and plays a cut one: no proof of completeness."""
+        whole, cut, garbage = self.track("whole.flac"), self.track("cut.wav"), self.track("garbage.mp3")
+        if playback_checks.play(whole.filepath)[1] == "inconclusive":
+            self.skipTest("GStreamer is not available here")
+        Path(cut.filepath).write_bytes(Path(cut.filepath).read_bytes()[:-60000])
+        Path(garbage.filepath).write_bytes(b"This is not audio. " * 3000)
+        self.assertEqual([playback_checks.play(t.filepath)[1] for t in (whole, cut, garbage)], ["played", "played", "refused"])
 
     def test_an_interrupted_check_is_started_once_more(self):
         track = self.track()
