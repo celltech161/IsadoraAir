@@ -112,9 +112,8 @@ class _Worker:
             self.names = analyze_tracks.load_existing_artist_names_casefolded()
         row = (track.pk, track.filepath, track.filename, track.duration_seconds, track.title,
                track.artist.name if track.artist_id else "", track.related_artists)
-        # Not again for a file already found damaged or unproven, unless an operator has asked since.
-        look = config["backend"] == "d4p" and not integrity_checks.known_refusal(
-            track.pk, source, since=job.requested_at if operator else None)
+        # Not again for a file already found damaged or unproven, unless an operator asks.
+        look = config["backend"] == "d4p" and (operator or not integrity_checks.known_refusal(track.pk, source))
         began = timezone.now()
         extra = {"requested_by": job.requested_by, "override": tuple(job.override),
                  "override_confirmed": bool(job.override),

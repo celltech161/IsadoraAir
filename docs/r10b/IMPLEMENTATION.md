@@ -69,7 +69,7 @@ Peak memory of one process: 143 MB at most, 122 MB for the longest clean file. N
 
 | Suites | Result |
 |---|---|
-| `test_range_analysis` (new), checksum prototype | 37 and 7 passed |
+| `test_range_analysis` (new), checksum prototype | 41 (with the corrections below) and 7 passed |
 | jobs, D4-P, mono, windows, road conditions, no-air media | 790 passed |
 | integrity checks and Cue Out playout; Cue Out and marker controls | 53 and 79 passed |
 | inspector, marker authority, trust display, imports, waveform checks | 120 passed |
@@ -86,13 +86,20 @@ Active Message publication is covered here only by its unchanged code and strict
 Changed expectations in older tests: an injected failure now also states what the look at the file finds; an unchanged file is looked at
 again when an operator asks; the page says "as part of an analysis".
 
+## Corrections after the review of `39d925a4`
+
+- **An operator's integrity check** now takes over an automatic one that is still waiting, at any priority: it gets the operator's name
+  and time, and an analysis no longer answers it. Checks that already run, and an operator's earlier request, stay as they were.
+  The row is locked meanwhile; before, a request could be lost if an analysis stored its answer at that moment.
+- **Reanalyze Track** always makes the fallback after a strict refusal. An integrity answer spares only background requests.
+
 ## Limits
 
 - An incomplete last frame, unknown bytes, and refused M4A and WAV files stay refused. So do several audio streams.
 - `no_loss_found` cannot exclude a loss, and one missing MP3 frame, or changed bytes inside a frame, cannot be seen without a checksum.
 - An `ffprobe` that fails without a reason still counts as an unreadable file. An input/output error does too.
 - On the legacy backend a refused file fails as before and gets its integrity check afterwards.
-- An integrity check that waits behind other work is answered by the analysis if that comes first; an operator's own is always run.
+- An automatic integrity check that waits behind other work is answered by the analysis if that comes first.
 - After a return to r0181 these waveforms are shown as unverified and Reset Cue Points refuses them.
 
 ## Expected release

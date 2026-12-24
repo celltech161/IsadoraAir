@@ -6,17 +6,20 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import time
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from django.test import SimpleTestCase, override_settings
+from django.contrib.auth.models import User
+from django.db import connection, transaction
+from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from library.management.commands import analyze_tracks
-from library.models import AnalysisConfig, Track, TrackAnalysisJob, TrackIntegrityCheck
+from library.models import AnalysisConfig, Artist, Track, TrackAnalysisJob, TrackIntegrityCheck
 from library.services import analysis_jobs, audio_identity, cue_markers, cue_out, decoder_errors, integrity_checks, \
     media_integrity as integrity, media_publication, playout_end, range_analysis, stereo_analysis, waveform_cache
 from library.tests import media_integrity_fixtures as fixtures
@@ -472,6 +475,21 @@ class WorkerTests(_Station):
             self.assertEqual(look.call_count, 2)
         self.assertEqual(Track.objects.get(pk=track.pk).waveform_path, "")
 
+    def test_an_operator_is_never_answered_from_a_check(self):
+        """Even one that was completed between the click and the start of the analysis."""
+        track = self.refused("cut-lyrics.mp3")
+        self.post(track)
+        TrackIntegrityCheck.objects.create(
+            track_id=track.pk, state="done", priority=0, automatic=True, requested_at=timezone.now(), finished_at=timezone.now(),
+            source=audio_identity.stat_source(track.filepath), report=integrity_checks._kept(integrity.inspect(track.filepath)))
+        self.assertGreater(TrackIntegrityCheck.objects.get().finished_at, self.job(track).requested_at)
+        with self.looks() as look:
+            self.run_worker()
+            self.assertEqual((look.call_count, self.job(track).state), (1, "failed"))
+            self.queue(track)                                    # a background request may use it
+            self.run_worker()
+            self.assertEqual(look.call_count, 1)
+
     def test_an_old_answer_counts_only_for_the_same_file_rules_and_decoder(self):
         track = self.refused("cut-lyrics.mp3")
         self.queue(track)
@@ -484,7 +502,6 @@ class WorkerTests(_Station):
             self.assertFalse(integrity_checks.known_refusal(track.pk, source), change)
         TrackIntegrityCheck.objects.filter(pk=check.pk).update(report=check.report)
         self.assertFalse(integrity_checks.known_refusal(track.pk, {**source, "ctime_ns": 1}))
-        self.assertFalse(integrity_checks.known_refusal(track.pk, source, since=timezone.now()))
 
     def test_host_failures_are_retried_and_never_called_damage(self):
         track = self.refused()
@@ -595,11 +612,72 @@ class IntegrityRecordTests(_Station):
         row = TrackIntegrityCheck.objects.get(track_id=self.one.pk)
         self.assertEqual((row.state, row.automatic, row.requested_by), ("done", False, self.user))
 
+    def test_an_operator_takes_over_a_waiting_automatic_check(self):
+        """Asked for during the analysis, whatever the waiting check's priority: it is no longer an automatic one."""
+        real = range_analysis.after_refusal
+        for priority in (integrity_checks.AUTOMATIC, integrity_checks.OPERATOR):
+            with self.subTest(priority=priority):
+                TrackIntegrityCheck.objects.all().delete()
+                integrity_checks._ask(self.one.pk, priority=priority, automatic=True)
+                asked = []
+
+                def ask(*args, **kwargs):
+                    asked.append(timezone.now())
+                    integrity_checks.request_by_operator(self.one, self.user)
+                    return real(*args, **kwargs)
+                self.post(self.one)
+                with mock.patch.object(range_analysis, "after_refusal", side_effect=ask), \
+                        mock.patch.object(integrity, "inspect", wraps=integrity.inspect) as inspect:
+                    self.run_worker()
+                self.assertEqual(inspect.call_count, 2)          # the analysis' own look, and then the operator's
+                row = TrackIntegrityCheck.objects.get(track_id=self.one.pk)
+                self.assertEqual((row.state, row.automatic, row.requested_by, row.attempts), ("done", False, self.user, 1))
+                self.assertGreaterEqual(row.requested_at, asked[0])
+                self.assertGreater(row.started_at, self.job(self.one).finished_at)
+
+    def test_who_asked_first_and_a_running_check_stay(self):
+        other = type(self.user).objects.create_superuser("second", "second@example.invalid", "pw")
+        integrity_checks.request_by_operator(self.one, self.user)
+        first = TrackIntegrityCheck.objects.values().get()
+        integrity_checks.request_by_operator(self.one, other)
+        integrity_checks._ask(self.one.pk, priority=integrity_checks.OPERATOR, automatic=True)
+        self.assertEqual(TrackIntegrityCheck.objects.values().get(), first)
+        TrackIntegrityCheck.objects.update(state="running", automatic=True, requested_by=None)
+        running = TrackIntegrityCheck.objects.values().get()
+        integrity_checks.request_by_operator(self.one, self.user)
+        self.assertEqual(TrackIntegrityCheck.objects.values().get(), running)
+
     def test_no_answer_is_not_recorded(self):
         for status in (integrity.TIME_LIMIT, integrity.SOURCE_CHANGED, integrity.OPERATIONAL_FAILURE):
             self.assertFalse(integrity_checks.record(self.one.pk, integrity.Report("x", status), timezone.now()))
         self.assertFalse(integrity_checks.record(self.one.pk, None, timezone.now()))
         self.assertFalse(TrackIntegrityCheck.objects.exists())
+
+
+class RaceTests(TransactionTestCase):
+    def test_a_request_while_an_analysis_stores_its_answer(self):
+        """Two real connections. The request must not fall between "is done" and "is waiting"."""
+        user = User.objects.create_superuser("operator", "o@example.invalid", "pw")
+        track = Track.objects.create(filepath="/nonexistent/a.mp3", filename="a.mp3", title="A",
+                                     artist=Artist.objects.create(name="Race"))
+        integrity_checks._ask(track.pk, priority=integrity_checks.AUTOMATIC, automatic=True)
+
+        def body():
+            try:
+                integrity_checks.request_by_operator(track, user)
+            finally:
+                connection.close()
+        asking = threading.Thread(target=body)
+        with mock.patch.object(analysis_jobs, "WAKE_PATH", Path("/nonexistent/wake")):
+            with transaction.atomic():
+                self.assertTrue(integrity_checks.record(
+                    track.pk, integrity.Report("a.mp3", integrity.INSPECTED, witness={}), timezone.now()))
+                asking.start()
+                asking.join(1)
+                self.assertTrue(asking.is_alive())               # it waits for this transaction
+            asking.join(20)
+        row = TrackIntegrityCheck.objects.get()
+        self.assertEqual((row.state, row.automatic, row.requested_by), ("pending", False, user))
 
 
 class MarkerTests(_Station):

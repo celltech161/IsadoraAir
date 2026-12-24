@@ -56,11 +56,19 @@ def _ask(track_id, *, priority, automatic, user=None) -> None:
     values = dict(state=S.PENDING, priority=priority, automatic=automatic, requested_by=user,
                   requested_at=timezone.now(), attempts=0, attempt_token=None, started_at=None, finished_at=None,
                   source=None, report={})
-    _, created = TrackIntegrityCheck.objects.get_or_create(track_id=track_id, defaults=values)
-    if not created:                                      # one that waits only moves up; one that runs is the answer
-        rows = TrackIntegrityCheck.objects.filter(track_id=track_id)
-        if not rows.filter(state=S.DONE).update(**values):
-            rows.filter(state=S.PENDING, priority__gt=priority).update(priority=priority)
+    with transaction.atomic():
+        _, created = TrackIntegrityCheck.objects.get_or_create(track_id=track_id, defaults=values)
+        if created:
+            return
+        # Locked, so that no answer can be stored between looking at the row and changing it (``record``).
+        row = TrackIntegrityCheck.objects.select_for_update(of=("self",)).filter(track_id=track_id).first()
+        if row is None or row.state == S.RUNNING:        # one that runs is the answer
+            return
+        rows = TrackIntegrityCheck.objects.filter(pk=row.pk)
+        if row.state == S.DONE or row.automatic and not automatic:
+            rows.update(**values)                        # an operator's request is never left an automatic one
+        elif row.priority > priority:                    # one that waits only moves up
+            rows.update(priority=priority)
 
 
 def request_by_operator(track, user) -> None:
@@ -92,20 +100,20 @@ def record(track_id, report, began) -> bool:
         _, created = TrackIntegrityCheck.objects.get_or_create(track_id=track_id, defaults=values)
         if created:
             return True
-        row = TrackIntegrityCheck.objects.select_for_update(of=("self",)).get(track_id=track_id)
-        if row.state == S.RUNNING or row.state == S.PENDING and not row.automatic \
+        row = TrackIntegrityCheck.objects.select_for_update(of=("self",)).filter(track_id=track_id).first()
+        if row is None or row.state == S.RUNNING or row.state == S.PENDING and not row.automatic \
                 or row.state == S.DONE and row.finished_at and row.finished_at > began:
             return False
         TrackIntegrityCheck.objects.filter(pk=row.pk).update(**values)
         return True
 
 
-def known_refusal(track_id, source, *, since=None) -> bool:
+def known_refusal(track_id, source) -> bool:
     """Whether exactly this file was already looked at by today's rules and decoder, and its audio could not be verified
-    in any way. Then the look need not be repeated. The opposite answer is never used: it is always established again.
-    ``since``: only an answer from after this moment counts (an operator asked for a new attempt then)."""
+    in any way. Then a background analysis need not look again. The opposite answer is never used: it is always
+    established again. An operator's request for an analysis does not ask this at all."""
     check = TrackIntegrityCheck.objects.filter(track_id=track_id, state=S.DONE).first()
-    if check is None or since is not None and (check.finished_at is None or check.finished_at < since):
+    if check is None:
         return False
     kept = check.report
     return (kept.get("status") == integrity.INSPECTED and kept.get("method") == integrity.NO_METHOD
