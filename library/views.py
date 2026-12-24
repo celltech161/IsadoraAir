@@ -973,7 +973,7 @@ def _waveform_trust_text(verdict):
             "Measured on this file's audio, which decodes without errors. The file as a whole does not, because of other "
             "data around the audio. " + ("The audio is complete. " if complete else
                                          "No loss was found, but the file does not state its original length. ")
-            + "Cue points can be used as usual, except that a Cue Out set on it is not used on air yet."))
+            + "Cue points can be used as usual."))
     return {
         waveform_cache.TRUSTED: ("Verified", "ok", "Verified for the current audio."),
         waveform_cache.TRUSTED_STALE_MARKERS: (

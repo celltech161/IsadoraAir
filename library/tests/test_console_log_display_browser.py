@@ -277,7 +277,7 @@ class _LogDisplayBase(_ConsoleBrowserBase):
             status=200 if route.request.method == "GET" else 409))
         page.goto(self.live_server_url + "/logs/")
         page.on("dialog", lambda dialog: (said.append(dialog.message), dialog.accept()))
-        page.evaluate("doSwap(1)")
+        page.evaluate("() => { swapItemId = 901; return doSwap(1); }")
         self.assertEqual(said, [media_holds.REFUSAL])
 
     def test_played_rows_are_darker_with_the_same_hue_and_upcoming_is_untouched(self):
