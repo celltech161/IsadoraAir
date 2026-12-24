@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "release_id": "r0184",
+  "previous_release_id": "r0183",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Library Reconciliation gets a Media review list: Tracks whose file a check found suspect, with audition, an on-air playback check, and the operator's decision to accept, hold or release. Findings never change a Track; only an operator's hold switches Ready to Air off, and hours already built may still play a held Track. One additive migration; restarts Gunicorn, not the audio engine. From r0183 only.",
+  "migrations_required": [
+    "library.0116_media_review"
+  ],
+  "migration_compatibility": "additive",
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0183",
+  "protected_runtime": null
+}
