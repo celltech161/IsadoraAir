@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "release_id": "r0183",
+  "previous_release_id": "r0182",
+  "minimum_updater_protocol_version": 5,
+  "summary": "A D4-P analysis of a FLAC also compares the decoded audio with the checksum and the sample count stored in the file, and Track Detail shows both answers. This only reports: Ready to Air, scheduling, publishing, cue points and the outcome of an analysis are unchanged, and nothing is reanalyzed. No migration; restarts Gunicorn and the Active Message worker, not the audio engine. From r0182 only.",
+  "migrations_required": [],
+  "migration_compatibility": null,
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-active-message-worker"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0182",
+  "protected_runtime": null
+}
