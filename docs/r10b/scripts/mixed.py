@@ -52,5 +52,5 @@ for number, path in enumerate(files, 1):
     verdict = waveform_cache.validate(track)
     print(number, verdict.status, "trusted", verdict.trusted, "shown", verdict.displayable,
           "installable", waveform_cache.check_payload(payload, number) is None,
-          "strict revision", waveform_cache.current_audio_revision(track) is not None, "Cue Out on air", 
+          "strict revision", waveform_cache.current_audio_revision(track) is not None, "Cue Out on air",
           playout_end.verdict(track, current_revision=lambda: waveform_cache.current_audio_revision(track)))
