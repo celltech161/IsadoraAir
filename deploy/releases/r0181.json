@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "release_id": "r0181",
+  "previous_release_id": "r0180",
+  "minimum_updater_protocol_version": 5,
+  "summary": "D4-P measures mono files at their true level. Before, it read them 3 dB too low, so Next Start could come early and Cue In late. Stereo files, Cue Out and existing waveforms are unchanged, and nothing is reanalyzed by the update. No migration; restarts Gunicorn and the Active Message worker, not the audio engine. The operator restarts the Aircheck recorder later, when it is idle. From r0180 only.",
+  "migrations_required": [],
+  "migration_compatibility": null,
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-active-message-worker"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0180",
+  "protected_runtime": null
+}
