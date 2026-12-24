@@ -365,10 +365,11 @@ class OffParityStructureTests(SimpleTestCase):
         # starts, stops and wakes. r0149 adds one read-only accessor,
         # _hour_refill_mic_engaged (the microphone state the Start Next
         # evidence and the projection snapshot read); it changes no state.
+        # hour_refill_interrupted: one evidence call in start(), after recovery.
         self.assertEqual(names, {"hour_refill_causality", "hour_refill_evidence",
                                  "HourRefillEvidenceRecorder", "_hour_refill_evidence",
                                  "hour_refill_install", "hour_refill_runner", "HourRefillRunner",
-                                 "_hour_refill_runner", "_hour_refill_mic_engaged"})
+                                 "_hour_refill_runner", "_hour_refill_mic_engaged", "hour_refill_interrupted"})
         self.assertNotIn("HourRefillCause", source)
         self.assertNotIn("HourRefillPolicy", source)
 

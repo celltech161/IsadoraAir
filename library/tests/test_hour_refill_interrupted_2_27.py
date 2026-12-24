@@ -223,8 +223,9 @@ class CaptureTests(RecoveryFixtures, TestCase):
             "policy read": patch.object(HourRefillPolicy, "captures_interrupted_playback", side_effect=broken_sql),
             "preparation": patch.object(interrupted, "scheduled_occurrence", side_effect=ValueError("bad")),
             "insert": patch.object(HourRefillCause.objects, "create", side_effect=broken_sql),
-            "insert and event": patch.multiple(interrupted, _prepare_interrupted_playback=MagicMock(side_effect=broken_sql),
-                                               _emit_capture_failure=MagicMock(side_effect=RuntimeError("down"))),
+            "insert and event": patch.multiple(
+                interrupted, _prepare_interrupted_playback=MagicMock(side_effect=broken_sql),
+                _emit_capture_failure=MagicMock(side_effect=RuntimeError("down"))),
             "call": patch.object(eng_module, "record_interrupted_playback", side_effect=RuntimeError("bad")),
         }.items():
             with self.subTest(name), broken:
