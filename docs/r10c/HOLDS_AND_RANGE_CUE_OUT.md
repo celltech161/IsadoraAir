@@ -92,7 +92,8 @@ KOGR's test database, untouched r0184 beside this candidate, 40,000 Tracks and 2
 | Approve one Track | median 1.8 ms | median 4.9 ms |
 | Save one ready Track | median 2.0 ms | median 2.6 ms |
 
-From the start call to the open deck behind held rows: 0 rows 24 ms, 1 row 37 ms, 20 rows 43 ms, 100 rows 32 to 57 ms. An earlier version of this
+From the start call to the open deck behind held rows: 0 rows 22 to 30 ms, 1 row 32 to 36 ms, 20 rows 31 to 50 ms, 100 rows 32 to 48 ms
+(medians; the higher figure when the holds are newer than the queue in memory). An earlier version of this
 candidate read each row by itself and needed 1.15 s for 100 rows; that is why one reading now serves the whole walk.
 
 ## 5. Release contract, derived
