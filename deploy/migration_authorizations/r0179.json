@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "release_id": "r0179",
+  "target_commit": "519671f2fd7d817e1c7217c8b21092f816c12a0b",
+  "manifest_sha256": "4635221718391c1b2fedb3801189954119d8d0a7b8bd0de0e2b9541ea3dbaab0",
+  "authorized_manual_operations": [
+    {
+      "ref": "library.0114_hour_refill_swap_and_arming",
+      "migration_file_sha256": "f28b6a5b06f290f046b64274ec59fb2f5480b4d1f0c31d5f7565547cb178a415",
+      "operation_index": 8,
+      "operation": "RemoveConstraint",
+      "classification": "manual"
+    },
+    {
+      "ref": "library.0114_hour_refill_swap_and_arming",
+      "migration_file_sha256": "f28b6a5b06f290f046b64274ec59fb2f5480b4d1f0c31d5f7565547cb178a415",
+      "operation_index": 9,
+      "operation": "AddConstraint",
+      "classification": "manual"
+    },
+    {
+      "ref": "library.0114_hour_refill_swap_and_arming",
+      "migration_file_sha256": "f28b6a5b06f290f046b64274ec59fb2f5480b4d1f0c31d5f7565547cb178a415",
+      "operation_index": 10,
+      "operation": "AddConstraint",
+      "classification": "manual"
+    },
+    {
+      "ref": "library.0114_hour_refill_swap_and_arming",
+      "migration_file_sha256": "f28b6a5b06f290f046b64274ec59fb2f5480b4d1f0c31d5f7565547cb178a415",
+      "operation_index": 11,
+      "operation": "AddConstraint",
+      "classification": "manual"
+    }
+  ]
+}
