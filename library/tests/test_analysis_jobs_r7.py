@@ -2,6 +2,7 @@
 
 Real audio is generated into per-test temporary directories, on both analysis backends. No station media,
 database, wake file or service is touched."""
+import contextlib
 import json
 import os
 import subprocess
@@ -21,7 +22,7 @@ from django.utils import timezone
 from library.management.commands import analyze_tracks
 from library.models import AnalysisConfig, Category, Track, TrackAnalysisJob
 from library.services import analysis_jobs, analysis_worker, audio_identity, cue_markers, media_publication, \
-    stereo_analysis, waveform_cache
+    range_analysis, stereo_analysis, waveform_cache
 from library.tests.test_waveform_integrity_package_b import _audio, _Base
 from monitoring.models import SystemEvent
 
@@ -65,9 +66,12 @@ class _Jobs(_Base):
         """Counts real analyses (each one decodes)."""
         return patch.object(analyze_tracks, "analyze_one_track", wraps=analyze_tracks.analyze_one_track)
 
+    @contextlib.contextmanager
     def failing(self, code, reason="injected"):
-        return patch.object(stereo_analysis, "analyze",
-                            side_effect=stereo_analysis.AnalysisFailed(reason, code))
+        """The analysis fails so; where that is about the contents, the look at the file finds nothing better."""
+        with patch.object(stereo_analysis, "analyze", side_effect=stereo_analysis.AnalysisFailed(reason, code)), \
+                patch.object(range_analysis, "after_refusal", return_value=range_analysis.Fallback(code, reason)):
+            yield
 
     def events(self, title):
         return SystemEvent.objects.filter(title=title)
@@ -347,7 +351,7 @@ class RetryTests(_Jobs):
                 self.kill()
         with patch.object(stereo_analysis.subprocess, "Popen", Killed), \
                 self.assertRaises(stereo_analysis.AnalysisFailed) as caught:
-            stereo_analysis._decode(str(path), os.open(path, os.O_RDONLY), 4410, {"index": 0, "sample_rate": 44100},
+            stereo_analysis._decode(str(path), (os.open(path, os.O_RDONLY),), 4410, {"index": 0, "sample_rate": 44100},
                                     stereo_analysis._StereoWindows(*self.CFG[:3]), time.monotonic() + 30)
         self.assertEqual(caught.exception.code, "decoder_killed")
 

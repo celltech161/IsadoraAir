@@ -20,6 +20,7 @@ from isadoraair.announcements import renderer
 from library.management.commands import analyze_tracks, sync_track_file
 from library.models import AnalysisConfig, Artist, Category, CategoryKind, Track, TrackAnalysisJob
 from library.services import (analysis_jobs, analysis_worker, audio_identity, cue_markers, cue_out, media_publication,
+                              range_analysis,
                               stereo_analysis, waveform_cache)
 from monitoring.models import SystemEvent
 
@@ -716,7 +717,8 @@ class StationTests(Station, TestCase):
                          {"cue_out": "threshold", "cue_out_db": -85.0, "cue_out_detector": cue_out.VERSION})
         self.assertAlmostEqual(self.row().cue_out_seconds, 8.05, delta=0.0011)
         self.assertIn(OUT, job().result["cue_markers"]["changed"])
-        with patch.object(stereo_analysis, "analyze", side_effect=stereo_analysis.AnalysisFailed("no", "undecodable")):
+        with patch.object(stereo_analysis, "analyze", side_effect=stereo_analysis.AnalysisFailed("no", "undecodable")), \
+                patch.object(range_analysis, "after_refusal", return_value=range_analysis.Fallback("undecodable", "no")):
             analysis_jobs.request_by_operator(self.track, self.user)
             call_command("analyze_tracks", stdout=StringIO())
         self.assertEqual(job().state, "failed")

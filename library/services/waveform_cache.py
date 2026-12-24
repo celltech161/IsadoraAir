@@ -73,6 +73,7 @@ MISSING, UNREADABLE, MALFORMED, WRONG_TRACK, INCONSISTENT = "missing", "unreadab
     "inconsistent"
 UNSUPPORTED, LEGACY, UNVERIFIED_AUDIO, INCOMPLETE = "unsupported", "legacy", "unverified_audio", "incomplete"
 TRUSTED, TRUSTED_STALE_MARKERS = "trusted", "trusted_stale_markers"
+RANGE_VERIFIED, RANGE_VERIFIED_STALE_MARKERS = "range_verified", "range_verified_stale_markers"
 
 
 @dataclass
@@ -83,16 +84,29 @@ class Verdict:
 
     @property
     def trusted(self) -> bool:
-        """Derived from the Track's current audio: may feed a marker calculation."""
+        """Derived from the Track's current file, all of which passes the strict decoder."""
         return self.status in (TRUSTED, TRUSTED_STALE_MARKERS)
 
     @property
+    def range_verified(self) -> bool:
+        """Derived from the audio's own bytes in the Track's current file, which the strict decoder refuses as a whole
+        (library.services.range_analysis). Never ``trusted``."""
+        return self.status in (RANGE_VERIFIED, RANGE_VERIFIED_STALE_MARKERS)
+
+    @property
+    def measurable(self) -> bool:
+        """The envelope is exactly that of the current audio: it may feed a cue-point calculation, and an approval may
+        name that audio. Says nothing about the file, its completeness or its use on air. Every user of this instead
+        of ``trusted`` is listed in docs/RANGE_ANALYSIS.md."""
+        return self.trusted or self.range_verified
+
+    @property
     def markers_current(self) -> bool:
-        return self.status == TRUSTED
+        return self.status in (TRUSTED, RANGE_VERIFIED)
 
     @property
     def displayable(self) -> bool:
-        return self.status in (TRUSTED, TRUSTED_STALE_MARKERS, UNVERIFIED_AUDIO, LEGACY)
+        return self.measurable or self.status in (UNVERIFIED_AUDIO, LEGACY)
 
 
 class WaveformBusy(Exception):
@@ -244,6 +258,38 @@ def check_payload(payload: dict, track_id: int) -> Verdict | None:
     return None
 
 
+def _ranged(payload) -> bool:
+    # The engine loads audio_identity when it starts and this module at its first Cue Out, which can be after an update.
+    # Beside the audio_identity of an earlier release a range cache is unverified, and all else is as before.
+    return payload["audio_identity"]["algorithm"] == getattr(audio_identity, "RANGE_ALGORITHM", None)
+
+
+def range_problem(payload) -> str:
+    """Why a cache's claim to be measured on an audio range is not accepted; empty if it is. A strict identity must not
+    come with such a claim, nor a range identity without a complete one."""
+    evidence, source = payload.get("verification"), payload["source"]
+    if not _ranged(payload):
+        return "" if evidence is None else "the cache claims a strict identity and a range verification at once"
+    from library.services import media_integrity as integrity
+    if payload.get("schema_version") != M2_SCHEMA_VERSION:
+        return "a range verification needs a D4-P waveform"
+    if not isinstance(evidence, dict) or evidence.get("method") != integrity.STRICT_RANGE:
+        return "the cache does not say how its audio range was verified"
+    if evidence.get("inspector") != integrity.INSPECTOR:
+        return "its audio range was verified by rules this release does not use"
+    if evidence.get("completeness") not in (integrity.COMPLETE, integrity.NO_LOSS_FOUND):
+        return "its audio range was not found free of losses"
+    findings = evidence.get("findings")
+    if not isinstance(findings, list) or not all(isinstance(code, str) and code in integrity.FINDINGS for code in findings) \
+            or set(findings) & (integrity.AUDIO_FINDINGS | integrity.DOUBTS):
+        return "its audio range comes with findings that rule it out"
+    span = evidence.get("range")
+    if not isinstance(span, dict) or not _int(span.get("offset")) or not _int(span.get("end"), 1) \
+            or not span["offset"] < span["end"] <= source["size"]:
+        return "its audio range does not lie within the file"
+    return ""
+
+
 def validate(track, path=None) -> Verdict:
     """The cache's verdict for ``track`` (default path: ``track.waveform_path``). Reads the cache and
     stats the Track's file; never decodes audio."""
@@ -269,8 +315,12 @@ def validate(track, path=None) -> Verdict:
                                      f"Track's markers (revision {track.cue_marker_revision})")
     if payload["audio_identity"] is None:
         return Verdict(UNVERIFIED_AUDIO, "the audio could not be identified when this cache was made", payload)
-    if payload["audio_identity"]["algorithm"] != audio_identity.ALGORITHM:
+    ranged = _ranged(payload)
+    if payload["audio_identity"]["algorithm"] != audio_identity.ALGORITHM and not ranged:
         return Verdict(UNVERIFIED_AUDIO, "the cache's audio identity uses an unsupported algorithm", payload)
+    problem = range_problem(payload)
+    if problem:
+        return Verdict(UNVERIFIED_AUDIO, problem, payload)
     source = payload["source"]
     if source["path"] != str(track.filepath):
         return Verdict(UNVERIFIED_AUDIO, "the cache was made from a different file path", payload)
@@ -278,15 +328,28 @@ def validate(track, path=None) -> Verdict:
         return Verdict(UNVERIFIED_AUDIO, "the Track's file changed since the cache was made (refresh the waveform)",
                        payload)
     if revision < track.cue_marker_revision:
-        return Verdict(TRUSTED_STALE_MARKERS, f"trusted waveform; its marker snapshot (revision {revision}) "
-                                              f"predates the Track's (revision {track.cue_marker_revision})", payload)
+        return Verdict(RANGE_VERIFIED_STALE_MARKERS if ranged else TRUSTED_STALE_MARKERS,
+                       f"{'range-verified' if ranged else 'trusted'} waveform; its marker snapshot (revision {revision}) "
+                       f"predates the Track's (revision {track.cue_marker_revision})", payload)
+    if ranged:
+        return Verdict(RANGE_VERIFIED, "verified on the audio's own bytes, not on the whole file", payload)
     return Verdict(TRUSTED, "trusted", payload)
 
 
 def current_audio_revision(track) -> str | None:
-    """The decoded-audio revision of the Track's file, when a trusted cache establishes it (no decode)."""
+    """The decoded-audio revision of the Track's file, when a trusted cache establishes it (no decode). Strict only:
+    playout goes by this."""
     verdict = validate(track)
     return audio_identity.revision(verdict.payload["audio_identity"]) if verdict.trusted else None
+
+
+def measured_audio_revision(track) -> str | None:
+    """The revision a cue-point edit or approval names: strict, or ``range:...`` from a range-verified cache."""
+    return measured_revision_of(validate(track))
+
+
+def measured_revision_of(verdict) -> str | None:
+    return audio_identity.measured_revision(verdict.payload["audio_identity"]) if verdict.measurable else None
 
 
 # ------------------------------------------------------------------ building

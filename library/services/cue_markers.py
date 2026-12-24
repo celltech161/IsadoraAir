@@ -38,7 +38,9 @@ Protection of one marker, from ``cue_marker_state[name]``:
 
 Audio revisions (Package B): an entry records ``audio_revision``, the decoded-audio revision
 (library.services.audio_identity) of the file it was set or approved for, when a trusted
-waveform cache established it -- otherwise None ("unknown", never assumed to match anything).
+waveform cache established it -- otherwise None ("unknown", never assumed to match anything). An audio revision
+``range:...`` names audio that was only verified as part of a file (docs/RANGE_ANALYSIS.md). It is recorded and compared like
+any other, but playout accepts no Cue Out by it.
 
 New media (``media_replaced=True``) rebinds the markers it supplies: protection that applied to the
 replaced audio is superseded, and that is audited. An operator approval is never silently
@@ -506,6 +508,7 @@ def operator_edit(track_id, *, expected_revision, user, values=None, approve=(),
     Replacing, unlocking or re-approving never discards an earlier approval: it is kept as
     ``previous_approval``. A marker without a value can be neither approved nor unlocked -- except Cue Out:
     approving an empty one locks "play to the end of the file"."""
+    from library.services import audio_identity
     result = Result(track_id=track_id)
     values = dict(values or {})
     approve, unlock = tuple(approve), tuple(unlock)
@@ -548,6 +551,13 @@ def operator_edit(track_id, *, expected_revision, user, values=None, approve=(),
                                 + ", ".join(LABELS[name] for name in unconfirmed))
                 return result
         new_values = {}
+
+        def approved_audio(name, previous):
+            """A Cue Out taken over unchanged stays tied to a range, even while no waveform establishes the present audio:
+            an approval without an audio revision would let playout use it."""
+            recorded = (previous or {}).get("audio_revision")
+            return recorded if name == CUE_OUT and audio_revision is None and audio_identity.is_range_revision(recorded) \
+                else audio_revision
         for name, value in values.items():
             previous = state.get(name) if isinstance(state.get(name), dict) else None
             entry = _with_history(
@@ -562,7 +572,7 @@ def operator_edit(track_id, *, expected_revision, user, values=None, approve=(),
                     continue
                 previous = _resolved(state.get(name)) or {"source": SOURCE_UNKNOWN}
                 state[name] = {**previous, "protection": LOCKED, "approved_at": _now_iso(now), "approved_by": who,
-                               "audio_revision": audio_revision}
+                               "audio_revision": approved_audio(name, previous)}
                 result.approved.append(name)
                 continue
             new_values[name] = value
@@ -577,9 +587,14 @@ def operator_edit(track_id, *, expected_revision, user, values=None, approve=(),
                     and (audio_revision is None or previous.get("audio_revision") == audio_revision):
                 result.skipped[name] = "already approved and locked"
                 continue
+            if name == CUE_OUT and previous.get("protection") == LOCKED and previous.get("audio_revision") is None \
+                    and audio_identity.is_range_revision(audio_revision):
+                # It may be in use on air as an operator's decision. Tying it to a range would silently end that.
+                result.skipped[name] = "already locked by an operator; kept as it is"
+                continue
             state[name] = _with_history(
                 {**_resolved(previous), "protection": LOCKED, "approved_at": _now_iso(now), "approved_by": who,
-                 "audio_revision": audio_revision},
+                 "audio_revision": approved_audio(name, previous)},
                 previous, _retired_approval(previous, row[name], now, "reapproved", audio_revision))
             result.approved.append(name)
         for name in unlock:

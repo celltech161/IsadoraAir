@@ -12,7 +12,7 @@ from django.db import connection
 from django.utils import timezone
 
 from library.models import Category, Track, TrackAnalysisJob, TrackIntegrityCheck
-from library.services import analysis_jobs, integrity_checks, media_integrity
+from library.services import analysis_jobs, cue_markers, integrity_checks, media_integrity
 from library.tests.test_analysis_jobs_r7 import _Jobs
 
 S = TrackIntegrityCheck.State
@@ -59,9 +59,13 @@ class AutomaticTests(_Checks):
                 ("Audio completeness", "error"), ("Strict decoding", "warn"), ("Verification method", "warn")])
             self.assertTrue(check["notes"])
             for _ in range(2):                                   # the same file is not looked at again
-                self.post(track)
+                cue_markers.request_analysis(Track.objects.filter(pk=track.pk))
                 self.run_worker()
+                self.assertEqual(self.status(track)["state"], "failed")
             inspect.assert_called_once()
+            self.post(track)                                     # unless an operator asks for another attempt
+            self.run_worker()
+            self.assertEqual((self.status(track)["state"], inspect.call_count), ("failed", 2))
         self.assertEqual(Path(track.filepath).read_bytes(), cut)
         after = self.full_row(track)
         self.assertEqual({k: v for k, v in after.items() if k != "updated_at"},

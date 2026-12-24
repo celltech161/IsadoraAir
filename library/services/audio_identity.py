@@ -46,7 +46,13 @@ import threading
 import time
 from pathlib import Path
 
+from library.services import decoder_errors
+
 ALGORITHM = "isadoraair-audio/v1:pcm_s32le:2ch:native-rate:sha256"
+#: The same digest, of the audio's own bytes in a file that the strict decoder refuses as a whole (range_analysis). It is
+#: not a strict identity: ``revision`` and ``same_audio`` refuse it, and so does every release before r0182.
+RANGE_ALGORITHM = "isadoraair-audio-range/v1:pcm_s32le:2ch:native-rate:sha256"
+RANGE_PREFIX = "range:"
 CHANNELS, SAMPLE_FORMAT, BYTES_PER_FRAME = 2, "s32le", 8
 CHUNK_BYTES = 1 << 20
 DEFAULT_TIMEOUT_SECONDS = 1800
@@ -123,6 +129,18 @@ def revision(identity) -> str | None:
     return identity["sha256"] if well_formed(identity) and identity["algorithm"] == ALGORITHM else None
 
 
+def measured_revision(identity) -> str | None:
+    """``revision``, or ``range:<digest>`` for a range identity. For cue-point calculations and approvals only; the two
+    forms never compare equal, even for the same sound."""
+    if well_formed(identity) and identity["algorithm"] == RANGE_ALGORITHM:
+        return RANGE_PREFIX + identity["sha256"]
+    return revision(identity)
+
+
+def is_range_revision(value) -> bool:
+    return isinstance(value, str) and value.startswith(RANGE_PREFIX)
+
+
 def _positive_int(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
@@ -159,7 +177,7 @@ def _probe_rate(source, deadline, pass_fds=()) -> int:
         raise IdentityUnavailable(f"ffprobe unavailable: {exc.strerror}", "operational") from None
     if result.returncode != 0:
         raise IdentityUnavailable("ffprobe could not read the file",
-                                  "decoder_killed" if result.returncode < 0 else "unreadable")
+                                  decoder_errors.host_failure(result.returncode, result.stderr) or "unreadable")
     try:
         streams = json.loads(result.stdout or b"{}").get("streams") or []
         rate = int(streams[0]["sample_rate"]) if streams else 0
@@ -259,7 +277,7 @@ def _identify(source, pass_fds, deadline, timeout, observe=None) -> dict:
     if proc.returncode != 0 or errors:
         detail = bytes(errors).decode("utf-8", "replace").strip().splitlines()
         raise IdentityUnavailable("the audio does not decode cleanly" + (f": {detail[0][:200]}" if detail else ""),
-                                  "decoder_killed" if proc.returncode < 0 else "undecodable")
+                                  decoder_errors.host_failure(proc.returncode, errors) or "undecodable")
     return identity.finish()
 
 

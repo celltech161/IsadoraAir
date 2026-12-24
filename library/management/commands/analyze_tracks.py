@@ -414,12 +414,15 @@ class AnalysisOutcome:
     file that was tried and ``backend`` the analysis that tried it."""
 
     def __init__(self, analyzed, markers=None, reason="", promotion=None, waveform_error="", audio_problem="",
-                 duration=None, audio_revision=None, code="", source=None, backend="", override_expired=False):
+                 duration=None, audio_revision=None, code="", source=None, backend="", override_expired=False,
+                 verification=None, integrity_report=None):
         self.analyzed, self.markers, self.reason, self.promotion = analyzed, markers, reason, promotion
         self.waveform_error, self.audio_problem = waveform_error, audio_problem
         self.duration, self.audio_revision = duration, audio_revision
         self.code, self.source, self.backend = code, source, backend
         self.override_expired = override_expired         # the markers had changed since it was confirmed
+        self.verification = verification                 # only a range-verified analysis has one (range_analysis)
+        self.integrity_report = integrity_report         # what the inspector found, if it was asked
 
     @property
     def waveform_installed(self) -> bool:
@@ -452,7 +455,8 @@ def _clear_processed_analysis_request(track_id, basis, *, expected_path=None):
 def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_casefolded=None, *,
                       media_replaced=False, source=cue_markers.SOURCE_ANALYSIS, requested_by=None,
                       override=(), override_confirmed=False, keep_previous_waveform=False, update_track_metadata=True,
-                      prepared=None, on_stage=None, override_revision=None, cue_out_settings=None, backend=None):
+                      prepared=None, on_stage=None, override_revision=None, cue_out_settings=None, backend=None,
+                      range_fallback=False):
     """Analyze exactly one track (waveform + cue points + related artists),
     writing results directly to the DB and a waveform JSON file. `row` is
     (track_id, filepath, filename, duration, title, artist_name,
@@ -491,6 +495,10 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     Only a D4-P analysis can propose a Cue Out. One that finds none clears an earlier automatic one.
 
     ``backend``: what the caller already resolved and recorded for this attempt; default: the Track's own now.
+
+    ``range_fallback``: if D4-P refuses the file's contents, analyze its audio range where that can be verified
+    (library.services.range_analysis). Only the background worker asks for this, and it always starts with this
+    release's modules. Every other caller stays strict.
 
     ``on_stage(name)`` is told when converting, analyzing and publishing begin.
 
@@ -547,7 +555,7 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     tried = {"source": witness_before, "backend": backend}
     stage("analyzing")
 
-    tail = None                          # only D4-P measures the final silence
+    tail = verification = report = None  # only D4-P measures the final silence
     if prepared is not None:
         if (sample_rate, window_seconds, target_points) != prepared.parameters:
             return AnalysisOutcome(False, reason="the analysis settings changed while the file was validated")
@@ -560,15 +568,25 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
         window_seconds = getattr(prepared, "window_seconds", None) or window_seconds
         tail = getattr(prepared, "tail", None)
     elif d4p:
+        began, result = time.monotonic(), None
         try:
             result = stereo_analysis.analyze(fp, witness_before, sample_rate, window_seconds, target_points)
         except stereo_analysis.AnalysisFailed as exc:
-            print(f"  Track {track_id}: D4-P analysis failed: {exc}")
+            code, reason = getattr(exc, "code", "undecodable"), str(exc)
+            if range_fallback and code in stereo_analysis.CONTENT_CODES:
+                from library.services import range_analysis
+                found = range_analysis.after_refusal(
+                    exc, fp, witness_before, sample_rate, window_seconds, target_points,
+                    timeout=audio_identity.DEFAULT_TIMEOUT_SECONDS - (time.monotonic() - began))
+                result, verification, report = found.result, found.verification, found.report
+                code, reason = found.code, found.reason
+                tried["integrity_report"] = report
+        if result is None:
+            print(f"  Track {track_id}: D4-P analysis failed: {reason}")
             # As in legacy analysis, consume only the request for the file that failed.
             if audio_identity.same_witness(witness_before, audio_identity.stat_source(fp)):
                 _clear_processed_analysis_request(track_id, basis, expected_path=filepath)
-            return AnalysisOutcome(False, reason=str(exc), audio_problem=str(exc),
-                                   code=getattr(exc, "code", "undecodable"), **tried)
+            return AnalysisOutcome(False, reason=reason, audio_problem=reason, code=code, **tried)
         witness = audio_identity.stat_source(fp)
         if not audio_identity.same_witness(witness_before, witness):
             return AnalysisOutcome(False, reason="source changed during analysis", code="source_changed", **tried)
@@ -710,6 +728,8 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
                   if value is not None}
     calculated |= cue_out.calculation(tail, identity, cue_out_settings or cue_out.settings_for_track(track_id))
     audio_revision = audio_identity.revision(identity)
+    if verification is not None:
+        audio_revision = audio_identity.measured_revision(identity)
     payload = None
     if samples_left and samples_right:
         payload = waveform_cache.build_payload(
@@ -722,6 +742,8 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
         )
         if tail is not None:
             payload["tail"] = tail       # an extra key: earlier releases read such a cache unchanged
+        if verification is not None:
+            payload["verification"] = verification
 
     promotion, waveform_error = None, ""
     stage("publishing")
@@ -799,7 +821,8 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     return AnalysisOutcome(True, markers=marker_result, promotion=promotion, waveform_error=waveform_error,
                            audio_problem="" if identity is not None else (identity_problem or "unidentified"),
                            duration=effective_duration, audio_revision=audio_revision, source=witness,
-                           backend=backend, override_expired=override_expired)
+                           backend=backend, override_expired=override_expired, verification=verification,
+                           integrity_report=report)
 
 
 class Command(BaseCommand):

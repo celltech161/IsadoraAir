@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 
 from django.db import DatabaseError, ProgrammingError, connection
+from django.utils import timezone
 
 from library.models import AnalysisConfig, Track, TrackAnalysisJob, TrackIntegrityCheck
 from library.services import analysis_jobs as jobs, audio_identity, cue_out, integrity_checks, media_publication
@@ -99,10 +100,11 @@ class _Worker:
         source = audio_identity.stat_source(track.filepath)
         TrackAnalysisJob.objects.filter(pk=job.pk).update(source=source, configuration=config,
                                                           backend=config["backend"])
-        if not operator and jobs.analyzed_since(track, values, config, job.requested_at):
+        settled = None if operator else jobs.analyzed_since(track, values, config, job.requested_at)
+        if settled:
             self.settled += 1
             jobs.finish_success(job, source=source, config=config, result={
-                "outcome": "verified", "already_analyzed": True,
+                "outcome": "verified", **self.range_result(settled), "already_analyzed": True,
                 "no_next_start": track.next_start_seconds is None})
             return
 
@@ -110,6 +112,10 @@ class _Worker:
             self.names = analyze_tracks.load_existing_artist_names_casefolded()
         row = (track.pk, track.filepath, track.filename, track.duration_seconds, track.title,
                track.artist.name if track.artist_id else "", track.related_artists)
+        # Not again for a file already found damaged or unproven, unless an operator has asked since.
+        look = config["backend"] == "d4p" and not integrity_checks.known_refusal(
+            track.pk, source, since=job.requested_at if operator else None)
+        began = timezone.now()
         extra = {"requested_by": job.requested_by, "override": tuple(job.override),
                  "override_confirmed": bool(job.override),
                  "override_revision": job.override_revision} if operator else {}
@@ -117,13 +123,16 @@ class _Worker:
             outcome = analyze_tracks.analyze_one_track(
                 row, values, analyze_tracks.get_waveforms_dir(), operator,
                 existing_artist_names_casefolded=self.names, on_stage=lambda name: jobs.set_stage(job, name),
-                cue_out_settings=cue_out.settings_for(track.category, settings), backend=config["backend"], **extra)
+                cue_out_settings=cue_out.settings_for(track.category, settings), backend=config["backend"], range_fallback=look,
+                **extra)
         except Exception as exc:                         # one Track's fault never ends the queue
             if not connection.is_usable():
                 raise                                    # the lock went with the connection; the next run recovers
             self.stdout.write(f"  Track {track.pk}: {type(exc).__name__}: {exc}")
             self.refuse(job, "unexpected", f"{type(exc).__name__}: {exc}", source, config)
             return
+        # Before the job is finished: a failure asks for a check only if there is no answer about this file yet.
+        integrity_checks.record(track.pk, getattr(outcome, "integrity_report", None), began)
         source = getattr(outcome, "source", None) or source
         config["backend"] = getattr(outcome, "backend", "") or config["backend"]
         after = Track.objects.filter(pk=track.pk).first()
@@ -152,8 +161,16 @@ class _Worker:
         jobs.finish_failure(job, code, reason, source=source, config=config, report=self.report)
 
     @staticmethod
+    def range_result(verdict) -> dict:
+        if not verdict.range_verified:
+            return {}
+        evidence = verdict.payload["verification"]
+        return {"outcome": "range_verified", "completeness": evidence["completeness"], "findings": evidence["findings"]}
+
+    @staticmethod
     def result(track, outcome, markers, note) -> dict:
-        """Verified: a displayable waveform of identified audio. Unverified: displayable only."""
+        """Verified: a displayable waveform of a strictly identified file. Range verified: of the audio inside a file that
+        is refused as a whole. Unverified: displayable only."""
         from library.services import waveform_cache
         verdict = waveform_cache.validate(track)
         installed = getattr(outcome, "waveform_installed", False) and verdict.displayable
@@ -163,6 +180,7 @@ class _Worker:
             error = "the installed waveform is not displayable"
         verified = installed and not problem and verdict.trusted
         return {"outcome": "verified" if verified else "unverified" if installed else "not_regenerated",
+                **(_Worker.range_result(verdict) if installed and not problem else {}),
                 "waveform_error": "" if installed else error, "audio_problem": jobs.operator_text(problem),
                 "no_next_start": track.next_start_seconds is None, "note": note,
                 "cue_markers": {name: value for name, value in markers.to_dict().items()

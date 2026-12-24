@@ -17,7 +17,7 @@ from library.services import audio_identity, media_integrity as integrity
 S = TrackIntegrityCheck.State
 OPERATOR, AUTOMATIC = 0, 30                              # on the analysis jobs' scale; the lowest runs first
 #: Final analysis failures (analysis_jobs' codes) that a look at the file can explain.
-EXPLAINABLE = {"undecodable", "unreadable", "no_audio", "inconsistent_length"}
+EXPLAINABLE = {"undecodable", "unreadable", "no_audio", "inconsistent_length", "waveform_failed"}
 #: One file's limit. The analyzer does nothing else meanwhile.
 TIMEOUT_SECONDS = 600
 MAX_ATTEMPTS = 2                                         # an interrupted check is started once more
@@ -80,6 +80,39 @@ def request_after_failure(job) -> None:
     _ask(job.track_id, automatic=True, priority=OPERATOR if job.origin == job.Origin.OPERATOR else AUTOMATIC)
 
 
+def record(track_id, report, began) -> bool:
+    """Keep the answer an analysis already has (range_analysis) as the Track's check, instead of asking for it again.
+    ``began``: when that analysis started. An operator's request that waits or runs is left to be answered by its own
+    look at the file, and an answer from after ``began`` is newer than this one."""
+    if report is None or report.status != integrity.INSPECTED:
+        return False
+    values = dict(state=S.DONE, automatic=True, requested_by=None, requested_at=began, started_at=began,
+                  finished_at=timezone.now(), attempts=1, attempt_token=None, source=report.witness, report=_kept(report))
+    with transaction.atomic():
+        _, created = TrackIntegrityCheck.objects.get_or_create(track_id=track_id, defaults=values)
+        if created:
+            return True
+        row = TrackIntegrityCheck.objects.select_for_update(of=("self",)).get(track_id=track_id)
+        if row.state == S.RUNNING or row.state == S.PENDING and not row.automatic \
+                or row.state == S.DONE and row.finished_at and row.finished_at > began:
+            return False
+        TrackIntegrityCheck.objects.filter(pk=row.pk).update(**values)
+        return True
+
+
+def known_refusal(track_id, source, *, since=None) -> bool:
+    """Whether exactly this file was already looked at by today's rules and decoder, and its audio could not be verified
+    in any way. Then the look need not be repeated. The opposite answer is never used: it is always established again.
+    ``since``: only an answer from after this moment counts (an operator asked for a new attempt then)."""
+    check = TrackIntegrityCheck.objects.filter(track_id=track_id, state=S.DONE).first()
+    if check is None or since is not None and (check.finished_at is None or check.finished_at < since):
+        return False
+    kept = check.report
+    return (kept.get("status") == integrity.INSPECTED and kept.get("method") == integrity.NO_METHOD
+            and kept.get("inspector") == integrity.INSPECTOR and kept.get("decoder") == audio_identity.decoder_version()
+            and audio_identity.same_witness(check.source, source))
+
+
 def _same(a, b) -> bool:
     return bool(a and b) and audio_identity.same_content_witness(a, b)
 
@@ -132,6 +165,7 @@ def _kept(report) -> dict:
                      for f in report.findings[:20]],
         "only_last_frame": bool(report.terminal_frame and report.terminal_frame["isolated"]),
         "repairable": bool(report.repair.get("eligible")),
+        "inspector": integrity.INSPECTOR, "decoder": audio_identity.decoder_version(),
     }
 
 

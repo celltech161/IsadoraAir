@@ -40,6 +40,8 @@ from library.services import audio_identity
 from library.services.media_structure import structure
 
 DEFAULT_TIMEOUT_SECONDS = 1800
+#: Raise this when the same bytes could get another answer. Stored with every kept answer and every range analysis.
+INSPECTOR = "range/1"
 
 INSPECTED, SOURCE_CHANGED, TIME_LIMIT, OPERATIONAL_FAILURE = (
     "inspected", "source_changed", "time_limit", "operational_failure")
@@ -68,8 +70,8 @@ DOUBTS = {"unidentified_bytes", "metadata_between_frames", "more_frames_than_dec
 MINOR_FRAMES = 1
 _SIGNATURES = (b"LYRICSBEGIN", b"APETAGEX", b"TAG", b"ID3", b"3DI")
 #: What ``audio_identity`` says when its tools, not the file, failed.  The last one is an ffmpeg that ended without
-#: a message, e.g. because it was killed.  It has one answer, "ffprobe could not read the file", for an ffprobe that
-#: failed for any other reason and for an unreadable file; the two cannot be told apart here.
+#: a message, e.g. because it was killed.  "ffprobe could not read the file" is about the file unless its code names the
+#: host (``decoder_errors``); an ffprobe that fails without saying why still cannot be told from an unreadable file.
 _TOOL_FAILURES = ("ffprobe timed out", "ffprobe unavailable", "ffmpeg unavailable", "not an open file")
 _SILENT_FAILURE = "the audio does not decode cleanly"
 
@@ -93,6 +95,7 @@ class Report:
     repair: dict = field(default_factory=dict)          # {"operation", "eligible", "blocked_by"}
     witness: dict | None = None
     seconds: dict = field(default_factory=dict)
+    audio_range: dict | None = None             # {"offset", "end"}: exactly the bytes given to the range decode
 
     @property
     def codes(self):
@@ -105,19 +108,25 @@ class Report:
         return asdict(self)
 
 
-class _ToolFailure(Exception):
-    pass
+class ToolFailure(Exception):
+    """A program or the host failed; the file has no answer."""
+
+
+def range_bounds(s) -> tuple[int, int]:
+    """Offset and end of the audio's own bytes."""
+    return (s.facts["first_frame"], s.facts["frames_end"]) if s.kind == "mpeg" else (s.facts["frames_start"], s.end)
 
 
 def audio_range(fd, s):
     """``(ffmpeg input, descriptors, descriptor to close)``: the audio alone, read from the open file.  FLAC gets a
     42-byte header with the file's own STREAMINFO in front of its frames, so no other metadata is parsed."""
-    whole = f"/proc/self/fd/{fd}"
+    begin, end = range_bounds(s)
+    part = f"subfile,,start,{begin},end,{end},,:/proc/self/fd/{fd}"
     if s.kind == "mpeg":
-        return f"subfile,,start,{s.facts['first_frame']},end,{s.facts['frames_end']},,:{whole}", (fd,), None
+        return part, (fd,), None
     head = os.memfd_create("flac-header", os.MFD_CLOEXEC)
     os.write(head, b"fLaC\x80\x00\x00\x22" + os.pread(fd, 34, s.start + 8))
-    return f"concat:/proc/self/fd/{head}|subfile,,start,{s.facts['frames_start']},end,{s.end},,:{whole}", (fd, head), head
+    return f"concat:/proc/self/fd/{head}|{part}", (fd, head), head
 
 
 def _strict(source, fds, seconds):
@@ -125,9 +134,9 @@ def _strict(source, fds, seconds):
     try:
         return audio_identity._identify(source, fds, time.monotonic() + seconds, seconds), ""
     except audio_identity.IdentityUnavailable as exc:
-        reason = str(exc)
-    if reason.startswith(_TOOL_FAILURES) or reason == _SILENT_FAILURE:
-        raise _ToolFailure(reason)
+        reason, code = str(exc), exc.code
+    if code in ("operational", "decoder_killed") or reason.startswith(_TOOL_FAILURES) or reason == _SILENT_FAILURE:
+        raise ToolFailure(reason)
     return None, re.sub(r" @ 0x[0-9a-f]+", "", reason)     # the same words every time
 
 
@@ -153,7 +162,7 @@ def native_flac_check(fd, s, seconds):
             status = process.wait()
             limit.cancel()
     if status < 0:
-        raise _ToolFailure("flac was stopped")
+        raise ToolFailure("flac was stopped")
     return status == 0, text.splitlines()[-1].strip()[:160] if text and status else ""
 
 
@@ -253,7 +262,7 @@ def _completeness(s, report, decoded):
     return COMPLETE if len(report.basis) > 1 or s.kind == "flac" and report.basis else NO_LOSS_FOUND
 
 
-def _inspect(fd, report, left):
+def _inspect(fd, report, left, refusal=None, measure=None):
     def timed(name, function, *args):
         began = time.monotonic()
         try:
@@ -266,7 +275,7 @@ def _inspect(fd, report, left):
     report.kind = s.kind
     report.facts = {k: v for k, v in s.facts.items() if k not in ("blocks", "atoms")}
     report.regions = [{"name": n, "offset": o, "bytes": b, "status": status} for n, o, b, status in s.regions]
-    whole, problem = timed("strict_file", _strict, f"/proc/self/fd/{fd}", (fd,), left())
+    whole, problem = (None, refusal) if refusal else timed("strict_file", _strict, f"/proc/self/fd/{fd}", (fd,), left())
     report.strict = {"verified": whole is not None, "reason": problem}
 
     for code, detail in s.problems:
@@ -304,8 +313,12 @@ def _inspect(fd, report, left):
     ranged = None
     if parsed and s.facts.get("rate") and (whole is None or s.facts.get("partial_frame")):
         source, fds, close = audio_range(fd, s)
+        report.audio_range = dict(zip(("offset", "end"), range_bounds(s)))
         try:
-            ranged, message = timed("strict_range", _strict, source, fds, left())
+            if measure is not None and whole is None:
+                ranged, message = timed("strict_range", measure, fd, report.witness, source, fds, left())
+            else:
+                ranged, message = timed("strict_range", _strict, source, fds, left())
         finally:
             if close is not None:
                 os.close(close)
@@ -330,10 +343,15 @@ def _inspect(fd, report, left):
     report.repair = _repair(s, report)
 
 
-def inspect(path, *, timeout=DEFAULT_TIMEOUT_SECONDS) -> Report:
+def inspect(path, *, timeout=DEFAULT_TIMEOUT_SECONDS, witness=None, refusal=None, measure=None) -> Report:
     """Inspect one regular file (a final symlink is not followed).  Never raises for the file's sake.
 
-    ``timeout`` bounds everything, every subprocess included.  Anything but status "inspected" carries no answers."""
+    ``timeout`` bounds everything, every subprocess included.  Anything but status "inspected" carries no answers.
+
+    The rest is for library.services.range_analysis, which has decoded the file already.  ``witness``: the file that was
+    decoded; another one is not inspected.  ``refusal``: why the strict decoder refused all of that file, if it did, so that
+    it need not refuse it again.  ``measure(fd, witness, source, fds, seconds)`` makes the strict decode of the audio range
+    of a refused file instead of ``_strict``, with the same answers: an identity, or None and a reason, or ToolFailure."""
     path, deadline = Path(path), time.monotonic() + timeout
 
     def left():
@@ -354,7 +372,9 @@ def inspect(path, *, timeout=DEFAULT_TIMEOUT_SECONDS) -> Report:
         report.witness = audio_identity.stat_source_fd(fd, path)
         if report.witness is None:
             return unanswered(OPERATIONAL_FAILURE, "not a regular file")
-        _inspect(fd, report, left)
+        if witness is not None and not audio_identity.same_witness(witness, report.witness):
+            return unanswered(SOURCE_CHANGED, "the file changed before the inspection")
+        _inspect(fd, report, left, refusal, measure)
         if not all(audio_identity.same_witness(report.witness, now) for now in (
                 audio_identity.stat_source_fd(fd, path), audio_identity.stat_source(path))):
             return unanswered(SOURCE_CHANGED, "the file changed during the inspection")
@@ -362,7 +382,7 @@ def inspect(path, *, timeout=DEFAULT_TIMEOUT_SECONDS) -> Report:
         return report
     except (TimeoutError, subprocess.TimeoutExpired):
         return unanswered(TIME_LIMIT, f"not finished in {round(timeout, 1):g} s")
-    except _ToolFailure as exc:
+    except ToolFailure as exc:
         return unanswered(OPERATIONAL_FAILURE, str(exc))
     except OSError as exc:
         name = f"{exc.filename}: " if exc.filename in ("ffmpeg", "ffprobe", "flac") else ""

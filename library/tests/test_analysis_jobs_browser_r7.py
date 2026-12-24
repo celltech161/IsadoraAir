@@ -16,7 +16,7 @@ from django.db import connection, connections
 from django.test import Client, override_settings
 
 from library.models import Artist, Category, CategoryKind, Track, TrackAnalysisJob
-from library.services import cue_markers, stereo_analysis
+from library.services import cue_markers, range_analysis, stereo_analysis
 from library.tests.test_waveform_integrity_package_b import _audio
 
 try:
@@ -122,7 +122,9 @@ class TrackDetailAnalysisTests(StaticLiveServerTestCase):
         page.click("#reanalyzeBtn")
         for code, text in (("time_limit", "Retry scheduled in about"), ("undecodable", "Analysis failed (D4-P")):
             with patch.object(stereo_analysis, "analyze",
-                              side_effect=stereo_analysis.AnalysisFailed("<b>bad frame", code)):
+                              side_effect=stereo_analysis.AnalysisFailed("<b>bad frame", code)), \
+                    patch.object(range_analysis, "after_refusal",
+                                 return_value=range_analysis.Fallback(code, "<b>bad frame")):
                 self.worker().join(20)
             page.evaluate("followAnalysis()")
             self.says(page, text)
@@ -171,7 +173,7 @@ class TrackDetailAnalysisTests(StaticLiveServerTestCase):
         shows("Audio completeness: Damaged or cut short.")
         shows("Strict decoding: Refused")
         shows("Verification method: None")
-        shows("after the failed analysis.")
+        shows("as part of an analysis.")
         self.assertNotIn("check_media_integrity", page.inner_text("#reanalyzeStatus"))
         path.write_bytes(whole)
         page.reload()
@@ -185,6 +187,38 @@ class TrackDetailAnalysisTests(StaticLiveServerTestCase):
         shows("Verification method: The whole file")
         self.assertNotIn("changed since", page.inner_text("#integrityStatus"))
         self.assertFalse(page.is_disabled("#integrityBtn"))
+        self.assertEqual(self.errors, [])
+
+    def test_a_file_whose_audio_alone_is_intact(self):
+        """R10-B: what was verified is said in separate answers, cue points work, and a Cue Out is not used on air."""
+        from library.models import AnalysisConfig
+        from library.tests import media_integrity_fixtures as fixtures
+        AnalysisConfig.objects.update_or_create(pk=1, defaults={"cue_out_mode": "threshold", "cue_out_threshold_db": -90})
+        path = Path(self.track.filepath).with_suffix(".mp3")
+        fixtures.ff("-f", "lavfi", "-i", "sine=440:duration=6:sample_rate=44100", "-af", "apad=pad_dur=4", "-ac", 2,
+                    "-c:a", "libmp3lame", "-b:a", "128k", path)
+        path.write_bytes(path.read_bytes() + fixtures.lyrics3v2() + fixtures.id3v1())
+        Track.objects.filter(pk=self.track.pk).update(filepath=str(path), filename=path.name, format="mp3", duration_seconds=10.0)
+        page = self.open()
+        self.says(page, "Waiting for its first analysis.")
+        page.click("#reanalyzeBtn")
+        self.says(page, "Analysis pending")
+        self.worker().join(20)
+        self.says(page, "Waveform measured on the audio inside this file")
+        self.says(page, "The audio is complete.")
+        self.assertNotIn("Waveform verified for", page.inner_text("#reanalyzeStatus"))
+        page.wait_for_function("document.getElementById('integrityStatus').textContent.includes("
+                               "'Verification method: The audio alone')")
+        self.assertIn("Strict decoding: Refused", page.inner_text("#integrityStatus"))
+        page.wait_for_function("document.body.innerText.includes('This Cue Out is not used on air yet')")
+        page.wait_for_function("document.body.innerText.includes('Audio range verified')")
+        self.assertAlmostEqual(float(page.input_value("#f_cue_out_seconds")), 6.05, delta=0.1)
+        if os.environ.get("QA_SHOTS"):
+            page.screenshot(path=str(Path(os.environ["QA_SHOTS"]) / "range.png"), full_page=True)
+        page.reload()
+        page.wait_for_function("document.body.innerText.includes('This Cue Out is not used on air yet')")
+        state = page.evaluate(f"fetch('/api/tracks/{self.track.pk}/cue-markers/').then(r => r.json())")
+        self.assertEqual((state["audio_verified"], state["audio_identified"], state["repick_available"]), (False, True, True))
         self.assertEqual(self.errors, [])
 
     def test_a_whole_category_is_reanalyzed_from_its_page(self):

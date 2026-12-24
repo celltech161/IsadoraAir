@@ -283,7 +283,7 @@ class RelocationConsistencyTests(_Controls):
             self.assertTrue(result.ok)
             return None
 
-        with patch.object(waveform_cache, "current_audio_revision", side_effect=concurrent_operator):
+        with patch.object(waveform_cache, "measured_audio_revision", side_effect=concurrent_operator):
             response = self.patch_track(track, {
                 "category_id": self.destination_category.pk,
                 "hook_in_seconds": 0.75,

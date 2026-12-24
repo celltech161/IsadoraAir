@@ -9,7 +9,7 @@ import selectors
 import subprocess
 import time
 
-from library.services import audio_identity, cue_out
+from library.services import audio_identity, cue_out, decoder_errors
 
 ENVELOPE_METHOD = "stereo_m2_v1"
 SCRATCH_BYTES = 4 << 20
@@ -71,11 +71,17 @@ class Result:
 
 
 class AnalysisFailed(Exception):
-    """A complete and verified analysis could not be produced. ``code``: see library.services.analysis_jobs."""
+    """A complete and verified analysis could not be produced. ``code``: see library.services.analysis_jobs.
+    ``refuses_file``: the strict decoder itself refused the file's contents. Otherwise that is not established: the
+    probe, or the branch that measures the waveform, may have failed on a file whose audio decodes."""
 
-    def __init__(self, message="", code="undecodable"):
+    def __init__(self, message="", code="undecodable", refuses_file=False):
         super().__init__(message)
-        self.code = code
+        self.code, self.refuses_file = code, refuses_file
+
+
+#: Codes that are about the file's contents, as far as they are known.
+CONTENT_CODES = {"undecodable", "unreadable", "no_audio"}
 
 
 def _code(exc):
@@ -195,16 +201,18 @@ class _WatchedIdentity(audio_identity.PCMIdentity):
         self.observe(chunk)
 
 
-def _probe(source, fd, timeout):
+def _probe(source, fds, timeout):
     probe = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",
          "stream=index,codec_name,channels,sample_rate,channel_layout:format=format_name", "-of", "json", source],
-        stdin=subprocess.DEVNULL, capture_output=True, pass_fds=(fd,),
+        stdin=subprocess.DEVNULL, capture_output=True, pass_fds=tuple(fds),
         timeout=min(audio_identity.PROBE_TIMEOUT_SECONDS, timeout),
     )
     if probe.returncode or probe.stderr:
-        raise AnalysisFailed("ffprobe could not read the audio streams cleanly",
-                             "decoder_killed" if probe.returncode < 0 else "unreadable")
+        # The strict identity's own probe refuses a file for the exit status only, not for a message.
+        host = decoder_errors.host_failure(probe.returncode, probe.stderr)
+        raise AnalysisFailed("ffprobe could not read the audio streams cleanly", host or "unreadable",
+                             refuses_file=bool(probe.returncode) and not host)
     metadata = json.loads(probe.stdout)
     streams = metadata["streams"]
     if not streams or int(streams[0]["sample_rate"]) <= 0:
@@ -248,7 +256,7 @@ def _command(source, sample_rate, stream, identity_fd=None):
             f"pipe:{identity_fd}"]
 
 
-def _decode(source, fd, sample_rate, stream, windows, deadline, native=None):
+def _decode(source, fds, sample_rate, stream, windows, deadline, native=None):
     errors = bytearray()
 
     def retain_error(block):
@@ -259,7 +267,7 @@ def _decode(source, fd, sample_rate, stream, windows, deadline, native=None):
     with ExitStack() as resources:
         pipes = resources.enter_context(selectors.DefaultSelector())
         write_end = None
-        descriptors = (fd,)
+        descriptors = tuple(fds)
         if native is not None:
             read_fd, write_fd = os.pipe()
             resources.callback(os.close, read_fd)
@@ -294,49 +302,79 @@ def _decode(source, fd, sample_rate, stream, windows, deadline, native=None):
         lines = errors.decode("utf-8", "replace").strip().splitlines()
         detail = f": {lines[0][:200]}" if lines else ""
         raise AnalysisFailed(f"ffmpeg did not decode both outputs cleanly{detail}",
-                             "decoder_killed" if status < 0 else "undecodable")
+                             decoder_errors.host_failure(status, errors) or "undecodable",
+                             refuses_file=native is not None and decoder_errors.refuses_input(status, errors))
 
 
 def analyze(path, witness, rate, window_seconds, target, *, timeout=audio_identity.DEFAULT_TIMEOUT_SECONDS):
     """Read one pinned regular file throughout. Never retry a failed combined decode."""
     deadline = time.monotonic() + timeout
-    try:
+
+    def run():
         windows = _StereoWindows(rate, window_seconds, target)
         fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
         try:
-            if not audio_identity.same_witness(witness, audio_identity.stat_source_fd(fd, path)):
-                raise AnalysisFailed("source changed before decoding", "source_changed")
-            source = f"/proc/self/fd/{fd}"
-            streams, demuxer = _probe(source, fd, audio_identity._remaining(deadline, "probing"))
-            strategy = _strategy(streams, demuxer, rate)
-            # With several streams ffmpeg chooses the fallback's one itself, and the filter would drop a right channel.
-            stream = {**streams[0], "mono": all(each.get("channels") == 1 for each in streams)}
-            native_rate = int(stream["sample_rate"])
-            tail = cue_out.TailScan(native_rate, stream.get("channels"), len(streams))
-            if strategy == "single":
-                native = _WatchedIdentity(native_rate, tail.add)
-                _decode(source, fd, rate, stream, windows, deadline, native)
-                identity = native.finish()
-            else:
-                watch = {"observe": tail.add} if getattr(audio_identity, "OBSERVABLE", False) else {}
-                identity = audio_identity.compute_fd(
-                    fd, timeout=audio_identity._remaining(deadline, "identifying audio"), **watch)
-                _decode(source, fd, rate, stream, windows, deadline)
-            result = windows.finish(identity, strategy)
-            result.tail = tail.table(identity)
-            if stream["mono"] and result.tail is not None:
-                result.tail[ENVELOPE_GAIN] = UNITY
-            # Count every received stereo frame, including the tail discarded by
-            # the envelope. The caller also checks the published envelope midpoint.
-            if not audio_identity.duration_matches(identity, result.stereo_frames / rate, result.window_seconds):
-                raise AnalysisFailed("strict audio identity and stereo branch lengths disagree", "inconsistent_length")
-            if not audio_identity.same_witness(witness, audio_identity.stat_source_fd(fd, path)):
-                raise AnalysisFailed("source changed during decoding", "source_changed")
-            return result
+            return _measure(fd, path, witness, windows, deadline)
         finally:
             os.close(fd)
+    return _failing_as_analysis(run)
+
+
+def analyze_range(fd, path, witness, source, fds, rate, window_seconds, target, *, timeout):
+    """The same analysis of part of the regular file open as ``fd``: ``source`` is the FFmpeg input that names exactly
+    that part of it, ``fds`` the descriptors it needs. Only for library.services.range_analysis: what the result is worth
+    depends on the rest of the file, which nobody has looked at here."""
+    deadline = time.monotonic() + timeout
+    return _failing_as_analysis(lambda: _measure(
+        fd, path, witness, _StereoWindows(rate, window_seconds, target), deadline, part=(source, fds)))
+
+
+def _failing_as_analysis(run):
+    try:
+        return run()
     except AnalysisFailed:
         raise
     except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
             ArithmeticError, MemoryError, subprocess.SubprocessError, audio_identity.IdentityUnavailable) as exc:
-        raise AnalysisFailed(f"{type(exc).__name__}: {exc}", _code(exc)) from exc
+        code = _code(exc)
+        refused = isinstance(exc, audio_identity.IdentityUnavailable) and code in CONTENT_CODES \
+            and str(exc) != "the audio does not decode cleanly"      # without a reason: ffmpeg just ended
+        raise AnalysisFailed(f"{type(exc).__name__}: {exc}", code, refuses_file=refused) from exc
+
+
+def _measure(fd, path, witness, windows, deadline, part=None):
+    rate = windows.rate
+    if not audio_identity.same_witness(witness, audio_identity.stat_source_fd(fd, path)):
+        raise AnalysisFailed("source changed before decoding", "source_changed")
+    source, fds = part or (f"/proc/self/fd/{fd}", (fd,))
+    streams, demuxer = _probe(source, fds, audio_identity._remaining(deadline, "probing"))
+    if part and len(streams) != 1:
+        raise AnalysisFailed("a part of a file with several audio streams is not analyzed", "unsupported_settings")
+    strategy = _strategy(streams, demuxer, rate)
+    # With several streams ffmpeg chooses the fallback's one itself, and the filter would drop a right channel.
+    stream = {**streams[0], "mono": all(each.get("channels") == 1 for each in streams)}
+    native_rate = int(stream["sample_rate"])
+    tail = cue_out.TailScan(native_rate, stream.get("channels"), len(streams))
+    if strategy == "single":
+        native = _WatchedIdentity(native_rate, tail.add)
+        _decode(source, fds, rate, stream, windows, deadline, native)
+        identity = native.finish()
+    else:
+        left = audio_identity._remaining(deadline, "identifying audio")
+        if part:
+            identity = audio_identity._identify(source, fds, deadline, left, tail.add)
+        else:
+            watch = {"observe": tail.add} if getattr(audio_identity, "OBSERVABLE", False) else {}
+            identity = audio_identity.compute_fd(fd, timeout=left, **watch)
+        _decode(source, fds, rate, stream, windows, deadline)
+    result = windows.finish(identity, strategy)
+    result.tail = tail.table(identity)
+    if stream["mono"] and result.tail is not None:
+        result.tail[ENVELOPE_GAIN] = UNITY
+    # Count every received stereo frame, including the tail discarded by
+    # the envelope. The caller also checks the published envelope midpoint.
+    if not audio_identity.duration_matches(identity, result.stereo_frames / rate, result.window_seconds):
+        raise AnalysisFailed("strict audio identity and stereo branch lengths disagree", "inconsistent_length")
+    if not audio_identity.same_witness(witness, audio_identity.stat_source_fd(fd, path)):
+        raise AnalysisFailed("source changed during decoding", "source_changed")
+    return result

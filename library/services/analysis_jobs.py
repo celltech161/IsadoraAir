@@ -40,7 +40,7 @@ QUIET_SECONDS = 300
 #: error code -> class.
 CLASSES = {
     "undecodable": "source", "no_audio": "source", "inconsistent_length": "source", "conversion_blocked": "source",
-    "unsupported_settings": "source", "marker_refused": "source",
+    "unsupported_settings": "source", "marker_refused": "source", "waveform_failed": "ambiguous",
     "unreadable": "ambiguous", "missing_file": "missing", "source_changed": "changed",
     "publication_pending": "waiting", "interrupted": "interrupted",
 }                                                        # any other code: operational
@@ -55,6 +55,8 @@ HINTS = {
                    "Integrity under File Info on the Track's page shows what is wrong with it.",
     "unreadable": "Check that the file is a complete audio file, then click Reanalyze Track.",
     "no_audio": "The file has no usable audio.",
+    "waveform_failed": "The audio was not shown to be damaged, but its waveform could not be measured. Click Reanalyze "
+                       "Track to try again.",
     "inconsistent_length": "The decoded lengths disagree, which suggests damage. Replace the file, then click "
                            "Reanalyze Track.",
     "conversion_blocked": "Remove or rename the other file, then click Reanalyze Track.",
@@ -182,20 +184,21 @@ def _quiet(source) -> bool:
     return source is None or time.time_ns() - max(source["mtime_ns"], source["ctime_ns"]) >= QUIET_SECONDS * 10**9
 
 
-def analyzed_since(track, values, config, requested_at) -> bool:
-    """Whether another analysis (a synchronous publication, for instance) already did this work: a trusted
-    waveform of the current file, begun after the request, with these settings. Decodes nothing.
+def analyzed_since(track, values, config, requested_at):
+    """The waveform's verdict if another analysis (a synchronous publication, for instance) already did this work, else
+    None: a measurable waveform of the current file, begun after the request, with these settings. Decodes nothing.
+    The caller records what the verdict says; a range-verified waveform is not a verified file.
 
     The waveform does not say which thresholds its cue points came from. Its envelope is exactly what the
     detector reads, so detecting again gives what a new analysis would calculate. The work is done only if
     that would write nothing: each cue point already has the value, or is protected, or none is found."""
     from library.management.commands.analyze_tracks import repick_from_payload
     verdict = waveform_cache.validate(track)
-    if not verdict.trusted:
-        return False
+    if not verdict.measurable:
+        return None
     payload, analysis = verdict.payload, verdict.payload["analysis"]
     if payload["generation"]["started_ns"] < requested_at.timestamp() * 1e9:
-        return False
+        return None
     window = config["window_seconds"]
     if config["backend"] == "d4p":          # the settings name the window for long audio; D4-P shortens it by one rule
         from library.services import stereo_analysis
@@ -203,33 +206,34 @@ def analyzed_since(track, values, config, requested_at) -> bool:
             config["sample_rate"], window, stereo_analysis.audio_seconds(payload["audio_identity"]))
     if (float(analysis["sample_rate"]), float(analysis["window_seconds"]), float(analysis["waveform_points"])) != (
             config["sample_rate"], window, config["waveform_points"]):
-        return False
+        return None
     if ("envelope_method" in analysis) != (config["backend"] == "d4p"):
-        return False
+        return None
     try:
         next_start, cue_in = repick_from_payload(payload, *values[3:])
     except LookupError:
-        return False
+        return None
     row = cue_markers.snapshot(track.pk)
     # The job's own settings, as the analysis would use them. The tail table must answer them, or the work is not done.
     settings = (config.get("cue_out", cue_out.OFF), config.get("cue_out_db"))
     if config.get("cue_out_detector", cue_out.VERSION) != cue_out.VERSION:
-        return False
+        return None
     identity = payload["audio_identity"]
     proposed = cue_out.calculation(payload.get("tail"), identity, settings)
     if not proposed and config["backend"] == "d4p":
-        return False
+        return None
     if row is not None and cue_markers.protection_of(cue_markers.CUE_OUT, row) not in cue_markers.PROTECTED:
-        revision = audio_identity.revision(identity)
+        revision = waveform_cache.measured_revision_of(verdict)
         left = cue_markers.calculated_cue_out(row, row, proposed, media_replaced=False, duration=payload["analysis_duration"],
                                               audio_revision=revision)
         if not cue_markers._same(left, row[cue_markers.CUE_OUT]) or (
                 left is not None and cue_markers.restates_cue_out(row, proposed, revision)):
-            return False
-    return row is not None and all(
+            return None
+    done = row is not None and all(
         value is None or cue_markers._same(row[name], value)
         or cue_markers.protection_of(name, row) in cue_markers.PROTECTED
         for name, value in (("next_start_seconds", next_start), ("cue_in_seconds", cue_in)))
+    return verdict if done else None
 
 
 # ------------------------------------------------------------------ work found without a request

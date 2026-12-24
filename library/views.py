@@ -956,7 +956,9 @@ def _waveform_trust_text(verdict):
                 "Shown for display, not verified: this file's decoded audio could not be identified (for example a "
                 "damaged or nonstandard stream), so Reanalyze Track cannot verify it. Locked cue points are "
                 "unaffected; Reset Cue Points stays unavailable.")
-        if isinstance(identity, dict) and identity.get("algorithm") != audio_identity.ALGORITHM:
+        if isinstance(identity, dict) and (
+                identity.get("algorithm") not in (audio_identity.ALGORITHM, audio_identity.RANGE_ALGORITHM)
+                or waveform_cache.range_problem(payload)):
             return "Audio check not supported", "warn", (
                 "Shown for display, not verified: this waveform identifies its audio by a method this release does "
                 "not support. The file has not been shown to differ. Reanalyze Track rebuilds the waveform with the "
@@ -964,6 +966,13 @@ def _waveform_trust_text(verdict):
         return "Audio not verified", "warn", (
             "Shown for display, not verified: the file changed or moved since this waveform was made. Reanalyze "
             "Track to re-verify it (locked cue points are kept).")
+    if verdict.range_verified:
+        complete = verdict.payload["verification"]["completeness"] == "complete"
+        return ("Audio range verified" + ("" if verdict.markers_current else ", saved cue copy outdated"), "note", (
+            "Measured on this file's audio, which decodes without errors. The file as a whole does not, because of other "
+            "data around the audio. " + ("The audio is complete. " if complete else
+                                         "No loss was found, but the file does not state its original length. ")
+            + "Cue points can be used as usual, except that a Cue Out set on it is not used on air yet."))
     return {
         waveform_cache.TRUSTED: ("Verified", "ok", "Verified for the current audio."),
         waveform_cache.TRUSTED_STALE_MARKERS: (
@@ -1000,10 +1009,14 @@ def _waveform_trust_text(verdict):
 
 def _cue_out_settings_state(track, verdict):
     """The automatic Cue Out settings in effect for this Track, and whether its saved analysis can answer them."""
-    from library.services import cue_out
+    from library.services import audio_identity, cue_out
     mode, threshold = cue_out.settings_for(track.category)
+    entry = (track.cue_marker_state or {}).get("cue_out_seconds")
     return {"mode": mode, "threshold_db": threshold,
-            "needs_analysis": mode != cue_out.OFF and not (verdict.trusted and cue_out.usable(
+            # Playout accepts no Cue Out by a range revision (library.services.playout_end); say so where it is shown.
+            **({"not_on_air": True} if track.cue_out_seconds is not None and isinstance(entry, dict)
+               and audio_identity.is_range_revision(entry.get("audio_revision")) else {}),
+            "needs_analysis": mode != cue_out.OFF and not (verdict.measurable and cue_out.usable(
                 verdict.payload.get("tail"), verdict.payload["audio_identity"]))}
 
 
@@ -1013,9 +1026,9 @@ def _cue_marker_state(track):
     waveform cache's trust -- which decides whether Repick is available."""
     from django.contrib.auth import get_user_model
 
-    from library.services import audio_identity, cue_markers, waveform_cache
+    from library.services import cue_markers, waveform_cache
     verdict = waveform_cache.validate(track)
-    current_revision = audio_identity.revision(verdict.payload["audio_identity"]) if verdict.trusted else None
+    current_revision = waveform_cache.measured_revision_of(verdict)
     row = cue_markers.snapshot(track.pk)
     review = cue_markers.review(row, current_revision)
     ids = {info.get(key) for info in review.values() for key in ("set_by", "approved_by", "unlocked_by")}
@@ -1043,11 +1056,12 @@ def _cue_marker_state(track):
         "markers": {name: row[name] for name in cue_markers.MARKERS},
         "cue_marker_revision": row["cue_marker_revision"],
         "cue_marker_review": review,
-        "audio_verified": current_revision is not None,
-        "waveform": {"status": verdict.status, "trusted": verdict.trusted, "markers_current": verdict.markers_current,
-                     "displayable": verdict.displayable, "reason": verdict.reason,
+        "audio_verified": verdict.trusted,
+        "audio_identified": current_revision is not None,      # strictly, or as an audio range
+        "waveform": {"status": verdict.status, "trusted": verdict.trusted, "range_verified": verdict.range_verified,
+                     "markers_current": verdict.markers_current, "displayable": verdict.displayable, "reason": verdict.reason,
                      "label": label, "tone": tone, "explanation": explanation},
-        "repick_available": verdict.trusted,
+        "repick_available": verdict.measurable,
         "cue_out": _cue_out_settings_state(track, verdict),
     }
 
@@ -1066,7 +1080,7 @@ def api_track_cue_markers(request, pk):
 
     No value ever changes here. Approving an empty Cue Out locks "play to the end of the file".
     Approvals record the current audio revision only when a trusted
-    waveform cache establishes it (``audio_verified``); otherwise they are locked but unverified.
+    or range-verified waveform cache establishes it (``audio_identified``); otherwise they are locked but unverified.
     409 on a stale revision, 400 on an invalid request; the response always carries the state."""
     from library.services import cue_markers, waveform_cache
     track = get_object_or_404(Track, pk=pk)
@@ -1093,7 +1107,7 @@ def api_track_cue_markers(request, pk):
         return JsonResponse({"error": f"unknown action {action!r}"}, status=400)
     if not approve and not unlock:
         return JsonResponse({"error": "nothing to approve or unlock", **_cue_marker_state(track)}, status=400)
-    audio_revision = waveform_cache.current_audio_revision(track)
+    audio_revision = waveform_cache.measured_audio_revision(track)
     outcome = cue_markers.operator_edit(track.pk, expected_revision=body.get("cue_marker_revision"),
                                         user=request.user, approve=approve, unlock=unlock,
                                         audio_revision=audio_revision)
@@ -1132,7 +1146,7 @@ def _category_thresholds(category):
 
 def _repick_track(track, thresholds, *, requested_by, override=(), confirm=False, cue_out_settings=None):
     """Re-pick Cue In / Next Start / Cue Out for one Track from its waveform cache -- only a cache that
-    library.services.waveform_cache trusts for this Track's current media. Otherwise abstain:
+    library.services.waveform_cache accepts as measured on this Track's current audio. Otherwise abstain:
     no marker changes, nothing nulled, nothing queued. Protected markers are preserved unless
     the operator names them in ``override`` and confirms. Never rewrites the cache file.
 
@@ -1146,7 +1160,7 @@ def _repick_track(track, thresholds, *, requested_by, override=(), confirm=False
     from library.management.commands.analyze_tracks import repick_from_payload
     from library.services import cue_markers, cue_out, waveform_cache
     verdict = waveform_cache.validate(track)
-    if not verdict.trusted:
+    if not verdict.measurable:
         return {"ok": False, "status": 409, "reason": verdict.status,
                 "error": f"Cue points unchanged: {verdict.reason}."}
     try:
@@ -1158,11 +1172,10 @@ def _repick_track(track, thresholds, *, requested_by, override=(), confirm=False
     tail = cue_out.calculation(verdict.payload.get("tail"), verdict.payload["audio_identity"],
                                cue_out_settings or cue_out.settings_for(track.category))
     calculated |= tail
-    from library.services import audio_identity
     result = cue_markers.apply_calculation(
         track.id, calculated, basis_revision=track.cue_marker_revision, requested_by=requested_by,
         override=tuple(override), override_confirmed=bool(confirm), duration=verdict.payload["analysis_duration"],
-        audio_revision=audio_identity.revision(verdict.payload["audio_identity"]),
+        audio_revision=waveform_cache.measured_revision_of(verdict),
     )
     if not result.ok:
         return {"ok": False, "status": 409 if result.conflict else 400, "reason": "refused",
@@ -2809,7 +2822,7 @@ def api_track_detail(request, pk):
     # The decoded audio the operator is editing, when a trusted waveform cache establishes it --
     # read before a recategorization below moves the file (a move keeps the audio, not the witness).
     from library.services import waveform_cache
-    edited_audio_revision = waveform_cache.current_audio_revision(track) if marker_edits else None
+    edited_audio_revision = waveform_cache.measured_audio_revision(track) if marker_edits else None
 
     # Captured, not applied immediately -- canonicalizing needs the
     # FINAL track.artist (which "artist" in this same request body may
@@ -4932,7 +4945,7 @@ def api_waveform(request, track_id):
     error responses too: a Track without a waveform still has an album."""
     from django.conf import settings as django_settings
 
-    from library.services import audio_identity, cue_markers, waveform_cache
+    from library.services import cue_markers, waveform_cache
     track = get_object_or_404(Track.objects.select_related("album"), pk=track_id)
     album = track.album.title if track.album else ""
     wave_dir = Path(getattr(django_settings, "WAVEFORMS_DIR", "/srv/isadoraair/waveforms"))
@@ -4950,7 +4963,7 @@ def api_waveform(request, track_id):
 
     data.pop("source", None)
     verdict = waveform_cache.validate(track, wave_file)
-    current_revision = (audio_identity.revision(verdict.payload["audio_identity"]) if verdict.trusted else None)
+    current_revision = waveform_cache.measured_revision_of(verdict)
     row = cue_markers.snapshot(track.pk)
     data.update({
         "album": album,
@@ -4958,7 +4971,7 @@ def api_waveform(request, track_id):
         "markers": {name: getattr(track, name) for name in cue_markers.MARKERS},
         "marker_revision": track.cue_marker_revision,
         "trust": {"status": verdict.status, "reason": verdict.reason, "trusted": verdict.trusted,
-                  "markers_current": verdict.markers_current, "audio_revision": current_revision},
+                  "range_verified": verdict.range_verified, "markers_current": verdict.markers_current, "audio_revision": current_revision},
         "cue_marker_review": cue_markers.review(row, current_revision) if row else {},
     })
     return JsonResponse(data)

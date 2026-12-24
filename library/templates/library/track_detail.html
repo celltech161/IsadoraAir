@@ -1025,7 +1025,9 @@ function renderCueState(data) {
     }
     const approve = document.getElementById('cueApprove_' + key);
     if (approve) {
-      approve.hidden = !(info.display === 'review' || (data.audio_verified &&
+      // A Cue Out locked without a known audio stays as it is on a range-verified file: the server keeps it, too.
+      const kept = key === 'cue_out_seconds' && info.display === 'locked_unverified' && !data.audio_verified;
+      approve.hidden = !(info.display === 'review' || (data.audio_identified && !kept &&
                          ['locked_unverified', 'locked_other_audio'].includes(info.display)));
       approve.disabled = cueActionBusy;
     }
@@ -1058,8 +1060,11 @@ function renderCueOutHint(data) {
   if (!hint) return;
   const setting = data.cue_out || {mode: 'off'};
   const shown = ((data.cue_marker_review || {}).cue_out_seconds || {}).display;
-  if (setting.mode === 'off' || PROTECTED_DISPLAY.includes(shown)) { hint.hidden = true; return; }
-  hint.textContent = 'Automatic Cue Out: ' + (setting.mode === 'digital' ? 'digital silence only'
+  // One verified only as an audio range is stored and shown, but playout does not use it.
+  const unused = setting.not_on_air ? 'This Cue Out is not used on air yet, because only the audio inside this file was verified. ' +
+    'The Track plays to the end of the file. ' : '';
+  if (setting.mode === 'off' || PROTECTED_DISPLAY.includes(shown)) { hint.textContent = unused; hint.hidden = !unused; return; }
+  hint.textContent = unused + 'Automatic Cue Out: ' + (setting.mode === 'digital' ? 'digital silence only'
     : 'below ' + setting.threshold_db + ' dBFS') + '. ' + (setting.needs_analysis
     ? 'The saved analysis cannot show where the final silence begins. Reanalyze Track to set it.'
     : shown === 'unset' ? 'Reset Cue Points applies it. Empty means there is no silent tail of 0.5 s or more, or it has not been applied yet.' : '');
@@ -1145,7 +1150,7 @@ async function cueAction(payload, verb, focusKey) {
     const names = list => (list || []).map(k => CUE_LABELS[k]).join(', ');
     const parts = [];
     if (r.approved && r.approved.length) parts.push('Locked: ' + names(r.approved) +
-      (data.audio_verified ? ' (for the current audio)' : ' (audio not verified)'));
+      (data.audio_identified ? ' (for the current audio)' : ' (audio not verified)'));
     if (r.unlocked && r.unlocked.length) parts.push('Unlocked: ' + names(r.unlocked) + ' — analysis may now recalculate them');
     const skipped = Object.entries(r.skipped || {});
     if (skipped.length) parts.push('Unchanged: ' + skipped.map(([k, why]) => `${CUE_LABELS[k]} (${why})`).join(', '));
@@ -1173,7 +1178,7 @@ function toggleCueLock(key) {
 }
 
 function lockAllCues() {
-  const verified = cueState && cueState.audio_verified;
+  const verified = cueState && cueState.audio_identified;
   if (!confirm('Lock every cue point that has a value at its current position?\n\n' +
                'Unset cue points stay unset. ' + (verified
                  ? 'Approvals will be recorded for the current audio.'
@@ -1824,8 +1829,14 @@ loadWaveform();
 // calculation is not a failed reanalysis.
 const REANALYZE_WAVEFORM_TEXT = {
   verified: 'Waveform verified for the current audio.',
+  range_verified: 'Waveform measured on the audio inside this file, which decodes without errors. The file as a whole does not.',
   unverified: 'The waveform is shown, but this file\'s audio could not be verified, so Reset Cue Points stays unavailable. Locked cue points are unaffected.',
   not_regenerated: 'The new waveform could not be installed; the previous waveform is kept.',
+};
+// What is known about the length: a separate answer from how the audio was verified.
+const ANALYSIS_COMPLETENESS_TEXT = {
+  complete: 'The audio is complete.',
+  no_loss_found: 'No loss was found, but the file does not state its original length.',
 };
 const ANALYSIS_STAGE_TEXT = {converting: 'converting the file to FLAC', analyzing: 'decoding and analyzing', publishing: 'saving the result'};
 const ANALYSIS_BACKEND_TEXT = {d4p: 'D4-P', legacy: 'Legacy'};
@@ -1887,10 +1898,11 @@ function describeAnalysis(job) {
     return [['Analyzed ' + (job.finished_at ? new Date(job.finished_at).toLocaleString() : '') + ' (' +
              facts([backend, analysisDuration(job.elapsed_seconds), attempt]) + ').',
              REANALYZE_WAVEFORM_TEXT[result.outcome] || '',
+             result.outcome === 'range_verified' ? ANALYSIS_COMPLETENESS_TEXT[result.completeness] || '' : '',
              result.outcome === 'not_regenerated' && result.waveform_error ? 'Reason: ' + String(result.waveform_error).slice(0, 300) + '.' : '',
              describeMarkerResult(result.cue_markers), result.no_next_start ? 'No Next Start was found in this audio.' : '',
              result.note || ''].filter(Boolean).join(' '),
-            result.outcome === 'verified' ? 'ok' : result.outcome === 'unverified' ? 'warn' : 'error'];
+            ['verified', 'range_verified'].includes(result.outcome) ? 'ok' : result.outcome === 'unverified' ? 'warn' : 'error'];
   }
   return ['', ''];
 }
@@ -1977,7 +1989,7 @@ function showIntegrity(check) {
     check.answers.forEach(a => lines.push([a.label, a.text, a.tone]));
     if (check.notes.length) lines.push(['Also found', check.notes.join(' '), '']);
     lines.push(['', 'Checked ' + new Date(check.finished_at).toLocaleString() +
-                (check.automatic ? ' after the failed analysis.' : '.'), '']);
+                (check.automatic ? ' as part of an analysis.' : '.'), '']);
   } else {
     lines.push(['', 'Not checked', '']);
   }
