@@ -32,6 +32,7 @@ from django.contrib.auth.models import Group
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
 from django.db import connections
 from django.test import Client, override_settings
+from library.services import media_holds
 
 try:
     from playwright.sync_api import sync_playwright
@@ -270,7 +271,7 @@ class _ConsoleBrowserBase:
             status = self.post_status.get(path, 200)
             if status == 302:  # the login gate turning an expired session away
                 return route.fulfill(status=302, headers={"Location": "/login-fixture/"})
-            body = {"ok": True} if status == 200 else {"error": "refused by test fixture"}
+            body = {"ok": True} if status == 200 else getattr(self, "refusal", {"error": "refused by test fixture"})
             return route.fulfill(status=status, content_type="application/json", body=json.dumps(body))
         if path == "/login-fixture/":
             return route.fulfill(status=200, content_type="text/html", body="<html><body>login</body></html>")
@@ -613,6 +614,24 @@ class _ConsoleBrowserBase:
         page.clock.run_for(100)
         self.assertEqual(self.posts, [("/api/engine/deck/A/", json.dumps({"action": "eject"}, separators=(",", ":")))])
         self.assertEqual(page.locator("#deckMsg-A").inner_text(), "")
+
+    def test_the_reason_why_a_held_track_is_refused_is_shown(self):
+        paths = ("/api/engine/queue/insert/", "/api/engine/queue/set-next/")
+        self.refusal = {"error": media_holds.REFUSAL, "reason": "track_held"}
+        for path in ("/", "/remote-dj/"):
+            page = self.open_console(self.superuser, path=path)
+            message = page.locator("#queueMessage")
+            self.assertTrue(message.is_hidden())
+            for call, url in (("insertTrack(1, 'next')", paths[0]), ("setNext(1)", paths[1])):
+                self.post_status = dict.fromkeys(paths, 409)
+                page.evaluate(call)
+                page.wait_for_function("() => !document.getElementById('queueMessage').hidden")
+                self.assertEqual(message.inner_text(), media_holds.REFUSAL)
+                self.shot(page, f"held-track-refused-{'remote' if 'dj' in path else 'console'}")
+                self.post_status = {}
+                page.evaluate(call)
+                page.wait_for_function("() => document.getElementById('queueMessage').hidden")
+                self.assertEqual(self.posts[-1][0], url)
 
     def test_a_refused_request_never_hides_a_live_mic(self):
         self.state = engine_state(mic_live=True)

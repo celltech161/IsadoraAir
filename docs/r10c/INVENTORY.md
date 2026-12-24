@@ -33,6 +33,8 @@ closed in IsadoraAir's own command, without OGRemote work.
 
 ## 2. Paths to air
 
+As found in r0183. What each path does with a held Track since r0185: [HOLDS_AND_RANGE_CUE_OUT.md](HOLDS_AND_RANGE_CUE_OUT.md).
+
 Every main-program file opens in one place, `_create_deck`, behind `_deck_open_authority`. It asks for a file that exists, for a
 settled publication, and for the spoken, Weather/AMBER and Active Message authorities. **For an ordinary Track it does not ask for RTA (T).**
 

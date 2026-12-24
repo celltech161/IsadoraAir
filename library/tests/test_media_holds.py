@@ -1,11 +1,14 @@
 """An operator's hold keeps a Track off the air (docs/MEDIA_REVIEW.md): choosing, approving, inserting.
 
 The engine's side, with real decks, is in ``test_media_holds_engine``. Generated files in temporary directories only."""
+import inspect
 import json
 import tempfile
 import time
+from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
@@ -17,7 +20,9 @@ from django.utils import timezone
 import library.views as views
 from library.models import (Artist, Category, CategoryKind, FXCart, LogItem, MediaReview, Playlist, PlaylistItem, PlaylistLog,
                             Rotation, RotationSlot, Track)
-from library.services import hour_refill_causality, hour_refill_projection, log_builder, media_holds, queue_replace
+from library.services import (hour_refill_causality, hour_refill_projection, hour_refill_proposal, log_builder, media_holds,
+                              queue_replace)
+from library.tests import test_hour_refill_projection_2_27 as window, test_live_fill_deficit as live_fill
 from library.tests.schedule_profile_helpers import ensure_schedule_profile_state
 from webrequests import services as requests
 
@@ -238,6 +243,21 @@ class HourRefillTests(Songs, TestCase):
         rows[0].media_hold = True
         timings = [hour_refill_projection._item_timing(row, [], "queue") for row in rows]
         self.assertEqual([t.held for t in timings], [True, False])
+
+    def test_the_projection_and_the_runway_pass_over_them(self):
+        queue = [window.item(n, 200.0) for n in range(1, 5)]
+        queue[2] = replace(queue[2], held=True)
+        live = window.deck(queue[0], 10.0)
+        elements, skipped, problems = hour_refill_projection.committed_sequence(window.snapshot(queue, 1, [live]), live)
+        self.assertEqual(([e.log_item_id for e in elements], skipped, problems), ([1, 2, 4], [(3, "media_hold")], []))
+        rows = [SimpleNamespace(track=self.song(f"r{n}"), media_hold=n == 1, played_at=None) for n in range(3)]
+        engine = live_fill.make_stand_in()
+        engine.current_log, engine.log_items, engine._queue_cursor = SimpleNamespace(id=1), rows, 0
+        self.assertAlmostEqual(engine._committed_future_runway_seconds(), 2 * 195.0, delta=1)
+
+    def test_the_closing_block_is_not_anchored_on_one(self):
+        source = inspect.getsource(hour_refill_proposal)
+        self.assertIn('"closer_unplayable" if row.track_id is None or row.held else None', source)
 
 
 class OperatorTests(Songs, TestCase):

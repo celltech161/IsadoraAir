@@ -1999,6 +1999,21 @@ class DedicationRestartRecoveryTests(DedicationFixtureMixin, TransactionTestCase
             eng_module.PlaybackEngine._restore_dedication_sequence_from_resume_hint(stand_in)  # must not raise
         self.assertEqual(stand_in._forced_next_items, [])
 
+    def test_an_intro_does_not_air_when_its_song_is_on_hold(self):
+        from library.tests.test_media_holds import hold, release
+        log = self.make_log(date(2027, 5, 9), 7)
+        track = self.make_track()
+        song_item = self.make_item(log, 1, track=track)
+        intro_track = self.make_dedication_track()
+        intro_item = self.make_dedication_item(log, 0, intro_track)
+        self.make_request(track, status="scheduled", log_item=song_item, intro_track=intro_track, intro_log_item=intro_item)
+        stand_in = self.make_engine_stand_in(current_log=log, log_items=[intro_item, song_item])
+        stand_in._mark_holds = eng_module.PlaybackEngine._mark_holds.__get__(stand_in)
+        hold(track)
+        self.assertFalse(eng_module.PlaybackEngine._restore_followup_for_intro(stand_in, intro_item))
+        release(track)
+        self.assertTrue(eng_module.PlaybackEngine._restore_followup_for_intro(stand_in, intro_item))
+
     def test_ordinary_cursor_walk_restoration_survives_subsequent_rollover(self):
         """Covers the round-7 regression: a crash after the splice
         commits but before the intro's own deck is ever created has no

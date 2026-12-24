@@ -110,8 +110,8 @@ class MediaReviewBrowserTests(StaticLiveServerTestCase):
         card = page.locator(f'[data-track="{second.pk}"]')
         card.get_by_role("button", name="Hold: needs repair or replacement…").click()
         text = card.locator("form").inner_text()
-        for limit in ("not a complete block", "no hour built",
-                      "recurring program", "sound effects cart", "already loaded it or is playing it is not interrupted"):
+        for limit in ("not loaded for air", "hours that are already built",
+                      "New deliveries still replace its file", "sound effects carts", "already loaded it or is playing it is not interrupted"):
             self.assertIn(limit, text)
         self.shot(page, "hold")
         card.get_by_role("button", name="Hold", exact=True).click()

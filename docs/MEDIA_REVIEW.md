@@ -73,28 +73,44 @@ The on-air check has three answers:
 | Refused | GStreamer twice reported an error of the file: no known format, wrong format, demultiplexing, decoding, no audio in it | the file cannot be accepted |
 | No answer | anything else: time limit, unreadable file, missing decoder or element, no memory, failed pipeline, or an error that does not name its cause | none; it never prevents an acceptance |
 
-## What a hold does in this release
+## What a hold does
 
-It switches Ready to Air off, so rotation, fill, refill and requests no longer choose the Track. *Release* and *Accept* offer to
-switch it on again; that is always the operator's choice. While the hold lasts, Track Detail, bulk edit and Admin refuse to switch it on.
+The Track is not **loaded** for air from now on, and Ready to Air is switched off. It is kept in place: file, category, playlists,
+slots, rows of built hours and cue points stay as they are, and it can still be auditioned, checked, analyzed and edited. The hold
+outlasts reanalysis, edits, a new file and deliveries. Only *Release* or *Accept* ends it; both offer to switch Ready to Air on
+again, which is always the operator's choice. A release counts at once, without a restart.
 
-**It is not a complete block.** Until r0185:
+| Path | With a held Track |
+|---|---|
+| rotation, holiday picks, fill, live fill, Hour Refill, song requests, urgent category insert | never chosen |
+| fixed rotation slot, playlist | that place is left out; the preview says so. A source with nothing else is an error, not an empty hour |
+| hours already built, forced and inserted rows, DST repeat | passed over when their turn comes; the next item plays |
+| console and Remote DJ insert, *set next*, Song Swap, swap in a draft | refused with the reason |
+| sound effects cart that uses the file | does not start |
+| restart of the engine | an interrupted held Track is not resumed; the next item plays |
+| delivery, import, Admin, any other program | the new audio is stored, Ready to Air stays off |
 
-- hours that are already built still play the Track; the dialog lists the next ones;
-- playlists and fixed rotation slots that name the Track still play it, also in hours built later;
-- it can be inserted by hand, and a sound effects cart that uses the file plays it;
-- a recurring delivery to that Track makes it Ready to Air again; the panel then says so;
-- **a deck that has loaded it or is playing it is never interrupted,** neither by a hold nor by a finding. This is intended and stays so.
+**A deck that has loaded the Track or is playing it is never interrupted,** neither by a hold nor by a finding. The exact limit:
+the engine looks for a hold inside the database transaction in which it claims the row for a deck, just before it opens the file.
+A hold that is committed by then keeps the file closed. A later one lets this occurrence play to its end, including seek, pause,
+resume and the engine's own retries. The next occurrence of the Track is refused. After a restart of the engine nothing is loaded,
+so nothing is exempt. A sound effect that is playing also ends normally.
+
+A row that is passed over is not claimed, has no play event and is not marked as played. Recent Events names it with the reason.
+Hour Refill counts it as an automatic skip (reason `media_hold`), like a missing file, if that cause is switched on.
 
 Audio of Spoken, Active Messages and Weather/AMBER has its own recall and cannot be held or accepted here.
 
 ## Approving
 
 Switching Ready to Air on for a Track that needs review, or whose analysis has not finished, gives a warning in Track Detail, bulk edit and Admin.
-Nothing is refused for a finding. *Require review* comes with r0185.
+Nothing is refused for a finding. *Require review* is not part of this release ([r10c/README.md](r10c/README.md), section 15).
 
 ## Technical
 
+- `library/services/media_holds.py` alone decides whether a Track is held. The binding check is in `PlaybackEngine._claim_playback_occurrence`;
+  that nothing makes a held Track ready is in `Track.save` and the Track queryset. Details and measurements:
+  [r10c/HOLDS_AND_RANGE_CUE_OUT.md](r10c/HOLDS_AND_RANGE_CUE_OUT.md).
 - `library/services/media_review.py`: findings, state, decisions, list. `playback_checks.py`: the playback check.
 - `GET /api/tracks/media-review/`, `GET|POST /api/tracks/<id>/review/`, `POST /api/tracks/<id>/playback-check/`,
   `GET /api/tracks/<id>/audio/?revision=`.

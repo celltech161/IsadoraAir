@@ -86,11 +86,10 @@ item starts; without one, it starts at Cue Out.
 A Track plays to the end of its **file** when
 
 - it has no Cue Out, or is locked to the end;
-- an automatic Cue Out is not proven to be from the present file (trusted waveform, same file witness, same audio);
+- an automatic Cue Out is not proven to be from the present file (validated waveform, same file witness, same audio). Audio that was verified only as a
+  range of its file counts like any other ([RANGE_ANALYSIS.md](RANGE_ANALYSIS.md));
 - an approved one is awaiting review, or was approved for audio that the present file is not proven to be;
 - it contradicts another cue point or the length of the file, or lies before the Next Start the engine has queued;
-- it was calculated or approved on audio verified only as a range of its file ([RANGE_ANALYSIS.md](RANGE_ANALYSIS.md)); its page
-  says so. A Cue Out that an operator locked before the audio was ever identified keeps working;
 - the operator seeks more than 0.5 s behind it;
 - the deck was started by a seek, resume or restart and the file is not FLAC, WAV or M4A: positions in the others are not
   exact then;

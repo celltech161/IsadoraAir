@@ -56,11 +56,11 @@ sound. If the file is repaired, markers locked on the range are kept and shown a
 | Cue-point edits and approvals | record `range:<digest>` |
 | `native_flac.current` | shows what the audio's own checksum says ([FLAC_VERIFICATION.md](FLAC_VERIFICATION.md)); decides nothing |
 | Track Detail; `/api/waveform/` | separate wording; `trusted` stays false there |
+| Playout's Cue Out (`playout_end`) | see below |
 | `analysis_jobs.analyzed_since` | an answered request keeps the outcome `range_verified` |
 
 | Stays strict | Effect for a range-verified Track |
 |---|---|
-| Playout's Cue Out (`playout_end`) | see below |
 | Guarded publication, imports, road reports | refused as before |
 | Reconciliation, duplicates, relink, markers for equivalent media | no usable identity |
 | Scheduler, hour refill, Ready to Air | never looked at waveforms or trust |
@@ -69,15 +69,17 @@ A test fails if any other module starts to use the new capability.
 
 ## Cue Out
 
-A Cue Out can be detected, stored, shown and approved on such a Track, but it is **not used on air** until R10-C: the Track plays to
-the end of its file, and Track Detail says so.
+Since r0185 a Cue Out on such a Track is **used on air** like any other, under the same Admin setting (*Cue Out playout*) and rules
+([CUE_OUT.md](CUE_OUT.md)). Until then it was only stored and shown. Existing results count at once; nothing needs to be analyzed again.
 
-One case is different on purpose. An operator may have locked a Cue Out before the audio was ever identified. Such an entry has no
-audio revision, and playout has always accepted it as the operator's decision. It is kept, unchanged and in use. Approving it
-again on a range-verified Track, or Lock All, leaves it alone, because recording the range would silently end its use. Entering
-**another value** is a new decision on range-verified audio, and that one is not used on air.
+- A calculated value, or one that an operator approved for a range, counts only while the waveform file is valid for the present file and
+  names the same `range:` revision. Anything else plays to the end of the file: another or rewritten file, an outdated waveform, a
+  changed inspector version, no answer.
+- A value that an operator locked before the audio was ever identified has no revision. It stays in use as before. Approving it again
+  ties it to the present audio.
+- Approving a range-derived Cue Out at a moment when nothing identifies the audio keeps its `range:` revision.
+- After a seek, resume or restart the limits by file format are unchanged: MP3 plays to its end.
 
-The other direction is closed: approving a range-derived Cue Out at a moment when nothing identifies the audio, for example after a
-tag edit, keeps its `range:` revision, so it cannot become an entry without one.
+This says which audio the marker was measured on. **It does not say that the recording is complete.**
 
 Next Start and Cue In are used on air as for any Track.

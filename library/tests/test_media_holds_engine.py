@@ -19,8 +19,8 @@ gi.require_version("Gst", "1.0")
 from gi.repository import Gst                                                    # noqa: E402
 
 import library.services.engine as eng_module                                     # noqa: E402
-from library.models import (FXCart, LogItem, MediaReview, PlayEvent, PlayEventSegment, PlaylistLog,  # noqa: E402
-                            Track, TrackAnalysisJob)
+from library.models import (Category, CategoryKind, FXCart, LogItem, MediaReview, PlayEvent,  # noqa: E402
+                            PlayEventSegment, PlaylistLog, Track, TrackAnalysisJob)
 from library.services import cue_markers, media_holds, playout_end, waveform_cache               # noqa: E402
 from library.services.engine import PlaybackEngine                               # noqa: E402
 from library.tests import media_integrity_fixtures as fixtures                   # noqa: E402
@@ -221,6 +221,27 @@ class HoldAndQueueOnDecks(_Pipeline, Station, TransactionTestCase):
         self.start()
         self.finish()
         self.assertEqual(self.opened, self.ids(0, 2))
+
+    def test_the_end_of_the_hour(self):
+        """A held closing song: the legal ID behind it still airs, and the hour hands over as it does without held rows."""
+        songs = self.songs(3)
+        kind, _ = CategoryKind.objects.get_or_create(code="legal_id", defaults={"name": "Legal ID"})
+        legal = Category.objects.create(code="LEGAL", name="Legal", kind=kind)
+        Track.objects.filter(pk=songs[2].pk).update(category=legal)
+        hold(songs[1])
+        handed_over = []
+        for queue, aired in (([0, 2], (0, 1)), ([0, 1, 2, 1], (0, 2))):
+            PlaylistLog.objects.all().delete()
+            engine, over = self.lab([songs[n] for n in queue]), []
+            LogItem.objects.filter(track=songs[2]).update(category=legal)
+            engine._on_log_exhausted = over.append
+            self.start()
+            self.finish()
+            self.assertEqual(self.opened, self.ids(*aired))
+            handed_over.append(len(over))
+            self.sound.stop()
+        self.assertEqual(handed_over[0], handed_over[1])
+        self.assertEqual([self.played(self.rows[n]) for n in (1, 3)], [self.NEVER, self.NEVER])
 
     def test_operator_and_alert_items_are_checked_too(self):
         songs = self.songs(3)
