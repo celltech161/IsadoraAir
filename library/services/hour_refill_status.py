@@ -24,8 +24,8 @@ STATUS_STALE_SECONDS = 180.0
 MODE_LABELS = {
     "off": "Disabled: nothing is captured, evaluated or installed.",
     "observation": "Observation Only: advisory proposals; never writes to a log.",
-    "install_not_armed": "Observation Only: Observation only is unchecked, but installation is not allowed "
-                         "(see Installation).",
+    "install_not_armed": "Observation Only: installation is not allowed (see Install gates), so nothing "
+                         "is written to a log.",
     "install": "Live Installation: refill tracks may be added to the log; every write is re-checked.",
 }
 #: The engine's own mode codes (hour_refill_runner.MODE_*) in the same words.

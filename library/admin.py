@@ -1113,15 +1113,12 @@ class HourRefillPolicyAdmin(admin.ModelAdmin):
 
         return self._rows([
             ("Request or mixed causes", f"net shortage greater than {REQUEST_MUSIC_TRIGGER_THRESHOLD_SECONDS} s"),
-            ("Eject causes only", f"net shortage greater than {EJECT_MUSIC_TRIGGER_THRESHOLD_SECONDS} s "
-                                  "(operator-approved, provisional)"),
+            ("Eject causes only", f"net shortage greater than {EJECT_MUSIC_TRIGGER_THRESHOLD_SECONDS} s"),
             ("Start Next causes, alone or with Eject",
-             f"net shortage greater than {START_NEXT_MUSIC_TRIGGER_THRESHOLD_SECONDS} s "
-             "(provisional; not yet operator-approved)"),
+             f"net shortage greater than {START_NEXT_MUSIC_TRIGGER_THRESHOLD_SECONDS} s"),
             ("Any automatic skip or media failure cause",
              f"net shortage greater than "
-             f"{max(AUTOMATIC_SKIP_MUSIC_TRIGGER_THRESHOLD_SECONDS, MEDIA_FAILURE_MUSIC_TRIGGER_THRESHOLD_SECONDS)} s "
-             "(proposed; not yet operator-approved)"),
+             f"{max(AUTOMATIC_SKIP_MUSIC_TRIGGER_THRESHOLD_SECONDS, MEDIA_FAILURE_MUSIC_TRIGGER_THRESHOLD_SECONDS)} s"),
             ("Any Song Swap cause", f"net shortage greater than {OPERATOR_SWAP_MUSIC_TRIGGER_THRESHOLD_SECONDS} s"),
             ("Insertion lead", f"{INSERTION_LEAD_SECONDS:g} s: provisional engineering margin, not measured"),
             ("Reserve after the install", f"{SAFETY_BUDGET_BASE_SECONDS:g} s + {SAFETY_BUDGET_PER_ITEM_SECONDS:g} s "
