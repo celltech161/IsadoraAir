@@ -61,7 +61,10 @@ Two details for whoever enforces:
 
 ## 3. Loopholes, by risk
 
-1. **Damaged audio can be approved.** Nothing connects a failed analysis or integrity check with RTA.
+These are facts about the code, not a list of things to block. A finding does not mean that a file fails on air; what follows from it
+is an operator's decision ([README.md](README.md), section 1).
+
+1. **Suspect audio is approved unseen.** Whoever approves is not told about a failed analysis or integrity check.
 2. **Withdrawing RTA does not stop what is already scheduled.** Up to the end of the last approved hour it still airs, and it can be inserted.
 3. **`sync_track_file` replaces first and checks afterwards.** Damaged audio goes live as Ready to Air.
 4. **Guarded publication overrides a withdrawal.** An operator who pulls a bad show finds it ready again with the next delivery.

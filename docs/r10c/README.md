@@ -1,251 +1,235 @@
-# R10-C phase A: media admission and quarantine — design for review
+# R10-C: media review, holds and admission — revised design
 
-Baseline r0183 `c8eda757`. Investigation only: no product code, station, media or setting was changed. Inventory of every path, with
-the gaps: [INVENTORY.md](INVENTORY.md).
+Baseline r0183 `c8eda757`. Second version, after the policy refinement *operator-led media remediation*. Design only: no product
+code, station, media or setting was changed. Every path into the Library and to air: [INVENTORY.md](INVENTORY.md).
 
-## 1. Summary
+## 1. Principles
 
-- The evidence is complete enough: analysis jobs, integrity checks, native FLAC findings and playback incidents say what is known
-  about a file. **Nothing connects them with what may air.**
-- Ready to Air cannot be the quarantine. It is an operator's approval, it is asked when an hour is *built* but not when a deck
-  *opens*, delivery scripts set it by themselves, and Active Messages air correctly with it off.
-- **Recommendation: one decision function, one record (a "hold"), one binding check where the engine opens a file.** The Track, its file
-  and its category stay where they are.
-- Existing Tracks are never held by a migration, a scan or a failed background job.
-- Range-verified files are proven to have the same timeline on air, so their Cue Outs can be used.
+1. **A finding is not a playback failure.** Files that the strict checks refuse have aired at WRJE without a known playback problem.
+2. **For existing media, only an operator's decision has an effect.** No finding holds a Track, withdraws Ready to Air, or replaces, unloads or interrupts anything.
+3. **Finding and decision are separate.** Neither ever rewrites the other.
+4. **One review workflow,** shared by Reconciliation and Track Detail. It is the operator side of FLAC-I/J and 3.11.
+5. A file that really cannot be played is handled as today: the engine skips or recovers, and records a playback incident.
 
-## 2. Facts that stay separate
+**Changed from the first version**
 
-| Fact | Source, unchanged |
+| First version | Now |
 |---|---|
-| Whole file decodes strictly | job outcome, `Verdict.trusted` |
-| Audio is complete | `completeness`: `complete`, `no_loss_found`, `incomplete_or_damaged`, `unproven` |
-| How that was verified | `strict_file`, `strict_audio_range`, `none` |
-| FLAC's own checksum and length | `native_flac.current(track)`; `Prepared.native_flac` before publication |
-| Waveform and cue points can be trusted | `Verdict`, marker revisions |
-| GStreamer can play it | `media_gst_probe`, playback incidents |
-| An operator approved it | `ready2air` |
-| **It may be admitted** | **new: `admission.decide(...)`** |
-| **It is withheld** | **new: an open `MediaHold`** |
+| automatic `quarantine` and `review` results for new media | findings lead to *Needs review*; the operator decides |
+| damage and missing audio could not be overridden | acceptable after audition; only media that cannot be played is excluded |
+| `sync_track_file` withdraws approval of damaged audio | it never withdraws; see section 8 |
+| new capability for overrides | existing `library.manage_tracks` |
+| enforcement first, remediation later | review first, then holds on air, then repair, then deliveries |
 
-`decide(evidence, submission)` is a pure function without database access or decoding. It returns `admit`, `admit_with_warning`,
-`review`, `quarantine` or `wait`, with reason codes. Nobody else interprets the evidence.
+## 2. Three independent things
 
-Effective eligibility = approved **and** not held **and** whatever Spoken, Active Messages and Weather alerts require today.
+| | Where | Written by |
+|---|---|---|
+| **Technical finding** | analysis job, integrity check, FLAC verification, playback incident; all exist | analyzer, inspector, engine |
+| **Administrative disposition** | new `MediaReview` | operators only |
+| **Approval to air** | `Track.ready2air`, as today | operators, and trusted deliveries as today |
 
-## 3. Decision matrix
+### Administrative states
 
-`review` and `quarantine` are the same hold. They differ in who can end it: a review can be overridden, a quarantine cannot.
+| State | Meaning | Stored |
+|---|---|---|
+| **Needs review** | an adverse finding about the present file, and no valid decision | **no: derived.** WRJE's list exists without writing 2,303 rows |
+| **Accepted as-is** | an operator found it fit for use | yes |
+| **Held: needs repair or replacement** | an operator does not want it on air | yes |
+| **Resolved** | an operator released a hold, after repair, replacement or a new judgement | yes |
 
-| Finding | New submission | Recurring delivery | Can be overridden |
-|---|---|---|---|
-| Strict, nothing found | admit; approval as today | publish | n/a |
-| Range-verified, `complete` | admit with warning | syndicated: publish with warning. Our own speech: refuse, it is a fault of ours | n/a |
-| Range-verified, `no_loss_found` | admit; the warning names the limit | as above | n/a |
-| FLAC checksum differs, decode clean | review | **publish with warning** (see below) | yes |
-| FLAC shorter than declared | quarantine | refuse | no |
-| FLAC longer than declared | review | refuse | yes |
-| Only the last MP3 frame is incomplete | review | refuse | yes, see section 9 |
-| Otherwise incomplete or damaged | quarantine | refuse | no |
-| Unproven after a strict refusal | review | refuse | yes, after a clean GStreamer probe |
-| No audio, unreadable | quarantine | refuse | no |
-| Decodes, but GStreamer refuses it | quarantine | refuse | no; convert it |
-| Checksum absent, not performed, unsupported | no effect | no effect | n/a |
-| Time limit, killed, no memory, file changed | wait; R7 retries. Still open after the last retry: review | refuse, last good stays, may be retried | yes, after a clean probe |
+Nothing to review means no state. An unreviewed Track whose file later passes simply leaves the list.
 
-**Differences from the preliminary matrix**
+**Adverse findings:** strict refusal, incomplete or damaged, incomplete last frame, unproven, FLAC checksum or length mismatch, confirmed playback incident. **Not adverse:**
+range-verified and complete, `no_loss_found`, checksum absent or not performed. A time limit or a killed program is shown as "could not be checked", with *Check again*; it says nothing about the file.
 
-- *Checksum mismatch in a recurring delivery.* Every FLAC frame has its own checksum, and all of them passed. The decoder found
-  no damage in the sound; the header or the file was altered at some time. Withholding a newscast for that costs listeners more than it protects them. A *short* file is different: audio is missing.
-- *Last frame.* At most 26 ms. In a sample of 200 WRJE failures it was the only finding in 72. A quarantine without a way out would be out of proportion.
-- *GStreamer probe.* It played all 17 damaged files it was given to the end. It proves compatibility, never quality. It is needed only for formats
-  other than MP3, FLAC, M4A and WAV, for "unproven", and for "wait".
+## 3. The record
 
-**Approval stays human.** Admission never sets Ready to Air for an import. A new submission cannot be approved before its first
-analysis has answered. How long that takes depends on the analysis queue.
+`MediaReview`, additive, append-only, at most one *current* row per Track. A hold is a current row with the decision `held`: separate from any category, as accepted.
+No database constraint on Track, for the reason given at `TrackAnalysisJob`.
 
-**Legacy backend.** It supplies neither range verification nor FLAC findings. There, a strict refusal means `review`, never `quarantine`.
+- decision, reviewer, time, optional reason; for a hold, "repair" or "replace";
+- a copy of the findings as they were (codes, completeness, method, inspector version), so a later check cannot rewrite what was accepted;
+- the media revision (below); whether the Track was Ready to Air.
 
-## 4. The hold
+Category, path, tags, cue points and analysis history are not touched.
 
-| Option | Verdict |
+### Which revision was accepted
+
+A refused file usually has no decoded-audio identity, so that alone cannot be used. A decision stores the file witness, the SHA-256 of the whole file, and the audio revision if there is one.
+
+| Now | Decision |
 |---|---|
-| Quarantine category | No. A category is a folder: the file moves, the recurring path breaks, the original category must be restored, and playlists, inserts and approved hours do not look at it |
-| Disposition column on Track | Enforceable, but holds one state without history; the most-written table; older processes rewrite whole rows |
-| **Separate record `MediaHold`** | **Recommended.** History, provenance and audit in one place |
-| Record and category | Two truths about one thing |
+| same inode, size and modification time (also after a move between categories) | valid |
+| file differs, but the audio revision is equal and known on both sides (a tag edit of a readable file) | valid |
+| file differs, same SHA-256 (restored from backup) | valid |
+| anything else, also a tag edit of an *unreadable* file | **stale** |
 
-`MediaHold`, additive, no database constraint on Track (for the reason given at `TrackAnalysisJob`), at most one open hold per Track:
+**Stale acceptance:** the Track returns to *Needs review* if the new file has an adverse finding. Ready to Air does not change. **A hold does not become stale:** it was a decision
+against airing, so it stays until an operator releases it; the page says that the file has changed and offers a check.
 
-- subject: the Track, or a **rejected candidate** of a recurring Track. A candidate never blocks the Track itself;
-- severity, reason codes, policy version; the evidence as it was, with the file's witness;
-- where it came from: producer, uploader, original category, analysis job attempts and result, whether it was Ready to Air;
-- opened, overridden, released: when, by whom, why.
+The accept request carries the revision that the page showed, and the audition is served for that revision only. If the file changed between listening and accepting, it is refused.
 
-**Lifecycle:** `open` → `overridden` (approved with a named risk) or `released` (repaired, replaced, re-verified, operator's error). An
-override is valid for exactly that file: another file at the path asks for a new decision. Rows are never deleted while the Track exists.
+**Wording.** Accepting shows "Accepted for use by … on …" beside the unchanged finding, for example "Damaged or cut short". It never becomes "verified", "complete" or "OK", and never changes
+completeness, method, waveform trust or cue-point approval. An accepted file that cannot be analyzed still has no waveform and no calculated cue points.
 
-**Opening a hold also turns Ready to Air off, and it cannot be turned on while the hold is open.** That covers all selection queries at
-once (rotation, live fill, refill, requests, Song Swap, playlists' warnings), also in processes of an older release. Releasing does not
-turn it on again; the operator approves, in the same dialog if wanted.
+## 4. The review workflow
 
-**Tracks owned by Spoken, Active Messages or the Weather/AMBER announcement are not held.** They verify hashes at every deck open and have
-their own recall. The interface links to it.
+One service (`media_review`), one JSON API, one page component, used in two places:
 
-## 5. Enforcement
+- **Reconciliation, new section "Media review".** It reads the database, not the scan report, so it is current without a scan and needs none.
+- **Track Detail:** the same block for one Track, where *Media integrity* is today.
 
-| Place | What |
-|---|---|
-| `_deck_open_authority` and `_committed_track_for_claim` | **binding**: one indexed lookup for a fresh occurrence. Covers approved and stale hours, playlists, fixed slots, inserts, DST copies, dedications |
-| `register_track_write_guard` (exists) | refuses `ready2air=True` for a held Track through `save`, `update` and bulk writes. Not the projection's own base-queryset write, whose Tracks are never held |
-| Console insert, draft swap, playlist add, Play Now | refuse with the reason, instead of a surprise later |
-| Queue preview | a set of held ids, read when the queue is reloaded; no query per row |
-| FX carts | a file check when saved; at firing, refuse a path that belongs to a held Track |
+| Function | Built from | New |
+|---|---|---|
+| List of suspect media | failed jobs and integrity checks | query, paging |
+| Filter | finding, state, category, Ready to Air, format, playback incident, not checked yet | |
+| Sort | **next on air**, play count, last played, date of finding | |
+| Browser audition | the existing audio endpoint and Track Detail's player | revision check; buttons "Start" and "Last 20 seconds" |
+| Playback check | `media_gst_probe`, as used for incidents | on request, in the background worker |
+| Check again | `check-integrity`, `reanalyze` | none |
+| Accept as-is, Hold, Release | | yes; audited like other Reconciliation actions |
+| Repair, replace | `media_repair`, guarded replacement | release 3 |
 
-- **Audio on air is never touched.** Seek, un-pause, retry and restart of an occurrence that was already claimed do not ask.
-- **Dead air:** a refused row is skipped as a missing file is today, and the next one starts. Hour Refill's skip cause must learn the new reason code.
-- **Database error during the lookup:** the row is not refused by the hold. The next step, the claim, needs the same database and decides.
-- **Upcoming rows:** opening a hold lists the approved hours that contain the Track and offers Song Swap. Nothing is removed silently.
-- **Emergency off:** the Admin mode below, read at each deck open.
+Sorting by *next on air* and play count puts the files that matter first; with 2,303 candidates a complete review is not the goal. After a decision the next file opens. There
+is no bulk acceptance: each one states that somebody listened.
 
-## 6. Operator work
+**What the two playback tests mean.** The browser uses its own decoder and cannot play every format here (AIFF, ALAC and some MP2). The playback check uses the elements of the on-air
+decks, without sound. Together they show practical playability. GStreamer also played 17 of 17 files tried in the R10-A investigation, damaged ones included, so a pass is no proof of a complete recording. The page says so.
 
-On Track Detail, plus a list "Held media" next to Reconciliation: reason in plain words, preview, Check Media Integrity, Reanalyze,
-replace the file, release, override. Staged FLAC repair (`media_repair`) appears there with FLAC-I/J; until then the page names the
-command. That list is meant to become a section of the future reconciliation interface, not a second one.
+**Findings in FLACs that decode** (checksum, length) are kept only in the waveform files. Failed and refused files are in the database already. The Reconciliation scan can collect the
+others from the existing waveform files; it reads small JSON files and decodes nothing.
 
-Holding and releasing: `library.manage_tracks`. Overriding: a new capability `library.override_hold`, given to Station Administrator only.
-Contributors see the state of their own uploads.
+**Permission:** `library.manage_tracks`, which already allows deleting, approving and relinking. Contributors see the state of their own uploads.
+
+## 5. What a hold does
+
+- Ready to Air is switched off when an operator holds a Track, stated in the dialog. That alone keeps it out of rotation, live fill, refill and requests, also in processes of an older release.
+- *Release* offers to switch it on again, preselected as it was before. It is the operator's click, never automatic.
+- **From release 2 on,** the engine checks the hold when it opens a *fresh* occurrence, so approved hours, playlists, fixed slots, inserts and DST copies are covered; console insert, draft swap and playlists refuse
+  with the reason; a cart whose file belongs to a held Track does not fire.
+- **Until then** the dialog says: "Hours that are already built may still play this Track", and lists them, with Song Swap.
+  For a recurring program it adds: "The next delivery makes it ready again", because the publisher learns about holds only in release 2.
+- **A deck that has claimed or is playing the Track is left alone.** Seek, un-pause, retry and restart of that occurrence continue.
+- A held row is skipped like a missing file, and the next one starts. Hour Refill gets the new reason code.
+- If the lookup itself fails, the hold does not refuse the row; the claim that follows needs the same database and decides.
+
+Places: `_deck_open_authority`, `_committed_track_for_claim` (a late Song Swap), `register_track_write_guard` (nothing switches Ready to Air on under a hold). The queue preview uses
+a set of held ids read at each queue reload, no query per row. Tracks of Spoken, Active Messages and Weather/AMBER keep their own authority and recall and are not held here.
+
+## 6. New imports
+
+Analysis and inspection run as today. Then:
+
+| Result | Presented as | Operator may |
+|---|---|---|
+| no adverse finding (also range-verified, with its limit named) | as today | approve |
+| adverse finding, playable | Needs review | audition, then **accept and approve**, or hold for repair or replacement |
+| could not be checked | "could not be checked" | check again; after a clean playback check, accept and approve |
+| **missing, empty, no audio, or refused by the playback check** | "cannot be played" | replace or delete; **not approve** |
+
+- Accepting does not approve by itself; the dialog offers both, as two visible choices.
+- The rule applies to the *step* from not ready to ready, wherever it is made: Track Detail, Admin, bulk edit. A Track that is already ready is never asked, so there is no cut-off date and no effect on the existing Library.
+  Bulk approval leaves out Tracks that need review and names them.
+- "Refused by the playback check" needs a clear media error twice. A timeout or a fault of the host is not a refusal.
+- In *Report only* the same dialog warns, in every one of these cases, and lets the approval through, as today.
 
 ## 7. Existing Library
 
-| Audio | Effect |
-|---|---|
-| New submission | full policy |
-| Recurring delivery | recurring column |
-| Existing Track, operator asks for a decision ("Review for air") | proposal; the operator confirms the hold |
-| Existing Track, failed or range-verified job | **shown only**, whatever the mode |
-| Existing Track never analyzed | nothing |
-| Existing approved hours, active playout | unchanged until a hold is opened |
-
-A Track counts as a new submission if it came from an import, upload or CD rip after enforcement was switched on. WRJE's 2,303 failed jobs therefore stay as they
-are: 1,964 with a finding of damage, 339 unproven, all of them possibly airing without anyone noticing a fault. A list with filters can
-follow; bulk holds are not offered.
-
-A file replaced on disk under a ready Track (`import_songs`, scripts) shows as "changed since approval". Whether it should be held is question 6.
+- No finding changes a Track. WRJE's 2,303 unsuccessful jobs stay as they are and appear as *Needs review*, or *not checked yet* where no inspection exists.
+- Opening or filtering the list starts no analysis, inspection or decode. Only a button for one Track does.
+- No bulk hold, withdrawal, reanalysis or replacement is offered.
+- A file replaced on disk is noticed through its witness when the Track is shown; it makes an acceptance stale and nothing else.
 
 ## 8. Recurring deliveries
 
-1. **Refusal keeps the last good Track, audio, cue points and waveform**, as today. That path is not redesigned.
-2. **The refused file is kept**: the newest one per destination, in `.media-publication/rejected/`, for 14 days and within a size limit. Imports, scans and the
-   engine already refuse that folder. A `MediaHold` for the candidate carries the reasons and offers preview and "publish anyway" where the matrix allows an override.
-3. **Alerts** use the existing incident per file: one message, repeats daily, one on recovery. A warning is an event only, no email or SMS.
-4. **`sync_track_file` called for an existing file** analyzes first and sets Ready to Air last. For existing damaged audio it reports failure and withdraws approval. It cannot
-   restore the previous file, which its caller has already replaced.
-5. **Delivery to a held Track.** Guarded publication sets Ready to Air on, which the write guard would refuse, so the publisher must decide first, in its own transaction:
-   - the hold was about the *old file*: an admitted new file releases it, and the Track is ready again;
-   - an *operator* withheld the program (a hold of that kind): the new audio is published, the Track stays held and not ready, and the event says so.
+The previous design stays, as **configurable** policy, except where it touched live audio.
 
-   This also ends today's gap that a delivery overrides a withdrawal. It must ship **with** the write guard in r0185. Ready to Air switched off without a hold behaves as today.
-6. **Age limit.** Last good is not good forever. A new optional field on Category, "Do not air when older than", asked at deck open and by the scheduler. Blank means no limit, as today.
+- Guarded publication refuses audio that fails strict validation and keeps the last good Track, as today.
+- The refused file is kept privately for a limited time and appears in the same review section. The operator can audition it and *publish anyway* or discard it.
+- Wrong FLAC checksum with a clean decode: publish with a warning, as today; can be set to refuse.
+- Range-verified syndicated deliveries: a switch, off.
+- **A held Track:** the new audio is published, the Track stays held and not ready, and the event says so. Otherwise the publisher, which switches Ready to Air on, would collide with the write guard. This belongs to release 2.
+- **`sync_track_file`** replaces the file before it is checked. Changed order: analyze first, and switch Ready to Air on only after success. After a failure the earlier value stays, the Track appears in review, and the command fails as today. Nothing is withdrawn.
+- **Age limit per category,** blank by default: an item older than that is skipped. Proposed values: temperature 1 h, hourly news 2 h, observations 4 h, forecast and road report 6 h, daily and weekly shows by the
+  operator. Alerts and urgent messages keep their own expiry. It needs a recorded publication time, which does not exist today.
 
-| Product | Today, if no new audio arrives | Recommended limit |
+## 9. Repair and replacement
+
+| Step | Lossless repair (FLAC) | Replacement by an operator |
 |---|---|---|
-| Weather/AMBER alert | expires at deck open | unchanged; no second rule |
-| Current temperature | old value stays | 1 hour |
-| Observations | stays | 4 hours |
-| Forecast | stays | 6 hours |
-| Road conditions | stays; stale data stops new reports | 6 hours |
-| Hourly news | stays | 2 hours |
-| Daily and weekly shows | stay | operator's choice, for example 36 hours and 8 days |
-| Urgent PA, Active Messages | own expiry and recall | unchanged |
+| Offered for | files `media_repair` can prove | any Track in review or held |
+| Prepare | `media_repair.stage`, as a background job | upload into private staging |
+| Verify | its own proofs, decoded audio identical | the same inspection as an import, and audition |
+| Decide | operator sees what changes and applies | the same |
+| Apply | journal, last-good copy, fence and recovery of guarded publication | the same |
+| Afterwards | metadata and cue points kept, identity proven equal; new analysis | metadata kept; cue points of other audio superseded by the existing rule; new analysis |
+| Hold | release offered | release offered |
 
-An expired item is skipped and the hour continues with the next row; live fill covers the time. No substitute text is generated by admission: the producers
-already have their neutral wording for missing data. The limit counts from publication, which is **not recorded today**: the receipt has no time and a copied file keeps its
-source's timestamp. It needs one additional column.
-
-## 9. Incomplete last MP3 frame
-
-| Disposition | Recommendation |
-|---|---|
-| Review, with the finding "the last frame is incomplete; at most 26 ms; nothing shows whether more was cut" | default |
-| Replace from a known good copy | preferred where one exists |
-| Override and air it unchanged | allowed. It stays *incomplete*; no waveform until a method for it exists |
-| Drop the partial frame | not now. It loses audio, saves nothing on air and would need its own label, evidence and authorization |
+- `media_publication.publish` cannot be called as it is: it refreshes title and artist from tags and switches Ready to Air on. Its journal and recovery are to be reused with an "audio only" registration. This is the largest piece of work here.
+- The original is kept privately until an operator deletes it, or a time limit that is still to be decided.
+- First version: same file format, so that the path does not change.
+- **Not included:** dropping an incomplete MP3 frame, or any other lossy salvage.
 
 ## 10. Cue Out of range-verified audio
 
-**Feasible and small; safe to use.** Missing until now was the *timeline*: the engine compares each buffer's stream time with the Cue Out.
-
-| Evidence | Result |
-|---|---|
-| R10-B, 10 rebuilt Lyrics3 MP3s and 2 wrapped FLACs | GStreamer's samples equal the intact file's |
-| **New:** all 18 range-verified fixtures (ID3, APE, Lyrics3, zeros, artwork, FLAC with foreign tags) | samples equal; the rule fires in the same buffer at 10, 50, 90 and 99 % (`scripts/test_r10c_timeline.py`) |
-| Phase C | end at Cue Out, EOS fallback, accounting on the real two-deck pipeline |
-
-Rule: an unlocked Cue Out counts if its recorded `range:<digest>` equals the revision the present file has now (`measured` instead of `trusted`, in `playout_end` only). The file
-witness and inspector version are already part of that check, so a replaced file or new rules end its use. Locked entries, the legacy
-exception, the restriction after a seek, EOS fallback, Next Start and accounting stay as they are. Files with an incomplete last frame
-have no waveform and so no such Cue Out. The comparison covers uninterrupted playback, not a range file on the real two-deck pipeline; that test belongs to the implementation.
-
-It needs an engine restart, so it should travel with the enforcement release rather than cause a restart of its own.
+Unchanged. For all 18 range-verified fixtures, GStreamer's samples and the buffer in which the Cue Out rule fires equal those of the intact file (`scripts/test_r10c_timeline.py`); R10-B showed equal samples for 12 rebuilt files.
+An unlocked Cue Out counts if its `range:<digest>` equals the present revision of the file. The file witness, inspector version, limits after a seek, EOS fallback, manual locks, Next Start and accounting stay as they are. Accepting a file as-is does **not** make a Cue Out usable: that needs
+range verification. Still to do in the implementation: one range file on the real two-deck pipeline.
 
 ## 11. Configuration
 
-Django Admin, new "Media Admission" singleton with audit; read at each decision, no restart:
+Django Admin, "Media Review and Admission", audited, read when a decision is made, no restart:
 
 | Setting | Choices | Default, new and upgraded |
 |---|---|---|
-| Admission | Off / **Report only** / Enforce for new submissions | Report only |
-| Recurring deliveries: accept range-verified audio | Off / On | Off |
-| Recurring FLAC with a wrong checksum | Publish with warning / Refuse | Publish with warning, as today |
+| Approving new media with adverse findings | **Report only** (warn) / Require review | Report only |
+| Recurring: FLAC with a wrong checksum | Publish with warning / Refuse | Publish with warning |
+| Recurring: range-verified syndicated audio | Off / On | Off |
 | Keep refused deliveries | days, MB | 14 days, 2,000 MB |
-| Category: Do not air when older than | hours | blank |
+| Category: do not air when older than | hours | blank |
 
-The page states what is in effect and since when. Manual holds work in every mode except Off, which releases nothing but enforces nothing, and says so.
-*Report only* writes what would have happened and changes nothing on air. *Enforce* can be chosen only from r0185 on, when the engine checks.
+Each setting appears in the release that uses it. **There is no setting that holds existing media because of a finding.** An operator's hold works in every mode, because it is a decision and not a policy.
 
 ## 12. Releases
 
 | Release | Content | Migration | Restarts |
 |---|---|---|---|
-| **r0184** | `decide`, `MediaHold`, Admin page, display on Track Detail and in the list, report only | additive | Gunicorn |
-| **r0185** | binding check, write guard, refusals at insert, swap, playlist and carts; operator holds, respected by guarded publication; *Enforce* becomes selectable; **Cue Out of range-verified audio** | none expected | Gunicorn, **engine**, Active Message worker; recorder by the operator when idle |
-| **r0186** | recurring: kept candidates, age limit, range-verified deliveries, `sync_track_file` order | additive | Gunicorn, **engine** (age limit), Active Message worker; recorder |
-| later | operator remediation with FLAC-I/J | open | open |
-| R10-D | end-to-end qualification of the real producers at KOGR, then WRJE | none | none |
+| **r0184 Review** | `MediaReview`, the review section and Track Detail block, audition, playback check, accept, hold, release, approval warning | additive | Gunicorn |
+| **r0185 Holds on air** | engine check, write guard, refusals at insert, swap, playlist and cart; publisher and `sync_track_file` respect a hold; *Require review*; **Cue Out of range-verified audio** | none expected | Gunicorn, **engine**, Active Message worker; Aircheck recorder when idle |
+| **r0186 Repair** | staged lossless repair and operator replacement (FLAC-I/J) | additive | Gunicorn; engine if the deck-open fence changes; others as derived |
+| **r0187 Deliveries** | kept refusals, checksum and range settings, order in `sync_track_file`, age limits | additive | Gunicorn, **engine**, Active Message worker; recorder |
+| **R10-D** | end-to-end qualification of the real producers | none | none |
 
-- **Mixed versions:** r0184 enforces nothing, so its order does not matter. In r0185 the engine is the binding check; a web process or script of an older
-  release can at worst approve a held Track, which the engine then skips. Rolling back leaves held Tracks with Ready to Air off.
-- **Protected updater, systemd units, dependencies:** no change expected. Migrations need the usual companion only if they alter existing constraints; none is planned.
-- **Legacy retirement** needs: both stations on D4-P with no category on Legacy, strict-only paths moved to `decide`, R10-D passed.
+- r0184 is useful alone: WRJE's operator can work through suspect media, and a hold already prevents future selection.
+- r0186 and r0187 are independent and can be exchanged.
+- **Mixed versions and rollback:** a held Track also has Ready to Air off, so an older release leaves it out of selection. Older processes ignore the new table.
+- No change expected to the protected updater, systemd units or dependencies. The analyzer is started anew for each run and needs no restart. The actual plan is derived for each release.
+- **Legacy retirement** still needs: no category on Legacy, and R10-D passed.
 
 ## 13. Tests and qualification
 
-- Matrix as a table test over the 83 generated fixtures; every operational failure must give `wait`.
-- One test per row of the inventory's "paths to air": a held Track never opens, the next row does, and the current deck plays on. The
-  12 characterization tests turn into their opposites.
-- Real pipeline: hold opened during playback, during preload, after a late Swap, across a rollover and restart; a whole hour of held rows.
-- Races: hold against approval, delivery against withdrawal, file replaced between decision and override.
-- Performance: deck open, preview tick and scheduler query with 30,000 Tracks.
-- Stations: one generated file through upload, hold, preview, release and deletion, off air; two weeks of Report only and its list
-  reviewed before anyone selects Enforce.
+- No finding, in any combination, changes `ready2air`, a log row, a file or a running deck. This is the central test.
+- The 83 generated fixtures through findings, list, acceptance and wording; an acceptance never alters a finding.
+- Revision table of section 3, row by row, with a file changed between audition and acceptance.
+- Opening the list with 30,000 Tracks and 2,500 findings: bounded queries, no decoder started.
+- r0185: a held Track never opens on any path of the inventory, the next row does, the current deck plays on; late Swap, rollover, restart; a whole hour of held rows; delivery to a held Track.
+- Stations: at KOGR a generated file through the whole cycle, off air. At WRJE the operator reviews a few files from the top of the list; nothing else changes.
 
-## 14. Decisions needed
+## 14. Open policy decisions
 
-1. **Record instead of category**, and Ready to Air off while held (sections 4, 5)? *Recommended.*
-2. **Recurring FLAC with a wrong checksum: publish with a warning** instead of holding it? *Recommended.*
-3. **Not overridable:** missing audio, damage other than the last frame, no audio, GStreamer refusal? *Recommended.* The alternative lets an administrator override anything but the last two.
-4. **Age limits:** wanted at all, and the hours in section 8?
-5. **Report only as the default after the upgrade**, instead of Off? *Recommended: it changes nothing on air.*
-6. **A file replaced on disk under a ready Track:** show only, or hold? *Recommended: show only, until the report shows how often it happens.*
-7. **Order of releases**, with range-verified Cue Out in r0185? *Recommended.*
-8. **Range-verified syndicated deliveries:** allow the switch in r0186? *Recommended, default Off.*
+1. **A hold switches Ready to Air off,** and release offers to switch it on again? *Recommended.* Without it a hold would have no effect in r0184 or after a rollback.
+2. **Permission:** existing `library.manage_tracks` for all decisions? *Recommended;* the alternative is a separate capability for accepting.
+3. **Bulk approval** leaves out new media that needs review, once *Require review* is on? *Recommended.*
+4. **A new Track whose first analysis has not finished:** warn, or make approval wait, once *Require review* is on? *Recommended: warn.* Waiting could block urgent material behind a long queue.
+5. **Replaced originals:** keep until an operator deletes them, or for a fixed time? *Recommended: 90 days, then only by an operator.*
+6. **Order:** repair (r0186) before deliveries (r0187)? *Recommended,* following the priority on FLAC-I/J. OGRemote's ordinary uploads then keep their present order of steps one release longer.
+7. **Age limits:** the hours in section 8, needed only for r0187.
 
-## 15. Limits of this investigation
+## 15. Limits
 
-- WRJE was not accessed; its figures are those supplied with the workorder.
-- The cost of the new lookup was not measured.
-- Rows without **T** in the inventory were read, not run.
-- Age limits are proposals from the producers' schedules, not from listening.
-- Damage that decodes without an error (a click, a wrong recording) is invisible to all of this.
+- WRJE was not accessed; its figures come from the workorders. That its files played without problems is the operator's observation.
+- FLAC-I/J and 3.11 are known here only from workorders and code; their roadmap text is not in the repository.
+- The cost of the deck-open lookup and of the list was not measured.
+- Inventory rows without **T** were read, not run.
+- Damage that decodes without an error (a click, a wrong recording) is found only by listening.
