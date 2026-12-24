@@ -1814,7 +1814,75 @@ def library_reconciliation_page(request):
     if denied is not None:
         return denied
     from library.services import library_reconciliation as reconciliation
-    return render(request, "library/reconciliation.html", {"finding_types": reconciliation.TYPES})
+    from library.services import media_review
+    return render(request, "library/reconciliation.html", {
+        "finding_types": reconciliation.TYPES, "review_states": media_review.STATES, "review_sorts": media_review.SORTS,
+        "review_findings": [(code, f"{label}: {text}") for code, (label, text, _tone, _adverse) in
+                            media_review.FINDINGS.items() if code != "flac_mismatch"],
+        "categories": Category.objects.order_by("code").values("id", "code", "name"),
+        "formats": sorted(_AUDIO_CONTENT_TYPES)})
+
+
+@require_http_methods(["GET"])
+def api_media_review_list(request):
+    """Media review (docs/MEDIA_REVIEW.md): one page of Tracks with an adverse finding or a decision. Changes nothing, and
+    reads or requests no audio."""
+    denied = _require_track_manager(request)
+    if denied is not None:
+        return denied
+    from library.services import media_review
+    get = request.GET.get
+    state, finding, sort = get("state") or media_review.NEEDS_REVIEW, get("finding") or "", get("sort") or "next_air"
+    category, page, ready = get("category") or "", get("page") or "1", get("ready") or ""
+    listed = {*media_review.FINDINGS, "not_inspected"} - {"flac_mismatch"}
+    if state not in media_review.STATES or sort not in media_review.SORTS or finding and finding not in listed \
+            or ready not in ("", "yes", "no") or not page.isdecimal() or len(page) > 9 \
+            or category and (not category.isdecimal() or len(category) > 9):
+        return JsonResponse({"error": "Unknown filter"}, status=400)
+    return JsonResponse(media_review.listing(
+        state=state, finding=finding, category=int(category) if category else None, ready=ready,
+        format=get("format") or "", q=(get("q") or "").strip()[:100], sort=sort, page=int(page)))
+
+
+@require_http_methods(["GET", "POST"])
+def api_track_review(request, pk):
+    """The review of one Track's media, and an operator's decision about it (library.manage_tracks). A Contributor may see
+    the state of their own upload, without who decided and why."""
+    from library.middleware import user_is_contributor
+    from library.services import media_review
+
+    if request.method == "GET" and user_is_contributor(request.user) \
+            and Track.objects.filter(pk=pk, uploaded_by=request.user).exists():
+        return JsonResponse(media_review.contributor_view(pk))
+    denied = _require_track_manager(request)
+    if denied is not None:
+        return denied
+    if request.method == "GET":
+        data = media_review.describe(pk)
+        return JsonResponse(data) if data else JsonResponse({"error": "The Track no longer exists."}, status=404)
+    body = _optional_json(request)
+    if body is None or not isinstance(body.get("token"), str):
+        return JsonResponse({"error": "Invalid request"}, status=400)
+    try:
+        if body.get("action") == "confirm_same_file":
+            return JsonResponse(media_review.confirm_same_file(pk, user=request.user, token=body["token"]))
+        return JsonResponse(media_review.decide(
+            pk, body.get("action"), user=request.user, token=body["token"], reason=body.get("reason") or "",
+            need=body.get("need") or "", ready=body.get("ready2air")))
+    except media_review.Refused as exc:
+        return JsonResponse({"error": str(exc)}, status=exc.status)
+
+
+@require_http_methods(["POST"])
+def api_track_playback_check(request, pk):
+    """Ask the background analyzer whether the on-air decoder plays this file. Nothing about the Track is changed."""
+    denied = _require_track_manager(request)
+    if denied is not None:
+        return denied
+    from library.services import media_review, playback_checks
+    track = get_object_or_404(Track, pk=pk)
+    playback_checks.request(track, request.user)
+    return JsonResponse(media_review.describe(pk), status=202)
 
 
 @require_http_methods(["GET"])
@@ -2719,6 +2787,8 @@ def api_track_detail(request, pk):
             is_own_upload = (
                 track.uploaded_by_id == request.user.id
                 and track.ready2air is False
+                # An operator who reviewed it (a hold also switches Ready to Air off) decides what becomes of it.
+                and not track.media_reviews.exists()
             )
             if request.method == "DELETE" and not is_own_upload:
                 return JsonResponse({"error": "You can only delete your own not-yet-approved uploads."}, status=403)
@@ -2964,6 +3034,9 @@ def api_track_detail(request, pk):
             if locked.category_id != current["category_id"]:
                 raise media_relocation.Stop(media_relocation.STALE, (
                     "The Track's category changed while this edit was being saved. Reload the page and try again."))
+            held = _keep_hold(track, locked.ready2air, body)
+            if held:
+                raise media_relocation.Stop(media_relocation.REFUSED, held)
             # This authority call takes the same row lock re-entrantly and performs the definitive
             # revision/confirmation checks before the first filesystem side effect.
             if marker_edits:
@@ -3003,13 +3076,18 @@ def api_track_detail(request, pk):
 
         try:
             with transaction.atomic(durable=True):
-                locked_track = Track.objects.select_for_update().only("filepath", "category_id").get(pk=track.pk)
+                locked_track = Track.objects.select_for_update().only(
+                    "filepath", "category_id", "ready2air").get(pk=track.pk)
                 transaction.on_commit(_committed)
                 if locked_track.category_id != current["category_id"]:
                     # Decided above that no file moves; a concurrent category change would make that wrong.
                     transaction.set_rollback(True)
                     return JsonResponse({"error": "The Track's category changed while this edit was being saved. "
                                                   "Reload the page and try again."}, status=409)
+                held = _keep_hold(track, locked_track.ready2air, body)
+                if held:
+                    transaction.set_rollback(True)
+                    return JsonResponse({"error": held, "held": True}, status=409)
                 # The locked row, not the preliminary request snapshot, owns the current source path.
                 track.filepath = locked_track.filepath
                 # This authority call takes the same row lock re-entrantly and performs the definitive
@@ -3043,6 +3121,17 @@ def api_track_detail(request, pk):
 
     track.refresh_from_db()
     return JsonResponse(_track_to_dict(track))
+
+
+def _keep_hold(track, stored, body):
+    """Under the Track's row lock: an edit from a page opened before a hold must not undo it. Returns the refusal, or None."""
+    from library.services import media_review
+    if track.ready2air and not stored:
+        if "ready2air" not in body:
+            track.ready2air = False                      # not part of this edit, only read before the hold
+            return None
+        return media_review.approval_refusal(track.pk)
+    return None
 
 
 #: Track Detail's relocation transaction: all its lock waits together (path locks, then the Track row).
@@ -3374,7 +3463,9 @@ def api_track_write_metadata(request, pk):
         if field in body:
             setattr(track, field, body[field])
 
-    track.save()
+    # Only what this edits: the row was read before the file was written, and a hold may have come since.
+    track.save(update_fields=["title", "artist", "album", "genre", "year", "composer", "publisher", "record_label",
+                              "comments", "updated_at"])
     track.refresh_from_db()
 
     result = _track_to_dict(track)
@@ -5496,6 +5587,13 @@ def api_track_audio(request, pk):
         source.close()
         return JsonResponse({"error": "File not found on disk"}, status=404)
     file_size = real_size - skip
+    # Media review: the audition is of the file the page describes, or there is none. Checked on the open file, for each part.
+    revision = request.GET.get("revision")
+    if revision is not None:
+        from library.services import audio_identity, media_review
+        if revision != media_review.revision_token(audio_identity.stat_source_fd(source.fileno(), track.filepath)):
+            source.close()
+            return JsonResponse({"error": "The file changed since this page showed it."}, status=409)
 
     # Django's own FileResponse does NOT implement HTTP Range support
     # (confirmed by reading django/http/response.py directly -- no Range

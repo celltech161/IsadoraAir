@@ -685,6 +685,11 @@ def _plan(track, ops, targets: _Targets, *, current_additional, current_holidays
             if current == new:
                 plan.unchanged.add(op.field)
                 continue
+            if op.field == "ready2air" and new:
+                from library.services import media_review
+                plan.refusal = media_review.approval_refusal(track.pk) or plan.refusal
+                if plan.refusal:
+                    return plan
             change(op.field, op.field, new, _display(spec.kind, current), _display(spec.kind, new))
 
     if related_op is not None:
@@ -946,7 +951,7 @@ def preview(selection: Selection, ops, *, user, previews, file_location=METADATA
         summary.setdefault(op.field, {"label": FIELDS[op.field].label if op.field in FIELDS
                                       else MEMBERSHIPS[op.field], "change": 0, "unchanged": 0})
     changing, unchanged, folder_stays = 0, 0, 0
-    refusals, samples, tracks = [], [], {}
+    refusals, samples, tracks, approving = [], [], {}, []
     for track in _track_rows(selection.ids):
         state = edit_state(track, additional.get(track.pk, set()), holidays.get(track.pk, set()))
         plan = _plan(track, ops, targets, current_additional=additional.get(track.pk, set()),
@@ -971,10 +976,13 @@ def preview(selection: Selection, ops, *, user, previews, file_location=METADATA
             continue
         tracks[str(track.pk)] = [state, "move", move["from"], move["to"], move["witness"]] if move else [state, "change"]
         changing += 1
+        if plan.columns.get("ready2air"):
+            approving.append(track.pk)
         folder_stays += plan.folder_stays if mover is None else 0
         if len(samples) < SAMPLE_SIZE:
             samples.append({"id": track.pk, "title": title, "artist": artist, "changes": plan.changes})
-    warnings = []
+    from library.services import media_review
+    warnings = media_review.approval_warnings(approving) if approving else []
     if folder_stays:
         warnings.append(
             f"{folder_stays} Track file(s) will stay in their current category folder: a bulk primary-category "

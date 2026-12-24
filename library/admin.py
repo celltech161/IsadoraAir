@@ -38,6 +38,7 @@ from .models import (
     LogFillConfig,
     LogItem,
     MediaPlaybackIncident,
+    MediaReview,
     NavMenuItem,
     PlayEvent,
     PlayEventSegment,
@@ -456,7 +457,16 @@ class HolidayAdmin(admin.ModelAdmin):
 
 @admin.action(description="Mark selected tracks as ready to air")
 def mark_ready2air(modeladmin, request, queryset):
-    queryset.update(ready2air=True)
+    from library.services import media_review
+    with transaction.atomic():
+        rows = Track.objects.select_for_update().filter(pk__in=list(queryset.values_list("pk", flat=True)))
+        ids = set(rows.filter(ready2air=False).values_list("pk", flat=True))
+        held = media_review.held_among(ids)
+        Track.objects.filter(pk__in=ids - held).update(ready2air=True)
+    if held:
+        messages.warning(request, f"{len(held)} Track(s) not marked: " + media_review.HELD_REFUSAL)
+    for text in media_review.approval_warnings(ids - held):
+        messages.warning(request, text)
 
 @admin.action(description="Mark selected tracks as NOT ready to air")
 def mark_not_ready2air(modeladmin, request, queryset):
@@ -549,6 +559,26 @@ class TrackAdmin(admin.ModelAdmin):
         url = reverse("library:api-track-audio", args=[obj.pk])
         return format_html('<audio controls preload="none" src="{}"></audio>', url)
 
+    def save_model(self, request, obj, form, change):
+        # Also the list's own checkboxes. A hold stays until it is released in Media review.
+        from library.services import media_review
+        with transaction.atomic():
+            stored = Track.objects.select_for_update().filter(pk=obj.pk).values_list("ready2air", flat=True).first()
+            if change and obj.ready2air and stored is False:
+                refusal = media_review.approval_refusal(obj.pk)
+                if refusal:
+                    obj.ready2air = False
+                    messages.warning(request, f"Ready to Air was not switched on for “{obj}”. {refusal}")
+                else:
+                    for text in media_review.approval_warnings([obj.pk]):
+                        messages.warning(request, text)
+            super().save_model(request, obj, form, change)
+
+    def get_deleted_objects(self, objs, request):
+        # The review history is read-only in Admin, and goes with its Track all the same.
+        to_delete, counts, perms_needed, protected = super().get_deleted_objects(objs, request)
+        return to_delete, counts, set(perms_needed) - {MediaReview._meta.verbose_name}, protected
+
     def delete_model(self, request, obj):
         # Single-object delete (after Django's own confirmation page).
         from library.services.track_deletion import delete_track
@@ -578,6 +608,25 @@ class TrackAdmin(admin.ModelAdmin):
                 f"({type(exc).__name__}); operator cleanup is required.",
             ),
         )
+
+
+@admin.register(MediaReview)
+class MediaReviewAdmin(admin.ModelAdmin):
+    """The permanent history of media review decisions. They are made in Library Reconciliation and Track Detail."""
+    list_display = ["created_at", "track", "decision", "need", "reviewer_name", "reason", "current"]
+    list_filter = ["decision", "current", "need"]
+    search_fields = ["track__title", "reviewer_name", "reason"]
+    list_select_related = ["track__artist"]
+    date_hierarchy = "created_at"
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 class RotationSlotInline(SortableTabularInline):
