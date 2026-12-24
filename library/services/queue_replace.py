@@ -37,6 +37,7 @@ from django.db import OperationalError, connection, transaction
 from django.utils import timezone
 
 from library.models import LogItem, PlaylistLog, Track
+from library.services import media_holds
 from library.services.hour_refill_causality import record_queue_swap
 
 ENGINE_STATE_PATH = Path("/run/isadoraair/engine_state.json")
@@ -71,6 +72,7 @@ REASONS = {
     "request_reserved": (409, "That slot is reserved for a listener's song request and cannot be swapped."),
     "contended": (409, "The queue is being updated by the engine right now. Try again."),
     "track_not_found": (404, "The chosen replacement track no longer exists."),
+    "track_held": (422, media_holds.REFUSAL),
     "track_ineligible": (422, "The chosen replacement is not ready to air (not a ready, music track with "
                               "a media file)."),
 }
@@ -218,6 +220,8 @@ def replace_upcoming_item(*, item_id, expected_track_id, track_id, engine_instan
                 return ReplaceOutcome(False, "not_replaceable")
             if SongRequest.objects.filter(log_item_id=item.id, status="scheduled").exists():
                 return ReplaceOutcome(False, "request_reserved")
+            if media_holds.is_held(track.pk):
+                return ReplaceOutcome(False, "track_held")
             if not track_is_available(track):
                 return ReplaceOutcome(False, "track_ineligible")
             previous = item.track_id

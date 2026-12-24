@@ -682,6 +682,9 @@ async function doSwap(trackId) {
     const data = await resp.json();
     closeSwapModal();
     renderLog(data);
+  } else {
+    const data = await resp.json().catch(() => ({}));
+    alert(data.error || 'The track could not be swapped.');
   }
 }
 

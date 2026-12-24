@@ -71,7 +71,7 @@ from library.services.remote_dj_stats import (
 from library.services.remote_dj_quality import RemoteDJQualityTracker
 from library.services import audio_recovery
 from library.services import dst_fallback
-from library.services import media_publication, playout_end, wx_alert_playout
+from library.services import media_holds, media_publication, playout_end, wx_alert_playout
 from library.services import deck_fade
 from library.services.fade_to_stop import FadeToStopTransport
 from library.services import fade_to_stop_identity
@@ -926,6 +926,8 @@ CACHE_WARM_LEAD_SECONDS = 3.0
 # consecutive contended attempts for the same occurrence it is skipped with an error event.
 CLAIM_CONTENDED = object()
 CLAIM_CONTENTION_MAX_ATTEMPTS = 8
+# Occurrences this process has opened, remembered so that a later hold does not reach them (_note_occurrence_opened).
+OPENED_OCCURRENCES_KEPT = 256
 CLAIM_CONTENTION_RETRY_MS = 300
 _TRANSIENT_LOCK_SQLSTATES = frozenset({"55P03", "40P01"})   # lock_not_available, deadlock_detected
 SILENCE_PRIME_SECONDS = 0.3
@@ -1164,6 +1166,9 @@ def _log_item_playable(log_item):
     track = log_item.track
     if track is None:
         return False, "track deleted from library (FK set NULL)"
+    # An operator's hold, as last read for the whole queue (_mark_holds): no query here. The claim decides.
+    if getattr(log_item, "media_hold", False) is True:
+        return False, media_holds.REASON
     # Spoken projection (C2B): only a Track carrying a reserved projected
     # filename -- a database-free test -- is inspected here; every ordinary
     # Track keeps exactly the legacy checks below, with no query.  This runs
@@ -1386,6 +1391,8 @@ def _require_deck_open_authority(method):
                 on_scheduled_event=on_scheduled_event,
                 reopen=reopen,
             )
+            if deck is not None:
+                self._note_occurrence_opened(log_item)
             if guarded and deck is not None and not getattr(deck, "start_failed", False) \
                     and _publication_fence_logged_pid != pid:
                 _publication_fence_logged_pid = pid
@@ -5744,7 +5751,7 @@ class PlaybackEngine(FadeToStopTransport):
                     )
                     .first()
                 )
-                if hinted_item is not None and _log_item_playable(hinted_item)[0]:
+                if hinted_item is not None and _log_item_playable(*self._mark_holds([hinted_item]))[0]:
                     return hinted_item.playlist_log, "resume_hint"
 
             candidate = (
@@ -5761,7 +5768,7 @@ class PlaybackEngine(FadeToStopTransport):
             future_items = candidate.items.filter(
                 played_at__isnull=True
             ).select_related("track").order_by("position")
-            if any(_log_item_playable(item)[0] for item in future_items):
+            if any(_log_item_playable(item)[0] for item in self._mark_holds(list(future_items))):
                 return candidate, "remaining_unplayed_items"
         except Exception as exc:
             print(f"Startup continuation fallback inspection failed (non-fatal): {exc}")
@@ -5794,7 +5801,7 @@ class PlaybackEngine(FadeToStopTransport):
         # persisted item before poison filtering, which only shapes the
         # playable queue (a poisoned occurrence is skipped, never rescheduled).
         self._remember_persisted_boundary(log, persisted)
-        return log, self._apply_poison_skip(persisted)
+        return log, self._mark_holds(self._apply_poison_skip(persisted))
 
     @staticmethod
     def _remember_persisted_boundary(log, persisted_items):
@@ -6779,6 +6786,8 @@ class PlaybackEngine(FadeToStopTransport):
                 # so it contributes zero real airtime. Same reason
                 # _get_upcoming_preview filters these out of the UI queue.
                 continue
+            if getattr(item, "media_hold", False) is True:
+                continue  # will be passed over as well
             runway += effective_airtime_seconds(track)
         return runway
 
@@ -7313,7 +7322,7 @@ class PlaybackEngine(FadeToStopTransport):
             if self._occurrence_handed_out(item):
                 self._queue_cursor += 1  # r0135: aired or on a deck -- never a next occurrence
                 continue
-            playable, reason = _log_item_playable(item)
+            playable, reason = self._queue_row_playable(item)
             if playable:
                 return item
             print(f"  Skipping log item id={item.id} pos={item.position}: {reason}")
@@ -7454,7 +7463,7 @@ class PlaybackEngine(FadeToStopTransport):
                 continue
             if self._occurrence_handed_out(item):
                 continue  # r0135: aired or on a deck -- the cursor alone never re-authorizes it
-            playable, reason = _log_item_playable(item)
+            playable, reason = self._queue_row_playable(item)
             if playable:
                 return item, False
             print(f"  Skipping log item id={item.id} pos={item.position}: {reason}")
@@ -7487,6 +7496,61 @@ class PlaybackEngine(FadeToStopTransport):
                 recorder.offer(evidence)
         except Exception:  # noqa: BLE001 -- evidence must never touch playout
             recorder.note_snapshot_error()
+
+    # ------------------------------------------------------------------
+    # Operator holds (R10-C, docs/MEDIA_REVIEW.md). A hold keeps a file from being LOADED. The binding check is in
+    # _claim_playback_occurrence; the marks read with every queue reload only spare the walk rows it would refuse, and keep
+    # the preview, the runway and Hour Refill honest. An occurrence whose file this process has opened once is past the
+    # check for good: seek, pause, resume, fallback and retry reopen it whatever was decided since.
+    # ------------------------------------------------------------------
+    def _mark_holds(self, items):
+        """Mark the rows whose Track is held: one query for all of them. If it fails, none is marked."""
+        try:
+            held = media_holds.held_among(getattr(item, "track_id", None) for item in items)
+            for item in items:
+                item.media_hold = getattr(item, "track_id", None) in held
+        except Exception as exc:  # noqa: BLE001 -- advisory; the claim decides
+            print(f"  Holds could not be read for the queue (non-fatal): {exc!r}")
+        return items
+
+    def _queue_row_playable(self, item):
+        """_log_item_playable for the row at the cursor. A mark can be some seconds old, so before a row is passed over for
+        a hold, the database is asked: it may have been released, or the row swapped to another Track."""
+        playable, reason = _log_item_playable(item)
+        if playable or reason != media_holds.REASON:
+            return playable, reason
+        try:
+            _close_old_connections()
+            track_id = LogItem.objects.filter(pk=item.id).values_list("track_id", flat=True).first()
+            if track_id is None or media_holds.is_held(track_id):
+                return False, reason
+        except Exception as exc:  # noqa: BLE001 -- keep what was read last
+            print(f"  Hold of log item id={item.id} could not be read again: {exc!r}")
+            return False, reason
+        item.media_hold = False
+        return _log_item_playable(item)
+
+    def _note_occurrence_opened(self, log_item):
+        opened = self.__dict__.setdefault("_opened_occurrences", {})
+        opened[(log_item.id, getattr(log_item.track, "id", None))] = True
+        while len(opened) > OPENED_OCCURRENCES_KEPT:
+            del opened[next(iter(opened))]
+
+    def _report_held_occurrence(self, item, title):
+        emit_event(
+            category="engine", level="warning", title=title,
+            detail={"log_item_id": item.id, "playlist_log_id": item.playlist_log_id, "track_id": item.track_id,
+                    "position": item.position, "reason": media_holds.REASON},
+            dedupe_key=f"engine|skip|item={item.id}",
+        )
+
+    def _pass_over_held(self, item, is_forced):
+        """The claim refused ``item``: the hold is newer than the marks. It was not claimed and does not count as played."""
+        print(f"  Skipping log item id={item.id} pos={item.position}: {media_holds.REASON}")
+        self._report_held_occurrence(item, f"Skipped log item at pos {item.position}")
+        if not is_forced:
+            self._offer_automatic_skip_evidence(item, media_holds.REASON)
+        self._mark_holds(self.log_items)        # so that others held at the same time are passed over in the walk
 
     def _get_upcoming_preview(self):
         """Every remaining item in the current hour's log — however many
@@ -7626,6 +7690,8 @@ class PlaybackEngine(FadeToStopTransport):
             # original hand-out (D14 role), not the forced re-hand-out's.
             self._vtt_selection = dict(held_selection)
         deck = self._create_deck(slot, log_item)
+        if self.__dict__.pop("_hold_refused_item_id", None) == log_item.id and deck is None:
+            self._pass_over_held(log_item, is_forced)
         claim_contended = deck is None and self.__dict__.pop("_claim_contended_item_id", None) == log_item.id
         if claim_contended:
             # The claim could not take the row lock in time: a transient conflict, never a
@@ -8159,6 +8225,13 @@ class PlaybackEngine(FadeToStopTransport):
                     log_item.track = adopted
                     log_item.track_title = locked.track_title
                     log_item.track_artist = locked.track_artist
+                # The one binding check of an operator's hold. A decision that is committed when this statement runs
+                # keeps the file from being loaded; a later one finds this occurrence claimed and lets it play.
+                if (locked.id, locked.track_id) not in self.__dict__.get("_opened_occurrences", ()) \
+                        and media_holds.is_held(locked.track_id):
+                    print(f"  Occurrence log_item={log_item.id} is not loaded: {media_holds.REASON}")
+                    self._hold_refused_item_id = log_item.id
+                    return False
                 if locked.playback_claimed_at is None:
                     locked.playback_claimed_at = timezone.now()
                     locked.save(update_fields=["playback_claimed_at"])
@@ -10131,9 +10204,12 @@ class PlaybackEngine(FadeToStopTransport):
                     "but has no authoritative air-start evidence"
                 )
                 return
+            self._mark_holds([item])            # a restart loads the file again, so a hold counts
             playable, reason = _log_item_playable(item)
             if not playable:
                 print(f"  Resume state rejected: {reason}")
+                if reason == media_holds.REASON:
+                    self._report_held_occurrence(item, "Interrupted Track not resumed: it is on hold")
                 return
 
             saved_position = candidate.get(
@@ -10426,6 +10502,21 @@ class PlaybackEngine(FadeToStopTransport):
             out.append({"cart_id": cart_id, "elapsed_seconds": round(elapsed, 1)})
         return out
 
+    def _fx_file_held(self, cart):
+        """Whether the cart plays the file of a held Track. A cart is not a queue row, so this is its only check."""
+        try:
+            held = media_holds.is_held_file(cart.filepath)
+        except Exception as exc:  # noqa: BLE001 -- as when the cart itself cannot be read
+            print(f"  fx_fire: hold of cart {cart.id} could not be read: {exc!r}")
+            return True
+        if held:
+            print(f"  fx_fire: cart {cart.id} not played: {media_holds.REASON}")
+            emit_event(
+                category="engine", level="warning", title=f"FX cart not played: {cart.name}"[:200],
+                detail={"cart_id": cart.id, "reason": media_holds.REASON}, dedupe_key=f"engine|fx-held|{cart.id}",
+            )
+        return held
+
     def _fx_fire(self, cart_id):
         """Play one FXCart. Honors retrigger_mode + polyphony cap. Returns
         True if a new fire was started, False otherwise (dropped by cap
@@ -10450,9 +10541,11 @@ class PlaybackEngine(FadeToStopTransport):
         # toggle.
         existing = self._fx_fires_for_cart(cart_id)
         mode = cart.retrigger_mode
+        if existing and mode == "ignore":
+            return False
+        if not (existing and mode == "stop") and self._fx_file_held(cart):
+            return False                # nothing new starts, and a fire in progress is not cut off
         if existing:
-            if mode == "ignore":
-                return False
             for fire_id in existing:
                 self._fx_stop(fire_id)
             if mode == "stop":
@@ -14575,7 +14668,7 @@ class PlaybackEngine(FadeToStopTransport):
         else:
             category = Category.objects.get(code=category_code)
             track = (
-                Track.objects.filter(category=category, ready2air=True)
+                media_holds.without_held(Track.objects.filter(category=category, ready2air=True))
                 .select_related("artist")
                 .first()
             )
@@ -15024,6 +15117,7 @@ class PlaybackEngine(FadeToStopTransport):
         # _next_queue_item's own playability check (reached when the
         # forced song is popped) discover the problem and skip it --
         # exactly the orphaned-intro case this function exists to prevent.
+        self._mark_holds([req.log_item])
         playable, reason = _log_item_playable(req.log_item)
         if not playable:
             print(f"  Dedication follow-up unplayable for intro_item={intro_item.id}: {reason}")
@@ -19394,14 +19488,14 @@ class PlaybackEngine(FadeToStopTransport):
         # [P0] 1.8 defense-in-depth -- the ~3s reload MUST NOT reintroduce
         # a poison-guarded item that the previous cycle already filtered.
         # See _apply_poison_skip's docstring and PoisonMarkerCrossRestartTests.
-        fresh_items = self._apply_poison_skip(list(
+        fresh_items = self._mark_holds(self._apply_poison_skip(list(
             self.current_log.items
             .select_related(
                 "track", "track__artist", "track__album", "track__category", "track__category__kind",
                 "category", "category__kind",  # LogItem's own category, read directly by dedication logic
             )
             .order_by("position")
-        ))
+        )))
         occupied_ids = {d.log_item.id for d in self.decks.values() if d}
 
         if occupied_ids:

@@ -719,15 +719,28 @@ class MarkerTests(_Station):
         self.assertEqual((page["audio_verified"], page["cue_marker_review"][NEXT]["display"]), (True, "locked_other_audio"))
         self.assertEqual(Track.objects.get(pk=track.pk).next_start_seconds, value)
 
-    def test_a_calculated_cue_out_is_stored_shown_and_not_used_on_air(self):
+    def test_a_cue_out_is_used_on_air_whoever_decided_it(self):
         track = self.analyzed(self.quiet_end())
-        self.assertAlmostEqual(track.cue_out_seconds, 6.05, delta=0.1)
-        self.assertIsNone(self.on_air(track)[0])
-        self.assertTrue(self.page(track)["cue_out"]["not_on_air"])
+        value = track.cue_out_seconds
+        self.assertAlmostEqual(value, 6.05, delta=0.1)
+        self.assertEqual(self.on_air(track)[0], value)
         self.assertTrue(self.cues(track, approve=[OUT])["ok"])                 # approved
-        self.assertIsNone(self.on_air(track)[0])
+        self.assertEqual(self.on_air(track)[0], value)
         self.assertTrue(self.cues(track, unlock=[OUT])["ok"])                  # and released again
-        self.assertIsNone(self.on_air(track)[0])
+        self.assertEqual(self.on_air(track)[0], value)
+
+    def test_and_not_once_the_audio_is_another(self):
+        for approved in (False, True):
+            track = self.analyzed(self.quiet_end(f"{approved}.mp3"))
+            if approved:
+                self.assertTrue(self.cues(track, approve=[OUT])["ok"])
+            path = Path(track.filepath)
+            self.assertIsNotNone(self.on_air(track)[0])
+            path.write_bytes((self.folder / "lyrics3v2.mp3").read_bytes())         # range-verified audio, too, but another
+            self.assertIsNone(self.on_air(track)[0])
+            self.post(track)
+            self.run_worker()
+            self.assertIsNone(self.on_air(track)[0])
 
     def test_taking_it_over_while_nothing_identifies_the_audio_does_not_put_it_on_air(self):
         """Without the range revision such a lock would count as an operator's decision for unknown audio."""
@@ -747,22 +760,20 @@ class MarkerTests(_Station):
             self.assertIsNone(self.on_air(track)[0])
 
     def test_an_operators_earlier_cue_out_keeps_its_behavior(self):
-        """Locked before the audio was ever identified: in use on air under r0181, and still."""
+        """Locked before the audio was ever identified: in use on air under r0181, and still. An approval ties it to the audio."""
         track = self.quiet_end()
         cue_markers.operator_edit(track.pk, expected_revision=track.cue_marker_revision, user=self.user, values={OUT: 6.5})
         self.assertEqual(self.on_air(track)[0], 6.5)
         row = self.analyzed(track)
         entry = row.cue_marker_state[OUT]
         self.assertEqual((row.cue_out_seconds, self.on_air(track)[0], entry["audio_revision"]), (6.5, 6.5, None))
-        for body in ({"approve": [OUT]}, {"action": "lock_all"}):              # nor does a click end it silently
-            self.cues(track, **body)
-            self.assertEqual((Track.objects.get(pk=track.pk).cue_marker_state[OUT], self.on_air(track)[0]), (entry, 6.5))
-        self.assertNotIn("not_on_air", self.page(track)["cue_out"])
+        self.cues(track, approve=[OUT])
+        self.assertTrue(Track.objects.get(pk=track.pk).cue_marker_state[OUT]["audio_revision"].startswith("range:"))
+        self.assertEqual(self.on_air(track)[0], 6.5)
         revision = Track.objects.get(pk=track.pk).cue_marker_revision          # a new value is a new decision
         cue_markers.operator_edit(track.pk, expected_revision=revision, user=self.user, values={OUT: 7.0},
                                   audio_revision=waveform_cache.measured_audio_revision(row))
-        self.assertIsNone(self.on_air(track)[0])
-        self.assertTrue(self.page(track)["cue_out"]["not_on_air"])
+        self.assertEqual(self.on_air(track)[0], 7.0)
 
     def test_play_to_the_end_still_means_that(self):
         track = self.quiet_end()
@@ -827,5 +838,5 @@ class StrictConsumerTests(_Station):
                     users.add(str(path.relative_to(root)))
         self.assertEqual(users, {f"library/services/{name}.py" for name in (
             "analysis_jobs", "analysis_worker", "audio_identity", "cue_markers", "media_review", "native_flac",
-            "range_analysis", "waveform_cache")} | {
+            "playout_end", "range_analysis", "waveform_cache")} | {
             "library/views.py", "library/management/commands/analyze_tracks.py"})

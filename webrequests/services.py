@@ -16,6 +16,7 @@ from isadoraair.announcements import (
 )
 from isadoraair.tts.errors import TTSConfigurationError
 from library.models import LogItem, PlaylistLog, RecencyConfig, Track
+from library.services import media_holds
 from library.services.log_builder import get_recent_exclusions, get_separation
 from library.services.hour_refill_causality import (
     record_request_substitution_cause,
@@ -208,8 +209,8 @@ def estimate_air_time(log_item):
 
 def track_is_available(track):
     """Ready to air right now, independent of recency: deleted,
-    ready2air flipped off, recategorized out of music, or its file gone
-    are permanent-until-fixed problems -- unlike recency, which is
+    ready2air flipped off, recategorized out of music, its file gone, or
+    an operator's hold are permanent-until-fixed problems -- unlike recency, which is
     temporary and time-shifting and shouldn't invalidate an
     already-committed schedule slot the same way. Factored out of
     is_track_eligible_at's first three checks so both real scheduling
@@ -219,7 +220,7 @@ def track_is_available(track):
         return False
     if track.category_id is None or track.category.kind.code != "music":
         return False
-    return bool(track.filepath) and Path(track.filepath).is_file()
+    return bool(track.filepath) and Path(track.filepath).is_file() and not media_holds.is_held(track.pk)
 
 
 def is_track_eligible_at(track, target_datetime, recency_cfg):

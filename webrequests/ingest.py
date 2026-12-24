@@ -22,6 +22,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from library.models import Track
+from library.services import media_holds
 from monitoring.models import SystemEvent, emit_event
 from webrequests.models import SongRequest, WebRequestConfig
 
@@ -258,11 +259,11 @@ def ingest_pending_items(items):
     normalised = [_normalise_pending_item(item, index) for index, item in enumerate(items)]
     eligible_tracks = {
         track.id: track
-        for track in Track.objects.filter(
+        for track in media_holds.without_held(Track.objects.filter(
             id__in={item["track_id"] for item in normalised},
             category__kind__code="music",
             ready2air=True,
-        )
+        ))
     }
     now = timezone.now()
     created_count = 0
@@ -294,7 +295,7 @@ def build_catalog_payload(cfg=None):
     cfg = cfg or WebRequestConfig.load()
     open_slots = set(cfg.open_slots)
     tracks = (
-        Track.objects.filter(category__kind__code="music", ready2air=True)
+        media_holds.without_held(Track.objects.filter(category__kind__code="music", ready2air=True))
         .select_related("artist", "album")
         .only("id", "title", "artist__name", "album__title", "duration_seconds")
     )

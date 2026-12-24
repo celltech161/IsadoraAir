@@ -51,7 +51,9 @@ def _position(value):
 def verdict(track, *, current_revision) -> tuple[float | None, str]:
     """``(seconds, "")`` if playout may end this freshly read Track at its Cue Out, else ``(None, why not)``.
 
-    ``current_revision()`` gives the decoded-audio revision of the Track's present file, or None if nothing proves it."""
+    ``current_revision()`` gives the decoded-audio revision of the Track's present file, or None if nothing proves it. It may be a
+    ``range:...`` revision (docs/RANGE_ANALYSIS.md): the marker must then name the same one. That proves which audio the
+    marker was measured on, never that the recording is complete."""
     from library.services import cue_markers as cm
 
     end = _position(getattr(track, cm.CUE_OUT))
@@ -88,7 +90,7 @@ def resolve(track) -> tuple[float | None, str]:
     fresh = Track._base_manager.filter(pk=track.pk).first()
     if fresh is None or fresh.filepath != track.filepath:
         return None, "the Track was removed or moved"
-    end, reason = verdict(fresh, current_revision=lambda: waveform_cache.current_audio_revision(fresh))
+    end, reason = verdict(fresh, current_revision=lambda: waveform_cache.measured_audio_revision(fresh))
     queued = _position(track.next_start_seconds)
     if end is not None and queued is not None and queued > end:
         return None, "the queued Next Start lies behind its Cue Out"

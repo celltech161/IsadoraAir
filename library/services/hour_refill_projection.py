@@ -108,6 +108,7 @@ class ItemTiming:
     duration: float | None
     claimed: bool
     played: bool
+    held: bool = False              # as the engine last read it: it will pass over the row
 
     def end_point(self):
         return self.next_start if self.next_start is not None else self.duration
@@ -172,7 +173,7 @@ class PlaybackWindowSnapshot:
         token only -- never a lock."""
         def item(it):
             return [it.log_item_id, it.playlist_log_id, it.position, it.track_id, it.category_id,
-                    it.claimed, it.played]
+                    it.claimed, it.played, *(["held"] if it.held else [])]
         payload = {
             "engine_instance": self.engine_instance,
             "log": [self.active_log_id, str(self.active_log_date), self.active_log_hour],
@@ -234,6 +235,7 @@ def _item_timing(item, errors, where):
         duration=duration,
         claimed=values["playback_claimed_at"] is not None,
         played=values["played_at"] is not None,
+        held=getattr(item, "media_hold", False) is True,
     )
 
 
@@ -388,7 +390,7 @@ def sequence_runway(elements, *, tail_successor_cue_in=None, allowance=TRANSITIO
 def committed_sequence(snapshot, live_deck):
     """(elements, skipped, problems): the live deck element, then forced
     items, then the queue from the cursor -- each LogItem at most once, the
-    deck's item never again, poison-guarded and deleted-Track ghosts
+    deck's item never again, poison-guarded, held and deleted-Track rows
     skipped as the engine skips them."""
     elements, skipped, problems = [], [], []
     seen = set()
@@ -408,6 +410,9 @@ def committed_sequence(snapshot, live_deck):
             continue
         if it.track_id is None:
             skipped.append((it.log_item_id, "track_deleted"))
+            continue
+        if it.held:
+            skipped.append((it.log_item_id, "media_hold"))
             continue
         problem = _timing_problem(it)
         if problem:

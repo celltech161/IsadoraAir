@@ -472,7 +472,7 @@ class HoldTests(_Review):
         data = self.look(track)
         self.assertEqual((data["state"], data["stale"]), ("held", True))
 
-    def test_what_a_hold_does_not_reach_is_named_and_left_alone(self):
+    def test_where_the_track_is_planned_is_named_and_no_row_is_changed(self):
         track = self.suspect()
         now = timezone.now()
         log = PlaylistLog.objects.create(date=now.date(), hour=1, status="approved")
@@ -486,11 +486,16 @@ class HoldTests(_Review):
         row.refresh_from_db()
         self.assertEqual((row.track_id, row.played_at, LogItem.objects.count()), (track.pk, None, 2))
 
-    def test_a_delivery_can_switch_it_on_again_and_the_page_says_so(self):
-        """The limit of this release: publishers do not know about holds yet."""
+    def test_no_delivery_switches_it_on_again(self):
         track = self.suspect()
         self.act(track, "hold", need="replace")
-        self.ready(track, True)
+        self.assertFalse(self.ready(track, True))
+        self.assertEqual(self.look(track)["held_but_ready"], False)
+
+    def test_a_program_of_the_older_release_still_can_and_the_page_says_so(self):
+        track = self.suspect()
+        self.act(track, "hold", need="replace")
+        Track._base_manager.filter(pk=track.pk).update(ready2air=True)
         data = self.look(track)
         self.assertEqual((data["state"], data["held_but_ready"]), ("held", True))
         self.assertEqual(self.act(track, "hold", need="replace").json()["ready2air"], False)

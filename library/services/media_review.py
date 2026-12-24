@@ -24,7 +24,8 @@ from django.utils import timezone
 
 from library.models import (LogItem, MediaPlaybackIncident, MediaReview, PlaylistItem, RotationSlot, Track,
                             TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck)
-from library.services import audio_identity, integrity_checks, library_audit, media_integrity, native_flac, waveform_cache
+from library.services import (audio_identity, integrity_checks, library_audit, media_holds, media_integrity, native_flac,
+                              waveform_cache)
 
 log = logging.getLogger(__name__)
 D, NEED = MediaReview.Decision, MediaReview.Need
@@ -254,7 +255,7 @@ def _decision(review) -> dict:
 
 
 def upcoming(track_id, limit=10) -> dict:
-    """Where a hold does not reach in this release: rows of hours that are already built, playlists and fixed slots."""
+    """Where the Track is already planned: rows of hours that are built, playlists and fixed slots. A hold passes over them."""
     rows = LogItem.objects.filter(track_id=track_id, played_at__isnull=True, playback_claimed_at__isnull=True,
                                   scheduled_time__gte=timezone.now()).order_by("scheduled_time")
     times = list(rows.values_list("scheduled_time", flat=True)[:limit + 1])
@@ -460,8 +461,7 @@ def _sha256(path, witness) -> str:
 # --------------------------------------------------------------- approval (Ready to Air)
 
 def held_among(track_ids) -> set:
-    return set(MediaReview.objects.filter(track_id__in=list(track_ids), current=True, decision=D.HELD)
-               .values_list("track_id", flat=True))
+    return media_holds.held_among(track_ids)
 
 
 HELD_REFUSAL = "On hold for repair or replacement. Release the hold in Media review first."

@@ -337,14 +337,15 @@ def validate(track, path=None) -> Verdict:
 
 
 def current_audio_revision(track) -> str | None:
-    """The decoded-audio revision of the Track's file, when a trusted cache establishes it (no decode). Strict only:
-    playout goes by this."""
+    """The decoded-audio revision of the Track's file, when a trusted cache establishes it (no decode). Strict
+    only."""
     verdict = validate(track)
     return audio_identity.revision(verdict.payload["audio_identity"]) if verdict.trusted else None
 
 
 def measured_audio_revision(track) -> str | None:
-    """The revision a cue-point edit or approval names: strict, or ``range:...`` from a range-verified cache."""
+    """The revision a cue-point edit or approval names and playout's Cue Out goes by: strict, or ``range:...`` from a
+    range-verified cache."""
     return measured_revision_of(validate(track))
 
 

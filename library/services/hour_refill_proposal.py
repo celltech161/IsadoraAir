@@ -248,7 +248,7 @@ def assess_placement(snapshot, request_ctx):
             "closer_forced" if row.log_item_id in forced_ids else
             "closer_request_slot" if row.log_item_id in request_ctx.request_item_ids else
             "closer_dedication_intro" if row.log_item_id in request_ctx.intro_item_ids else
-            "closer_unplayable" if row.track_id is None else None
+            "closer_unplayable" if row.track_id is None or row.held else None
         )
         if problem:
             return Placement(None, problem, anchor_log_item_id=anchor.log_item_id)

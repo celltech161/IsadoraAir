@@ -24,6 +24,7 @@ from library.models import (
     ScheduleProfileState,
     Track,
 )
+from library.services import media_holds
 from library.services.related_artists import track_identity_keys
 from library.services.schedule_resolution import resolve_schedule_segments
 
@@ -184,7 +185,7 @@ def _music_holiday_pool(chosen_holiday_codes, target_datetime):
     if target_datetime is not None:
         slot = target_datetime.weekday() * 24 + target_datetime.hour
         qs = qs.exclude(blocked_slots__contains=[slot])
-    return qs
+    return media_holds.without_held(qs)
 
 
 def get_active_schedule_profile():
@@ -240,7 +241,7 @@ def _tracks_for_category(category, target_datetime=None):
     if target_datetime is not None:
         slot = target_datetime.weekday() * 24 + target_datetime.hour
         qs = qs.exclude(blocked_slots__contains=[slot])
-    return qs
+    return media_holds.without_held(qs)
 
 
 def get_separation(category, recency_cfg):
@@ -1518,6 +1519,7 @@ class SegmentPlan:
     slots: list | None = None
     items: list | None = None
     empty: bool = False
+    held_track_ids: set = field(default_factory=set)     # of its fixed slots or items
     elapsed: bool = False          # window ended before a late start; never built or validated
 
     @property
@@ -1567,6 +1569,7 @@ class HourBuildContext:
     accumulated_seconds: float = 0.0
     scheduled_time_offset_seconds: float = 0.0
     rotation_walked: bool = False
+    held_track_ids: set = field(default_factory=set)     # of the segment being walked
 
     def record_pick(self, track, category):
         self.picks.append({
@@ -1744,6 +1747,13 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
             landing_error = abs(target_duration_seconds - accumulated_seconds)
             lookahead_engaged = landing_open = False
 
+        if slot.track_id in ctx.held_track_ids:
+            # An operator's hold: the slot is left out, nothing takes its place.
+            if observer is not None:
+                observer.on_held(slot.track, _slot_label(idx, slot.track.category))
+            idx += 1
+            continue
+
         if slot.track_id:
             # Direct track insert — the hybrid rotation/playlist ask.
             # Skips recency separation entirely on the way in, even for a
@@ -1896,10 +1906,15 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
 
 def _walk_playlist_segment(ctx, items, observer=None):
     """Append every explicit playlist item, in order. A Playlist is curated:
-    it is never truncated to fit a later boundary, and its tracks seed the
+    it is never truncated to fit a later boundary (only a Track on hold is left
+    out), and its tracks seed the
     shared exclusion state for any Rotation segment that follows."""
     for item in items:
         track = item.track
+        if item.track_id in ctx.held_track_ids:
+            if observer is not None:
+                observer.on_held(track, f"Playlist position {item.position + 1}")
+            continue
         if observer is not None:
             observer.on_pick(track, f"Playlist position {item.position + 1}")
         ctx.record_pick(track, track.category)
@@ -1940,15 +1955,23 @@ def _load_plan_source(plan):
             .select_related("category__kind", "track", "track__category__kind", "track__artist")
             .order_by("position")
         )
-        plan.empty = not plan.slots
-        return f"Rotation '{plan.name}' has no slots." if plan.empty else None
+        plan.held_track_ids = media_holds.held_among(slot.track_id for slot in plan.slots)
+        plan.empty = all(slot.track_id in plan.held_track_ids for slot in plan.slots)
+        return _empty_source_message(plan) if plan.empty else None
     plan.items = list(
         plan.source.items
         .select_related("track", "track__category", "track__artist")
         .order_by("position")
     )
-    plan.empty = not plan.items
-    return f"Playlist '{plan.name}' has no items." if plan.empty else None
+    plan.held_track_ids = media_holds.held_among(item.track_id for item in plan.items)
+    plan.empty = all(item.track_id in plan.held_track_ids for item in plan.items)
+    return _empty_source_message(plan) if plan.empty else None
+
+
+def _empty_source_message(plan):
+    noun = "slots" if plan.kind == "rotation" else "items"
+    why = f"only {noun} whose Tracks are on hold" if (plan.slots or plan.items) else f"no {noun}"
+    return f"{plan.kind.capitalize()} '{plan.name}' has {why}."
 
 
 def _plan_hour(target_date, hour, plans, target_duration_seconds, observer=None):
@@ -2025,6 +2048,7 @@ def _plan_hour(target_date, hour, plans, target_duration_seconds, observer=None)
         # Playlist or a track that ran past the boundary) is delayed, never
         # skipped and never hard-cut.
         record["delay_seconds"] = max(0.0, ctx.accumulated_seconds - max(nominal_start, 0.0))
+        ctx.held_track_ids = plan.held_track_ids
         if plan.kind == "rotation":
             _walk_rotation_segment(ctx, plan.slots, end, observer)
         else:
@@ -2344,11 +2368,11 @@ class _PreviewObserver:
         _describe_track_issues(track, label, self.issues)
 
     def on_empty_source(self, plan):
-        noun = "slots" if plan.kind == "rotation" else "items"
-        self.issues.append({
-            "severity": "error",
-            "message": f"{plan.kind.capitalize()} '{plan.name}' has no {noun}.",
-        })
+        self.issues.append({"severity": "error", "message": _empty_source_message(plan)})
+
+    def on_held(self, track, label):
+        name = f"{track.artist.name if track.artist_id else 'Unknown'} - {track.title}"
+        self.issues.append({"severity": "warning", "message": f"{label}: '{name}' is on hold and is left out."})
 
     def on_pool_exhausted(self, idx, category):
         pool_size = _tracks_for_category(category, target_datetime=self.target_datetime).count()

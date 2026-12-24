@@ -1,0 +1,63 @@
+"""Whether an operator holds a Track (docs/MEDIA_REVIEW.md, "What a hold does"): the only place that decides it.
+
+A hold is the Track's current ``MediaReview`` with the decision ``held``. Only an operator opens or ends one. It keeps the
+Track from being chosen, inserted or loaded, and Ready to Air from being switched on; it never reaches a deck that has
+already loaded the Track. The binding check is the engine's, in the transaction in which it claims an occurrence for a deck
+(``PlaybackEngine._claim_playback_occurrence``). Every other use only avoids choosing what would be refused there.
+
+Technical findings play no part here."""
+from __future__ import annotations
+
+from django.db.models import Exists, OuterRef
+
+#: The engine's reason for passing over an occurrence. ``hour_refill_causality.skip_reason_code`` knows it.
+REASON = "the Track is on hold for repair or replacement"
+#: What an operator is told who wants to put such a Track on air.
+REFUSAL = "This Track is on hold for repair or replacement. Release the hold in Media review first."
+
+
+def current(using=None):
+    from library.models import MediaReview
+
+    return MediaReview.objects.using(using).filter(current=True, decision=MediaReview.Decision.HELD)
+
+
+def held_among(track_ids, using=None) -> set:
+    """Those of these Tracks that are held now. One indexed query; none if there is nothing to ask."""
+    ids = {pk for pk in track_ids if pk is not None}
+    return set(current(using).filter(track_id__in=ids).values_list("track_id", flat=True)) if ids else set()
+
+
+def is_held(track_id, using=None) -> bool:
+    return bool(held_among([track_id], using))
+
+
+def is_held_file(path) -> bool:
+    """For audio that is played by its path (sound effects carts)."""
+    return bool(path) and current().filter(track__filepath=str(path)).exists()
+
+
+def without_held(tracks):
+    """A Track queryset without the held ones."""
+    return tracks.filter(~Exists(current(tracks.db).filter(track_id=OuterRef("pk"))))
+
+
+def keep_unapproved(track_id, using=None) -> bool:
+    """After a write that may have switched Ready to Air on, in the same transaction: a held Track stays off, whoever wrote
+    it. The write has the Track's row lock, which a decision takes too, so either sees the other. True if it was held."""
+    from library.models import Track
+
+    if not is_held(track_id, using):
+        return False
+    Track._base_manager.using(using).filter(pk=track_id).update(ready2air=False)
+    return True
+
+
+def keep_all_unapproved(using=None) -> None:
+    """The same after a write to a set of Tracks."""
+    from library.models import Track
+
+    rows = Track._base_manager.using(using).filter(ready2air=True)
+    ids = list(rows.filter(pk__in=current(using).values("track_id")).values_list("pk", flat=True))
+    if ids:
+        rows.filter(pk__in=ids).update(ready2air=False)

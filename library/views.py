@@ -35,6 +35,7 @@ from .models import (
     PlaylistItem, PlaylistLog, Rotation, RotationSlot, ScheduleBlock,
     ScheduleProfile, ScheduleProfileState, Track, validate_category_storage_component,
 )
+from .services import media_holds
 from .services.log_builder import (
     LOCK_CONTENDED, _build_from_playlist, build_hour_log_for_admin, get_active_schedule_profile,
     preview_hour_log,
@@ -1009,13 +1010,9 @@ def _waveform_trust_text(verdict):
 
 def _cue_out_settings_state(track, verdict):
     """The automatic Cue Out settings in effect for this Track, and whether its saved analysis can answer them."""
-    from library.services import audio_identity, cue_out
+    from library.services import cue_out
     mode, threshold = cue_out.settings_for(track.category)
-    entry = (track.cue_marker_state or {}).get("cue_out_seconds")
     return {"mode": mode, "threshold_db": threshold,
-            # Playout accepts no Cue Out by a range revision (library.services.playout_end); say so where it is shown.
-            **({"not_on_air": True} if track.cue_out_seconds is not None and isinstance(entry, dict)
-               and audio_identity.is_range_revision(entry.get("audio_revision")) else {}),
             "needs_analysis": mode != cue_out.OFF and not (verdict.measurable and cue_out.usable(
                 verdict.payload.get("tail"), verdict.payload["audio_identity"]))}
 
@@ -3705,6 +3702,8 @@ def api_log_item_swap(request, item_id):
         track = Track.objects.get(id=track_id)
     except Track.DoesNotExist:
         return JsonResponse({"error": "Track not found"}, status=404)
+    if media_holds.is_held(track.pk):
+        return _held_response()
 
     item.track = track
     item.track_title = track.title
@@ -3781,6 +3780,10 @@ def _read_engine_queue_state():
     return [], 0
 
 
+def _held_response():
+    return JsonResponse({"error": media_holds.REFUSAL, "reason": "track_held"}, status=409)
+
+
 @csrf_exempt
 @require_http_methods(["POST"])
 def api_engine_set_next(request):
@@ -3816,6 +3819,8 @@ def api_engine_set_next(request):
 
     if src_idx is None:
         return JsonResponse({"error": "Item not found"}, status=404)
+    if media_holds.is_held(all_items[src_idx].track_id):
+        return _held_response()
 
     target_idx = cursor
     if src_idx <= target_idx:
@@ -3871,6 +3876,8 @@ def api_engine_insert_track(request):
         return JsonResponse({"error": "No active log"}, status=400)
 
     track = get_object_or_404(Track, pk=track_id)
+    if media_holds.is_held(track.pk):
+        return _held_response()
     log = all_items[0].playlist_log
 
     new_item = LogItem.objects.create(
@@ -4863,10 +4870,13 @@ def api_fx_fire(request):
     if not cart_id:
         return JsonResponse({"error": "cart_id required"}, status=400)
     cart = FXCart.objects.filter(id=cart_id, enabled=True).only(
-        "id", "duration_seconds", "retrigger_mode"
+        "id", "duration_seconds", "retrigger_mode", "filepath"
     ).first()
     if cart is None:
         return JsonResponse({"error": "cart not found or disabled"}, status=404)
+    # A cart in "stop" mode may be playing: the click that ends it must get through. The engine refuses a new start itself.
+    if cart.retrigger_mode != "stop" and media_holds.is_held_file(cart.filepath):
+        return _held_response()
 
     error_response = _enqueue_engine_command_response(
         {"command": "fx_fire", "cart_id": int(cart_id)}

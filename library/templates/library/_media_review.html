@@ -128,8 +128,8 @@ class MediaReviewPanel {
         : 'The file was changed, moved or replaced since that decision, and is not proven to be the same. The decision does not count for it.', 'mr-warn'));
       if (d.state === 'accepted') out.push(mrEl('p', 'Accepted for use by an operator. The findings above still stand.', 'mr-muted'));
     }
-    if (d.held_but_ready) out.push(mrEl('p', 'Ready to Air is on again although the Track is held: a delivery or another process ' +
-      'switched it on. Hold it again to switch it off.', 'mr-error'));
+    if (d.held_but_ready) out.push(mrEl('p', 'Ready to Air was switched on although the Track is held, by a program of an earlier ' +
+      'release. The Track is still not loaded for air. Hold it again to switch Ready to Air off.', 'mr-error'));
     out.push(mrLine('Ready to Air', d.ready2air ? 'Yes' : 'No'));
     if (d.managed_by) out.push(mrEl('p', `This audio is managed elsewhere (${d.managed_by}) and is not reviewed here.`, 'mr-muted'));
     if (d.cannot_accept) out.push(mrEl('p', d.cannot_accept + ' It cannot be accepted as it is.', 'mr-error'));
@@ -242,20 +242,17 @@ class MediaReviewPanel {
     this.parts.form.replaceChildren(form);
     (need || reason).focus();
   }
-  limits() {                       // what a hold does not do in this release
+  limits() {                       // what a hold does, and where the Track is planned now
     const u = this.data.upcoming, box = mrEl('div', null, 'mr-limits');
-    box.append(mrEl('p', 'A hold switches Ready to Air off, so the Track is no longer chosen for rotation, fill or requests. ' +
-                         'It is not a complete block:'));
+    box.append(mrEl('p', 'From now on the Track is not loaded for air: not by rotations, fixed slots, playlists, fill, song requests or ' +
+                         'sound effects carts, not by hand, and not from hours that are already built. Ready to Air is switched off.'));
     const list = mrEl('ul');
     const item = text => list.append(mrEl('li', text));
-    item(u.times.length ? `Hours already built still play it: ${u.times.map(mrWhen).join(', ')}${u.more ? ', and later' : ''}. Change those ` +
-                          'log entries or swap the song yourself.' : 'It is in no hour built so far. An hour that contains it would still play it.');
-    if (u.playlists.length) item(`These playlists still play it: ${u.playlists.join(', ')}.`);
-    if (u.rotations.length) item(`It has a fixed place in these rotations: ${u.rotations.join(', ')}.`);
-    item('It can still be inserted by hand on the console, in a log or in a playlist.');
-    item('If it belongs to a recurring program, the next delivery makes it Ready to Air again.');
-    item('A sound effects cart that uses this file still plays it.');
-    item('A deck that has already loaded it or is playing it is not interrupted.');
+    if (u.times.length) item(`It is passed over in hours already built: ${u.times.map(mrWhen).join(', ')}${u.more ? ', and later' : ''}. The next item plays instead.`);
+    if (u.playlists.length) item(`It is left out of these playlists: ${u.playlists.join(', ')}.`);
+    if (u.rotations.length) item(`Its fixed place in these rotations is left out: ${u.rotations.join(', ')}.`);
+    item('New deliveries still replace its file, but do not make it Ready to Air.');
+    item('A deck that has already loaded it or is playing it is not interrupted: it plays that one time. So does a sound effect that is playing.');
     box.append(list);
     return box;
   }

@@ -1041,9 +1041,7 @@ function renderCueState(data) {
     }
     const approve = document.getElementById('cueApprove_' + key);
     if (approve) {
-      // A Cue Out locked without a known audio stays as it is on a range-verified file: the server keeps it, too.
-      const kept = key === 'cue_out_seconds' && info.display === 'locked_unverified' && !data.audio_verified;
-      approve.hidden = !(info.display === 'review' || (data.audio_identified && !kept &&
+      approve.hidden = !(info.display === 'review' || (data.audio_identified &&
                          ['locked_unverified', 'locked_other_audio'].includes(info.display)));
       approve.disabled = cueActionBusy;
     }
@@ -1076,11 +1074,8 @@ function renderCueOutHint(data) {
   if (!hint) return;
   const setting = data.cue_out || {mode: 'off'};
   const shown = ((data.cue_marker_review || {}).cue_out_seconds || {}).display;
-  // One verified only as an audio range is stored and shown, but playout does not use it.
-  const unused = setting.not_on_air ? 'This Cue Out is not used on air yet, because only the audio inside this file was verified. ' +
-    'The Track plays to the end of the file. ' : '';
-  if (setting.mode === 'off' || PROTECTED_DISPLAY.includes(shown)) { hint.textContent = unused; hint.hidden = !unused; return; }
-  hint.textContent = unused + 'Automatic Cue Out: ' + (setting.mode === 'digital' ? 'digital silence only'
+  if (setting.mode === 'off' || PROTECTED_DISPLAY.includes(shown)) { hint.textContent = ''; hint.hidden = true; return; }
+  hint.textContent = 'Automatic Cue Out: ' + (setting.mode === 'digital' ? 'digital silence only'
     : 'below ' + setting.threshold_db + ' dBFS') + '. ' + (setting.needs_analysis
     ? 'The saved analysis cannot show where the final silence begins. Reanalyze Track to set it.'
     : shown === 'unset' ? 'Reset Cue Points applies it. Empty means there is no silent tail of 0.5 s or more, or it has not been applied yet.' : '');

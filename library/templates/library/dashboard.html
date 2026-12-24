@@ -1351,6 +1351,7 @@
     z-index: 10;
   }
   .queue-insert-results.visible { display: block; }
+  .queue-insert-message { color: var(--danger); font-size: 0.78rem; padding-top: 0.25rem; }
 
   .qir-item {
     display: flex;
@@ -1968,6 +1969,7 @@
       <input type="text" class="queue-insert-input" id="queueInsertSearch"
              placeholder="Search to add track...">
       <div class="queue-insert-results" id="queueInsertResults"></div>
+      <div class="queue-insert-message" id="queueMessage" role="status" aria-live="polite" hidden></div>
     </div>
     <div class="queue-insert-playnow">
       <select class="playnow-select" id="playNowSelect">
@@ -2565,7 +2567,7 @@ async function fireFxCart(btn) {
       headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
       body: JSON.stringify({ cart_id: parseInt(cartId, 10) }),
     });
-    if (!resp.ok) return;
+    if (!resp.ok) { showQueueRefusal(resp); return; }
     const data = await resp.json();
     const duration = data.duration_seconds || durationHint;
     _fxStartVisual(btn, cartId, duration);
@@ -6005,13 +6007,25 @@ function initQueueDrag() {
   });
 }
 
+// Why the server refused to put a Track on air (an operator's hold). Goes away with the next action or by itself.
+let queueMessageTimer = null;
+async function showQueueRefusal(resp) {
+  const box = document.getElementById('queueMessage');
+  const data = resp.status === 409 ? await resp.json().catch(() => ({})) : {};
+  clearTimeout(queueMessageTimer);
+  box.textContent = data.reason === 'track_held' ? data.error : '';
+  box.hidden = !box.textContent;
+  if (!box.hidden) queueMessageTimer = setTimeout(() => { box.hidden = true; }, 10000);
+}
+
 async function setNext(itemId) {
   if (connectionStale) return;  // [P1] 1.7 -- queue mutation gate
-  await fetch('/api/engine/queue/set-next/', {
+  const resp = await fetch('/api/engine/queue/set-next/', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
     body: JSON.stringify({ item_id: itemId }),
   });
+  showQueueRefusal(resp);
   poll();
 }
 
@@ -6071,11 +6085,12 @@ async function searchForInsert(q) {
 
 async function insertTrack(trackId, position) {
   if (connectionStale) return;  // [P1] 1.7 -- queue mutation gate
-  await fetch('/api/engine/queue/insert/', {
+  const resp = await fetch('/api/engine/queue/insert/', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
     body: JSON.stringify({ track_id: trackId, position }),
   });
+  showQueueRefusal(resp);
   document.getElementById('queueInsertSearch').value = '';
   document.getElementById('queueInsertResults').classList.remove('visible');
   poll();

@@ -27,6 +27,7 @@ from django.db import IntegrityError, OperationalError, ProgrammingError, close_
 from django.db.models import F
 from django.utils import timezone
 
+from library.services import media_holds
 from library.services.hour_refill_causality import (
     CAUSE_AUTOMATIC_SKIP,
     CAUSE_INTERRUPTED_PLAYBACK,
@@ -471,6 +472,8 @@ class HourRefillInstaller:
                     "id", "ready2air", "blocked_slots", "cue_in_seconds", "next_start_seconds",
                     "duration_seconds", "filepath", "title", "artist__name", "category_id",
                     "related_artists")}
+                if media_holds.held_among(track_ids):
+                    raise _Abort(STATUS_STALE, "track_held")
                 category_kinds = dict(Category.objects.filter(id__in=planned.categories)
                                       .values_list("id", "kind__code"))
                 additional = set(Track.additional_categories.through.objects.filter(

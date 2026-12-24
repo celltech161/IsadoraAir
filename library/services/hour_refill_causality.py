@@ -42,6 +42,7 @@ from datetime import date, datetime
 
 from django.db import transaction
 
+from library.services import media_holds
 from library.services.log_builder import _effective_airtime, effective_airtime_seconds
 
 CAUSE_REQUEST_SUBSTITUTION = "request_substitution"
@@ -1026,11 +1027,14 @@ def start_next_evidence_from_engine(engine, deck, active, *, occurred_at):
 # ---------------------------------------------------------------------------
 
 def skip_reason_code(reason):
-    """The internal code for one of _log_item_playable's two MEDIA reasons,
-    else None (a deleted Track, a spoken or active-message refusal, or any
-    other text is not media evidence). Never touches the filesystem."""
+    """The internal code for one of _log_item_playable's two MEDIA reasons or
+    an operator's hold, else None (a deleted Track, a spoken or active-message
+    refusal, or any other text is not media evidence). Never touches the
+    filesystem."""
     if not isinstance(reason, str):
         return None
+    if reason == media_holds.REASON:
+        return "media_hold"
     if reason.startswith("file missing on disk: "):
         return "file_missing"
     if reason.startswith("track id=") and reason.endswith(" has no filepath"):

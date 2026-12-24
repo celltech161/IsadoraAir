@@ -373,6 +373,15 @@ class TrackQuerySet(models.QuerySet):
         cue_markers.guard_columns(kwargs)
         for _save, update, _bulk in TRACK_WRITE_GUARDS:
             update(self, kwargs)
+        if kwargs.get("ready2air") is not None and kwargs["ready2air"] is not False:
+            from library.services import media_holds
+            with transaction.atomic(using=self.db):
+                written = self._update_claimed(kwargs)
+                media_holds.keep_all_unapproved(self.db)
+                return written
+        return self._update_claimed(kwargs)
+
+    def _update_claimed(self, kwargs):
         target = kwargs.get("filepath")
         if isinstance(target, str) and target:
             with transaction.atomic(using=self.db):
@@ -386,6 +395,15 @@ class TrackQuerySet(models.QuerySet):
         objs = list(objs)
         for _save, _update, bulk in TRACK_WRITE_GUARDS:
             bulk(objs, fields)
+        if "ready2air" in fields and any(obj.ready2air for obj in objs):
+            from library.services import media_holds
+            with transaction.atomic(using=self.db):
+                written = self._bulk_update_claimed(objs, fields, batch_size)
+                media_holds.keep_all_unapproved(self.db)
+                return written
+        return self._bulk_update_claimed(objs, fields, batch_size)
+
+    def _bulk_update_claimed(self, objs, fields, batch_size):
         if "filepath" in fields:
             with transaction.atomic(using=self.db):
                 _claim_source_paths([o.filepath for o in objs], self.db)
@@ -641,6 +659,21 @@ class Track(models.Model):
             return              # nothing but marker columns, which this save may not write
         if self.check_write_guards(kwargs.get("update_fields")):
             kwargs["force_update"] = True
+        fields = kwargs.get("update_fields")
+        if self.pk is not None and self.__dict__.get("ready2air") and (fields is None or "ready2air" in fields):
+            # An operator's hold outlasts every delivery and edit that would approve the Track again.
+            from library.services import media_holds
+            using = kwargs.get("using") or router.db_for_write(type(self), instance=self)
+            with transaction.atomic(using=using):
+                self._save_claimed(args, kwargs)
+                if media_holds.keep_unapproved(self.pk, using):
+                    self.ready2air = False
+        else:
+            self._save_claimed(args, kwargs)
+        cue_markers.remember_loaded(self)
+        self._remember_loaded_filepath()
+
+    def _save_claimed(self, args, kwargs):
         claim = self._filepath_to_claim(kwargs.get("update_fields"))
         if claim is None:
             super().save(*args, **kwargs)
@@ -653,8 +686,6 @@ class Track(models.Model):
                 media_publication.require_settled(self.__dict__.get("_loaded_filepath"))     # the path it leaves
                 _claim_source_paths([claim], using)
                 super().save(*args, **kwargs)
-        cue_markers.remember_loaded(self)
-        self._remember_loaded_filepath()
 
 
 class MediaPublicationReceipt(models.Model):
