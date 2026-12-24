@@ -3,6 +3,9 @@
 Baseline r0180, `6662acb3126b53cbda0abfb5aad20e94ec917da1`. December 23, 2026. FFmpeg 8.0.1, GStreamer 1.28.2.
 Investigation and prototype only. Nothing here is imported by the product.
 
+**Accepted and implemented** after this report: see [ANALYSIS_WINDOWS.md](../ANALYSIS_WINDOWS.md), "Mono". The scripts compare the prototype with
+the r0180 analyzer, so run them at commit `c38275a2aa7f146e2c4a7cc62bdd04cbb94d7e6f`, before the implementation.
+
 ## Summary
 
 - **Confirmed.** D4-P measures every native mono file 3.01 dB too low, so Next Start can be too early and Cue In too late.

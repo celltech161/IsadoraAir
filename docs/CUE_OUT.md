@@ -33,7 +33,8 @@ The last frame in which either channel's **sample peak** is above the level, plu
   -90 is just above 16-bit dither of one step.
 
 There is no Cue Out if less than 0.5 s would be removed, if the whole file is below the level, for more than two channels, or
-for a file with several audio streams. Mono is measured at its own level (ffmpeg's conversion to stereo lowers it by 3 dB).
+for a file with several audio streams. Mono is measured at its own level (ffmpeg's conversion to stereo lowers it by 3 dB; see also
+"Mono" in ANALYSIS_WINDOWS.md).
 
 It is measured on the full-rate decoded audio that D4-P already produces for the audio identity: no further decode. The
 4410 Hz waveform stream cannot answer the question; it does not contain anything above about 2 kHz. Legacy analysis measures

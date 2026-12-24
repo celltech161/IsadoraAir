@@ -54,7 +54,10 @@ def repick_cue_points_from_json(json_path, next_start_db, cue_in_db, cue_in_min)
 
 def repick_from_payload(payload, next_start_db, cue_in_db, cue_in_min):
     """Cue In and Next Start from an already-validated cache payload's envelope (see
-    library.services.waveform_cache): ``(next_start, cue_in)``. LookupError without envelope."""
+    library.services.waveform_cache): ``(next_start, cue_in)``. LookupError without envelope.
+
+    An envelope known to be too low (stereo_analysis.threshold_shift) is compared with thresholds lowered as much, but
+    never below digital silence, which is not lowered."""
     times = payload.get("envelope_times")
     envelope_db = payload.get("envelope_db")
     if not times or not envelope_db:
@@ -63,6 +66,9 @@ def repick_from_payload(payload, next_start_db, cue_in_db, cue_in_min):
             "pre-envelope-persistence file, needs a full re-analyze"
         )
     duration = payload.get("analysis_duration")
+    shift = stereo_analysis.threshold_shift(payload)
+    if shift:
+        next_start_db, cue_in_db = (max(stereo_analysis.DB_FLOOR, value + shift) for value in (next_start_db, cue_in_db))
     next_start = detect_next_start(times, envelope_db, duration, next_start_db)
     cue_in = detect_cue_in(times, envelope_db, duration, cue_in_db, cue_in_min)
     return next_start, cue_in

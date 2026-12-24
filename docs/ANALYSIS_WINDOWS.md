@@ -32,6 +32,25 @@ The cache records the window that was used in `analysis.window_seconds`; its for
 services read it. Repick reads the stored envelope with its own times, so it needs no rule. A queued request is settled by
 another analysis only if that used the window this rule gives for the audio.
 
+## Mono
+
+ffmpeg's ordinary conversion to stereo lowers a mono source by 3.01 dB. Until r0180 D4-P measured its envelope after that
+conversion, so Next Start could come early and Cue In late. Now the one channel is copied unchanged to both, and mono is
+measured at the level at which it is played. Stereo files are measured as before, also those with the same sound in both
+channels. A file with several audio streams gets the copy only if every one is mono, because ffmpeg chooses the stream.
+
+The envelope method keeps its name, `stereo_m2_v1`: r0180 services refuse a cache with another. The tail table carries the mark
+`envelope_gain: "unity"` instead, which they ignore.
+
+**Older waveforms stay valid, and nothing is analyzed again by itself.** Repick, and the check whether a queued request is
+already answered, lower both thresholds by 3.01 dB for an envelope that is known to be too low: made by D4-P, with a tail table
+for exactly this audio that names one channel and one stream, and without the mark. Every other envelope is compared as it is:
+legacy, stereo, marked, and also a D4-P one without such a table, because its source is then unknown.
+
+That is a close correction, not a new analysis. The lowered samples were rounded to 16 bits, and peaks over full scale were
+not clipped. A level within a few hundredths of a dB of a threshold (more below about -60 dBFS) can therefore fall on
+the other side, and the cue point can then differ. Reanalyze Track measures it exactly.
+
 ## What an operator may notice
 
 - **Nothing changes by itself.** An existing waveform stays until its Track is analyzed again. No category or library

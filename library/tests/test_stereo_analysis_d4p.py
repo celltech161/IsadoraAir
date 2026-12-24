@@ -54,7 +54,11 @@ class MediaTests(SimpleTestCase):
                 ("float.wav", ("-c:a", "pcm_f32le"), False)):
             with self.subTest(file=file):
                 path = make_audio(self.root / file, *args)
-                expected = analyze_tracks.decode_audio_to_pcm_stereo(path, 4410)
+                if file.startswith("mono"):               # its own samples, in both channels
+                    mono = analyze_tracks.decode_audio_to_pcm(path, 4410)
+                    expected = b"".join(mono[at:at + 2] * 2 for at in range(0, len(mono), 2))
+                else:
+                    expected = analyze_tracks.decode_audio_to_pcm_stereo(path, 4410)
                 windows_add = stereo_analysis._StereoWindows.add
                 digest = hashlib.sha256()
 

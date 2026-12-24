@@ -17,6 +17,12 @@ PCM_BLOCK_BYTES = 256 << 10
 STEREO_FRAME_BYTES = 4
 DB_FLOOR = -120.0
 
+#: ffmpeg's "-ac 2" writes mono to both channels 3.01 dB lower than it is, and than it is played. This copies it unchanged.
+MONO_TO_STEREO = "pan=stereo|c0=c0|c1=c0"
+#: The mark of an envelope measured that way, in the tail table: every caller stores that table whole, and releases before
+#: this one read a cache with it. They would refuse a new ENVELOPE_METHOD.
+ENVELOPE_GAIN, UNITY = "envelope_gain", "unity"
+
 #: Shorter audio gets a shorter window, so that its waveform and cue points are finer: (below this many seconds, window).
 #: Only with the settings D4-P is qualified for; a station that has chosen others gets exactly those.
 DEFAULT_SETTINGS = (4410, 0.05)
@@ -35,6 +41,20 @@ def effective_window(rate, window_seconds, duration) -> float:
 
 def audio_seconds(identity) -> float:
     return identity["frames"] / identity["sample_rate"]
+
+
+def threshold_shift(payload) -> float:
+    """What to add to a threshold before comparing it with this cache's envelope: -3.01 dB if the envelope is known to be
+    D4-P's attenuated one of a mono source, from before ``MONO_TO_STEREO``; otherwise 0, also when that cannot be known.
+
+    Close, but not a new analysis: the attenuated samples were rounded to 16 bits, and a source over full scale was not
+    clipped, so a level within a few hundredths of a dB of the threshold can fall on its other side."""
+    tail = payload.get("tail")
+    if (payload.get("analysis") or {}).get("envelope_method") != ENVELOPE_METHOD \
+            or not cue_out.usable(tail, payload.get("audio_identity")) or tail.get("unsupported") \
+            or tail.get("source_channels") != 1 or ENVELOPE_GAIN in tail:
+        return 0.0
+    return 20 * math.log10(cue_out.MONO_GAIN)
 
 
 @dataclass
@@ -213,11 +233,14 @@ def _strategy(streams, demuxer, analysis_rate):
 
 def _command(source, sample_rate, stream, identity_fd=None):
     cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error"]
+    mono = stream.get("mono")
     if identity_fd is None:
         # Preserve auto-selection and conversion from the established stereo pass.
-        return [*cmd, "-i", source, "-ac", "2", "-ar", str(sample_rate), "-f", "s16le", "pipe:1"]
+        return [*cmd, "-i", source, *(("-af", MONO_TO_STEREO) if mono else ()), "-ac", "2", "-ar", str(sample_rate),
+                "-f", "s16le", "pipe:1"]
     return [*cmd, "-xerror", "-i", source, "-filter_complex",
-            f"[0:{stream['index']}]asplit=2[stereo][identity]",
+            f"[0:{stream['index']}]asplit=2" + (
+                f"[mono][identity];[mono]{MONO_TO_STEREO}[stereo]" if mono else "[stereo][identity]"),
             "-map", "[stereo]", "-vn", "-sn", "-dn", "-ac", "2", "-ar", str(sample_rate),
             "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1",
             "-map", "[identity]", "-vn", "-sn", "-dn", "-ac", str(audio_identity.CHANNELS),
@@ -286,19 +309,23 @@ def analyze(path, witness, rate, window_seconds, target, *, timeout=audio_identi
             source = f"/proc/self/fd/{fd}"
             streams, demuxer = _probe(source, fd, audio_identity._remaining(deadline, "probing"))
             strategy = _strategy(streams, demuxer, rate)
-            native_rate = int(streams[0]["sample_rate"])
-            tail = cue_out.TailScan(native_rate, streams[0].get("channels"), len(streams))
+            # With several streams ffmpeg chooses the fallback's one itself, and the filter would drop a right channel.
+            stream = {**streams[0], "mono": all(each.get("channels") == 1 for each in streams)}
+            native_rate = int(stream["sample_rate"])
+            tail = cue_out.TailScan(native_rate, stream.get("channels"), len(streams))
             if strategy == "single":
                 native = _WatchedIdentity(native_rate, tail.add)
-                _decode(source, fd, rate, streams[0], windows, deadline, native)
+                _decode(source, fd, rate, stream, windows, deadline, native)
                 identity = native.finish()
             else:
                 watch = {"observe": tail.add} if getattr(audio_identity, "OBSERVABLE", False) else {}
                 identity = audio_identity.compute_fd(
                     fd, timeout=audio_identity._remaining(deadline, "identifying audio"), **watch)
-                _decode(source, fd, rate, streams[0], windows, deadline)
+                _decode(source, fd, rate, stream, windows, deadline)
             result = windows.finish(identity, strategy)
             result.tail = tail.table(identity)
+            if stream["mono"] and result.tail is not None:
+                result.tail[ENVELOPE_GAIN] = UNITY
             # Count every received stereo frame, including the tail discarded by
             # the envelope. The caller also checks the published envelope midpoint.
             if not audio_identity.duration_matches(identity, result.stereo_frames / rate, result.window_seconds):
