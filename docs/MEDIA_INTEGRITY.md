@@ -150,7 +150,7 @@ for FLAC. Median 1.0 s per refused file at WRJE and at most 7.2 s; about 0.5 s a
   decoding a refused file every minute. `witness` tells whether the answer still belongs to the file.
 - **R10-B:** implemented, [RANGE_ANALYSIS.md](RANGE_ANALYSIS.md). FLAC's own checksum and sample count come from D4-P's decode:
   [FLAC_VERIFICATION.md](FLAC_VERIFICATION.md). That needs no inspection, and this service does not read it.
-- **R10-C/D, FLAC-I/J:** admission, quarantine and operator review should decide from these fields and not add their own
+- **R10-C/D, FLAC-I/J:** operator review is implemented, [MEDIA_REVIEW.md](MEDIA_REVIEW.md). It and later admission decide from these fields and do not add their own
   detection. Range verification must stay visible as such and must not pass for a strict identity.
 
 **Not supported:** the structure of WAV, AIFF, Ogg, ALAC and raw AAC; free-format MPEG; the cause of AAC decoder errors

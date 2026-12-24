@@ -456,6 +456,7 @@ distinction").
 | `POST /api/library/upload/` (`api_library_upload`) | `library.upload` | Contributor's category-auto-pin rule applies AFTER this gate, unchanged (see "Roadmap 2.5E" below) |
 | `PATCH`/`DELETE /api/tracks/<pk>/` (`api_track_detail`), general branch | `library.manage_tracks` | Contributor/remote_dj's own-upload-delete carve-out is a separate, narrower path — see below |
 | `DELETE /api/tracks/<pk>/`, Contributor own-upload carve-out | `library.upload` | AND the pre-existing ownership rule (own upload, not yet `ready2air`) — capability alone never authorizes deleting a track that isn't the caller's own unreviewed upload |
+| `GET /api/tracks/media-review/`, `GET`/`POST /api/tracks/<pk>/review/`, `POST /api/tracks/<pk>/playback-check/` | `library.manage_tracks` | a Contributor may `GET` the bare review state of an own upload; an upload with a review decision can no longer be deleted by its Contributor |
 | `POST /api/tracks/autofill-related-artists/` (`api_track_autofill_related_artists`) | `library.manage_tracks` | replaces the prior negative "not Contributor/remote_dj" check |
 
 `GroupAccess` reachability gaps closed alongside the capability mapping

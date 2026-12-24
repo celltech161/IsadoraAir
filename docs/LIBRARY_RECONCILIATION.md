@@ -10,6 +10,8 @@ media, deletes or merges Tracks, replaces audio, reanalyzes, or changes cue poin
 The local roadmap entry for 3.11 is not in this repository or in `PROJECT_NOTES.md`. This document follows the
 Phase B workorder.
 
+**Media review** on the same page is separate: it needs no scan, and is described in [MEDIA_REVIEW.md](MEDIA_REVIEW.md).
+
 ## B0: what existed, and what is reused
 
 | Existing code | Contract | Phase B use |

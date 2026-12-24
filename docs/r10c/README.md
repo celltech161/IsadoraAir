@@ -1,7 +1,6 @@
-# R10-C: media review, holds and admission — revised design
+# R10-C: media review, holds and admission — accepted design
 
-Baseline r0183 `c8eda757`. Second version, after the policy refinement *operator-led media remediation*. Design only: no product
-code, station, media or setting was changed. Every path into the Library and to air: [INVENTORY.md](INVENTORY.md).
+Baseline r0183 `c8eda757`. Second version, after the policy refinement *operator-led media remediation*. It is accepted, and sections 14 and 15 record the decisions. Every path into the Library and to air: [INVENTORY.md](INVENTORY.md).
 
 ## 1. Principles
 
@@ -167,7 +166,7 @@ The previous design stays, as **configurable** policy, except where it touched l
 | Hold | release offered | release offered |
 
 - `media_publication.publish` cannot be called as it is: it refreshes title and artist from tags and switches Ready to Air on. Its journal and recovery are to be reused with an "audio only" registration. This is the largest piece of work here.
-- The original is kept privately until an operator deletes it, or a time limit that is still to be decided.
+- The original is kept privately for at least 90 days, then until an operator deletes it (section 14).
 - First version: same file format, so that the path does not change.
 - **Not included:** dropping an incomplete MP3 frame, or any other lossy salvage.
 
@@ -216,20 +215,42 @@ Each setting appears in the release that uses it. **There is no setting that hol
 - r0185: a held Track never opens on any path of the inventory, the next row does, the current deck plays on; late Swap, rollover, restart; a whole hour of held rows; delivery to a held Track.
 - Stations: at KOGR a generated file through the whole cycle, off air. At WRJE the operator reviews a few files from the top of the list; nothing else changes.
 
-## 14. Open policy decisions
+## 14. Accepted policy decisions
 
-1. **A hold switches Ready to Air off,** and release offers to switch it on again? *Recommended.* Without it a hold would have no effect in r0184 or after a rollback.
-2. **Permission:** existing `library.manage_tracks` for all decisions? *Recommended;* the alternative is a separate capability for accepting.
-3. **Bulk approval** leaves out new media that needs review, once *Require review* is on? *Recommended.*
-4. **A new Track whose first analysis has not finished:** warn, or make approval wait, once *Require review* is on? *Recommended: warn.* Waiting could block urgent material behind a long queue.
-5. **Replaced originals:** keep until an operator deletes them, or for a fixed time? *Recommended: 90 days, then only by an operator.*
-6. **Order:** repair (r0186) before deliveries (r0187)? *Recommended,* following the priority on FLAC-I/J. OGRemote's ordinary uploads then keep their present order of steps one release longer.
-7. **Age limits:** the hours in section 8, needed only for r0187.
+| | Decision | Release |
+|---|---|---|
+| 1 | A hold switches Ready to Air off. Release offers to switch it on again, as the operator's visible choice | r0184 |
+| 2 | Existing `library.manage_tracks`, with the Contributor rules as they are, audited | r0184 |
+| 3 | With *Require review* on, bulk approval leaves out and names media that needs individual review | r0185 |
+| 4 | **Changed from the proposal.** *Report only* warns about an unfinished analysis. With *Require review* on, an ordinary new import must finish its analysis before approval; an operator's request goes ahead in the queue instead of around the review. Validated urgent and recurring publication is not affected | r0184 warning; r0185 |
+| 5 | Replaced originals are kept at least 90 days. After that an operator may delete them; **nothing is deleted automatically** at an age or size limit. Storage used, free-space safeguards and the retention date are shown | r0186 |
+| 6 | Repair and replacement come before the wider delivery changes | r0186, r0187 |
+| 7 | The age limits are recommendations. Category defaults stay blank; alerts and urgent messages keep their own expiry | r0187 |
 
-## 15. Limits
+## 15. Roadmap: FLAC-I/J, FLAC-G and 3.11
+
+r0184 is described in [MEDIA_REVIEW.md](../MEDIA_REVIEW.md).
+
+| Requirement | State |
+|---|---|
+| Review list with filter, sort and paging; audition; accept, hold, release; history (FLAC-I workflow, FLAC-J diagnostics) | **r0184** |
+| Inspect again; on-air playback check on request (FLAC-E: no mandatory decode per import) | **r0184** |
+| Approval warning for unreviewed or unanalyzed media | **r0184** |
+| Hold respected by engine, inserts, playlists, carts and deliveries; *Require review* | r0185 |
+| Preview, approve and apply lossless repair; replace; private originals with accounting | r0186 |
+| **Persistent import batches** in the browser: per file Imported, with repair, with warnings, Needs review, Failed; retry and discard; still there after leaving the page (FLAC-I) | **r0186**, as its own part: *with repair* needs the repair step. If r0186 grows too large, it is the part to move to a release of its own |
+| **Optional automatic verified repair** of foreign ID3 in FLAC, Lyrics3, artwork (FLAC-I) | **after r0186** has run with operator approval at both stations; opt-in, off by default, same proofs and journal |
+| **FLAC-G:** refresh waveform without changing any of the eight markers, approval or Ready to Air; one Track, then a selection | **after r0186, before legacy retirement**, as its own release. It uses the existing analysis job, not a second queue. An r0186 repair needs the same "analysis without cue points" step, so that is built there first |
+| **Bounded, resumable integrity census,** opt-in, results tied to the file witness (FLAC-J) | **after r0187**, as its own release: it adds checks to the store and list of r0184. Needs its own limits for WRJE's hard disk |
+| Waveform trust and evidence in the reconciliation scan (FLAC-J) | with FLAC-G, which is the action for it |
+| Refused deliveries kept and reviewable; critical alert for failed publication (FLAC-I/J, 2.7) | r0187 |
+| Protected *Quarantine* category (FLAC-I, R10-C text) | **replaced** by the separate hold record, as accepted |
+| Metadata synchronization and lifecycle policy (3.11) | not part of R10-C |
+
+## 16. Limits
 
 - WRJE was not accessed; its figures come from the workorders. That its files played without problems is the operator's observation.
-- FLAC-I/J and 3.11 are known here only from workorders and code; their roadmap text is not in the repository.
+- Section 15 follows roadmap UPDATED158.
 - The cost of the deck-open lookup and of the list was not measured.
 - Inventory rows without **T** were read, not run.
 - Damage that decodes without an error (a click, a wrong recording) is found only by listening.
