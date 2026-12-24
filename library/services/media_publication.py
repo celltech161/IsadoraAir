@@ -102,6 +102,7 @@ class Prepared:
     identity: dict = field(repr=False)
     window_seconds: float | None = None  # the window used, when D4-P chose a shorter one for short audio
     tail: dict | None = None             # D4-P's table of the final silence (library.services.cue_out)
+    native_flac: dict | None = None      # D4-P's findings about a FLAC's own checksum and length; report only
     prior: dict | None = None            # witness of the file it replaces, taken before preparation
     prior_track_id: int | None = None
     prior_digest: str | None = None
@@ -377,7 +378,7 @@ def _decode(staged: Path, dest: Path, parameters, backend) -> Prepared:
     from library.services import stereo_analysis, waveform_cache
 
     rate, window, points = parameters
-    tail = None
+    tail = native_flac = None
     started_ns, witness = time.time_ns(), audio_identity.stat_source(staged)
     if backend == "d4p":
         try:
@@ -386,7 +387,7 @@ def _decode(staged: Path, dest: Path, parameters, backend) -> Prepared:
             raise PublicationFailed("validation", f"the audio did not decode cleanly: {exc}") from exc
         times, levels, left, right = result.times, result.envelope_db, result.samples_left, result.samples_right
         identity, window = result.identity, getattr(result, "window_seconds", window)      # absent before r0174
-        tail = getattr(result, "tail", None)                                               # absent in an older analyzer
+        tail, native_flac = getattr(result, "tail", None), getattr(result, "native_flac", None)    # absent in an older one
     elif backend == "legacy":
         try:
             identity = audio_identity.compute(staged)
@@ -403,7 +404,7 @@ def _decode(staged: Path, dest: Path, parameters, backend) -> Prepared:
     if not audio_identity.same_witness(witness, audio_identity.stat_source(staged)):
         raise PublicationFailed("validation", "the staged file changed while it was validated")
     return Prepared(dest, staged, witness, started_ns, backend, parameters, times, levels, left, right, identity,
-                    window_seconds=window, tail=tail)
+                    window_seconds=window, tail=tail, native_flac=native_flac)
 
 
 def _prepare(source, dest: Path, folder: Path, *, mtime_after_ns=None) -> Prepared:

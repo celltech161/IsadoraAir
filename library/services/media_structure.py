@@ -411,6 +411,18 @@ def _mp4(f, s):
         s.problems.append(("mp4_structure", "no moov or mdat"))
 
 
+def streaminfo(fd):
+    """What the native FLAC in this open file states about its audio (``rate``, ``channels``, ``bits``, ``total_samples``,
+    ``md5``), or None. Reads a few bytes of the leading metadata only, and judges nothing else."""
+    f = _File(fd)
+    s = Structure(f.size)
+    _leading_id3(f, s)
+    if f.at(s.start, 4) != b"fLaC":
+        return None
+    _flac(f, s)
+    return s.facts if "md5" in s.facts else None
+
+
 def structure(fd, deadline=None):
     """Raises TimeoutError once ``deadline`` (time.monotonic) has passed."""
     f = _File(fd, deadline)

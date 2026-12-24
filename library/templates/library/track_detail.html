@@ -731,6 +731,10 @@
       <label>Integrity</label>
       <span class="field-static" id="integrityStatus" role="status" aria-live="polite" style="white-space:normal;">Not checked</span>
     </div>
+    <div class="field-row" id="flacRow" style="display:none;">
+      <label title="Compared with what the FLAC says about itself, whenever the track is analyzed. Only reported: nothing about the track or its use on air changes.">FLAC Verification</label>
+      <span class="field-static" id="flacStatus" role="status" aria-live="polite" style="white-space:normal;"></span>
+    </div>
     <div class="field-row">
       <label>Date Added</label>
       <time class="field-static" datetime="{{ track.created_at|localtime|date:'c' }}">{{ track.created_at }}</time>
@@ -1950,6 +1954,10 @@ async function followAnalysis() {
     const job = await resp.json();
     if (check !== analysisCheck) return;
     showIntegrity(job.integrity);
+    if (job.native_flac) {
+      document.getElementById('flacRow').style.display = '';
+      showFindings(document.getElementById('flacStatus'), job.native_flac.map(a => [a.label, a.text, a.tone]));
+    }
     if (!document.getElementById('reanalyzeStatus')) return;                      // a read-only page
     showAnalysis(job);
     if (job.state === 'completed' && job.finished_at !== analysisShown) {
@@ -1993,6 +2001,10 @@ function showIntegrity(check) {
   } else {
     lines.push(['', 'Not checked', '']);
   }
+  showFindings(el, lines);
+}
+
+function showFindings(el, lines) {            // [label, text, tone] each
   const key = JSON.stringify(lines);
   if (el.dataset.shown === key) return;       // read out only when it changes
   el.dataset.shown = key;

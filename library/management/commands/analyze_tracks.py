@@ -555,7 +555,7 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     tried = {"source": witness_before, "backend": backend}
     stage("analyzing")
 
-    tail = verification = report = None  # only D4-P measures the final silence
+    tail = flac = verification = report = None  # only D4-P measures the final silence and a FLAC's own checksum
     if prepared is not None:
         if (sample_rate, window_seconds, target_points) != prepared.parameters:
             return AnalysisOutcome(False, reason="the analysis settings changed while the file was validated")
@@ -566,7 +566,7 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
         samples_left, samples_right = prepared.samples_left, prepared.samples_right
         identity, identity_problem = prepared.identity, ""
         window_seconds = getattr(prepared, "window_seconds", None) or window_seconds
-        tail = getattr(prepared, "tail", None)
+        tail, flac = getattr(prepared, "tail", None), getattr(prepared, "native_flac", None)
     elif d4p:
         began, result = time.monotonic(), None
         try:
@@ -595,7 +595,7 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
         identity, identity_problem = result.identity, ""
         # Shorter for short audio; recorded in the cache. An analyzer loaded before r0174 used the configured one.
         window_seconds = getattr(result, "window_seconds", window_seconds)
-        tail = getattr(result, "tail", None)
+        tail, flac = getattr(result, "tail", None), getattr(result, "native_flac", None)
         if not waveform_cache.identity_consistent(identity, times[-1], window_seconds):
             _clear_processed_analysis_request(track_id, basis, expected_path=filepath)
             return AnalysisOutcome(False, reason="strict audio identity and analysis lengths disagree",
@@ -744,6 +744,8 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
             payload["tail"] = tail       # an extra key: earlier releases read such a cache unchanged
         if verification is not None:
             payload["verification"] = verification
+        if flac is not None:
+            payload["native_flac"] = flac       # the same; library.services.native_flac reads it, and nothing decides by it
 
     promotion, waveform_error = None, ""
     stage("publishing")

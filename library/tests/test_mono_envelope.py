@@ -22,8 +22,8 @@ real_command, real_analyze = stereo_analysis._command, stereo_analysis.analyze
 
 def older_analyze(*args, **kwargs):
     """The analyzer of r0180: "-ac 2" for mono too, and no mark."""
-    def command(source, rate, stream, identity_fd=None):
-        return real_command(source, rate, {**stream, "mono": False}, identity_fd)
+    def command(source, rate, stream, *outputs):
+        return real_command(source, rate, {**stream, "mono": False}, *outputs)
     with patch.object(stereo_analysis, "_command", command):
         result = real_analyze(*args, **kwargs)
     if result.tail:

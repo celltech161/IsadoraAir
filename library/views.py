@@ -3195,9 +3195,13 @@ def api_track_reanalyze(request, pk):
 def api_track_analysis(request, pk):
     """The state of this Track's background analysis and media integrity check (polled by Track Detail while either
     is not finished)."""
-    from library.services import analysis_jobs, integrity_checks
+    from library.services import analysis_jobs, integrity_checks, native_flac
     track = get_object_or_404(Track, pk=pk)
-    response = JsonResponse(analysis_jobs.status(track) | {"integrity": integrity_checks.status(track)})
+    data = analysis_jobs.status(track) | {"integrity": integrity_checks.status(track)}
+    # Read from the stored waveform, so not while the page asks every few seconds.
+    if native_flac.is_flac(track) and data["state"] not in ("pending", "running"):
+        data["native_flac"] = native_flac.describe(native_flac.current(track))
+    response = JsonResponse(data)
     response["Cache-Control"] = "no-store"
     return response
 

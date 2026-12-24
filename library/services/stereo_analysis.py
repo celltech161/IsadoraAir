@@ -9,7 +9,7 @@ import selectors
 import subprocess
 import time
 
-from library.services import audio_identity, cue_out, decoder_errors
+from library.services import audio_identity, cue_out, decoder_errors, native_flac
 
 ENVELOPE_METHOD = "stereo_m2_v1"
 SCRATCH_BYTES = 4 << 20
@@ -68,6 +68,7 @@ class Result:
     strategy: str
     window_seconds: float                # the window used, which effective_window chose
     tail: dict | None = None             # library.services.cue_out's table of the final silence
+    native_flac: dict | None = None      # library.services.native_flac's findings, for a native FLAC; report only
 
 
 class AnalysisFailed(Exception):
@@ -239,24 +240,28 @@ def _strategy(streams, demuxer, analysis_rate):
     return "unqualified-codec-rate-or-layout"
 
 
-def _command(source, sample_rate, stream, identity_fd=None):
+def _command(source, sample_rate, stream, identity_fd=None, samples_fd=None):
     cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error"]
     mono = stream.get("mono")
     if identity_fd is None:
         # Preserve auto-selection and conversion from the established stereo pass.
         return [*cmd, "-i", source, *(("-af", MONO_TO_STEREO) if mono else ()), "-ac", "2", "-ar", str(sample_rate),
                 "-f", "s16le", "pipe:1"]
+    # The decoder's own samples once more, for a mono FLAC's checksum: nothing that the identity's output does not use too.
+    extra = () if samples_fd is None else (
+        "-map", "[samples]", "-vn", "-sn", "-dn", "-c:a", "pcm_s32le", "-f", audio_identity.SAMPLE_FORMAT, f"pipe:{samples_fd}")
     return [*cmd, "-xerror", "-i", source, "-filter_complex",
-            f"[0:{stream['index']}]asplit=2" + (
+            f"[0:{stream['index']}]asplit={3 if extra else 2}" + ("[samples]" if extra else "") + (
                 f"[mono][identity];[mono]{MONO_TO_STEREO}[stereo]" if mono else "[stereo][identity]"),
             "-map", "[stereo]", "-vn", "-sn", "-dn", "-ac", "2", "-ar", str(sample_rate),
             "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1",
             "-map", "[identity]", "-vn", "-sn", "-dn", "-ac", str(audio_identity.CHANNELS),
             "-ar", str(stream["sample_rate"]), "-c:a", "pcm_s32le", "-f", audio_identity.SAMPLE_FORMAT,
-            f"pipe:{identity_fd}"]
+            f"pipe:{identity_fd}", *extra]
 
 
-def _decode(source, fds, sample_rate, stream, windows, deadline, native=None):
+def _decode(source, fds, sample_rate, stream, windows, deadline, native=None, samples=None):
+    """``native`` gets the identity's PCM and ``samples``, if given too, the decoder's own; without them only the waveform."""
     errors = bytearray()
 
     def retain_error(block):
@@ -266,23 +271,20 @@ def _decode(source, fds, sample_rate, stream, windows, deadline, native=None):
 
     with ExitStack() as resources:
         pipes = resources.enter_context(selectors.DefaultSelector())
-        write_end = None
-        descriptors = tuple(fds)
-        if native is not None:
-            read_fd, write_fd = os.pipe()
-            resources.callback(os.close, read_fd)
-            write_end = resources.enter_context(ExitStack())
-            write_end.callback(os.close, write_fd)
-            descriptors += (write_fd,)
-            pipes.register(read_fd, selectors.EVENT_READ, native.add)
-        else:
-            write_fd = None
+        write_ends = resources.enter_context(ExitStack())
+        outputs = []
+        for receiver in (native, samples):
+            if receiver is not None:
+                read_fd, write_fd = os.pipe()
+                resources.callback(os.close, read_fd)
+                write_ends.callback(os.close, write_fd)
+                outputs.append(write_fd)
+                pipes.register(read_fd, selectors.EVENT_READ, receiver.add)
         with subprocess.Popen(
-                _command(source, sample_rate, stream, write_fd), stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=descriptors) as process:
+                _command(source, sample_rate, stream, *outputs), stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(*fds, *outputs)) as process:
             try:
-                if write_end is not None:
-                    write_end.close()
+                write_ends.close()
                 pipes.register(process.stdout, selectors.EVENT_READ, windows.add)
                 pipes.register(process.stderr, selectors.EVENT_READ, retain_error)
                 while pipes.get_map():
@@ -355,9 +357,18 @@ def _measure(fd, path, witness, windows, deadline, part=None):
     stream = {**streams[0], "mono": all(each.get("channels") == 1 for each in streams)}
     native_rate = int(stream["sample_rate"])
     tail = cue_out.TailScan(native_rate, stream.get("channels"), len(streams))
+    flac = None
+    if stream["codec_name"] == demuxer == "flac":
+        flac = native_flac.Check(fd, stream, strategy == "single")
     if strategy == "single":
-        native = _WatchedIdentity(native_rate, tail.add)
-        _decode(source, fds, rate, stream, windows, deadline, native)
+        own_output = flac is not None and flac.wants_output
+
+        def observe(chunk):
+            tail.add(chunk)
+            if flac is not None and not own_output:
+                flac.add(chunk)                  # stereo: the identity's PCM is the file's own
+        native = _WatchedIdentity(native_rate, observe)
+        _decode(source, fds, rate, stream, windows, deadline, native, **({"samples": flac} if own_output else {}))
         identity = native.finish()
     else:
         left = audio_identity._remaining(deadline, "identifying audio")
@@ -371,6 +382,8 @@ def _measure(fd, path, witness, windows, deadline, part=None):
     result.tail = tail.table(identity)
     if stream["mono"] and result.tail is not None:
         result.tail[ENVELOPE_GAIN] = UNITY
+    if flac is not None:
+        result.native_flac = flac.table(identity)
     # Count every received stereo frame, including the tail discarded by
     # the envelope. The caller also checks the published envelope midpoint.
     if not audio_identity.duration_matches(identity, result.stereo_frames / rate, result.window_seconds):

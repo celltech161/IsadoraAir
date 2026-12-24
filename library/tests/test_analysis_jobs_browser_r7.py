@@ -221,6 +221,33 @@ class TrackDetailAnalysisTests(StaticLiveServerTestCase):
         self.assertEqual((state["audio_verified"], state["audio_identified"], state["repick_available"]), (False, True, True))
         self.assertEqual(self.errors, [])
 
+    def test_a_flac_and_what_it_says_about_itself(self):
+        """R10-B: the findings appear after an analysis, separately, and nothing else about the Track says so."""
+        from library.tests.test_native_flac import edit
+        path = Path(self.track.filepath)
+        frames = int(self.track.duration_seconds * 44100)
+        page = self.open()
+        for name, change, checksum, samples in (
+                ("verified", {}, "Checksum: Verified", "Sample count: Matches"),
+                ("mismatch", {"md5": b"\x01" * 16, "samples": frames + 4096}, "Checksum: Mismatch",
+                 "Sample count: Mismatch: shorter than stated"),
+                ("unavailable", {"md5": bytes(16), "samples": 0}, "Checksum: Unavailable", "Sample count: Unavailable")):
+            with self.subTest(name):
+                if change:
+                    edit(path, **change)
+                    page.reload()
+                    page.wait_for_function("document.getElementById('flacStatus').textContent.includes('Checksum: Not verified')")
+                self.says(page, "Analyzed " if change else "Waiting for its first analysis.")
+                if change:
+                    page.click("#reanalyzeBtn")
+                    self.says(page, "Analysis pending")
+                self.worker().join(20)
+                page.wait_for_function("t => document.getElementById('flacStatus').textContent.includes(t)", arg=checksum)
+                self.assertIn(samples, page.inner_text("#flacStatus"))
+                self.assertIn("Not checked", page.inner_text("#integrityStatus"))
+                self.says(page, "Waveform verified for")
+        self.assertEqual(self.errors, [])
+
     def test_a_whole_category_is_reanalyzed_from_its_page(self):
         from library.models import TrackAnalysisJob as Job
         call_command("analyze_tracks", stdout=StringIO())
