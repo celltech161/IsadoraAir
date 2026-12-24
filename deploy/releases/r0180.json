@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "release_id": "r0180",
+  "previous_release_id": "r0179",
+  "minimum_updater_protocol_version": 5,
+  "summary": "The Track analysis backend and Cue Out playout become settings in Django Admin > Analysis Configuration. Both follow the station's .env after the update, so nothing changes until the operator chooses. One additive migration; restarts Gunicorn, the audio engine, which interrupts the program briefly, and the Active Message worker. The operator restarts the Aircheck recorder later, when it is idle. From r0179 only.",
+  "migrations_required": [
+    "library.0115_analysis_config_graduation"
+  ],
+  "migration_compatibility": "additive",
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-engine",
+    "isadoraair-active-message-worker"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0179",
+  "protected_runtime": null
+}
