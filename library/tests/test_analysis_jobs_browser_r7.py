@@ -190,7 +190,7 @@ class TrackDetailAnalysisTests(StaticLiveServerTestCase):
         self.assertEqual(self.errors, [])
 
     def test_a_file_whose_audio_alone_is_intact(self):
-        """R10-B: what was verified is said in separate answers, cue points work, and a Cue Out is not used on air."""
+        """R10-B: what was verified is said in separate answers, and cue points work; nothing says any more that its Cue Out is unused."""
         from library.models import AnalysisConfig
         from library.tests import media_integrity_fixtures as fixtures
         AnalysisConfig.objects.update_or_create(pk=1, defaults={"cue_out_mode": "threshold", "cue_out_threshold_db": -90})
@@ -210,13 +210,13 @@ class TrackDetailAnalysisTests(StaticLiveServerTestCase):
         page.wait_for_function("document.getElementById('integrityStatus').textContent.includes("
                                "'Verification method: The audio alone')")
         self.assertIn("Strict decoding: Refused", page.inner_text("#integrityStatus"))
-        page.wait_for_function("document.body.innerText.includes('This Cue Out is not used on air yet')")
         page.wait_for_function("document.body.innerText.includes('Audio range verified')")
+        self.assertNotIn("not used on air", page.inner_text("body"))
         self.assertAlmostEqual(float(page.input_value("#f_cue_out_seconds")), 6.05, delta=0.1)
         if os.environ.get("QA_SHOTS"):
             page.screenshot(path=str(Path(os.environ["QA_SHOTS"]) / "range.png"), full_page=True)
         page.reload()
-        page.wait_for_function("document.body.innerText.includes('This Cue Out is not used on air yet')")
+        page.wait_for_function("document.body.innerText.includes('Audio range verified')")
         state = page.evaluate(f"fetch('/api/tracks/{self.track.pk}/cue-markers/').then(r => r.json())")
         self.assertEqual((state["audio_verified"], state["audio_identified"], state["repick_available"]), (False, True, True))
         self.assertEqual(self.errors, [])

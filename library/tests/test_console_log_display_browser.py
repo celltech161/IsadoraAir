@@ -269,6 +269,17 @@ class _LogDisplayBase(_ConsoleBrowserBase):
         self.assertEqual(page.locator("#logTbody .col-cat").all_text_contents(),
                          ["Request/dedication announcement", "Gold"])
 
+    def test_hour_log_says_why_a_swap_to_a_held_track_is_refused(self):
+        from library.services import media_holds
+        page, said = self.console(flag=False), []
+        page.route("**/api/log/**", lambda route: route.fulfill(
+            json={"logs": []} if route.request.method == "GET" else {"error": media_holds.REFUSAL, "reason": "track_held"},
+            status=200 if route.request.method == "GET" else 409))
+        page.goto(self.live_server_url + "/logs/")
+        page.on("dialog", lambda dialog: (said.append(dialog.message), dialog.accept()))
+        page.evaluate("doSwap(1)")
+        self.assertEqual(said, [media_holds.REFUSAL])
+
     def test_played_rows_are_darker_with_the_same_hue_and_upcoming_is_untouched(self):
         self.history[1] = hist(902, 2, "Played Two", fill=RED, played=AIRED - 300)
         page = self.console(flag=True)
