@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "release_id": "r0179",
+  "previous_release_id": "r0178",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Hour Refill is run entirely from Django Admin, with two new causes, both off by default: Song Swap and Interrupted Playback Recovery. Each station keeps its present refill behavior after the update. One migration with four operations authorized by the release companion; restarts Gunicorn and the audio engine, which interrupts the program briefly. From r0178 only.",
+  "migrations_required": [
+    "library.0114_hour_refill_swap_and_arming"
+  ],
+  "migration_compatibility": "additive",
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-engine"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0178",
+  "protected_runtime": null
+}
