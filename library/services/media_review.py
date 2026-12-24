@@ -1,0 +1,549 @@
+"""Operator review of suspect media (docs/MEDIA_REVIEW.md): the one place that lists it, says what is known about it and
+records what an operator decided. Library Reconciliation and Track Detail both use it.
+
+Findings and decisions are separate. A finding is what the analyzer, the integrity check, the FLAC comparison, the playback
+check or the engine already recorded; nothing here starts or changes one, and none of them changes a Track. A decision
+(``MediaReview``) is made by an operator for one exact file; it never changes a finding. "Needs review" is not stored: it is
+a Track with an adverse finding and no valid decision.
+
+Reading decodes and hashes nothing. The list reads the database and the file status of the Tracks on one page, and of the
+accepted ones (``changed_since_accepted``)."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import time
+
+from django.db import transaction
+from django.db.models import BigIntegerField, F, OuterRef, Q, Subquery
+from django.db.models.fields.json import KeyTextTransform
+from django.db.models.functions import Cast, Coalesce
+from django.utils import timezone
+
+from library.models import (LogItem, MediaPlaybackIncident, MediaReview, PlaylistItem, RotationSlot, Track,
+                            TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck)
+from library.services import audio_identity, integrity_checks, library_audit, media_integrity, native_flac, waveform_cache
+
+D, NEED = MediaReview.Decision, MediaReview.Need
+NEEDS_REVIEW, NONE = "needs_review", "none"
+
+PAGE_SIZE = 25
+REASON_MAX_CHARS = 500
+#: A larger file, or one that takes longer, is accepted without a content hash; its other evidence still binds it.
+HASH_MAX_BYTES, HASH_MAX_SECONDS = 256 * 1024 * 1024, 10.0
+#: Accepted files whose status one list request looks at, and for how long.
+ACCEPTED_MAX, ACCEPTED_SECONDS = 5000, 1.5
+
+# --------------------------------------------------------------- technical findings
+
+#: Analysis failures that say something about the file; any other only says that no analysis was possible.
+REFUSED_CODES = ("undecodable", "unreadable", "no_audio", "inconsistent_length")
+INCIDENTS = (MediaPlaybackIncident.CLASS_CONFIRMED_MEDIA_FAILURE, MediaPlaybackIncident.CLASS_GSTREAMER_COMPATIBILITY)
+
+#: code -> (label, text, tone, adverse)
+FINDINGS = {
+    "missing": ("File", "The audio file is missing.", "error", True),
+    "refused": ("Strict decoding", "Failed.", "warn", True),
+    "damaged": ("Audio completeness", "Incomplete or damaged.", "error", True),
+    "last_frame": ("Audio completeness", "The last audio frame is incomplete. No other damage was found.", "warn", True),
+    "unproven": ("Audio completeness", "Not proven.", "warn", True),
+    "flac_mismatch": ("FLAC verification", "The audio does not match the FLAC's own checksum or length.", "error", True),
+    "playback_failed": ("On air", "Playback of this file failed on air, and a check of the file confirmed it.", "error", True),
+    "decoder_refused": ("On-air decoder", "GStreamer could not play the file.", "error", True),
+    "unchecked": ("Analysis", "Could not be completed. This says nothing about the audio.", "warn", False),
+}
+ADVERSE = tuple(code for code, entry in FINDINGS.items() if entry[3])
+
+
+def _same(a, b) -> bool:
+    return bool(a and b) and audio_identity.same_content_witness(a, b)
+
+
+def _number(name, source):
+    return Cast(KeyTextTransform(name, source), BigIntegerField())
+
+
+def _present(rows, at, size, mtime_ns):
+    """Without those about an earlier file, where a later successful analysis shows that there is another one now."""
+    analyzed = {name: _number(name, "track__analysis_job__source") for name in ("size", "mtime_ns")}
+    return rows.annotate(analyzed_size=analyzed["size"], analyzed_mtime=analyzed["mtime_ns"]).exclude(
+        Q(track__analysis_job__state="completed", track__analysis_job__finished_at__gt=F(at))
+        & (~Q(analyzed_size=size) | ~Q(analyzed_mtime=mtime_ns)))
+
+
+def _with_source(rows):
+    return _present(rows, "finished_at", _number("size", "source"), _number("mtime_ns", "source"))
+
+
+def _checks(**report):
+    return _with_source(TrackIntegrityCheck.objects.filter(state="done", report__status=media_integrity.INSPECTED, **report))
+
+
+def _sources() -> dict:
+    """code -> the Tracks it applies to, from the database alone. A FLAC mismatch is known only to the waveform file and is
+    shown for one Track, not listed; a missing file is seen when a page is shown."""
+    jobs = TrackAnalysisJob.objects.filter(state="failed")
+    damaged = _checks(report__completeness=media_integrity.INCOMPLETE)
+    incident = _present(MediaPlaybackIncident.objects.filter(track_id__isnull=False, classification__in=INCIDENTS),
+                        "detected_at", F("file_size_snapshot"), F("file_mtime_ns_snapshot"))
+    sets = {
+        "missing": jobs.filter(error_code="missing_file"),
+        "refused": jobs.filter(error_code__in=REFUSED_CODES),
+        "damaged": damaged.filter(report__only_last_frame=False),
+        "last_frame": damaged.filter(report__only_last_frame=True),
+        "unproven": _checks(report__completeness=media_integrity.UNPROVEN),
+        "playback_failed": incident,
+        "decoder_refused": _with_source(TrackPlaybackCheck.objects.filter(state="done", outcome="refused")),
+        "unchecked": jobs.exclude(error_code__in=(*REFUSED_CODES, "missing_file")),
+    }
+    return {code: Q(pk__in=rows.order_by().values("track_id")) for code, rows in sets.items()}
+
+
+def _entry(code, *, detail="", at=None, outdated=False) -> dict:
+    label, text, tone, adverse = FINDINGS[code]
+    return {"code": code, "label": label, "text": text, "tone": tone, "detail": detail,
+            "adverse": adverse and not outdated, "outdated": outdated, "at": at.isoformat() if at else None}
+
+
+def findings(track, witness, *, flac=True, incidents=None) -> list:
+    """What is known about the file as it is now (``witness``). A finding about an earlier file is marked and not counted."""
+    found = []
+    job = getattr(track, "analysis_job", None)
+    if witness is None:
+        found.append(_entry("missing"))
+    if job is not None and job.state == "failed" and job.error_code != "missing_file":
+        code = "refused" if job.error_code in REFUSED_CODES else "unchecked"
+        found.append(_entry(code, detail=job.reason, at=job.finished_at,
+                            outdated=job.source is not None and not _same(job.source, witness)))
+    check = getattr(track, "integrity_check", None)
+    if check is not None and check.state == "done":
+        report, old = check.report, check.source is not None and not _same(check.source, witness)
+        code = None
+        if report.get("status") != media_integrity.INSPECTED:
+            code = "unchecked"
+        elif report.get("completeness") == media_integrity.INCOMPLETE:
+            code = "last_frame" if report.get("only_last_frame") else "damaged"
+        elif report.get("completeness") == media_integrity.UNPROVEN:
+            code = "unproven"
+        if code:
+            found.append(_entry(code, at=check.finished_at, outdated=old))
+    played = getattr(track, "playback_check", None)
+    if played is not None and played.state == "done" and played.outcome == "refused":
+        found.append(_entry("decoder_refused", detail=played.detail, at=played.finished_at,
+                            outdated=not _same(played.source, witness)))
+    if incidents is None:
+        incidents = track.media_playback_incidents.filter(classification__in=INCIDENTS)[:1]
+    for incident in incidents:
+        old = witness is None or (incident.file_size_snapshot, incident.file_mtime_ns_snapshot) != (
+            witness["size"], witness["mtime_ns"])
+        found.append(_entry("playback_failed", at=incident.detected_at, outdated=old))
+    if flac and native_flac.is_flac(track):
+        if any(answer["tone"] == "warn" for answer in _flac_answers(track)):
+            found.append(_entry("flac_mismatch"))
+    return found
+
+
+def _flac_answers(track):
+    table = native_flac.current(track)
+    return native_flac.describe(table) if table is not None else ()
+
+
+def _examined(track, witness) -> bool:
+    """Whether an analysis or an integrity check has looked at the file as it is now."""
+    job, check = getattr(track, "analysis_job", None), getattr(track, "integrity_check", None)
+    return bool(job and job.state in ("completed", "failed") and _same(job.source, witness)
+                or check and check.state == "done" and _same(check.source, witness))
+
+
+# --------------------------------------------------------------- the state
+
+def current(track_id):
+    return MediaReview.objects.filter(track_id=track_id, current=True).first()
+
+
+def still_applies(review, track, witness) -> bool:
+    """Whether the decision is about the file as it is now: the same file (also after a move within the Library), or
+    another with proven equal audio. Equal content is established only on request (``confirm_same_file``)."""
+    if witness is None:
+        return False
+    if _same(review.source, witness):
+        return True
+    return bool(review.audio_revision) and waveform_cache.measured_audio_revision(track) == review.audio_revision
+
+
+def state_of(track, review, found, witness) -> tuple[str, bool]:
+    """``(state, stale)``. A hold lasts until an operator ends it, whatever happens to the file."""
+    adverse = any(f["adverse"] for f in found)
+    if review is not None and review.decision == D.HELD:
+        return D.HELD, not still_applies(review, track, witness)
+    if review is not None and review.decision == D.ACCEPTED:
+        if still_applies(review, track, witness):
+            return D.ACCEPTED, False
+        # Another file. Without any answer about it, nobody knows yet that it is better.
+        return NEEDS_REVIEW if adverse or not _examined(track, witness) else NONE, True
+    # A finding about an earlier file counts until something has looked at the present one, as in the list.
+    if adverse or any(f["outdated"] and FINDINGS[f["code"]][3] for f in found) and not _examined(track, witness):
+        return NEEDS_REVIEW, False
+    return (D.RESOLVED if review is not None else NONE), False
+
+
+def revision_token(witness) -> str:
+    """Names the exact file for the audition; the audio endpoint serves no other under it."""
+    return hashlib.sha256(json.dumps([witness[k] for k in audio_identity.WITNESS_FIELDS]).encode()).hexdigest()[:32] \
+        if witness else ""
+
+
+def _token(review, found, witness) -> str:
+    """Names everything a decision is based on: the file, the findings and the decision it replaces."""
+    return hashlib.sha256(json.dumps([
+        review.pk if review else None, revision_token(witness),
+        sorted((f["code"], f["outdated"]) for f in found)]).encode()).hexdigest()[:32]
+
+
+def owner(track) -> str | None:
+    """The part of the system that manages this Track's audio and its own recall, if there is one."""
+    from library.services.library_reconciliation import _protection_predicates
+    path_owner, track_owner = _protection_predicates()
+    rel = library_audit.library_relative(track.filepath)
+    who = track_owner(track.pk) or (path_owner(track.filepath, rel) if track.filepath else None)
+    if who is None:
+        from library.services import wx_alert_playout
+        if track.filepath == str(wx_alert_playout.audio_path()):
+            who = "Weather/AMBER alerts"
+    return who
+
+
+def _load(pk):
+    return Track.objects.select_related("artist", "category", "analysis_job", "integrity_check",
+                                        "playback_check").filter(pk=pk).first()
+
+
+def _name(review) -> str:
+    return review.reviewer_name or "a former user"
+
+
+def _decision(review) -> dict:
+    return {"decision": review.decision, "label": review.get_decision_display(), "need": review.need,
+            "need_label": review.get_need_display() if review.need else "", "reviewer": _name(review),
+            "at": review.created_at.isoformat(), "reason": review.reason,
+            "findings": [f"{f['label']}: {f['text']}" for f in review.findings if f.get("adverse")],
+            "ready_before": review.ready_before, "ready_after": review.ready_after}
+
+
+def upcoming(track_id, limit=10) -> dict:
+    """Where a hold does not reach in this release: rows of hours that are already built, playlists and fixed slots."""
+    rows = LogItem.objects.filter(track_id=track_id, played_at__isnull=True, playback_claimed_at__isnull=True,
+                                  scheduled_time__gte=timezone.now()).order_by("scheduled_time")
+    times = list(rows.values_list("scheduled_time", flat=True)[:limit + 1])
+    return {"times": [t.isoformat() for t in times[:limit]], "more": len(times) > limit,
+            "playlists": list(PlaylistItem.objects.filter(track_id=track_id).order_by("playlist__name")
+                              .values_list("playlist__name", flat=True).distinct()[:limit]),
+            "rotations": list(RotationSlot.objects.filter(track_id=track_id).order_by("rotation__name")
+                              .values_list("rotation__name", flat=True).distinct()[:limit])}
+
+
+def describe(track_id) -> dict | None:
+    """Everything the review panel shows about one Track. Reads the database, the file's status and the waveform file."""
+    track = _load(track_id)
+    if track is None:
+        return None
+    witness = audio_identity.stat_source(track.filepath)
+    review, found = current(track.pk), findings(track, witness)
+    state, stale = state_of(track, review, found, witness)
+    played = getattr(track, "playback_check", None)
+    managed = owner(track)
+    adverse = any(f["adverse"] for f in found)
+    return {
+        "track_id": track.pk, "title": track.title, "artist": track.artist.name if track.artist_id else "",
+        "format": track.format, "duration_seconds": track.duration_seconds, "ready2air": track.ready2air,
+        "state": state, "stale": stale, "token": _token(review, found, witness),
+        "audio_revision": revision_token(witness), "file_present": witness is not None, "findings": found,
+        "integrity": integrity_checks.status(track), "playback": {
+            "state": played.state if played else "none", "outcome": played.outcome if played else "",
+            "detail": played.detail if played else "",
+            "finished_at": played.finished_at.isoformat() if played and played.finished_at else None,
+            "file_unchanged": bool(played) and _same(played.source, witness)},
+        "managed_by": managed, "current": _decision(review) if review else None,
+        "history": [_decision(r) for r in MediaReview.objects.filter(track_id=track.pk).order_by("-id")[:10]],
+        "can_accept": managed is None and (adverse or state == D.HELD) and _unusable(track, found, witness) is None,
+        "cannot_accept": _unusable(track, found, witness),
+        "can_hold": managed is None and state != D.HELD, "can_release": managed is None and state == D.HELD,
+        "can_compare": state != D.HELD and stale and bool(review.file_sha256) and witness is not None
+        and witness["size"] == review.source["size"],
+        "held_but_ready": state == D.HELD and track.ready2air, "upcoming": upcoming(track.pk),
+    }
+
+
+def contributor_view(track_id) -> dict:
+    """The state alone, for the Contributor who uploaded the Track."""
+    data = describe(track_id)
+    return {key: data[key] for key in ("track_id", "state", "stale", "ready2air")}
+
+
+def _unusable(track, found, witness) -> str | None:
+    """Why no operator can accept this file: it is not there, or it cannot be played."""
+    if witness is None:
+        return "The audio file is missing."
+    if witness["size"] == 0:
+        return "The audio file is empty."
+    if any(f["code"] == "decoder_refused" and not f["outdated"] for f in found):
+        return "The on-air decoder cannot play this file."
+    job, played = getattr(track, "analysis_job", None), getattr(track, "playback_check", None)
+    plays = played is not None and played.outcome == "played" and _same(played.source, witness)
+    if job is not None and job.state == "failed" and job.error_code == "no_audio" and _same(job.source, witness) and not plays:
+        return "No usable audio was found in the file. Run the on-air playback check; if it plays, it can be accepted."
+    return None
+
+
+# --------------------------------------------------------------- decisions
+
+class Refused(Exception):
+    def __init__(self, message, status=409):
+        super().__init__(message)
+        self.status = status
+
+
+CHANGED = ("This Track's file, findings or review changed since the page showed them. Nothing was recorded. Look at the "
+           "current state and decide again.")
+
+
+def decide(track_id, action, *, user, token, reason="", need="", ready=None) -> dict:
+    """Record one decision: ``accept``, ``hold`` or ``release``. ``token`` is the one ``describe`` gave: if the file, the
+    findings or the decision changed since, it is refused. ``ready``: the operator's explicit choice to switch Ready to Air
+    on. Without it, accepting and releasing leave Ready to Air as it is; a hold always switches it off."""
+    if action not in ("accept", "hold", "release"):
+        raise Refused("Unknown action", 400)
+    if not isinstance(reason, str) or len(reason) > REASON_MAX_CHARS:
+        raise Refused(f"The reason is limited to {REASON_MAX_CHARS} characters.", 400)
+    if action == "hold" and need not in NEED.values:
+        raise Refused("Choose whether the file needs repair or replacement.", 400)
+    if ready not in (None, True, False) or action == "hold" and ready:
+        raise Refused("Invalid Ready to Air choice.", 400)
+    track = _load(track_id)
+    if track is None:
+        raise Refused("The Track no longer exists.", 404)
+    managed = owner(track)
+    if managed:
+        raise Refused(f"This audio is managed by another part of the system ({managed}), which has its own recall.")
+    # Before any lock: it can take seconds. The file is checked against it again under the lock.
+    witness = audio_identity.stat_source(track.filepath)
+    digest = _sha256(track.filepath, witness) if action == "accept" and witness else ""
+
+    def check(track, review, found, witness, state):
+        if _token(review, found, witness) != token:
+            raise Refused(CHANGED)
+        if action == "release" and state != D.HELD:
+            raise Refused("This Track is not held.")
+        if action == "hold" and state == D.HELD and not track.ready2air:
+            raise Refused("This Track is already held.")
+        if action == "accept":
+            why = _unusable(track, found, witness)
+            if why:
+                raise Refused(why)
+            if state != D.HELD and not any(f["adverse"] for f in found):
+                raise Refused("There is no finding to accept.")
+        if ready and witness is None:
+            raise Refused("The audio file is missing, so Ready to Air cannot be switched on.")
+    decision = {"accept": D.ACCEPTED, "hold": D.HELD, "release": D.RESOLVED}[action]
+    return _record(track.pk, decision, user=user, expected=witness, check=check, reason=reason.strip(),
+                   need=need if action == "hold" else "", digest=digest, ready=False if action == "hold" else ready or None)
+
+
+def confirm_same_file(track_id, *, user, token) -> dict:
+    """An accepted file was replaced by another with possibly the same content, a restored backup for instance. Read it, and
+    if every byte is equal let the acceptance continue."""
+    track, review = _load(track_id), current(track_id)
+    if track is None or review is None or review.decision != D.ACCEPTED or not review.file_sha256:
+        raise Refused("There is no accepted content to compare with.")
+    witness = audio_identity.stat_source(track.filepath)
+    if witness is None or _sha256(track.filepath, witness) != review.file_sha256:
+        raise Refused("The file is not the one that was accepted. Review it again.")
+
+    def check(track, now, found, witness, state):
+        if _token(now, found, witness) != token:
+            raise Refused(CHANGED)
+    return _record(track.pk, D.ACCEPTED, user=user, expected=witness, check=check, digest=review.file_sha256, ready=None,
+                   reason=f"Same file content as accepted by {_name(review)} on {review.created_at:%Y-%m-%d}.", need="")
+
+
+def _record(track_id, decision, *, user, expected, check, reason, need, digest, ready) -> dict:
+    with transaction.atomic():
+        # The Track's row lock orders decisions, approvals and replacements of the file.
+        if Track.objects.select_for_update().only("pk").filter(pk=track_id).first() is None:
+            raise Refused("The Track no longer exists.", 404)
+        track, review = _load(track_id), current(track_id)
+        witness = audio_identity.stat_source(track.filepath)
+        if witness != expected:
+            raise Refused(CHANGED)
+        found = findings(track, witness)
+        state, _stale = state_of(track, review, found, witness)
+        check(track, review, found, witness, state)
+        before = track.ready2air
+        after = before if ready is None else ready
+        MediaReview.objects.filter(track_id=track_id, current=True).update(current=False)
+        row = MediaReview.objects.create(
+            track_id=track_id, decision=decision, need=need, reviewer=user, reviewer_name=user.get_username()[:150],
+            created_at=timezone.now(), reason=reason, findings=[f for f in found if not f["outdated"]], source=witness,
+            file_sha256=digest, audio_revision=waveform_cache.measured_audio_revision(track) or "",
+            ready_before=before, ready_after=after)
+        if after != before:
+            Track.objects.filter(pk=track_id).update(ready2air=after, updated_at=timezone.now())
+        library_audit.record(
+            f"media_review.{decision}", user=user, outcome="completed",
+            title=f"Media review: Track {track_id} {row.get_decision_display()}"[:200],
+            detail={"track_id": track_id, "review_id": row.pk, "need": need, "reason": reason,
+                    "findings": [f["code"] for f in row.findings if f["adverse"]],
+                    "ready_to_air": {"before": before, "after": after}})
+    return describe(track_id)
+
+
+def _sha256(path, witness) -> str:
+    """The content hash of exactly this file, or "" if it is too large, takes too long or changes meanwhile."""
+    if witness["size"] > HASH_MAX_BYTES:
+        return ""
+    deadline, digest = time.monotonic() + HASH_MAX_SECONDS, hashlib.sha256()
+    try:
+        with open(os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW), "rb", buffering=0) as source:
+            if not audio_identity.same_witness(witness, audio_identity.stat_source_fd(source.fileno(), path)):
+                return ""
+            while block := source.read(1 << 20):
+                digest.update(block)
+                if time.monotonic() > deadline:
+                    return ""
+            same = audio_identity.same_witness(witness, audio_identity.stat_source_fd(source.fileno(), path))
+    except OSError:
+        return ""
+    return digest.hexdigest() if same else ""
+
+
+# --------------------------------------------------------------- approval (Ready to Air)
+
+def held_among(track_ids) -> set:
+    return set(MediaReview.objects.filter(track_id__in=list(track_ids), current=True, decision=D.HELD)
+               .values_list("track_id", flat=True))
+
+
+HELD_REFUSAL = "On hold for repair or replacement. Release the hold in Media review first."
+
+
+def approval_refusal(track_id) -> str | None:
+    """Why an operator's ordinary edit cannot switch Ready to Air on: another operator's hold. Never a finding. Ask it while
+    holding the Track's row lock."""
+    return HELD_REFUSAL if held_among([track_id]) else None
+
+
+def approval_warnings(track_ids) -> list:
+    """What an operator who approves these Tracks should know. In this release nothing is refused for it."""
+    ids = list(track_ids)
+    tracks = Track.objects.filter(pk__in=ids)
+    accepted = MediaReview.objects.filter(current=True, decision=D.ACCEPTED, track_id__in=ids)
+    changed = changed_since_accepted(ids)[0] if accepted.exists() else set()
+    suspect = tracks.filter(_any(ADVERSE) & ~Q(pk__in=accepted.values("track_id")) | Q(pk__in=changed))
+    waiting = tracks.filter(analysis_job__state__in=("pending", "running", "retry")).exclude(_any(ADVERSE))
+    out = []
+    for rows, text in ((suspect, "Media review is needed"), (waiting, "The analysis has not finished")):
+        sample = [f"#{pk}" for pk in rows.order_by("pk").values_list("pk", flat=True)[:21]]
+        if sample:
+            more = f" and {rows.count() - 20} more" if len(sample) > 20 else ""
+            out.append(f"{text}: {', '.join(sample[:20])}{more}. Ready to Air can be switched on all the same.")
+    return out
+
+
+# --------------------------------------------------------------- the list
+
+STATES = {NEEDS_REVIEW: "Needs review", D.HELD.value: "Held", D.ACCEPTED.value: "Accepted as-is", D.RESOLVED.value: "Resolved",
+          "unchecked": "Could not be checked"}
+SORTS = {"next_air": "Next on air", "plays": "Most played", "last_played": "Last played", "found": "Newest finding",
+         "title": "Title"}
+
+
+def _any(codes) -> Q:
+    sources, out = _sources(), Q()
+    for code in codes:
+        if code in sources:
+            out |= sources[code]
+    return out
+
+
+def _current(decision):
+    return MediaReview.objects.filter(current=True, decision=decision).values("track_id")
+
+
+def changed_since_accepted(track_ids=None) -> tuple[set, bool]:
+    """``(Tracks, complete)``: accepted ones that need review again because the file is another now. One file status each,
+    within limits; the waveform file is read only where the status differs."""
+    rows = MediaReview.objects.filter(current=True, decision=D.ACCEPTED).select_related("track").order_by("-id")
+    if track_ids is not None:
+        rows = rows.filter(track_id__in=track_ids)
+    changed, deadline = set(), time.monotonic() + ACCEPTED_SECONDS
+    for number, review in enumerate(rows[:ACCEPTED_MAX + 1]):
+        if number == ACCEPTED_MAX or time.monotonic() > deadline:
+            return changed, False
+        witness = audio_identity.stat_source(review.track.filepath)
+        if _same(review.source, witness):
+            continue
+        track = _load(review.track_id)
+        if track is not None and state_of(track, review, findings(track, witness), witness)[0] == NEEDS_REVIEW:
+            changed.add(track.pk)
+    return changed, True
+
+
+def listing(*, state=NEEDS_REVIEW, finding="", category=None, ready="", format="", q="", sort="next_air", page=1) -> dict:
+    """One page of media under review. A bounded number of queries whatever the size of the Library; no audio is read."""
+    sources = _sources()
+    adverse, (changed, complete) = _any(ADVERSE), changed_since_accepted()
+    held, accepted, resolved = (Q(pk__in=_current(d)) for d in (D.HELD, D.ACCEPTED, D.RESOLVED))
+    states = {
+        NEEDS_REVIEW: adverse & ~held & ~accepted | Q(pk__in=changed), D.HELD.value: held,
+        D.ACCEPTED.value: accepted & ~Q(pk__in=changed), D.RESOLVED.value: resolved & ~adverse,
+        "unchecked": sources["unchecked"] & ~adverse & ~held & ~accepted,
+    }
+    base = Track.objects.all()
+    counts = {name: base.filter(where).count() for name, where in states.items()}
+    rows = base.filter(states[state])
+    if category:
+        rows = rows.filter(category_id=category)
+    if ready:
+        rows = rows.filter(ready2air=ready == "yes")
+    if format:
+        rows = rows.filter(format=format)
+    if q:
+        text = Q(title__icontains=q) | Q(artist__name__icontains=q) | Q(filename__icontains=q)
+        rows = rows.filter(text | Q(pk=int(q)) if q.isdecimal() and len(q) < 10 else text)
+    found = {code: rows.filter(sources[code]).count() for code in sources}
+    found["not_inspected"] = rows.exclude(integrity_check__state="done").count()
+    if finding == "not_inspected":
+        rows = rows.exclude(integrity_check__state="done")
+    elif finding:
+        rows = rows.filter(sources[finding])
+    total = rows.count()
+    pages = max(1, -(-total // PAGE_SIZE))
+    page = min(max(1, page), pages)
+    item = (LogItem.objects.filter(track_id=OuterRef("pk"), played_at__isnull=True, playback_claimed_at__isnull=True,
+                                   scheduled_time__gte=timezone.now()).order_by("scheduled_time").values("scheduled_time")[:1])
+    order = {"next_air": (F("next_air").asc(nulls_last=True), "-play_count", "pk"), "plays": ("-play_count", "pk"),
+             "last_played": (F("last_played_at").desc(nulls_last=True), "pk"),
+             "found": (F("found_at").desc(nulls_last=True), "pk"), "title": ("title", "pk")}[sort]
+    rows = rows.annotate(next_air=Subquery(item), found_at=Coalesce("analysis_job__finished_at", "integrity_check__finished_at"))
+    tracks = list(rows.select_related("artist", "category", "analysis_job", "integrity_check", "playback_check")
+                  .order_by(*order)[(page - 1) * PAGE_SIZE:page * PAGE_SIZE])
+    reviews = {r.track_id: r for r in MediaReview.objects.filter(current=True, track_id__in=[t.pk for t in tracks])}
+    incidents = {}
+    for incident in MediaPlaybackIncident.objects.filter(track_id__in=[t.pk for t in tracks], classification__in=INCIDENTS):
+        incidents.setdefault(incident.track_id, incident)
+    return {"counts": counts, "findings": found, "total": total, "page": page, "pages": pages, "state": state,
+            "accepted_all_compared": complete, "tracks": [_row(t, reviews.get(t.pk), incidents.get(t.pk)) for t in tracks]}
+
+
+def _row(track, review, incident) -> dict:
+    witness = audio_identity.stat_source(track.filepath)
+    found = findings(track, witness, flac=False, incidents=[incident] if incident else [])
+    check = getattr(track, "integrity_check", None)
+    return {"id": track.pk, "title": track.title, "artist": track.artist.name if track.artist_id else "",
+            "category": track.category.code if track.category_id else "", "format": track.format,
+            "duration_seconds": track.duration_seconds, "ready2air": track.ready2air, "play_count": track.play_count,
+            "last_played_at": track.last_played_at.isoformat() if track.last_played_at else None,
+            "next_air": track.next_air.isoformat() if track.next_air else None,
+            "findings": [{k: f[k] for k in ("code", "label", "text", "tone", "outdated")} for f in found],
+            "inspected": check is not None and check.state == "done", "review": _decision(review) if review else None}

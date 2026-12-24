@@ -7,8 +7,8 @@ import time
 from django.db import DatabaseError, ProgrammingError, connection
 from django.utils import timezone
 
-from library.models import AnalysisConfig, Track, TrackAnalysisJob, TrackIntegrityCheck
-from library.services import analysis_jobs as jobs, audio_identity, cue_out, integrity_checks, media_publication
+from library.models import AnalysisConfig, Track, TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck
+from library.services import analysis_jobs as jobs, audio_identity, cue_out, integrity_checks, media_publication, playback_checks
 
 LOCK = (0x414E4C5A, 1)                                   # "ANLZ"; a PostgreSQL session advisory lock
 #: After this the worker hands over to a new process, which runs the code installed by then.
@@ -21,7 +21,7 @@ def run(*, stdout, limit=0) -> None:
     jobs.consume_wake()
     media_publication.recover_all()
     try:
-        ready = {TrackAnalysisJob._meta.db_table, TrackIntegrityCheck._meta.db_table} <= set(
+        ready = {m._meta.db_table for m in (TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck)} <= set(
             connection.introspection.table_names())
     except DatabaseError:
         ready = False
@@ -51,6 +51,7 @@ class _Worker:
         started = time.monotonic()
         jobs.recover_interrupted(report=self.report)
         integrity_checks.recover()
+        playback_checks.recover()
         jobs.intake()
         jobs.sweep()
         self.stdout.write(f"Found {jobs.due().count()} tracks to analyze.")
@@ -65,9 +66,11 @@ class _Worker:
                 if self.limit and self.analyzed + self.skipped >= self.limit:
                     break
                 if time.monotonic() - started >= MAX_RUN_SECONDS:
-                    if jobs.due().exists() or integrity_checks.pending():
+                    if jobs.due().exists() or integrity_checks.pending() or playback_checks.pending():
                         jobs._touch()
                     break
+                if playback_checks.run_next():           # only operators ask for these
+                    continue
                 # An operator's check goes before background analysis; one after a failure waits for all of it.
                 if integrity_checks.run_next(jobs.due().order_by("priority").values_list("priority", flat=True).first()):
                     continue

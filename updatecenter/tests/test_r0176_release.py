@@ -50,7 +50,7 @@ PRODUCT = {
 }
 RESTARTS = ("isadoraair-gunicorn", "isadoraair-active-message-worker")
 # Migrations introduced by later releases. They are not part of r0176's contract and are not applied at its baseline.
-LATER_MIGRATIONS = (("library", "0114_hour_refill_swap_and_arming"), ("library", "0115_analysis_config_graduation"),)
+LATER_MIGRATIONS = (("library", "0114_hour_refill_swap_and_arming"), ("library", "0115_analysis_config_graduation"), ("library", "0116_media_review"),)
 LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)
 
 

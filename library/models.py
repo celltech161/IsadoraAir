@@ -3502,3 +3502,80 @@ class TrackIntegrityCheck(models.Model):
 
     def __str__(self):
         return f"Track {self.track_id}: {self.state}"
+
+
+class TrackPlaybackCheck(models.Model):
+    """The current or most recent GStreamer playback check of one Track, asked for by an operator who reviews it
+    (docs/MEDIA_REVIEW.md). Written only by ``library.services.playback_checks``. It shows that the on-air decoder can
+    play the file, not that the recording is complete.
+
+    No database constraint on the Track, for the reason given in ``TrackAnalysisJob``."""
+
+    class State(models.TextChoices):
+        PENDING = "pending", "Pending"
+        RUNNING = "running", "Running"
+        DONE = "done", "Done"
+
+    class Outcome(models.TextChoices):
+        PLAYED = "played", "Played to the end"
+        REFUSED = "refused", "Refused by the decoder"
+        INCONCLUSIVE = "inconclusive", "No answer"
+
+    track = models.OneToOneField(Track, on_delete=models.CASCADE, db_constraint=False, related_name="playback_check")
+    state = models.CharField(max_length=10, choices=State.choices, default=State.PENDING)
+    outcome = models.CharField(max_length=12, choices=Outcome.choices, blank=True)
+    detail = models.CharField(max_length=300, blank=True)
+    requested_at = models.DateTimeField()
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                     related_name="+")
+    attempts = models.PositiveSmallIntegerField(default=0)
+    attempt_token = models.UUIDField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    source = models.JSONField(null=True, blank=True)
+
+    def __str__(self):
+        return f"Track {self.track_id}: {self.outcome or self.state}"
+
+
+class MediaReview(models.Model):
+    """One operator decision about a Track's media (docs/MEDIA_REVIEW.md). Rows are added by
+    ``library.services.media_review`` and never changed, except that ``current`` moves to the newest one.
+
+    Only a decision is stored. That a Track needs review follows from the technical findings, which are kept elsewhere
+    and are never altered by a decision; ``findings`` is a copy of what they said when it was made.
+
+    No database constraint on the Track, for the reason given in ``TrackAnalysisJob``."""
+
+    class Decision(models.TextChoices):
+        ACCEPTED = "accepted", "Accepted as-is"
+        HELD = "held", "Held: needs repair or replacement"
+        RESOLVED = "resolved", "Resolved"
+
+    class Need(models.TextChoices):
+        REPAIR = "repair", "Repair"
+        REPLACE = "replace", "Replacement"
+
+    track = models.ForeignKey(Track, on_delete=models.CASCADE, db_constraint=False, related_name="media_reviews")
+    current = models.BooleanField(default=True)
+    decision = models.CharField(max_length=10, choices=Decision.choices)
+    need = models.CharField(max_length=10, choices=Need.choices, blank=True)
+    reviewer = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                 related_name="+")
+    reviewer_name = models.CharField(max_length=150, blank=True)
+    created_at = models.DateTimeField()
+    reason = models.CharField(max_length=500, blank=True)
+    findings = models.JSONField(default=list, blank=True)
+    # The media this decision is about.
+    source = models.JSONField(null=True, blank=True)
+    file_sha256 = models.CharField(max_length=64, blank=True)
+    audio_revision = models.CharField(max_length=80, blank=True)
+    ready_before = models.BooleanField()
+    ready_after = models.BooleanField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["track"], condition=models.Q(current=True),
+                                               name="media_review_one_current")]
+        indexes = [models.Index(fields=["decision"], condition=models.Q(current=True), name="media_review_current")]
+
+    def __str__(self):
+        return f"Track {self.track_id}: {self.decision}"
