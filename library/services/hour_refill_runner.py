@@ -31,6 +31,7 @@ from django.utils import timezone
 from library.services.hour_refill_arming import host_armed, resolve_arming
 from library.services.hour_refill_causality import (
     CAUSE_AUTOMATIC_SKIP,
+    CAUSE_INTERRUPTED_PLAYBACK,
     CAUSE_MEDIA_FAILURE,
     CAUSE_OPERATOR_EJECT,
     CAUSE_OPERATOR_SWAP,
@@ -103,6 +104,7 @@ class PolicyState:
     automatic_skip_cause: bool = False
     media_failure_cause: bool = False
     swap_cause: bool = False
+    interrupted_cause: bool = False
     install_armed: bool = False       # effective: Admin setting, else the legacy flag
     arming_source: str = ""
 
@@ -110,7 +112,8 @@ class PolicyState:
         """Every type has its own switch on; an unknown type never does."""
         switches = {CAUSE_REQUEST_SUBSTITUTION: self.request_cause, CAUSE_OPERATOR_EJECT: self.eject_cause,
                     CAUSE_START_NEXT: self.start_next_cause, CAUSE_AUTOMATIC_SKIP: self.automatic_skip_cause,
-                    CAUSE_MEDIA_FAILURE: self.media_failure_cause, CAUSE_OPERATOR_SWAP: self.swap_cause}
+                    CAUSE_MEDIA_FAILURE: self.media_failure_cause, CAUSE_OPERATOR_SWAP: self.swap_cause,
+                    CAUSE_INTERRUPTED_PLAYBACK: self.interrupted_cause}
         return all(switches.get(cause_type, False) for cause_type in cause_types)
 
     def as_dict(self):
@@ -119,6 +122,7 @@ class PolicyState:
                 "eject_cause": self.eject_cause, "start_next_cause": self.start_next_cause,
                 "automatic_skip_cause": self.automatic_skip_cause,
                 "media_failure_cause": self.media_failure_cause, "swap_cause": self.swap_cause,
+                "interrupted_cause": self.interrupted_cause,
                 "host_armed": self.host_armed, "install_armed": self.install_armed,
                 "arming_source": self.arming_source}
 
@@ -133,17 +137,18 @@ def read_policy_state():
         row = (HourRefillPolicy.objects.filter(pk=1)
                .values_list("enabled", "dry_run_only", "capture_request_substitution", "capture_operator_eject",
                             "capture_start_next", "capture_automatic_skip", "capture_media_failure",
-                            "capture_operator_swap", "install_arming")
+                            "capture_operator_swap", "capture_interrupted_playback", "install_arming")
                .first())
     except Exception:  # noqa: BLE001 -- includes a database without every column
         return PolicyState(MODE_OFF, "policy_unreadable", host_armed=legacy)
     if row is None:
         return PolicyState(MODE_OFF, "no_policy_row", host_armed=legacy)
-    enabled, dry_run, request, eject, start_next, automatic_skip, media_failure, swap = (bool(v) for v in row[:8])
-    armed, source = resolve_arming(row[8])
+    (enabled, dry_run, request, eject, start_next, automatic_skip, media_failure, swap,
+     interrupted) = (bool(v) for v in row[:9])
+    armed, source = resolve_arming(row[9])
     common = dict(enabled=enabled, dry_run_only=dry_run, request_cause=request, eject_cause=eject,
                   start_next_cause=start_next, automatic_skip_cause=automatic_skip,
-                  media_failure_cause=media_failure, swap_cause=swap, host_armed=legacy,
+                  media_failure_cause=media_failure, swap_cause=swap, interrupted_cause=interrupted, host_armed=legacy,
                   install_armed=armed, arming_source=source)
     if not enabled:
         return PolicyState(MODE_OFF, "policy_disabled", **common)

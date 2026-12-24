@@ -912,7 +912,8 @@ class LogFillConfigAdmin(admin.ModelAdmin):
 
 _HOUR_REFILL_POLICY_AUDIT_FIELDS = (
     "enabled", "capture_request_substitution", "capture_operator_eject", "capture_start_next",
-    "capture_automatic_skip", "capture_media_failure", "capture_operator_swap", "dry_run_only", "install_arming",
+    "capture_automatic_skip", "capture_media_failure", "capture_operator_swap", "capture_interrupted_playback",
+    "dry_run_only", "install_arming",
 )
 _HOUR_REFILL_APPLY_MODES = {
     # The engine's runner re-reads the row every 15 s; evidence capture
@@ -925,6 +926,7 @@ _HOUR_REFILL_APPLY_MODES = {
     "capture_automatic_skip": "next_hour_refill_runner_check",
     "capture_media_failure": "next_hour_refill_runner_check",
     "capture_operator_swap": "next_queue_swap_and_hour_refill_runner_check",
+    "capture_interrupted_playback": "next_engine_start_and_hour_refill_runner_check",
     "dry_run_only": "next_hour_refill_runner_check_and_every_install_transaction",
     "install_arming": "next_hour_refill_runner_check_and_every_install_transaction",
 }
@@ -942,6 +944,7 @@ class HourRefillPolicyForm(forms.ModelForm):
             "capture_automatic_skip": "Automatic skip cause",
             "capture_media_failure": "Media failure cause",
             "capture_operator_swap": "Song Swap cause",
+            "capture_interrupted_playback": "Interrupted Playback Recovery cause",
         }
         widgets = {"install_arming": forms.RadioSelect}
         help_texts = {
@@ -957,6 +960,9 @@ class HourRefillPolicyForm(forms.ModelForm):
             "capture_operator_swap": "An operator Swap in the Console queue that leaves a music slot shorter than the "
                                      "song it was scheduled with. Swapping the original back, or choosing one at "
                                      "least as long, leaves no cause.",
+            "capture_interrupted_playback": "A scheduled music song that a power loss or crash cut off and that the "
+                                            "restarted engine did not resume in the same hour. Orderly restarts and "
+                                            "resumed songs are never causes.",
         }
 
     def clean(self):
@@ -982,8 +988,8 @@ class HourRefillPolicyAdmin(admin.ModelAdmin):
     fieldsets = [
         ("Switches", {
             "fields": ["enabled", "capture_request_substitution", "capture_operator_eject", "capture_start_next",
-                       "capture_automatic_skip", "capture_media_failure", "capture_operator_swap", "dry_run_only",
-                       "install_arming"],
+                       "capture_automatic_skip", "capture_media_failure", "capture_operator_swap",
+                       "capture_interrupted_playback", "dry_run_only", "install_arming"],
             "description": "Off by default. The master switch also controls cause evidence capture. A cause set "
                            "drives a refill only if every cause type in it is switched on. Tracks are installed only "
                            "with the master switch on, Observation only unchecked and installation allowed. Changes "
@@ -1074,6 +1080,7 @@ class HourRefillPolicyAdmin(admin.ModelAdmin):
             ("Automatic skip cause", "on" if saved and saved.capture_automatic_skip else "off"),
             ("Media failure cause", "on" if saved and saved.capture_media_failure else "off"),
             ("Song Swap cause", "on" if saved and saved.capture_operator_swap else "off"),
+            ("Interrupted Playback Recovery cause", "on" if saved and saved.capture_interrupted_playback else "off"),
         ])
 
     @admin.display(description="Install gates")
@@ -1107,7 +1114,8 @@ class HourRefillPolicyAdmin(admin.ModelAdmin):
         )
         from library.services.hour_refill_projection import (
             AUTOMATIC_SKIP_MUSIC_TRIGGER_THRESHOLD_SECONDS, EJECT_MUSIC_TRIGGER_THRESHOLD_SECONDS,
-            MEDIA_FAILURE_MUSIC_TRIGGER_THRESHOLD_SECONDS, OPERATOR_SWAP_MUSIC_TRIGGER_THRESHOLD_SECONDS,
+            INTERRUPTED_PLAYBACK_MUSIC_TRIGGER_THRESHOLD_SECONDS, MEDIA_FAILURE_MUSIC_TRIGGER_THRESHOLD_SECONDS,
+            OPERATOR_SWAP_MUSIC_TRIGGER_THRESHOLD_SECONDS,
             START_NEXT_MUSIC_TRIGGER_THRESHOLD_SECONDS,
         )
 
@@ -1120,6 +1128,8 @@ class HourRefillPolicyAdmin(admin.ModelAdmin):
              f"net shortage greater than "
              f"{max(AUTOMATIC_SKIP_MUSIC_TRIGGER_THRESHOLD_SECONDS, MEDIA_FAILURE_MUSIC_TRIGGER_THRESHOLD_SECONDS)} s"),
             ("Any Song Swap cause", f"net shortage greater than {OPERATOR_SWAP_MUSIC_TRIGGER_THRESHOLD_SECONDS} s"),
+            ("Any Interrupted Playback Recovery cause",
+             f"net shortage greater than {INTERRUPTED_PLAYBACK_MUSIC_TRIGGER_THRESHOLD_SECONDS} s"),
             ("Insertion lead", f"{INSERTION_LEAD_SECONDS:g} s: provisional engineering margin, not measured"),
             ("Reserve after the install", f"{SAFETY_BUDGET_BASE_SECONDS:g} s + {SAFETY_BUDGET_PER_ITEM_SECONDS:g} s "
                                           "per item: provisional engineering margin, not measured"),

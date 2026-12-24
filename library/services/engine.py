@@ -85,6 +85,7 @@ from library.services.hour_refill_causality import (
     automatic_skip_evidence_from_engine,
     eject_evidence_from_engine,
     media_failure_evidence_from_engine,
+    record_interrupted_playback,
     start_next_evidence_from_engine,
 )
 from library.services.hour_refill_evidence import HourRefillEvidenceRecorder
@@ -2555,6 +2556,8 @@ class PlaybackEngine(FadeToStopTransport):
         # stale segments after that validation so an on-disk hint for a
         # regenerated/missing occurrence cannot leave a clean event open.
         self._reconcile_playback_duration_state()
+        # Roadmap 2.27: what resumes is settled and nothing has aired yet.
+        self._record_interrupted_playback_cause()
         self._reconcile_active_message_playout()
 
         if not self.log_items and not self._forced_next_items:
@@ -9617,6 +9620,19 @@ class PlaybackEngine(FadeToStopTransport):
                     PlayEvent.objects.filter(id=play_event.id).update(**updates)
         except Exception as exc:
             print(f"  Playback duration startup reconciliation failed (non-fatal): {exc}")
+
+    def _record_interrupted_playback_cause(self):
+        """Hour-refill evidence for a song the previous process left
+        unfinished and this recovery abandons. Observes only; never raises."""
+        try:
+            queue = list(self.log_items or [])[max(0, self._queue_cursor or 0):]
+            preserved = {item.id for item in queue + list(self._forced_next_items or [])}
+            resume_item = getattr(self, "_resume_item", None)
+            record_interrupted_playback(
+                active_log=self.current_log, preserved_item_ids=preserved,
+                resume_item_id=resume_item.id if resume_item is not None else None)
+        except Exception as exc:  # noqa: BLE001 -- evidence must never block recovery
+            print(f"  Interrupted-playback evidence skipped (non-fatal): {type(exc).__name__}")
 
     def _schedule_deck_null(self, deck):
         """Send only the hazardous NULL transition to one bounded worker."""

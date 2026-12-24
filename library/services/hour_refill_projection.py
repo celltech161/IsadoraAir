@@ -23,6 +23,7 @@ from django.utils import timezone
 
 from library.services.hour_refill_causality import (
     CAUSE_AUTOMATIC_SKIP,
+    CAUSE_INTERRUPTED_PLAYBACK,
     CAUSE_MEDIA_FAILURE,
     CAUSE_OPERATOR_EJECT,
     CAUSE_OPERATOR_SWAP,
@@ -53,6 +54,8 @@ AUTOMATIC_SKIP_MUSIC_TRIGGER_THRESHOLD_SECONDS = 60
 MEDIA_FAILURE_MUSIC_TRIGGER_THRESHOLD_SECONDS = 60
 # Operator-approved: an operator Swap qualifies like a request substitution.
 OPERATOR_SWAP_MUSIC_TRIGGER_THRESHOLD_SECONDS = 60
+# Operator-approved: a song abandoned by restart recovery.
+INTERRUPTED_PLAYBACK_MUSIC_TRIGGER_THRESHOLD_SECONDS = 60
 
 # Engine timing facts (engine._poll_position), mirrored here as constants.
 TRIGGER_CLAMP_SECONDS = 10.0       # trigger = next_start - next_cue_in, or next_start when < 10
@@ -512,7 +515,7 @@ def _qualification_problem(record, snapshot, by_id, pending_ids, deck_ids):
             return "occurrence_still_pending"
         if record.original_track_id is None or occurrence.track_id != record.original_track_id:
             return "superseded"
-    elif record.cause_type in (CAUSE_AUTOMATIC_SKIP, CAUSE_MEDIA_FAILURE):
+    elif record.cause_type in (CAUSE_AUTOMATIC_SKIP, CAUSE_MEDIA_FAILURE, CAUSE_INTERRUPTED_PLAYBACK):
         # Over, still the same Track, and -- for a never-aired loss --
         # still never aired (a reload can revisit a skipped row whose
         # file came back; it then plays and the skip is void).
@@ -588,6 +591,7 @@ _CUT_THRESHOLDS = {
     CAUSE_AUTOMATIC_SKIP: AUTOMATIC_SKIP_MUSIC_TRIGGER_THRESHOLD_SECONDS,
     CAUSE_MEDIA_FAILURE: MEDIA_FAILURE_MUSIC_TRIGGER_THRESHOLD_SECONDS,
     CAUSE_OPERATOR_SWAP: OPERATOR_SWAP_MUSIC_TRIGGER_THRESHOLD_SECONDS,
+    CAUSE_INTERRUPTED_PLAYBACK: INTERRUPTED_PLAYBACK_MUSIC_TRIGGER_THRESHOLD_SECONDS,
 }
 
 
@@ -595,7 +599,7 @@ def threshold_for(qualified):
     """(seconds, basis). Any web substitution => the strict 60 s web rule
     for the combined net deficit; Eject-only => the provisional 30 s gate
     (r0120, unchanged); otherwise the STRICTEST threshold of the types
-    present (r0121; an operator Swap is 60 s). An unknown type never reaches here
+    present (r0121; an operator Swap and an interrupted song are 60 s). An unknown type never reaches here
     (partition_causes excludes it); if one did, the strictest known rule
     applies."""
     types = {c.cause_type for c in qualified}
@@ -610,6 +614,8 @@ def threshold_for(qualified):
         return seconds, "start_next_only_provisional"
     if CAUSE_OPERATOR_SWAP in types:
         return seconds, "operator_swap_present"
+    if CAUSE_INTERRUPTED_PLAYBACK in types:
+        return seconds, "interrupted_playback_present"
     if types & {CAUSE_AUTOMATIC_SKIP, CAUSE_MEDIA_FAILURE}:
         return seconds, "automatic_failure_proposed"
     return seconds, "operator_cuts_provisional"

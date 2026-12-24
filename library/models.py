@@ -1428,6 +1428,8 @@ class HourRefillPolicy(models.Model):
     capture_media_failure = models.BooleanField(default=False)
     # An operator queue Swap that leaves the row shorter than its original track.
     capture_operator_swap = models.BooleanField(default=False)
+    # A scheduled song that a crash or power loss interrupted and the restarted engine did not resume.
+    capture_interrupted_playback = models.BooleanField(default=False)
     # library.services.hour_refill_arming.resolve_arming() is the only reader.
     INSTALL_ARMING_CHOICES = [
         ("legacy", "Follow legacy configuration (the station's .env file)"),
@@ -1491,6 +1493,12 @@ class HourRefillPolicy(models.Model):
         row = cls.objects.filter(pk=1).values_list("enabled", "capture_operator_swap").first()
         return bool(row and row[0] and row[1])
 
+    @classmethod
+    def captures_interrupted_playback(cls):
+        """Is the interrupted-playback cause captured now? Read like capture_flags()."""
+        row = cls.objects.filter(pk=1).values_list("enabled", "capture_interrupted_playback").first()
+        return bool(row and row[0] and row[1])
+
 
 class HourRefillCause(models.Model):
     """Append-only evidence that one positively identified event shortened
@@ -1510,6 +1518,7 @@ class HourRefillCause(models.Model):
     CAUSE_AUTOMATIC_SKIP = "automatic_skip"
     CAUSE_MEDIA_FAILURE = "media_failure"
     CAUSE_OPERATOR_SWAP = "operator_swap"
+    CAUSE_INTERRUPTED_PLAYBACK = "interrupted_playback_recovery"
     CAUSE_CHOICES = [
         (CAUSE_REQUEST_SUBSTITUTION, "Shorter web-request substitution"),
         (CAUSE_OPERATOR_EJECT, "Completed operator Eject"),
@@ -1517,6 +1526,7 @@ class HourRefillCause(models.Model):
         (CAUSE_AUTOMATIC_SKIP, "Automatic skip: scheduled media missing (r0121)"),
         (CAUSE_MEDIA_FAILURE, "Media error ended a scheduled song (r0121)"),
         (CAUSE_OPERATOR_SWAP, "Operator Swap to a shorter song"),
+        (CAUSE_INTERRUPTED_PLAYBACK, "Interrupted song not resumed after an engine restart"),
     ]
     PHASE_PRE_AIR = "pre_air"
     PHASE_POST_AIR = "post_air"
@@ -1566,6 +1576,7 @@ class HourRefillCause(models.Model):
 
     # automatic_skip / media_failure evidence (r0121). failure_reason is an
     # internal code (e.g. "file_missing", "stream_decode"), never a path.
+    # interrupted_playback_recovery uses the same three columns.
     failure_phase = models.CharField(max_length=16, blank=True, default="")
     failure_reason = models.CharField(max_length=32, blank=True, default="")
     failure_position_seconds = models.FloatField(null=True, blank=True)
@@ -1656,7 +1667,8 @@ class HourRefillCause(models.Model):
             ),
             models.CheckConstraint(
                 condition=models.Q(cause_type__in=["request_substitution", "operator_eject", "start_next",
-                                                   "automatic_skip", "media_failure", "operator_swap"]),
+                                                   "automatic_skip", "media_failure", "operator_swap",
+                                                   "interrupted_playback_recovery"]),
                 name="hour_refill_cause_known_type",
             ),
             models.CheckConstraint(
@@ -1673,6 +1685,17 @@ class HourRefillCause(models.Model):
                     )
                 ),
                 name="hour_refill_cause_operator_swap_fields",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    ~models.Q(cause_type="interrupted_playback_recovery")
+                    | (
+                        models.Q(original_track_id_snapshot__isnull=False, failure_phase="post_air",
+                                 failure_position_seconds__isnull=False)
+                        & ~models.Q(failure_reason="")
+                    )
+                ),
+                name="hour_refill_cause_interrupted_fields",
             ),
         ]
 

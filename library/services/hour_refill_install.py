@@ -29,6 +29,7 @@ from django.utils import timezone
 
 from library.services.hour_refill_causality import (
     CAUSE_AUTOMATIC_SKIP,
+    CAUSE_INTERRUPTED_PLAYBACK,
     CAUSE_MEDIA_FAILURE,
     CAUSE_OPERATOR_EJECT,
     CAUSE_OPERATOR_SWAP,
@@ -88,7 +89,8 @@ def install_permitted(*, cause_types=(), lock=False):
     try:
         row = rows.values_list("enabled", "dry_run_only", "capture_request_substitution",
                                "capture_operator_eject", "capture_start_next", "capture_automatic_skip",
-                               "capture_media_failure", "capture_operator_swap", "install_arming").first()
+                               "capture_media_failure", "capture_operator_swap", "capture_interrupted_playback",
+                               "install_arming").first()
     except ProgrammingError:
         # A database without every column (0097/0098/0114): refuse. Inside a
         # transaction the error must propagate (it aborts the transaction,
@@ -97,10 +99,11 @@ def install_permitted(*, cause_types=(), lock=False):
         if connection.in_atomic_block:
             raise
         return False
-    if not (row and row[0] and not row[1] and resolve_arming(row[8])[0]):
+    if not (row and row[0] and not row[1] and resolve_arming(row[9])[0]):
         return False
     switches = {CAUSE_REQUEST_SUBSTITUTION: row[2], CAUSE_OPERATOR_EJECT: row[3], CAUSE_START_NEXT: row[4],
-                CAUSE_AUTOMATIC_SKIP: row[5], CAUSE_MEDIA_FAILURE: row[6], CAUSE_OPERATOR_SWAP: row[7]}
+                CAUSE_AUTOMATIC_SKIP: row[5], CAUSE_MEDIA_FAILURE: row[6], CAUSE_OPERATOR_SWAP: row[7],
+                CAUSE_INTERRUPTED_PLAYBACK: row[8]}
     return all(switches.get(cause_type, False) for cause_type in cause_types)
 
 
