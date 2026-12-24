@@ -10,13 +10,12 @@ Baseline r0184 `c9f6a536`. For operators: [MEDIA_REVIEW.md](../MEDIA_REVIEW.md),
 | Layer | Where | What for |
 |---|---|---|
 | **Binding** | `_claim_playback_occurrence`, one query in the claim's transaction, after the row lock and after a late Song Swap was adopted | no held file is opened |
-| Advance notice | `_mark_holds`, one query per queue reload (every 3 s) | the walk passes over the row; preview, runway and Hour Refill are right |
+| Advance notice | `media_holds.with_marks`, read inside the queue's own query (every 3 s), no query of its own | the walk passes over the row; preview, runway and Hour Refill are right |
 | Selection | `without_held` in the Track pools, the hour builder, requests, urgent insert, refill install | a held Track is not planned |
 | Refusal | views, `queue_replace` | the operator learns why |
 | Approval | `Track.save`, the Track queryset (`update`, `bulk_update`, `update_or_create`) | no program makes a held Track ready again |
 
-The position poll (every 250 ms) and the audio path ask nothing. If the advance reading fails, no row is passed over for it; the claim
-needs the same database and decides.
+The position poll (every 250 ms) and the audio path ask nothing.
 
 ### The boundary
 
@@ -92,7 +91,6 @@ KOGR's test database, untouched r0184 beside this candidate, 40,000 Tracks and 2
 | Plan an hour of 8 categories | 74 queries, median 1.07 s | 74 queries, median 1.36 s |
 | Approve one Track | median 1.8 ms | median 4.9 ms |
 | Save one ready Track | median 2.0 ms | median 2.6 ms |
-| Read the holds for a queue of 60 rows | – | median 0.8 ms |
 
 From the start call to the open deck behind held rows: 0 rows 24 ms, 1 row 37 ms, 20 rows 43 ms, 100 rows 32 to 57 ms. An earlier version of this
 candidate read each row by itself and needed 1.15 s for 100 rows; that is why one reading now serves the whole walk.

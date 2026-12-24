@@ -5786,7 +5786,7 @@ class PlaybackEngine(FadeToStopTransport):
         if not log:
             return None, []
         persisted = list(
-            log.items
+            media_holds.with_marks(log.items)
             .select_related(
                 "track", "track__artist", "track__album", "track__category", "track__category__kind",
                 # LogItem's own (denormalized) category -- distinct from
@@ -5802,7 +5802,7 @@ class PlaybackEngine(FadeToStopTransport):
         # persisted item before poison filtering, which only shapes the
         # playable queue (a poisoned occurrence is skipped, never rescheduled).
         self._remember_persisted_boundary(log, persisted)
-        return log, self._mark_holds(self._apply_poison_skip(persisted))
+        return log, self._apply_poison_skip(persisted)
 
     @staticmethod
     def _remember_persisted_boundary(log, persisted_items):
@@ -7505,7 +7505,8 @@ class PlaybackEngine(FadeToStopTransport):
     # check for good: seek, pause, resume, fallback and retry reopen it whatever was decided since.
     # ------------------------------------------------------------------
     def _mark_holds(self, items):
-        """Mark the rows whose Track is held: one query for all of them. If it fails, none is marked."""
+        """Mark rows whose Track is held: one query for all of them. If it fails, none is marked. The queue loaders
+        do not need it: their rows come with the mark (media_holds.with_marks)."""
         try:
             held = media_holds.held_among(getattr(item, "track_id", None) for item in items)
             for item in items:
@@ -19496,14 +19497,14 @@ class PlaybackEngine(FadeToStopTransport):
         # [P0] 1.8 defense-in-depth -- the ~3s reload MUST NOT reintroduce
         # a poison-guarded item that the previous cycle already filtered.
         # See _apply_poison_skip's docstring and PoisonMarkerCrossRestartTests.
-        fresh_items = self._mark_holds(self._apply_poison_skip(list(
-            self.current_log.items
+        fresh_items = self._apply_poison_skip(list(
+            media_holds.with_marks(self.current_log.items)
             .select_related(
                 "track", "track__artist", "track__album", "track__category", "track__category__kind",
                 "category", "category__kind",  # LogItem's own category, read directly by dedication logic
             )
             .order_by("position")
-        )))
+        ))
         occupied_ids = {d.log_item.id for d in self.decks.values() if d}
 
         if occupied_ids:

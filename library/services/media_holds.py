@@ -42,6 +42,11 @@ def without_held(tracks):
     return tracks.filter(~Exists(current(tracks.db).filter(track_id=OuterRef("pk"))))
 
 
+def with_marks(items):
+    """A LogItem queryset whose rows carry ``media_hold``: whether their Track is held. No query of its own."""
+    return items.annotate(media_hold=Exists(current(items.db).filter(track_id=OuterRef("track_id"))))
+
+
 def keep_unapproved(track_id, using=None) -> bool:
     """After a write that may have switched Ready to Air on, in the same transaction: a held Track stays off, whoever wrote
     it. The write has the Track's row lock, which a decision takes too, so either sees the other. True if it was held."""
