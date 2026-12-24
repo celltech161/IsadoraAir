@@ -298,10 +298,10 @@ WEB_REQUESTS_INGEST_MAX_RESPONSE_BYTES = config(
     'WEB_REQUESTS_INGEST_MAX_RESPONSE_BYTES', default=1048576, cast=int,
 )
 
-# Roadmap 2.27 Phase D hour refill. HOUR_REFILL_INSTALL_ARMED is the host
-# arming flag: without it the engine never installs refill rows, whatever
-# HourRefillPolicy says. Deliberately not editable from the web .env editor;
-# set it only under an approved station rollout and restart the engine.
+# Roadmap 2.27 hour refill. HOUR_REFILL_INSTALL_ARMED is the LEGACY arming
+# flag, read only while Django Admin > Hour Refill Policy > Installation is
+# "Follow legacy configuration". New stations never need it: choose Allow or
+# Disallow there instead (docs/roadmap/2_27_GENERAL_AVAILABILITY.md).
 # HOUR_REFILL_PSA_CATEGORY_ID optionally names the spot-kind category for the
 # residual PSA; empty keeps the PSA off. See
 # docs/roadmap/2_27_PHASE_D_OPERATIONAL_CONTRACT.md.

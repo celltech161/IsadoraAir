@@ -912,7 +912,7 @@ class LogFillConfigAdmin(admin.ModelAdmin):
 
 _HOUR_REFILL_POLICY_AUDIT_FIELDS = (
     "enabled", "capture_request_substitution", "capture_operator_eject", "capture_start_next",
-    "capture_automatic_skip", "capture_media_failure", "dry_run_only",
+    "capture_automatic_skip", "capture_media_failure", "capture_operator_swap", "dry_run_only", "install_arming",
 )
 _HOUR_REFILL_APPLY_MODES = {
     # The engine's runner re-reads the row every 15 s; evidence capture
@@ -924,7 +924,9 @@ _HOUR_REFILL_APPLY_MODES = {
     "capture_start_next": "next_hour_refill_runner_check",
     "capture_automatic_skip": "next_hour_refill_runner_check",
     "capture_media_failure": "next_hour_refill_runner_check",
+    "capture_operator_swap": "next_queue_swap_and_hour_refill_runner_check",
     "dry_run_only": "next_hour_refill_runner_check_and_every_install_transaction",
+    "install_arming": "next_hour_refill_runner_check_and_every_install_transaction",
 }
 
 
@@ -939,7 +941,9 @@ class HourRefillPolicyForm(forms.ModelForm):
             "capture_start_next": "Start Next cause",
             "capture_automatic_skip": "Automatic skip cause",
             "capture_media_failure": "Media failure cause",
+            "capture_operator_swap": "Song Swap cause",
         }
+        widgets = {"install_arming": forms.RadioSelect}
         help_texts = {
             "capture_start_next": "A completed Start Next fade that cut a scheduled music song short and "
                                   "started the next item. Overlap, start-only, fade to silence, Manual and "
@@ -950,6 +954,9 @@ class HourRefillPolicyForm(forms.ModelForm):
             "capture_media_failure": "A specific media/decoder error that ended a scheduled music song before or "
                                      "after it started. Watchdog stalls, early ends and transport errors are "
                                      "never causes.",
+            "capture_operator_swap": "An operator Swap in the Console queue that leaves a music slot shorter than the "
+                                     "song it was scheduled with. Swapping the original back, or choosing one at "
+                                     "least as long, leaves no cause.",
         }
 
     def clean(self):
@@ -975,10 +982,12 @@ class HourRefillPolicyAdmin(admin.ModelAdmin):
     fieldsets = [
         ("Switches", {
             "fields": ["enabled", "capture_request_substitution", "capture_operator_eject", "capture_start_next",
-                       "capture_automatic_skip", "capture_media_failure", "dry_run_only"],
+                       "capture_automatic_skip", "capture_media_failure", "capture_operator_swap", "dry_run_only",
+                       "install_arming"],
             "description": "Off by default. The master switch also controls cause evidence capture. A cause set "
-                           "drives a refill only if every cause type in it is switched on. Observation only "
-                           "(dry run) shows advisory proposals and never writes to a log.",
+                           "drives a refill only if every cause type in it is switched on. Tracks are installed only "
+                           "with the master switch on, Observation only unchecked and installation allowed. Changes "
+                           "need no restart: the engine follows within 15 seconds and checks again before every write.",
         }),
         ("Status", {"fields": ["mode_display", "gates_display", "runner_display", "last_outcome_display",
                                "counters_display"]}),
@@ -1064,22 +1073,30 @@ class HourRefillPolicyAdmin(admin.ModelAdmin):
             ("Start Next cause", "on" if saved and saved.capture_start_next else "off"),
             ("Automatic skip cause", "on" if saved and saved.capture_automatic_skip else "off"),
             ("Media failure cause", "on" if saved and saved.capture_media_failure else "off"),
+            ("Song Swap cause", "on" if saved and saved.capture_operator_swap else "off"),
         ])
 
     @admin.display(description="Install gates")
     def gates_display(self, obj):
-        from library.services.hour_refill_runner import host_armed
-        from library.services.hour_refill_status import dry_run_gate_present
+        from library.services.hour_refill_arming import host_armed
+        from library.services.hour_refill_status import SOURCE_LABELS, arming, dry_run_gate_present
 
         doc, freshness = self._runner()
-        engine_armed = "unknown"
+        engine_allowed = "unknown"
         if doc and freshness == "fresh":
-            engine_armed = "yes" if (doc.get("policy") or {}).get("host_armed") else "no"
+            policy = doc.get("policy") or {}
+            # An engine from before the Installation setting reports only the .env flag.
+            engine_allowed = "yes" if policy.get("install_armed", policy.get("host_armed")) else "no"
+            if policy.get("arming_source") in SOURCE_LABELS:
+                engine_allowed += f", decided by {SOURCE_LABELS[policy['arming_source']]}"
+        allowed, source = arming(self._saved(obj))
         return self._rows([
             ("Database dry-run gate", "present: installation impossible (migration 0096 not applied)"
              if dry_run_gate_present() else "removed by reviewed migration 0096"),
-            ("Host armed (this web process)", "yes" if host_armed() else "no"),
-            ("Host armed (as the engine reports)", engine_armed),
+            ("Installation allowed (saved settings)", "yes" if allowed else "no"),
+            ("Decided by", SOURCE_LABELS[source]),
+            ("Installation allowed (as the engine reports)", engine_allowed),
+            ("Legacy .env flag (this web process)", "on" if host_armed() else "off"),
         ])
 
     @admin.display(description="Rules")
@@ -1090,7 +1107,8 @@ class HourRefillPolicyAdmin(admin.ModelAdmin):
         )
         from library.services.hour_refill_projection import (
             AUTOMATIC_SKIP_MUSIC_TRIGGER_THRESHOLD_SECONDS, EJECT_MUSIC_TRIGGER_THRESHOLD_SECONDS,
-            MEDIA_FAILURE_MUSIC_TRIGGER_THRESHOLD_SECONDS, START_NEXT_MUSIC_TRIGGER_THRESHOLD_SECONDS,
+            MEDIA_FAILURE_MUSIC_TRIGGER_THRESHOLD_SECONDS, OPERATOR_SWAP_MUSIC_TRIGGER_THRESHOLD_SECONDS,
+            START_NEXT_MUSIC_TRIGGER_THRESHOLD_SECONDS,
         )
 
         return self._rows([
@@ -1104,6 +1122,7 @@ class HourRefillPolicyAdmin(admin.ModelAdmin):
              f"net shortage greater than "
              f"{max(AUTOMATIC_SKIP_MUSIC_TRIGGER_THRESHOLD_SECONDS, MEDIA_FAILURE_MUSIC_TRIGGER_THRESHOLD_SECONDS)} s "
              "(proposed; not yet operator-approved)"),
+            ("Any Song Swap cause", f"net shortage greater than {OPERATOR_SWAP_MUSIC_TRIGGER_THRESHOLD_SECONDS} s"),
             ("Insertion lead", f"{INSERTION_LEAD_SECONDS:g} s: provisional engineering margin, not measured"),
             ("Reserve after the install", f"{SAFETY_BUDGET_BASE_SECONDS:g} s + {SAFETY_BUDGET_PER_ITEM_SECONDS:g} s "
                                           "per item: provisional engineering margin, not measured"),
@@ -1112,13 +1131,15 @@ class HourRefillPolicyAdmin(admin.ModelAdmin):
 
     @admin.display(description="Runner")
     def runner_display(self, obj):
+        from library.services.hour_refill_status import ENGINE_MODE_LABELS
+
         doc, freshness = self._runner()
         if doc is None or freshness != "fresh":
             return self._rows([("State", f"unknown ({freshness} status)")])
         runner = doc.get("runner") or {}
         return self._rows([
             ("State", "running" if runner.get("running") else "stopped"),
-            ("Engine mode", (doc.get("policy") or {}).get("mode", "unknown")),
+            ("Engine mode", ENGINE_MODE_LABELS.get((doc.get("policy") or {}).get("mode"), "unknown")),
             ("Last check", runner.get("last_check_at") or "never"),
             ("Status written", doc.get("written_at")),
             ("PSA residual", doc.get("psa_residual", "unknown")),

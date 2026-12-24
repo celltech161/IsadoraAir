@@ -13,17 +13,27 @@ from datetime import datetime, timedelta
 from django.db import connection
 from django.utils import timezone
 
-from library.services.hour_refill_runner import STATUS_PATH, host_armed
+from library.services.hour_refill_arming import (
+    ARMING_LEGACY, SOURCE_ADMIN, SOURCE_LEGACY, SOURCE_UNKNOWN, resolve_arming,
+)
+from library.services.hour_refill_runner import STATUS_PATH
 
 DRY_RUN_CONSTRAINT = "hour_refill_policy_dry_run_only_phase_a"
 STATUS_STALE_SECONDS = 180.0
 
 MODE_LABELS = {
-    "off": "Off: nothing is captured, evaluated or installed.",
-    "observation": "Observation (dry run): advisory proposals only; never writes to a log.",
-    "install_not_armed": "Install requested, but this host is not armed (HOUR_REFILL_INSTALL_ARMED): "
-                         "the engine stays in observation.",
-    "install": "Install permitted: the runner may install guarded refills; Phase C re-checks every write.",
+    "off": "Disabled: nothing is captured, evaluated or installed.",
+    "observation": "Observation Only: advisory proposals; never writes to a log.",
+    "install_not_armed": "Observation Only: Observation only is unchecked, but installation is not allowed "
+                         "(see Installation).",
+    "install": "Live Installation: refill tracks may be added to the log; every write is re-checked.",
+}
+#: The engine's own mode codes (hour_refill_runner.MODE_*) in the same words.
+ENGINE_MODE_LABELS = {"off": "Disabled", "observation": "Observation Only", "install": "Live Installation"}
+SOURCE_LABELS = {
+    SOURCE_ADMIN: "the Installation setting on this page",
+    SOURCE_LEGACY: "the station's .env file (HOUR_REFILL_INSTALL_ARMED)",
+    SOURCE_UNKNOWN: "an unknown Installation setting (never allowed)",
 }
 
 
@@ -38,12 +48,18 @@ def dry_run_gate_present():
 
 
 def mode_code(policy):
-    """Mode as THIS web process sees it (its own HOUR_REFILL_INSTALL_ARMED)."""
+    """Mode as THIS web process sees it. Only a policy that follows the legacy
+    configuration can differ in the engine (each process reads .env at start)."""
     if policy is None or not policy.enabled:
         return "off"
     if policy.dry_run_only:
         return "observation"
-    return "install" if host_armed() else "install_not_armed"
+    return "install" if resolve_arming(policy.install_arming)[0] else "install_not_armed"
+
+
+def arming(policy):
+    """(allowed, source code) for a saved policy; no row behaves as the default."""
+    return resolve_arming(policy.install_arming if policy is not None else ARMING_LEGACY)
 
 
 def read_runner_status(path=None, now=None):

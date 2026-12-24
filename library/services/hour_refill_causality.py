@@ -24,6 +24,9 @@ records yet; see docs/roadmap/2_27_PHASE_A_CAUSALITY_CONTRACT.md.
   at a committed cursor skip of missing media, media_failure_evidence_from_engine()
   at a deck's claim_completion("error"); the pure classify_* functions
   decide. See docs/roadmap/2_27_AUTOMATIC_FAILURE_CAUSALITY_EXTENSION.md.
+- operator queue Swap: record_queue_swap() measures a committed Swap against
+  the row's ORIGINAL track and persists it like a request substitution. See
+  docs/roadmap/2_27_GENERAL_AVAILABILITY.md.
 - trace: build_causality_trace() orders, deduplicates and summarises
   causes. It reports observed shortening, never a net hour deficit.
 """
@@ -31,6 +34,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import uuid
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 
@@ -43,8 +47,9 @@ CAUSE_OPERATOR_EJECT = "operator_eject"
 CAUSE_START_NEXT = "start_next"
 CAUSE_AUTOMATIC_SKIP = "automatic_skip"
 CAUSE_MEDIA_FAILURE = "media_failure"
+CAUSE_OPERATOR_SWAP = "operator_swap"
 CAUSE_TYPES = (CAUSE_REQUEST_SUBSTITUTION, CAUSE_OPERATOR_EJECT, CAUSE_START_NEXT,
-               CAUSE_AUTOMATIC_SKIP, CAUSE_MEDIA_FAILURE)
+               CAUSE_AUTOMATIC_SKIP, CAUSE_MEDIA_FAILURE, CAUSE_OPERATOR_SWAP)
 
 # Causes that each describe audio cut from ONE occurrence before its end. A
 # completion claim is once-only per deck generation, so two cuts of one
@@ -298,6 +303,124 @@ def persist_request_substitution_evidence(evidence):
         }
         transaction.on_commit(lambda: _emit_capture_failure(detail))
         return False
+
+
+# ---------------------------------------------------------------------------
+# Operator queue Swap (library.services.queue_replace)
+# ---------------------------------------------------------------------------
+
+def build_queue_swap_fields(
+    *, swap_id, occurred_at, log, item, original_track_id, original_title, original_artist,
+    original_airtime, replacement_track_id, replacement_airtime,
+):
+    """(HourRefillCause column values, None) when the row now holds a shorter
+    track than it was scheduled with, else (None, reason)."""
+    category = item.category
+    kind = getattr(getattr(category, "kind", None), "code", "")
+    if original_track_id is None or original_airtime is None:
+        return None, "original_unknown"
+    if original_track_id == replacement_track_id:
+        return None, "original_restored"
+    if kind != "music":
+        return None, "not_music_slot"
+    old, new = _ms(original_airtime), _ms(replacement_airtime)
+    if new >= old:
+        return None, "not_shorter"
+    return dict(
+        source_key=f"{CAUSE_OPERATOR_SWAP}:li{item.id}:{swap_id}",
+        cause_type=CAUSE_OPERATOR_SWAP,
+        occurred_at=occurred_at,
+        playlist_log_id_snapshot=log.id,
+        log_date=log.date,
+        log_hour=log.hour,
+        log_item_id_snapshot=item.id,
+        log_item_position=item.position,
+        scheduled_category_id_snapshot=item.category_id,
+        scheduled_category_code=category.code or "",
+        scheduled_category_kind_code=kind,
+        original_track_id_snapshot=original_track_id,
+        original_track_title=original_title or "",
+        original_track_artist=original_artist or "",
+        original_effective_airtime_seconds=old,
+        replacement_track_id_snapshot=replacement_track_id,
+        replacement_effective_airtime_seconds=new,
+        observed_shortening_seconds=_ms(old - new),
+        queue_swap_id=swap_id,
+    ), None
+
+
+def record_queue_swap(*, locked_log, locked_item, replacement_track, occurred_at):
+    """Called by queue_replace inside its locked transaction, immediately
+    BEFORE locked_item.track is overwritten. Returns (update_fields, commit).
+
+    update_fields: the row's baseline columns, set on locked_item by its
+    first live Swap whatever the policy says (a cause switched on later must
+    still be measured against the original). The caller saves them with the
+    Swap. commit: a callable for after that save, or None when capture is Off
+    or the row is not left shorter than its original.
+
+    Neither ever raises: a failure rolls back only its own savepoint, is
+    reported after the Swap commits, and the Swap proceeds."""
+    kept = locked_item.swap_original_track_id, locked_item.swap_original_airtime_seconds
+    try:
+        with transaction.atomic():
+            return _prepare_queue_swap(locked_log, locked_item, replacement_track, occurred_at)
+    except Exception as exc:  # noqa: BLE001 -- evidence must never break a Swap
+        locked_item.swap_original_track_id, locked_item.swap_original_airtime_seconds = kept
+        _queue_swap_capture_failed(locked_item.id, exc)
+        return [], None
+
+
+def _prepare_queue_swap(locked_log, locked_item, replacement_track, occurred_at):
+    from library.models import HourRefillPolicy, Track
+
+    baseline_fields = []
+    if locked_item.swap_original_track_id is None:
+        present = Track.objects.get(pk=locked_item.track_id)
+        measurable = present.next_start_seconds is not None or present.duration_seconds is not None
+        locked_item.swap_original_track_id = present.id
+        locked_item.swap_original_airtime_seconds = _ms(effective_airtime_seconds(present)) if measurable else None
+        baseline_fields = ["swap_original_track_id", "swap_original_airtime_seconds"]
+        title, artist = locked_item.track_title or present.title, locked_item.track_artist
+    else:
+        title = artist = None
+    if not HourRefillPolicy.captures_operator_swap():
+        return baseline_fields, None
+    if title is None:
+        # May be gone by now; the ids and seconds are the evidence.
+        original = Track.objects.select_related("artist").filter(pk=locked_item.swap_original_track_id).first()
+        title = original.title if original else ""
+        artist = original.artist.name if original and original.artist_id else ""
+    if replacement_track.next_start_seconds is None and replacement_track.duration_seconds is None:
+        return baseline_fields, None
+    fields, _reason = build_queue_swap_fields(
+        swap_id=uuid.uuid4().hex, occurred_at=occurred_at, log=locked_log, item=locked_item,
+        original_track_id=locked_item.swap_original_track_id, original_title=title, original_artist=artist,
+        original_airtime=locked_item.swap_original_airtime_seconds, replacement_track_id=replacement_track.id,
+        replacement_airtime=effective_airtime_seconds(replacement_track),
+    )
+    if fields is None:
+        return baseline_fields, None
+    return baseline_fields, lambda: _persist_queue_swap(fields)
+
+
+def _persist_queue_swap(fields):
+    """Insert one cause in a savepoint. Never raises."""
+    from library.models import HourRefillCause
+
+    try:
+        with transaction.atomic():
+            HourRefillCause.objects.create(**fields)
+        return True
+    except Exception as exc:  # noqa: BLE001 -- evidence must never break a Swap
+        _queue_swap_capture_failed(fields["log_item_id_snapshot"], exc)
+        return False
+
+
+def _queue_swap_capture_failed(log_item_id, exc):
+    detail = {"cause_type": CAUSE_OPERATOR_SWAP, "log_item_id": log_item_id, "error": type(exc).__name__}
+    print(f"  Hour-refill cause capture failed (non-fatal, swap kept): log_item={log_item_id} {detail['error']}")
+    transaction.on_commit(lambda: _emit_capture_failure(detail), robust=True)
 
 
 def _emit_capture_failure(detail):

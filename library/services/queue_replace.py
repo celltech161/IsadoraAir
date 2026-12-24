@@ -34,8 +34,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from django.db import OperationalError, connection, transaction
+from django.utils import timezone
 
 from library.models import LogItem, PlaylistLog, Track
+from library.services.hour_refill_causality import record_queue_swap
 
 ENGINE_STATE_PATH = Path("/run/isadoraair/engine_state.json")
 #: The engine rewrites its state every poll tick (~250 ms); older than this is not "live".
@@ -219,7 +221,13 @@ def replace_upcoming_item(*, item_id, expected_track_id, track_id, engine_instan
             if not track_is_available(track):
                 return ReplaceOutcome(False, "track_ineligible")
             previous = item.track_id
-            item.save(update_fields=assign_track_snapshot(item, track))
+            # 2.27: what the row was scheduled with, and (if switched on) Hour Refill evidence. Never fails the Swap.
+            baseline_fields, commit_refill_cause = record_queue_swap(
+                locked_log=log, locked_item=item, replacement_track=track, occurred_at=timezone.now(),
+            )
+            item.save(update_fields=assign_track_snapshot(item, track) + baseline_fields)
+            if commit_refill_cause is not None:
+                commit_refill_cause()
             return ReplaceOutcome(True, changed=True, item=item, previous_track_id=previous,
                                   detail={"log_id": log.id, "position": item.position})
     except OperationalError as exc:

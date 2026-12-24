@@ -3601,7 +3601,10 @@ def api_log_item_swap(request, item_id):
     item.track = track
     item.track_title = track.title
     item.track_artist = track.artist.name if track.artist_id else ""
-    item.save(update_fields=["track", "track_title", "track_artist"])
+    # Editing a draft IS scheduling: this track is the row's original for a later live Swap.
+    item.swap_original_track_id = item.swap_original_airtime_seconds = None
+    item.save(update_fields=["track", "track_title", "track_artist",
+                             "swap_original_track_id", "swap_original_airtime_seconds"])
 
     return JsonResponse(_log_to_dict(item.playlist_log))
 

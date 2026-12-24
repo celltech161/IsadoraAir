@@ -31,6 +31,7 @@ from library.services.hour_refill_causality import (
     CAUSE_AUTOMATIC_SKIP,
     CAUSE_MEDIA_FAILURE,
     CAUSE_OPERATOR_EJECT,
+    CAUSE_OPERATOR_SWAP,
     CAUSE_REQUEST_SUBSTITUTION,
     CAUSE_START_NEXT,
 )
@@ -73,14 +74,13 @@ STATUS_POLICY_REFUSED = "policy_refused"
 
 def install_permitted(*, cause_types=(), lock=False):
     """True only when real installation is allowed: the policy row is
-    enabled and not dry_run_only, the host is armed
-    (settings.HOUR_REFILL_INSTALL_ARMED), and every cause type in
+    enabled and not dry_run_only, installation is armed
+    (hour_refill_arming.resolve_arming), and every cause type in
     `cause_types` has its switch on. A missing row is Off. lock=True reads
     the row FOR UPDATE inside the install transaction, so an operator save
     either commits first and is seen, or waits for this transaction."""
-    from django.conf import settings
-
     from library.models import HourRefillPolicy
+    from library.services.hour_refill_arming import resolve_arming
 
     rows = HourRefillPolicy.objects.filter(pk=1)
     if lock:
@@ -88,19 +88,19 @@ def install_permitted(*, cause_types=(), lock=False):
     try:
         row = rows.values_list("enabled", "dry_run_only", "capture_request_substitution",
                                "capture_operator_eject", "capture_start_next", "capture_automatic_skip",
-                               "capture_media_failure").first()
+                               "capture_media_failure", "capture_operator_swap", "install_arming").first()
     except ProgrammingError:
-        # A database without the r0121 columns (0097/0098): refuse. Inside a
+        # A database without every column (0097/0098/0114): refuse. Inside a
         # transaction the error must propagate (it aborts the transaction,
         # so nothing is written either way). Lock timeouts and other
         # OperationalErrors are not caught here: callers report them.
         if connection.in_atomic_block:
             raise
         return False
-    if not (row and row[0] and not row[1] and getattr(settings, "HOUR_REFILL_INSTALL_ARMED", False) is True):
+    if not (row and row[0] and not row[1] and resolve_arming(row[8])[0]):
         return False
     switches = {CAUSE_REQUEST_SUBSTITUTION: row[2], CAUSE_OPERATOR_EJECT: row[3], CAUSE_START_NEXT: row[4],
-                CAUSE_AUTOMATIC_SKIP: row[5], CAUSE_MEDIA_FAILURE: row[6]}
+                CAUSE_AUTOMATIC_SKIP: row[5], CAUSE_MEDIA_FAILURE: row[6], CAUSE_OPERATOR_SWAP: row[7]}
     return all(switches.get(cause_type, False) for cause_type in cause_types)
 
 

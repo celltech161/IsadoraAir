@@ -1229,6 +1229,12 @@ class LogItem(models.Model):
     # (live fill, inserts, legacy rows); scheduled recording attributes those
     # to the surrounding segment only when the log carries a segment plan.
     segment_minute = models.PositiveSmallIntegerField(null=True, blank=True, editable=False)
+    # 2.27: what this row held before its FIRST live operator Swap, and that
+    # track's effective airtime then. NULL = never swapped live. Hour Refill
+    # measures every later Swap of the row against this, never against the
+    # track just replaced. No foreign key: it outlives the track.
+    swap_original_track_id = models.BigIntegerField(null=True, blank=True, editable=False)
+    swap_original_airtime_seconds = models.FloatField(null=True, blank=True, editable=False)
 
     class Meta:
         ordering = ["playlist_log", "position"]
@@ -1405,8 +1411,10 @@ class HourRefillPolicy(models.Model):
     causes are captured and may drive a refill; dry_run_only keeps the
     runner to advisory observation. Clearing dry_run_only needs migration
     0096 (which removes the Phase A check constraint, a reviewed manual
-    migration) AND settings.HOUR_REFILL_INSTALL_ARMED on the host. See
-    docs/roadmap/2_27_PHASE_D_OPERATIONAL_CONTRACT.md."""
+    migration) AND an effective arming: install_arming decides it here, or
+    follows the legacy settings.HOUR_REFILL_INSTALL_ARMED. See
+    docs/roadmap/2_27_PHASE_D_OPERATIONAL_CONTRACT.md and
+    docs/roadmap/2_27_GENERAL_AVAILABILITY.md."""
     enabled = models.BooleanField(default=False)
     capture_request_substitution = models.BooleanField(default=False)
     capture_operator_eject = models.BooleanField(default=False)
@@ -1418,11 +1426,23 @@ class HourRefillPolicy(models.Model):
     # docs/roadmap/2_27_AUTOMATIC_FAILURE_CAUSALITY_EXTENSION.md).
     capture_automatic_skip = models.BooleanField(default=False)
     capture_media_failure = models.BooleanField(default=False)
+    # An operator queue Swap that leaves the row shorter than its original track.
+    capture_operator_swap = models.BooleanField(default=False)
+    # library.services.hour_refill_arming.resolve_arming() is the only reader.
+    INSTALL_ARMING_CHOICES = [
+        ("legacy", "Follow legacy configuration (the station's .env file)"),
+        ("allow", "Allow installation"),
+        ("disallow", "Disallow installation"),
+    ]
+    install_arming = models.CharField(
+        max_length=16, choices=INSTALL_ARMING_CHOICES, default="legacy", verbose_name="Installation",
+        help_text="Whether refill tracks may be written to a log. Allow and Disallow take effect at once and "
+                  "ignore the station's .env file. The master switch and Observation only still apply.",
+    )
     dry_run_only = models.BooleanField(
         default=True, verbose_name="Observation only (dry run)",
         help_text="While checked, the hour-refill runner only reports advisory proposals and never "
-                  "writes to a log. Installation also requires the station's reviewed gate migration "
-                  "and HOUR_REFILL_INSTALL_ARMED in its .env.",
+                  "writes to a log.",
     )
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -1465,6 +1485,12 @@ class HourRefillPolicy(models.Model):
             return (False,) * (len(columns) - 1)
         return tuple(bool(v) for v in row[1:])
 
+    @classmethod
+    def captures_operator_swap(cls):
+        """Is the operator Swap cause captured now? Read like capture_flags()."""
+        row = cls.objects.filter(pk=1).values_list("enabled", "capture_operator_swap").first()
+        return bool(row and row[0] and row[1])
+
 
 class HourRefillCause(models.Model):
     """Append-only evidence that one positively identified event shortened
@@ -1483,12 +1509,14 @@ class HourRefillCause(models.Model):
     CAUSE_START_NEXT = "start_next"
     CAUSE_AUTOMATIC_SKIP = "automatic_skip"
     CAUSE_MEDIA_FAILURE = "media_failure"
+    CAUSE_OPERATOR_SWAP = "operator_swap"
     CAUSE_CHOICES = [
         (CAUSE_REQUEST_SUBSTITUTION, "Shorter web-request substitution"),
         (CAUSE_OPERATOR_EJECT, "Completed operator Eject"),
         (CAUSE_START_NEXT, "Completed Start Next fade (r0121)"),
         (CAUSE_AUTOMATIC_SKIP, "Automatic skip: scheduled media missing (r0121)"),
         (CAUSE_MEDIA_FAILURE, "Media error ended a scheduled song (r0121)"),
+        (CAUSE_OPERATOR_SWAP, "Operator Swap to a shorter song"),
     ]
     PHASE_PRE_AIR = "pre_air"
     PHASE_POST_AIR = "post_air"
@@ -1541,6 +1569,10 @@ class HourRefillCause(models.Model):
     failure_phase = models.CharField(max_length=16, blank=True, default="")
     failure_reason = models.CharField(max_length=32, blank=True, default="")
     failure_position_seconds = models.FloatField(null=True, blank=True)
+
+    # operator_swap evidence: a random id the server gives each committed
+    # Swap. Nullable, so an engine from before this column can still insert.
+    queue_swap_id = models.CharField(max_length=32, null=True, blank=True)
 
     class Meta:
         ordering = ["occurred_at", "id"]
@@ -1624,8 +1656,23 @@ class HourRefillCause(models.Model):
             ),
             models.CheckConstraint(
                 condition=models.Q(cause_type__in=["request_substitution", "operator_eject", "start_next",
-                                                   "automatic_skip", "media_failure"]),
+                                                   "automatic_skip", "media_failure", "operator_swap"]),
                 name="hour_refill_cause_known_type",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    ~models.Q(cause_type="operator_swap")
+                    | (
+                        models.Q(
+                            queue_swap_id__isnull=False,
+                            original_track_id_snapshot__isnull=False,
+                            replacement_track_id_snapshot__isnull=False,
+                            replacement_effective_airtime_seconds__isnull=False,
+                        )
+                        & ~models.Q(queue_swap_id="")
+                    )
+                ),
+                name="hour_refill_cause_operator_swap_fields",
             ),
         ]
 

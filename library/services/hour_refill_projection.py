@@ -25,6 +25,7 @@ from library.services.hour_refill_causality import (
     CAUSE_AUTOMATIC_SKIP,
     CAUSE_MEDIA_FAILURE,
     CAUSE_OPERATOR_EJECT,
+    CAUSE_OPERATOR_SWAP,
     CAUSE_REQUEST_SUBSTITUTION,
     CAUSE_START_NEXT,
     PHASE_PRE_AIR,
@@ -50,6 +51,8 @@ START_NEXT_MUSIC_TRIGGER_THRESHOLD_SECONDS = 30
 # strictness), deliberately not the Eject rule.
 AUTOMATIC_SKIP_MUSIC_TRIGGER_THRESHOLD_SECONDS = 60
 MEDIA_FAILURE_MUSIC_TRIGGER_THRESHOLD_SECONDS = 60
+# Operator-approved: an operator Swap qualifies like a request substitution.
+OPERATOR_SWAP_MUSIC_TRIGGER_THRESHOLD_SECONDS = 60
 
 # Engine timing facts (engine._poll_position), mirrored here as constants.
 TRIGGER_CLAMP_SECONDS = 10.0       # trigger = next_start - next_cue_in, or next_start when < 10
@@ -496,7 +499,7 @@ def _qualification_problem(record, snapshot, by_id, pending_ids, deck_ids):
     occurrence = by_id.get(record.log_item_id)
     if occurrence is None:
         return "missing_occurrence"
-    if record.cause_type == CAUSE_REQUEST_SUBSTITUTION:
+    if record.cause_type in (CAUSE_REQUEST_SUBSTITUTION, CAUSE_OPERATOR_SWAP):
         if occurrence.track_id != record.replacement_track_id:
             return "superseded"
     elif record.cause_type == CAUSE_OPERATOR_EJECT:
@@ -536,6 +539,8 @@ def partition_causes(snapshot, records):
     causes for one occurrence never both count ("duplicate_occurrence_cause",
     now assigned among qualifying causes only). Selection is by causal
     order, never by policy, so no subset can be chosen to evade a switch.
+    Swaps of one row are successive decisions about the same slot, each
+    measured against its original track: the LATEST qualifying one counts.
     Excluded causes are listed with their reason, never deleted."""
     deck_ids = {d.item.log_item_id for d in snapshot.decks if d.item is not None}
     pending_ids = {it.log_item_id for it in snapshot.forced}
@@ -556,10 +561,12 @@ def partition_causes(snapshot, records):
             excluded.append((record.source_key, problem))
             continue
         candidates.append(record)
+    latest_swap = {r.log_item_id: r.source_key for r in candidates if r.cause_type == CAUSE_OPERATOR_SWAP}
     qualified, seen_occurrence = [], set()
     for record in candidates:
         occurrence = (occurrence_family(record.cause_type), record.log_item_id)
-        if occurrence in seen_occurrence:
+        replaced = record.cause_type == CAUSE_OPERATOR_SWAP and latest_swap[record.log_item_id] != record.source_key
+        if replaced or occurrence in seen_occurrence:
             excluded.append((record.source_key, "duplicate_occurrence_cause"))
             continue
         seen_occurrence.add(occurrence)
@@ -580,14 +587,15 @@ _CUT_THRESHOLDS = {
     CAUSE_START_NEXT: START_NEXT_MUSIC_TRIGGER_THRESHOLD_SECONDS,
     CAUSE_AUTOMATIC_SKIP: AUTOMATIC_SKIP_MUSIC_TRIGGER_THRESHOLD_SECONDS,
     CAUSE_MEDIA_FAILURE: MEDIA_FAILURE_MUSIC_TRIGGER_THRESHOLD_SECONDS,
+    CAUSE_OPERATOR_SWAP: OPERATOR_SWAP_MUSIC_TRIGGER_THRESHOLD_SECONDS,
 }
 
 
 def threshold_for(qualified):
     """(seconds, basis). Any web substitution => the strict 60 s web rule
     for the combined net deficit; Eject-only => the provisional 30 s gate
-    (r0120, unchanged); otherwise the STRICTEST threshold of the operator
-    cut types present (r0121). An unknown type never reaches here
+    (r0120, unchanged); otherwise the STRICTEST threshold of the types
+    present (r0121; an operator Swap is 60 s). An unknown type never reaches here
     (partition_causes excludes it); if one did, the strictest known rule
     applies."""
     types = {c.cause_type for c in qualified}
@@ -600,6 +608,8 @@ def threshold_for(qualified):
     seconds = float(max(_CUT_THRESHOLDS[t] for t in types))
     if types == {CAUSE_START_NEXT}:
         return seconds, "start_next_only_provisional"
+    if CAUSE_OPERATOR_SWAP in types:
+        return seconds, "operator_swap_present"
     if types & {CAUSE_AUTOMATIC_SKIP, CAUSE_MEDIA_FAILURE}:
         return seconds, "automatic_failure_proposed"
     return seconds, "operator_cuts_provisional"
