@@ -110,14 +110,25 @@ dragged and has no expected time. Only **Swap** is offered, to put another Track
 item before it starts, so it can be swapped until then.
 
 A row that is passed over is not claimed, has no play event and is not marked as played. Recent Events names it with the reason.
-Hour Refill counts it as an automatic skip (reason `media_hold`), like a missing file, if that cause is switched on.
+Hour Refill records it as an automatic skip (reason `media_hold`). Its switch is **On Hold cause** in Hour Refill Policy: *follow Automatic
+skip* (default), on, or off.
 
 Audio of Spoken, Active Messages and Weather/AMBER has its own recall and cannot be held or accepted here.
 
 ## Approving
 
 Switching Ready to Air on for a Track that needs review, or whose analysis has not finished, gives a warning in Track Detail, bulk edit and Admin.
-Nothing is refused for a finding. *Require review* is not part of this release ([r10c/README.md](r10c/README.md), section 15).
+Whether a finding also refuses is the station's choice in Django Admin, **Media Review and Admission**:
+
+| Setting | A Track that is not Ready to Air yet and has an open finding |
+|---|---|
+| **Report only** (default) | warning; it can be approved |
+| **Require review** | must be accepted as-is first. Bulk edit and Admin leave it out and name it |
+
+*Require review* counts from the next approval on, without a restart. It only looks at the step from not ready to ready: no Track that is
+Ready to Air loses that, and none is held. With it on, a file that is missing, empty, without audio or refused by the on-air decoder cannot
+be approved at all, only replaced. An unfinished analysis, or a check without an answer, is a warning and no obstacle. Deliveries and
+automatic publication do not ask. What can be done about a bad file is in [MEDIA_REPAIR.md](MEDIA_REPAIR.md).
 
 ## Technical
 

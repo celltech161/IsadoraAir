@@ -92,6 +92,8 @@ accounted for, and that nothing suggests missing audio. The file itself is not c
 
 ## Staging a FLAC repair
 
+For a Track of the Library, use its page ([MEDIA_REPAIR.md](MEDIA_REPAIR.md)). The commands below only stage a file; they never apply it.
+
 ```
 manage.py stage_flac_repair --track 1234 --operation unwrap_flac --staging-dir /home/you/flac-stages
 manage.py stage_flac_repair --file /absolute/path/song.flac --operation replace_artwork --staging-dir /home/you/flac-stages

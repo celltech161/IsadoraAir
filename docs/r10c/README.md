@@ -222,8 +222,8 @@ Each setting appears in the release that uses it. **There is no setting that hol
 |---|---|---|
 | 1 | A hold switches Ready to Air off. Release offers to switch it on again, as the operator's visible choice | r0184 |
 | 2 | Existing `library.manage_tracks`, with the Contributor rules as they are, audited | r0184 |
-| 3 | With *Require review* on, bulk approval leaves out and names media that needs individual review | carried forward |
-| 4 | **Changed from the proposal.** *Report only* warns about an unfinished analysis. With *Require review* on, an ordinary new import must finish its analysis before approval; an operator's request goes ahead in the queue instead of around the review. Validated urgent and recurring publication is not affected | r0184 warning; the rest carried forward |
+| 3 | With *Require review* on, bulk approval leaves out and names media that needs individual review | r0186 |
+| 4 | **Changed from the proposal.** *Report only* warns about an unfinished analysis. With *Require review* on, an ordinary new import must finish its analysis before approval; an operator's request goes ahead in the queue instead of around the review. Validated urgent and recurring publication is not affected. **Changed again for r0186:** an unfinished analysis only warns, so that urgent material is not held up | r0184 warning; r0186 |
 | 5 | Replaced originals are kept at least 90 days. After that an operator may delete them; **nothing is deleted automatically** at an age or size limit. Storage used, free-space safeguards and the retention date are shown | r0186 |
 | 6 | Repair and replacement come before the wider delivery changes | r0186, r0187 |
 | 7 | The age limits are recommendations. Category defaults stay blank; alerts and urgent messages keep their own expiry | r0187 |
@@ -238,9 +238,9 @@ r0184 is described in [MEDIA_REVIEW.md](../MEDIA_REVIEW.md).
 | Inspect again; on-air playback check on request (FLAC-E: no mandatory decode per import) | **r0184** |
 | Approval warning for unreviewed or unanalyzed media | **r0184** |
 | Hold respected by engine, inserts, playlists, carts and deliveries; Cue Out of range-verified audio on air | **r0185** |
-| *Require review* for new imports, with decisions 3 and 4 of section 14 | carried forward; best with r0186, which adds what an operator can do about such a file |
-| Preview, approve and apply lossless repair; replace; private originals with accounting | r0186 |
-| **Persistent import batches** in the browser: per file Imported, with repair, with warnings, Needs review, Failed; retry and discard; still there after leaving the page (FLAC-I) | **r0186**, as its own part: *with repair* needs the repair step. If r0186 grows too large, it is the part to move to a release of its own |
+| *Require review* for new imports, with decisions 3 and 4 of section 14 | **r0186** ([MEDIA_REVIEW.md](../MEDIA_REVIEW.md)) |
+| Preview, approve and apply lossless repair; replace; private originals with accounting | **r0186** ([MEDIA_REPAIR.md](../MEDIA_REPAIR.md)) |
+| **Persistent import batches** in the browser: per file Imported, with repair, with warnings, Needs review, Failed; retry and discard; still there after leaving the page (FLAC-I) | a release of its own, after r0186: scope in [REPAIR_AND_REPLACEMENT.md](REPAIR_AND_REPLACEMENT.md) |
 | **Optional automatic verified repair** of foreign ID3 in FLAC, Lyrics3, artwork (FLAC-I) | **after r0186** has run with operator approval at both stations; opt-in, off by default, same proofs and journal |
 | **FLAC-G:** refresh waveform without changing any of the eight markers, approval or Ready to Air; one Track, then a selection | **after r0186, before legacy retirement**, as its own release. It uses the existing analysis job, not a second queue. An r0186 repair needs the same "analysis without cue points" step, so that is built there first |
 | **Bounded, resumable integrity census,** opt-in, results tied to the file witness (FLAC-J) | **after r0187**, as its own release: it adds checks to the store and list of r0184. Needs its own limits for WRJE's hard disk |

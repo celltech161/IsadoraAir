@@ -55,7 +55,7 @@ BASELINE_MIGRATIONS = (("library", "0108_tuneinconfig_api_url"),)
 # apps whose current leaf is such a migration are held at their state before it.
 LATER_MIGRATIONS = (("library", "0110_category_analysis_backend"), ("library", "0111_trackanalysisjob"),
                     ("library", "0112_trackintegritycheck"), ("library", "0113_automatic_cue_out"),
-                    ("library", "0114_hour_refill_swap_and_arming"), ("library", "0115_analysis_config_graduation"), ("library", "0116_media_review"),
+                    ("library", "0114_hour_refill_swap_and_arming"), ("library", "0115_analysis_config_graduation"), ("library", "0116_media_review"), ("library", "0117_media_remediation"),
                     ("weather", "0010_weatherconfig_iweather_alerts"),
                     ("weather", "0011_iweather_observations_identity"),
                     ("weather", "0012_weatherconfig_nws_alerts_enabled"),

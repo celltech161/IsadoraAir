@@ -48,6 +48,14 @@ Its own switch, **Song Swap cause**, is off by default everywhere, including on 
 * **Threshold:** strictly more than 60 s of the hour's **actual net** shortage, alone or mixed with any other cause. The
   shortage is always recalculated from the decks, the queue and the next hour; recorded shortenings are never added up.
 
+### Added in r0186: On Hold
+
+A scheduled song that is passed over because an operator holds its Track has been recorded since r0185 as `automatic_skip` with the reason
+`media_hold`. It stays that: same record, key, measurement, threshold and family, so nothing is counted twice and old evidence keeps its
+meaning. New is only its own switch, **On Hold cause**: *Follow Automatic skip* (default, as before), *On* or *Off*. Diagnostics name it
+`media_hold`. Recorder, runner and installer all ask `policy_cause`. A hold by itself, one that is released in time, one placed during playback,
+and a row that was swapped skip nothing and are therefore no cause. The switch counts from the next check, without a restart.
+
 ## 3. The Interrupted Playback Recovery cause (`interrupted_playback_recovery`)
 
 Its own switch, **Interrupted Playback Recovery cause**, is off by default everywhere. Playback recovery itself is
