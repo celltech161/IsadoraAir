@@ -107,6 +107,7 @@ class Prepared:
     prior_track_id: int | None = None
     prior_digest: str | None = None
     program: str = ""
+    swap: object = None                  # an operator's repair or replacement (``swap_audio``), else a delivery
     promotion: object = None             # the waveform promotion, held until the transaction's outcome is known
     token: str = field(default_factory=lambda: secrets.token_hex(16))
 
@@ -407,12 +408,12 @@ def _decode(staged: Path, dest: Path, parameters, backend) -> Prepared:
                     window_seconds=window, tail=tail, native_flac=native_flac)
 
 
-def _prepare(source, dest: Path, folder: Path, *, mtime_after_ns=None) -> Prepared:
+def _prepare(source, dest: Path, folder: Path, *, mtime_after_ns=None, swap=None) -> Prepared:
     from library.models import AnalysisConfig
     from library.services import analysis_backend
 
     prior, prior_track_id = audio_identity.stat_source(dest), _track_at(dest)
-    if private(source):
+    if swap is None and private(source):
         raise PublicationFailed("configuration", "the delivered file is inside the private staging folder", path=dest)
     folder.mkdir()
     staged = folder / dest.name          # the real name: tag and container detection may use the extension
@@ -427,6 +428,8 @@ def _prepare(source, dest: Path, folder: Path, *, mtime_after_ns=None) -> Prepar
             os.utime(staged, ns=(staged.stat().st_atime_ns, stamp))
             if staged.stat().st_mtime_ns <= floor:
                 raise PublicationFailed("storage", "could not assign a distinct announcement timestamp")
+        if swap is not None:
+            swap.edit(staged)
         fingerprint = _digest(staged)
         _fsync(staged)
         _fsync_dir(folder)
@@ -440,7 +443,7 @@ def _prepare(source, dest: Path, folder: Path, *, mtime_after_ns=None) -> Prepar
     except OSError as exc:
         raise PublicationFailed("storage", f"the delivered file could not be staged: {exc.strerror or exc}",
                                 path=dest, fingerprint=fingerprint) from exc
-    prepared.prior, prepared.prior_track_id = prior, prior_track_id
+    prepared.prior, prepared.prior_track_id, prepared.swap = prior, prior_track_id, swap
     if prior is not None:
         try:
             prepared.prior_digest = _digest(dest)         # recovery proves the last-good bytes with it
@@ -480,7 +483,19 @@ def _sweep():
 
 # ------------------------------------------------------------------ commit
 
-def publish(items, program="", *, mtime_after_ns=None):
+def swap_audio(source, dest, swap, program=""):
+    """Give an existing Library Track other audio: an operator's repair or replacement (``media_remediation``). The same
+    preparation, journal, fence and recovery as a delivery; only the registration differs. ``swap`` has
+
+    * ``operation``: the number of the operation, which the journal names;
+    * ``original``: where the replaced file is kept, as a second name of it, or None. Its folder exists;
+    * ``edit(staged)``: may change the staged copy before it is validated;
+    * ``authorize(prepared)``: under the locks, before anything is replaced; raises PublicationFailed to refuse;
+    * ``register(prepared)``: in place of ``sync_track_file``; returns ``(track, created)``."""
+    return publish([(source, dest)], program, swap=swap)
+
+
+def publish(items, program="", *, mtime_after_ns=None, swap=None):
     """Publish ``[(source, destination), ...]`` together: all of them, or none.
 
     Returns ``[{"path", "track_id", "created"}, ...]``; raises PublicationFailed.  Must not be called inside
@@ -505,14 +520,16 @@ def publish(items, program="", *, mtime_after_ns=None):
         with _exclusive(destinations, "delivery", DELIVERY_LOCK_TIMEOUT_SECONDS), _staging() as folder:
             stage = "settling an earlier interrupted delivery"
             with _exclusive(destinations, "lock", PUBLICATION_LOCK_TIMEOUT_SECONDS):
+                operations = {dest: _operation(key(dest)) for dest in destinations}
                 earlier = {dest: _resolve(key(dest)) for dest in destinations}
             for dest, outcome in earlier.items():
-                _report_recovery(key(dest), dest, outcome, program)
+                _report_recovery(key(dest), dest, outcome, program, operation=operations[dest])
                 if outcome in (PENDING, UNRESOLVED):
                     raise PublicationFailed("recovery", "an earlier interrupted delivery could not be recovered",
                                             path=dest, last_good="uncertain")
             stage = "validating the new audio"
-            batch = [_prepare(source, dest, folder / str(number), mtime_after_ns=mtime_after_ns)
+            batch = [_prepare(source, dest, folder / str(number), mtime_after_ns=mtime_after_ns,
+                              swap=swap)
                      for number, (source, dest) in enumerate(items)]
             for prepared in batch:
                 prepared.program = program
@@ -571,7 +588,7 @@ def _keep_cache(prepared):
     except FileNotFoundError:
         return None
     _write_bytes(copy, data)
-    trusted = prepared.prior is not None and waveform_cache.validate(track).trusted
+    trusted = prepared.prior is not None and waveform_cache.validate(track).measurable
     return {"digest": prepared.prior_digest if trusted else None, "sha256": hashlib.sha256(data).hexdigest()}
 
 
@@ -601,6 +618,8 @@ def _commit(batch):
                         raise PublicationFailed(
                             "changed", "the Library file or its Track changed while the delivery was validated",
                             path=prepared.dest)
+                    if prepared.swap is not None:
+                        prepared.swap.authorize(prepared)
                 kept = {prepared.dest: _keep_cache(prepared) for prepared in batch}
                 cursor.execute("SELECT pg_current_xact_id()::text")
                 xid = cursor.fetchone()[0]
@@ -610,7 +629,8 @@ def _commit(batch):
                 os.replace(prepared.staged, prepared.dest)
                 replaced.add(prepared.dest)
                 _fsync_dir(prepared.dest.parent)
-                track, created = sync_track_file(str(prepared.dest), prepared=prepared)
+                track, created = (sync_track_file(str(prepared.dest), prepared=prepared) if prepared.swap is None
+                                  else prepared.swap.register(prepared))
                 MediaPublicationReceipt.objects.using(using).update_or_create(
                     path_key=key(prepared.dest),
                     defaults={"token": prepared.token, "track_id": track.pk, "timing": _timing(track.pk)},
@@ -699,6 +719,10 @@ def _journal(prepared, xid, kept):
     if prepared.prior is not None:
         _fsync(prepared.dest)
         os.link(prepared.dest, previous)
+        original = getattr(prepared.swap, "original", None)
+        if original is not None:
+            os.link(prepared.dest, original)     # stays when the publication is complete; recovery drops it otherwise
+            _fsync_dir(original.parent)
     for folder in (prepared.dest.parent, *prepared.dest.parent.parents):
         if folder == _root().parent:
             break
@@ -708,7 +732,10 @@ def _journal(prepared, xid, kept):
         "path": str(prepared.dest), "xid": xid, "track_id": prepared.prior_track_id, "prior": prepared.prior,
         "prior_digest": prepared.prior_digest, "staged": prepared.witness, "cache": kept,
         "timing": _timing(prepared.prior_track_id), "publication": prepared.token,
-        "program": prepared.program, "started": time.time()})
+        "program": prepared.program, "started": time.time(),
+        **({} if prepared.swap is None else {
+            "operation": prepared.swap.operation,
+            "original": str(prepared.swap.original) if prepared.swap.original and prepared.prior is not None else ""})})
 
 
 # ------------------------------------------------------------------ recovery
@@ -741,6 +768,18 @@ def _finish(name):
     _fsync_dir(_root() / CONTROL_DIRNAME)
     for suffix in ("prev", "cache", "renewed"):
         _file(name, suffix).unlink(missing_ok=True)
+
+
+def _operation(name):
+    """The operator's repair or replacement an unsettled journal belongs to, or None."""
+    return (_read_json(_file(name, "json")) or {}).get("operation")
+
+
+def _drop_original(journal):
+    """The second name of a last-good file that was not replaced after all."""
+    original = journal.get("original")
+    if original and private(original):
+        Path(original).unlink(missing_ok=True)
 
 
 def _receipt(name, token, using):
@@ -803,6 +842,8 @@ def _settle(name, journal, path, state, owner, receipt) -> str:
                 or receipt is None and same(live, staged):
             path.unlink()
             _fsync_dir(path.parent)
+        if receipt is None:
+            _drop_original(journal)
         return DISCARDED
     if owner is not None and track_id is not None and owner != track_id:
         raise _Damaged("another Track now names this file")
@@ -855,6 +896,7 @@ def _restore(name, journal, path, live, track_id):
             os.replace(previous, path)
         _fsync_dir(path.parent)
     previous.unlink(missing_ok=True)         # before the witness is renewed: dropping a link changes ctime
+    _drop_original(journal)
     if track_id is not None:
         _restore_cache(name, path, track_id, kept, cache)
     return replaced
@@ -897,7 +939,7 @@ def _restore_cache(name, path, track_id, kept, data):
         waveform_cache.restore_file(track_id, renewed, get_waveforms_dir())
     except (waveform_cache.PromotionRefused, waveform_cache.WaveformBusy, ValueError) as exc:
         raise _Damaged(f"the last-good waveform was not restored: {exc}") from exc
-    if kept["digest"] and not waveform_cache.validate(Track.objects.get(pk=track_id)).trusted:
+    if kept["digest"] and not waveform_cache.validate(Track.objects.get(pk=track_id)).measurable:
         raise _Damaged("the restored waveform does not verify")
 
 
@@ -970,7 +1012,7 @@ def recover_all(*, prune=True):
             overdue_pending = outcome == PENDING and overdue
             _report_recovery(journal.stem, Path(path) if path else None,
                              UNRESOLVED if overdue_pending else outcome, record.get("program", ""),
-                             overdue_pending=overdue_pending)
+                             overdue_pending=overdue_pending, operation=record.get("operation"))
             outcomes[journal.stem] = outcome
     if prune:
         _prune_receipts([journal.stem for journal in journals])
@@ -1080,8 +1122,16 @@ def report_success(paths, program="") -> None:
             print(f"  Delivery recovery not reported: {type(exc).__name__}: {exc}")
 
 
-def _report_recovery(name, path, outcome, program="", *, overdue_pending=False):
+def _report_recovery(name, path, outcome, program="", *, overdue_pending=False, operation=None):
     if outcome in (None, PENDING):
+        return
+    if operation is not None and outcome != UNRESOLVED:
+        # An operator's repair or replacement: its page says what became of it, and nobody has to deliver anything.
+        _emit("info" if outcome == COMPLETED else "warning", {
+            COMPLETED: "Interrupted repair or replacement had completed",
+            RESTORED: "Interrupted repair or replacement undone; the Track's file is as it was",
+        }.get(outcome, "Interrupted repair or replacement discarded; its Track was removed"),
+            {"operation": operation, "segment": path.name if path else name})
         return
     label, segment = (_program(path, program), path.name) if path else ("A recurring file", name)
     if outcome == COMPLETED:
@@ -1101,8 +1151,9 @@ def _report_recovery(name, path, outcome, program="", *, overdue_pending=False):
             f"Reason: {reason}",
             _published_line(False if restored else None), f"Last-good audio kept: {last_good}",
             "Action needed: Yes: " + ("run the delivery again" if restored else
-                                      "if this is not settled in a few minutes, recall this file, then run the "
-                                      "delivery again")], {"segment": segment})
+                                      "if this is not settled in a few minutes, " + (
+                                          "check the server; the Track is not played until then" if operation is not None
+                                          else "recall this file, then run the delivery again"))], {"segment": segment})
 
 
 def _alert(name, fingerprint, title, lines, detail, *, settled=False) -> str:

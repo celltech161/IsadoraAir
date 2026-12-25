@@ -66,13 +66,18 @@ def _sha(fd, start, end, left):
     return digest.hexdigest()
 
 
-def private_root(path):
-    """The staging folder, created if missing: ours alone, and not inside station storage."""
+def private_root(path, *, control=False):
+    """The staging folder, created if missing: ours alone, and not inside station storage. ``control``: the caller is
+    ``media_remediation``, whose candidates lie in the Library's own private control folder."""
     path = Path(path)
     if not path.is_absolute():
         raise Refused("the staging folder must be an absolute path")
     real = Path(os.path.realpath(path))
-    for name in _NOT_HERE:
+    if control:
+        from library.services import media_publication
+        if not media_publication.private(real):
+            raise Refused("the staging folder must be inside the private control folder")
+    for name in () if control else _NOT_HERE:
         root = getattr(settings, name, None)
         if root and real.is_relative_to(os.path.realpath(root)):
             raise Refused(f"the staging folder must be outside {name}")
@@ -208,7 +213,8 @@ def _prove(staged, reference, evidence, head, fd, source, left):
         raise Refused(f"not proven: {', '.join(failed)}")
 
 
-def stage(source, staging_root, operation, *, accept_metadata_loss=False, timeout=DEFAULT_TIMEOUT_SECONDS):
+def stage(source, staging_root, operation, *, accept_metadata_loss=False, timeout=DEFAULT_TIMEOUT_SECONDS,
+          control=False):
     """Stage one repair.  Returns the evidence; ``result`` is "verified_lossless" or "refused" (with ``reason``)."""
     source, deadline = Path(source), time.monotonic() + timeout
     evidence = {"operation": operation, "source": str(source), "result": REFUSED}
@@ -228,7 +234,7 @@ def stage(source, staging_root, operation, *, accept_metadata_loss=False, timeou
     try:
         if operation not in OPERATIONS:
             raise Refused("unknown operation")
-        root = private_root(staging_root)
+        root = private_root(staging_root, control=control)
         # 1. the reference: the original's own audio, proven complete
         report = media_integrity.inspect(source, timeout=left())
         if report.status != media_integrity.INSPECTED:

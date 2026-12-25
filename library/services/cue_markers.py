@@ -808,6 +808,23 @@ def copy_for_equivalent_media(source_id, target_id, names, *, source_identity=No
         return _commit(result, row, values, state)
 
 
+def rename_audio(track_id, earlier, revision) -> Result:
+    """The Track's file was replaced by one proven to hold the same sound, which is named differently now: strictly, where
+    only a range of the earlier file could be verified (``range:...``). Entries that name the sound by one of the
+    ``earlier`` names get the new one. No value and no protection changes, and nothing else about an entry."""
+    result = Result(track_id=track_id)
+    with transaction.atomic():
+        row = _locked_row(track_id)
+        if row is None:
+            result.ok, result.error = False, "Track not found"
+            return result
+        state = copy.deepcopy(row["cue_marker_state"] or {})
+        for entry in state.values():
+            if isinstance(entry, dict) and entry.get("audio_revision") in set(earlier) - {None, revision}:
+                entry["audio_revision"] = revision
+        return _commit(result, row, {}, state)
+
+
 # ------------------------------------------------------------------ analysis requests
 
 def request_analysis(queryset) -> int:

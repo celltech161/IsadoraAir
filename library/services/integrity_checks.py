@@ -172,7 +172,7 @@ def _kept(report) -> dict:
         "findings": [{"code": f["code"], "area": f["area"], "detail": operator_text(f["detail"])}
                      for f in report.findings[:20]],
         "only_last_frame": bool(report.terminal_frame and report.terminal_frame["isolated"]),
-        "repairable": bool(report.repair.get("eligible")),
+        "repairable": bool(report.repair.get("eligible")), "repair": report.repair.get("operation") or "",
         "inspector": integrity.INSPECTOR, "decoder": audio_identity.decoder_version(),
     }
 

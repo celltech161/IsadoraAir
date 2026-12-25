@@ -1897,6 +1897,41 @@ def api_track_verify(request, pk):
     return JsonResponse({"track_id": pk, "queued": True}, status=202)
 
 
+@require_http_methods(["POST"])
+def api_track_remediation(request, pk):
+    """Repair or replace the Track's file (docs/MEDIA_REPAIR.md): a file upload prepares a replacement; otherwise ``action`` is
+    repair, original, approve or cancel. Only a request is recorded here; the background analyzer does the work. Answers
+    with the review of the Track, which includes the operation."""
+    denied = _require_track_manager(request)
+    if denied is not None:
+        return denied
+    from library.services import media_remediation, media_review
+    try:
+        if "file" in request.FILES:
+            media_remediation.request_replacement(pk, request.user, request.FILES["file"])
+        else:
+            body = _optional_json(request) if request.content_type == "application/json" else None
+            if not body:
+                return JsonResponse({"error": "Invalid request"}, status=400)
+            action, operation = body.get("action"), body.get("operation")
+            if action != "repair" and (not isinstance(operation, int) or isinstance(operation, bool)):
+                return JsonResponse({"error": "Invalid request"}, status=400)
+            if action == "repair":
+                media_remediation.request_repair(pk, request.user)
+            elif action == "original":
+                media_remediation.request_original(pk, request.user, operation)
+            elif action == "approve":
+                media_remediation.approve(pk, operation, user=request.user, token=body.get("token"))
+            elif action == "cancel":
+                media_remediation.cancel(pk, operation, user=request.user)
+            else:
+                return JsonResponse({"error": "Unknown action"}, status=400)
+    except media_remediation.Refused as exc:
+        return JsonResponse({"error": str(exc)}, status=exc.status)
+    data = media_review.describe(pk)
+    return JsonResponse(data, status=202) if data else JsonResponse({"error": "The Track no longer exists."}, status=404)
+
+
 @require_http_methods(["GET"])
 def api_reconciliation_summary(request):
     """The latest complete scan's totals, and the last attempt / a running scan."""
@@ -3361,58 +3396,7 @@ def api_track_read_metadata(request, pk):
 # conflate two different DB fields). Those are simply never attempted;
 # api_track_write_metadata reports exactly which fields made it into
 # the file vs. were skipped, rather than guessing.
-_METADATA_TAG_MAP = {
-    "title": "title",
-    "artist": "artist",
-    "album": "album",
-    "genre": "genre",
-    "composer": "composer",
-    "publisher": "organization",
-    "comments": "comment",
-}
-
-
-def _write_file_tags(filepath, values):
-    import mutagen
-
-    audio = mutagen.File(str(filepath), easy=True)
-    if audio is None:
-        raise ValueError("Unrecognized or unreadable audio file")
-
-    # The file is rewritten only when a tag actually differs.  Saving identical tags still rewrites the container
-    # (padding, block order), changing the file's bytes -- and its hash -- for nothing, which Track Detail's Save
-    # did on every cue-point edit; a file that is not touched cannot disagree with anything recorded about it.
-    written, skipped, changed = [], [], False
-
-    def put(field, key, value):
-        nonlocal changed
-        try:
-            if _tag_values(audio, key) != [value]:
-                audio[key] = value
-                changed = True
-            written.append(field)
-        except Exception:
-            skipped.append(field)
-
-    for field, key in _METADATA_TAG_MAP.items():
-        value = values.get(field)
-        if value:
-            put(field, key, str(value))
-    year = values.get("year")
-    if year:
-        put("year", "date", str(year))
-
-    if changed:
-        audio.save()
-    return written, skipped
-
-
-def _tag_values(audio, key):
-    """The stored values of an easy tag as a list, [] when it has none (or the format has no tags)."""
-    try:
-        return [str(v) for v in (audio.get(key) or [])]
-    except Exception:
-        return []
+from library.services.tag_edits import TAG_FIELDS as _METADATA_TAG_MAP, write_tags as _write_file_tags  # noqa: E402
 
 
 @require_http_methods(["POST"])
@@ -5607,8 +5591,6 @@ def _leading_id3_size(source):
 
 @require_http_methods(["GET"])
 def api_track_audio(request, pk):
-    from django.http import HttpResponse
-
     track = get_object_or_404(Track, pk=pk)
     try:
         _fp, source, real_size = _open_track_source_file(track)
@@ -5634,6 +5616,13 @@ def api_track_audio(request, pk):
         if revision != media_review.revision_token(audio_identity.stat_source_fd(source.fileno(), track.filepath)):
             source.close()
             return JsonResponse({"error": "The file changed since this page showed it."}, status=409)
+
+    return _ranged_audio(request, source, skip, file_size, content_type)
+
+
+def _ranged_audio(request, source, skip, file_size, content_type):
+    """Answer with the open file from ``skip`` on, or the part of it the browser asked for. Closes it."""
+    from django.http import HttpResponse
 
     # Django's own FileResponse does NOT implement HTTP Range support
     # (confirmed by reading django/http/response.py directly -- no Range
@@ -5672,6 +5661,24 @@ def api_track_audio(request, pk):
     response["Content-Length"] = str(file_size)
     response["Accept-Ranges"] = "bytes"
     return response
+
+
+@require_http_methods(["GET"])
+def api_track_remediation_audio(request, pk, operation):
+    """Listen to a prepared repair or replacement before it is applied. The Track's own file has another address."""
+    denied = _require_track_manager(request)
+    if denied is not None:
+        return denied
+    from library.models import MediaRemediation
+    from library.services import media_remediation
+    op = get_object_or_404(MediaRemediation, pk=operation, track_id=pk, state=MediaRemediation.State.READY)
+    try:
+        source = open(media_remediation.candidate_of(op), "rb")
+    except OSError:
+        return JsonResponse({"error": "The prepared file is no longer there."}, status=404)
+    kind = Path(op.candidate).suffix.lstrip(".")
+    return _ranged_audio(request, source, 0, os.fstat(source.fileno()).st_size,
+                         _AUDIO_CONTENT_TYPES.get(kind, "application/octet-stream"))
 
 
 @require_http_methods(["GET"])

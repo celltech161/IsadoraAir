@@ -30,7 +30,7 @@ _STOP = object()
 def _read_capture_flags():
     from library.models import HourRefillPolicy
 
-    return HourRefillPolicy.capture_switches(include_automatic=True)
+    return (*HourRefillPolicy.capture_switches(include_automatic=True), HourRefillPolicy.captures_media_hold())
 
 
 def _insert_cause(evidence):
@@ -64,6 +64,7 @@ class HourRefillEvidenceRecorder:
         self.capture_start_next = False
         self.capture_automatic_skip = False
         self.capture_media_failure = False
+        self.capture_media_hold = False
         self.counters = {
             "recorded": 0, "duplicate": 0, "dropped_full": 0, "dropped_not_running": 0,
             "dropped_policy_off": 0, "dropped_error": 0, "dropped_shutdown": 0,
@@ -111,6 +112,7 @@ class HourRefillEvidenceRecorder:
         self.capture_start_next = False
         self.capture_automatic_skip = False
         self.capture_media_failure = False
+        self.capture_media_hold = False
         self._stopping.set()
         if thread is None:
             return
@@ -144,23 +146,24 @@ class HourRefillEvidenceRecorder:
         shorter reader leaves the missing ones Off."""
         try:
             close_old_connections()
-            flags = tuple(self._read_flags()) + (False,) * 5
-            requests, eject, start_next, automatic_skip, media_failure = flags[:5]
+            flags = tuple(self._read_flags()) + (False,) * 6
+            requests, eject, start_next, automatic_skip, media_failure, media_hold = flags[:6]
         except Exception:  # noqa: BLE001 -- fail closed
-            requests = eject = start_next = automatic_skip = media_failure = False
+            requests = eject = start_next = automatic_skip = media_failure = media_hold = False
         self.capture_requests, self.capture_eject = bool(requests), bool(eject)
         self.capture_start_next = bool(start_next)
         self.capture_automatic_skip = bool(automatic_skip)
         self.capture_media_failure = bool(media_failure)
+        self.capture_media_hold = bool(media_hold)
         self._policy_loaded.set()
         return self.capture_requests, self.capture_eject
 
     def _enabled_for(self, cause_type):
-        """The switch for exactly this cause type; None for an unknown type
+        """The switch for exactly this cause (``policy_cause``); None for an unknown type
         (never another type's switch)."""
         from library.services.hour_refill_causality import (
             CAUSE_AUTOMATIC_SKIP, CAUSE_MEDIA_FAILURE, CAUSE_OPERATOR_EJECT, CAUSE_REQUEST_SUBSTITUTION,
-            CAUSE_START_NEXT,
+            CAUSE_START_NEXT, MEDIA_HOLD,
         )
 
         return {
@@ -169,12 +172,16 @@ class HourRefillEvidenceRecorder:
             CAUSE_START_NEXT: self.capture_start_next,
             CAUSE_AUTOMATIC_SKIP: self.capture_automatic_skip,
             CAUSE_MEDIA_FAILURE: self.capture_media_failure,
+            MEDIA_HOLD: self.capture_media_hold,
         }.get(cause_type)
 
     def _write(self, evidence):
+        from library.services.hour_refill_causality import policy_cause
+
         self._refresh_policy()  # authoritative per event
         try:
-            cause_type = evidence.cause_fields()["cause_type"]
+            fields = evidence.cause_fields()
+            cause_type = policy_cause(fields["cause_type"], fields.get("failure_reason", ""))
         except Exception:  # noqa: BLE001
             cause_type = None
         enabled = self._enabled_for(cause_type)
@@ -225,6 +232,7 @@ class HourRefillEvidenceRecorder:
             self.capture_start_next = False
             self.capture_automatic_skip = False
             self.capture_media_failure = False
+            self.capture_media_hold = False
             while True:
                 try:
                     if self._queue.get_nowait() is not _STOP:

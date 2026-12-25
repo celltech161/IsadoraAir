@@ -612,7 +612,7 @@ class MigrationStateTests(TransactionTestCase):
                 self.before(dry_run)
                 self.assertFalse(inst.install_permitted())        # new code, old schema: refuses
                 self.assertEqual(runner_mod.read_policy_state().reason, "policy_unreadable")
-                call_command("migrate", "library", "0114", verbosity=0)
+                call_command("migrate", verbosity=0)
                 row = HourRefillPolicy.objects.get()
                 self.assertEqual((row.install_arming, row.capture_operator_swap, row.capture_interrupted_playback,
                                   row.dry_run_only), ("legacy", False, False, dry_run))

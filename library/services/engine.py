@@ -7489,7 +7489,8 @@ class PlaybackEngine(FadeToStopTransport):
         put_nowait -- no query, file check, lock or wait -- and it can never
         affect the skip. Off (the default) costs one attribute read."""
         recorder = getattr(self, "_hour_refill_evidence", None)
-        if recorder is None or not getattr(recorder, "capture_automatic_skip", False):
+        switch = "capture_media_hold" if reason == media_holds.REASON else "capture_automatic_skip"
+        if recorder is None or not getattr(recorder, switch, False):
             return
         try:
             evidence, _reason = automatic_skip_evidence_from_engine(item, reason, occurred_at=timezone.now())

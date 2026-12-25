@@ -37,6 +37,7 @@ from library.services.hour_refill_causality import (
     _loaded,
     _ms,
     occurrence_family,
+    policy_cause,
 )
 
 # Draft Phase B policy (not a roadmap requirement): an Eject-only cause set
@@ -495,6 +496,11 @@ class QualifiedCause:
     observed_shortening_seconds: float
     original_track_id: int | None
     replacement_track_id: int | None
+    failure_reason: str = ""
+
+    @property
+    def policy_cause(self):
+        return policy_cause(self.cause_type, self.failure_reason)
 
 
 def _qualification_problem(record, snapshot, by_id, pending_ids, deck_ids):
@@ -585,7 +591,7 @@ def partition_causes(snapshot, records):
             scheduled_category_code=record.scheduled_category_code,
             observed_shortening_seconds=record.observed_shortening_seconds,
             original_track_id=record.original_track_id,
-            replacement_track_id=record.replacement_track_id,
+            replacement_track_id=record.replacement_track_id, failure_reason=record.failure_reason,
         ))
     return tuple(qualified), tuple(excluded)
 

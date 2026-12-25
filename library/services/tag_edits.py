@@ -127,3 +127,59 @@ class Edit:
             TrackAnalysisJob.State.PENDING, TrackAnalysisJob.State.RETRY)).exists()
         if not waiting:                                      # one that runs may have opened the file before the edit
             analysis_jobs.request_by_operator(self.track, user)
+
+
+#: Track field -> the easy tag name it is written to.
+TAG_FIELDS = {
+    "title": "title",
+    "artist": "artist",
+    "album": "album",
+    "genre": "genre",
+    "composer": "composer",
+    "publisher": "organization",
+    "comments": "comment",
+}
+
+
+def write_tags(filepath, values):
+    """Write the fields that have a value; returns ``(written, skipped)``. Other tags and artwork stay."""
+    import mutagen
+
+    audio = mutagen.File(str(filepath), easy=True)
+    if audio is None:
+        raise ValueError("Unrecognized or unreadable audio file")
+
+    # The file is rewritten only when a tag actually differs.  Saving identical tags still rewrites the container
+    # (padding, block order), changing the file's bytes -- and its hash -- for nothing, which Track Detail's Save
+    # did on every cue-point edit; a file that is not touched cannot disagree with anything recorded about it.
+    written, skipped, changed = [], [], False
+
+    def put(field, key, value):
+        nonlocal changed
+        try:
+            if _tag_values(audio, key) != [value]:
+                audio[key] = value
+                changed = True
+            written.append(field)
+        except Exception:
+            skipped.append(field)
+
+    for field, key in TAG_FIELDS.items():
+        value = values.get(field)
+        if value:
+            put(field, key, str(value))
+    year = values.get("year")
+    if year:
+        put("year", "date", str(year))
+
+    if changed:
+        audio.save()
+    return written, skipped
+
+
+def _tag_values(audio, key):
+    """The stored values of an easy tag as a list, [] when it has none (or the format has no tags)."""
+    try:
+        return [str(v) for v in (audio.get(key) or [])]
+    except Exception:
+        return []

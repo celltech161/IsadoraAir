@@ -37,7 +37,9 @@ from .models import (
     HourRefillPolicy,
     LogFillConfig,
     LogItem,
+    MediaAdmissionConfig,
     MediaPlaybackIncident,
+    MediaRemediation,
     MediaReview,
     NavMenuItem,
     PlayEvent,
@@ -75,7 +77,7 @@ from .models import (
 # Every model keeps living in `library` underneath — only the admin UI
 # grouping changes.
 _TRAFFIC_MODELS = {"playlist", "rotation", "scheduleblock", "playlistlog"}
-_CONFIG_MODELS = {"analysisconfig", "recencyconfig", "uitheme", "logfillconfig", "hourrefillpolicy", "uploadconfig", "navmenuitem", "remotedjconfig", "stationtimeconfig", "stationinfo", "tuneinconfig", "fxbusconfig", "fxcart", "voicetrackconfig", "playouttransportconfig"}
+_CONFIG_MODELS = {"analysisconfig", "mediaadmissionconfig", "recencyconfig", "uitheme", "logfillconfig", "hourrefillpolicy", "uploadconfig", "navmenuitem", "remotedjconfig", "stationtimeconfig", "stationinfo", "tuneinconfig", "fxbusconfig", "fxcart", "voicetrackconfig", "playouttransportconfig"}
 _LOG_MODELS = {"emaillog", "playevent", "playeventsegment", "mediaplaybackincident", "royaltyreport"}
 
 
@@ -461,11 +463,13 @@ def mark_ready2air(modeladmin, request, queryset):
     with transaction.atomic():
         rows = Track.objects.select_for_update().filter(pk__in=list(queryset.values_list("pk", flat=True)))
         ids = set(rows.filter(ready2air=False).values_list("pk", flat=True))
-        held = media_review.held_among(ids)
-        Track.objects.filter(pk__in=ids - held).update(ready2air=True)
-    if held:
-        messages.warning(request, f"{len(held)} Track(s) not marked: " + media_review.HELD_REFUSAL)
-    for text in media_review.approval_warnings(ids - held):
+        refused = {pk: why for pk in sorted(ids) if (why := media_review.approval_refusal(pk))}
+        Track.objects.filter(pk__in=ids - refused.keys()).update(ready2air=True)
+    for why in dict.fromkeys(refused.values()):
+        skipped = [f"#{pk}" for pk, reason in refused.items() if reason == why]
+        messages.warning(request, f"{len(skipped)} Track(s) not marked: {', '.join(skipped[:20])}"
+                                  f"{' and more' if len(skipped) > 20 else ''}. {why}")
+    for text in media_review.approval_warnings(ids - refused.keys()):
         messages.warning(request, text)
 
 @admin.action(description="Mark selected tracks as NOT ready to air")
@@ -624,6 +628,89 @@ class MediaReviewAdmin(admin.ModelAdmin):
 
     def has_change_permission(self, request, obj=None):
         return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(MediaAdmissionConfig)
+class MediaAdmissionConfigAdmin(admin.ModelAdmin):
+    fields = ["approval"]
+    radio_fields = {"approval": admin.VERTICAL}
+
+    def has_add_permission(self, request):
+        return not MediaAdmissionConfig.objects.exists() and super().has_add_permission(request)
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def save_model(self, request, obj, form, change):
+        before = _persisted_singleton_config_snapshot(MediaAdmissionConfig, obj, ("approval",)) if change else None
+        super().save_model(request, obj, form, change)
+        _audit_library_singleton_config_change(
+            request=request, action="update" if change else "create", before=before,
+            after=_current_singleton_config_snapshot(obj, ("approval",)), fields=("approval",),
+            title="Media admission policy updated", object_type="library.MediaAdmissionConfig",
+            object_name="Media Review and Admission", apply_modes={"approval": "next_approval"})
+
+
+@admin.action(description="Delete the kept originals of the selected operations (only after their retention date)")
+def delete_kept_originals(modeladmin, request, queryset):
+    from library.services import media_remediation
+    freed, count = 0, 0
+    for pk in list(queryset.order_by("pk").values_list("pk", flat=True)):
+        try:
+            freed += media_remediation.delete_original(pk, user=request.user)
+            count += 1
+        except media_remediation.Refused as exc:
+            messages.warning(request, f"Operation {pk}: {exc}")
+        except OSError as exc:
+            messages.error(request, f"Operation {pk}: the original could not be deleted ({type(exc).__name__}).")
+    if count:
+        messages.success(request, f"{count} original(s) deleted, {freed / 1e6:,.1f} MB freed.")
+
+
+@admin.register(MediaRemediation)
+class MediaRemediationAdmin(admin.ModelAdmin):
+    """The record of repairs and replacements, and the originals they left. The operations themselves are run in Track Detail
+    and Media review; here an original can be deleted once it has been kept long enough."""
+    list_display = ["id", "created_at", "kind", "track_id", "track_label", "state", "requested_by_name", "approved_by_name",
+                    "original", "retain_until"]
+    list_filter = ["state", "kind"]
+    search_fields = ["=track_id", "track_label", "original_name", "original_sha256"]
+    actions = [delete_kept_originals]
+
+    @admin.display(description="Original")
+    def original(self, obj):
+        if not obj.original_name:
+            return "–"
+        if obj.original_deleted_at:
+            return f"deleted by {obj.original_deleted_by_name}"
+        return f"kept, {obj.original_size / 1e6:,.1f} MB"
+
+    def changelist_view(self, request, extra_context=None):
+        from library.services import media_remediation
+        try:
+            s = media_remediation.storage()
+            title = (f"Media repairs and replacements: {s['originals']} original(s) kept, {s['original_bytes'] / 1e6:,.1f} MB "
+                     f"({s['deletable']} past the retention date); {s['candidates']} in progress, "
+                     f"{s['candidate_bytes'] / 1e6:,.1f} MB; {s['free_bytes'] / 1e9:,.1f} GB free")
+        except OSError:
+            title = "Media repairs and replacements"
+        return super().changelist_view(request, {**(extra_context or {}), "title": title})
+
+    def get_actions(self, request):
+        actions = super().get_actions(request)
+        actions.pop("delete_selected", None)
+        if not request.user.has_perm("library.change_mediaremediation"):
+            actions.pop("delete_kept_originals", None)
+        return actions
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return obj is None and super().has_change_permission(request)
 
     def has_delete_permission(self, request, obj=None):
         return False
@@ -1048,7 +1135,7 @@ class LogFillConfigAdmin(admin.ModelAdmin):
 _HOUR_REFILL_POLICY_AUDIT_FIELDS = (
     "enabled", "capture_request_substitution", "capture_operator_eject", "capture_start_next",
     "capture_automatic_skip", "capture_media_failure", "capture_operator_swap", "capture_interrupted_playback",
-    "dry_run_only", "install_arming",
+    "capture_media_hold", "dry_run_only", "install_arming",
 )
 _HOUR_REFILL_APPLY_MODES = {
     # The engine's runner re-reads the row every 15 s; evidence capture
@@ -1060,6 +1147,7 @@ _HOUR_REFILL_APPLY_MODES = {
     "capture_start_next": "next_hour_refill_runner_check",
     "capture_automatic_skip": "next_hour_refill_runner_check",
     "capture_media_failure": "next_hour_refill_runner_check",
+    "capture_media_hold": "next_hour_refill_runner_check",
     "capture_operator_swap": "next_queue_swap_and_hour_refill_runner_check",
     "capture_interrupted_playback": "next_engine_start_and_hour_refill_runner_check",
     "dry_run_only": "next_hour_refill_runner_check_and_every_install_transaction",
@@ -1068,6 +1156,11 @@ _HOUR_REFILL_APPLY_MODES = {
 
 
 class HourRefillPolicyForm(forms.ModelForm):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if "capture_media_hold" in self.fields:                 # not for a view-only account
+            self.fields["capture_media_hold"].required = False  # a page of the earlier release does not send it: it stays as it is
+
     class Meta:
         model = HourRefillPolicy
         fields = list(_HOUR_REFILL_POLICY_AUDIT_FIELDS)
@@ -1080,8 +1173,9 @@ class HourRefillPolicyForm(forms.ModelForm):
             "capture_media_failure": "Media failure cause",
             "capture_operator_swap": "Song Swap cause",
             "capture_interrupted_playback": "Interrupted Playback Recovery cause",
+            "capture_media_hold": "On Hold cause",
         }
-        widgets = {"install_arming": forms.RadioSelect}
+        widgets = {"install_arming": forms.RadioSelect, "capture_media_hold": forms.RadioSelect}
         help_texts = {
             "capture_start_next": "A completed Start Next fade that cut a scheduled music song short and "
                                   "started the next item. Overlap, start-only, fade to silence, Manual and "
@@ -1098,6 +1192,9 @@ class HourRefillPolicyForm(forms.ModelForm):
             "capture_interrupted_playback": "A scheduled music song that a power loss or crash cut off and that the "
                                             "restarted engine did not resume in the same hour. Orderly restarts and "
                                             "resumed songs are never causes.",
+            "capture_media_hold": "A scheduled music song that was passed over because an operator holds its Track for "
+                                  "repair or replacement. The hold alone is never a cause, nor is one placed while the song "
+                                  "is loaded or playing. Follow keeps the behavior of earlier releases.",
         }
 
     def clean(self):
@@ -1124,7 +1221,7 @@ class HourRefillPolicyAdmin(admin.ModelAdmin):
         ("Switches", {
             "fields": ["enabled", "capture_request_substitution", "capture_operator_eject", "capture_start_next",
                        "capture_automatic_skip", "capture_media_failure", "capture_operator_swap",
-                       "capture_interrupted_playback", "dry_run_only", "install_arming"],
+                       "capture_interrupted_playback", "capture_media_hold", "dry_run_only", "install_arming"],
             "description": "Off by default. The master switch also controls cause evidence capture. A cause set "
                            "drives a refill only if every cause type in it is switched on. Tracks are installed only "
                            "with the master switch on, Observation only unchecked and installation allowed. Changes "
@@ -1216,6 +1313,8 @@ class HourRefillPolicyAdmin(admin.ModelAdmin):
             ("Media failure cause", "on" if saved and saved.capture_media_failure else "off"),
             ("Song Swap cause", "on" if saved and saved.capture_operator_swap else "off"),
             ("Interrupted Playback Recovery cause", "on" if saved and saved.capture_interrupted_playback else "off"),
+            ("On Hold cause", ("on" if saved.hold_enabled(saved.capture_media_hold, saved.capture_automatic_skip) else "off")
+             + (", follows Automatic skip" if saved.capture_media_hold not in ("on", "off") else "") if saved else "off"),
         ])
 
     @admin.display(description="Install gates")
@@ -1259,7 +1358,7 @@ class HourRefillPolicyAdmin(admin.ModelAdmin):
             ("Eject causes only", f"net shortage greater than {EJECT_MUSIC_TRIGGER_THRESHOLD_SECONDS} s"),
             ("Start Next causes, alone or with Eject",
              f"net shortage greater than {START_NEXT_MUSIC_TRIGGER_THRESHOLD_SECONDS} s"),
-            ("Any automatic skip or media failure cause",
+            ("Any automatic skip, On Hold or media failure cause",
              f"net shortage greater than "
              f"{max(AUTOMATIC_SKIP_MUSIC_TRIGGER_THRESHOLD_SECONDS, MEDIA_FAILURE_MUSIC_TRIGGER_THRESHOLD_SECONDS)} s"),
             ("Any Song Swap cause", f"net shortage greater than {OPERATOR_SWAP_MUSIC_TRIGGER_THRESHOLD_SECONDS} s"),

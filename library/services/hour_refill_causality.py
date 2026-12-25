@@ -64,6 +64,16 @@ EARLY_CUT_CAUSES = frozenset({CAUSE_OPERATOR_EJECT, CAUSE_START_NEXT})
 # counted per occurrence.
 TERMINATION_CAUSES = EARLY_CUT_CAUSES | {CAUSE_AUTOMATIC_SKIP, CAUSE_MEDIA_FAILURE, CAUSE_INTERRUPTED_PLAYBACK}
 
+#: Not a cause type of its own: an automatic skip because an operator holds the Track. It is stored, counted and measured as
+#: the automatic skip it is, with this failure reason; only its switch in HourRefillPolicy and its name in reports differ.
+MEDIA_HOLD = "media_hold"
+
+
+def policy_cause(cause_type, failure_reason=""):
+    """The switch that decides about a cause, which is also what reports call it."""
+    return MEDIA_HOLD if cause_type == CAUSE_AUTOMATIC_SKIP and failure_reason == MEDIA_HOLD else cause_type
+
+
 PHASE_PRE_AIR = "pre_air"
 PHASE_POST_AIR = "post_air"
 
@@ -1034,7 +1044,7 @@ def skip_reason_code(reason):
     if not isinstance(reason, str):
         return None
     if reason == media_holds.REASON:
-        return "media_hold"
+        return MEDIA_HOLD
     if reason.startswith("file missing on disk: "):
         return "file_missing"
     if reason.startswith("track id=") and reason.endswith(" has no filepath"):

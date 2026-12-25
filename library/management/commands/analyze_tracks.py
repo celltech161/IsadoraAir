@@ -456,7 +456,7 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
                       media_replaced=False, source=cue_markers.SOURCE_ANALYSIS, requested_by=None,
                       override=(), override_confirmed=False, keep_previous_waveform=False, update_track_metadata=True,
                       prepared=None, on_stage=None, override_revision=None, cue_out_settings=None, backend=None,
-                      range_fallback=False):
+                      range_fallback=False, keep_markers=False):
     """Analyze exactly one track (waveform + cue points + related artists),
     writing results directly to the DB and a waveform JSON file. `row` is
     (track_id, filepath, filename, duration, title, artist_name,
@@ -499,6 +499,8 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     ``range_fallback``: if D4-P refuses the file's contents, analyze its audio range where that can be verified
     (library.services.range_analysis). Only the background worker asks for this, and it always starts with this
     release's modules. Every other caller stays strict.
+
+    ``keep_markers``: only the waveform. The caller has proven that the audio is the one the cue points were set for.
 
     ``on_stage(name)`` is told when converting, analyzing and publishing begin.
 
@@ -775,7 +777,7 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
                         Track.objects.filter(id=track_id).update(
                             duration_seconds=update_fields.pop("duration_seconds"))
 
-            marker_result = cue_markers.apply_calculation(
+            marker_result = cue_markers.Result(track_id=track_id) if keep_markers else cue_markers.apply_calculation(
                 track_id, calculated, basis_revision=basis["cue_marker_revision"], source=source,
                 requested_by=requested_by, override=override, override_confirmed=override_confirmed,
                 media_replaced=media_replaced, audio_revision=audio_revision, duration=effective_duration,

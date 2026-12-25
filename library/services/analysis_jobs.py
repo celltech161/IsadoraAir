@@ -356,6 +356,18 @@ def finish_failure(job, code, reason, *, source, config, report=None) -> str:
     return row.state
 
 
+def finish_published(track, *, source, config, result) -> None:
+    """A repair or replacement brought the Track's file together with its finished analysis (``media_remediation``), in the
+    current transaction. That is the answer to whatever was asked or found about the earlier file."""
+    now = timezone.now()
+    values = dict(state=S.COMPLETED, requested_at=now, finished_at=now, started_at=None, next_attempt_at=None, stage="",
+                  attempt_token=None, attempts=1, failures={}, source=source, configuration=config, backend=config["backend"],
+                  result=result, error_class="", error_code="", reason="", reported_episode="", override=[],
+                  override_revision=None)
+    TrackAnalysisJob.objects.update_or_create(track_id=track.pk, defaults=values,
+                                              create_defaults={**values, "origin": O.OPERATOR})
+
+
 def recover_interrupted(report=None) -> int:
     """Only for the holder of the worker lock: nobody is running these any more."""
     jobs = list(TrackAnalysisJob.objects.filter(state=S.RUNNING))

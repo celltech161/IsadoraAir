@@ -705,7 +705,7 @@ class RefillProposal:
                 "threshold_seconds": p.threshold_seconds, "threshold_basis": p.threshold_basis,
                 "observed_shortening_seconds": p.observed_shortening_seconds,
                 "qualified_causes": [{"cause_id": c.cause_id, "cause_type": c.cause_type,
-                                      "log_item_id": c.log_item_id,
+                                      "policy_cause": c.policy_cause, "log_item_id": c.log_item_id,
                                       "scheduled_category_id": c.scheduled_category_id,
                                       "observed_shortening_seconds": c.observed_shortening_seconds}
                                      for c in p.qualified_causes],

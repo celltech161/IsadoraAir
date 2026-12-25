@@ -37,6 +37,7 @@ from library.services.hour_refill_causality import (
     CAUSE_OPERATOR_SWAP,
     CAUSE_REQUEST_SUBSTITUTION,
     CAUSE_START_NEXT,
+    MEDIA_HOLD,
 )
 from library.services.hour_refill_install import (
     STATUS_INSTALLED,
@@ -105,6 +106,7 @@ class PolicyState:
     media_failure_cause: bool = False
     swap_cause: bool = False
     interrupted_cause: bool = False
+    hold_cause: bool = False
     install_armed: bool = False       # effective: Admin setting, else the legacy flag
     arming_source: str = ""
 
@@ -113,7 +115,7 @@ class PolicyState:
         switches = {CAUSE_REQUEST_SUBSTITUTION: self.request_cause, CAUSE_OPERATOR_EJECT: self.eject_cause,
                     CAUSE_START_NEXT: self.start_next_cause, CAUSE_AUTOMATIC_SKIP: self.automatic_skip_cause,
                     CAUSE_MEDIA_FAILURE: self.media_failure_cause, CAUSE_OPERATOR_SWAP: self.swap_cause,
-                    CAUSE_INTERRUPTED_PLAYBACK: self.interrupted_cause}
+                    CAUSE_INTERRUPTED_PLAYBACK: self.interrupted_cause, MEDIA_HOLD: self.hold_cause}
         return all(switches.get(cause_type, False) for cause_type in cause_types)
 
     def as_dict(self):
@@ -122,7 +124,7 @@ class PolicyState:
                 "eject_cause": self.eject_cause, "start_next_cause": self.start_next_cause,
                 "automatic_skip_cause": self.automatic_skip_cause,
                 "media_failure_cause": self.media_failure_cause, "swap_cause": self.swap_cause,
-                "interrupted_cause": self.interrupted_cause,
+                "interrupted_cause": self.interrupted_cause, "hold_cause": self.hold_cause,
                 "host_armed": self.host_armed, "install_armed": self.install_armed,
                 "arming_source": self.arming_source}
 
@@ -137,7 +139,7 @@ def read_policy_state():
         row = (HourRefillPolicy.objects.filter(pk=1)
                .values_list("enabled", "dry_run_only", "capture_request_substitution", "capture_operator_eject",
                             "capture_start_next", "capture_automatic_skip", "capture_media_failure",
-                            "capture_operator_swap", "capture_interrupted_playback", "install_arming")
+                            "capture_operator_swap", "capture_interrupted_playback", "install_arming", "capture_media_hold")
                .first())
     except Exception:  # noqa: BLE001 -- includes a database without every column
         return PolicyState(MODE_OFF, "policy_unreadable", host_armed=legacy)
@@ -149,6 +151,7 @@ def read_policy_state():
     common = dict(enabled=enabled, dry_run_only=dry_run, request_cause=request, eject_cause=eject,
                   start_next_cause=start_next, automatic_skip_cause=automatic_skip,
                   media_failure_cause=media_failure, swap_cause=swap, interrupted_cause=interrupted, host_armed=legacy,
+                  hold_cause=HourRefillPolicy.hold_enabled(row[10], automatic_skip),
                   install_armed=armed, arming_source=source)
     if not enabled:
         return PolicyState(MODE_OFF, "policy_disabled", **common)
@@ -407,7 +410,7 @@ class HourRefillRunner:
             self._set_outcome(projection.outcome, projection.reasons, KIND_ABSTAINED, log_id=log_id,
                               cause_ids=cause_ids, projection=projection)
             return
-        types = sorted({c.cause_type for c in projection.qualified_causes})
+        types = sorted({c.policy_cause for c in projection.qualified_causes})
         if not self.policy.allows(types):
             self._set_outcome(OUTCOME_CAUSE_TYPE_DISABLED, tuple(f"switched_off:{t}" for t in types
                                                                  if not self.policy.allows([t])),
@@ -508,7 +511,7 @@ class HourRefillRunner:
             outcome.update(
                 log_id=projection.active_log_id, log_date=str(projection.active_log_date),
                 log_hour=projection.active_log_hour,
-                cause_types=dict(Counter(c.cause_type for c in projection.qualified_causes)),
+                cause_types=dict(Counter(c.policy_cause for c in projection.qualified_causes)),
                 qualified_cause_ids=[c.cause_id for c in projection.qualified_causes],
                 net_shortage_seconds=projection.net_shortage_seconds,
                 threshold_seconds=projection.threshold_seconds, threshold_basis=projection.threshold_basis,

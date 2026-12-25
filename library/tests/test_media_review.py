@@ -21,7 +21,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from authz.models import Capability
-from library.models import (Artist, Category, CategoryKind, LogItem, MediaPlaybackIncident, MediaReview, Playlist, PlaylistItem, PlaylistLog,
+from library.models import (Artist, Category, CategoryKind, LogItem, MediaAdmissionConfig, MediaPlaybackIncident, MediaReview, Playlist, PlaylistItem, PlaylistLog,
                             Track, TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck)
 from library.services import (audio_identity, integrity_checks, media_health, media_integrity, media_relocation,
                               media_review, playback_checks)
@@ -691,6 +691,110 @@ class ApprovalTests(_Review):
         page = self.client.post(reverse("admin:library_track_delete", args=[track.pk]), {"post": "yes"})
         self.assertEqual(page.status_code, 302)                                     # the history does not block it
         self.assertFalse(Track.objects.filter(pk=track.pk).exists() or MediaReview.objects.exists())
+
+
+class RequireReviewTests(_Review):
+    """The station's policy for new media (MediaAdmissionConfig). It is only ever asked when Ready to Air goes from off to on."""
+
+    def policy(self, value="review"):
+        MediaAdmissionConfig(approval=value).save()
+
+    def switch_on(self, track):
+        return self.client.patch(f"/api/tracks/{track.pk}/", data=json.dumps({"ready2air": True}), content_type="application/json")
+
+    def bulk(self, *tracks):
+        body = {"selection": {"mode": "ids", "ids": [t.pk for t in tracks]}, "changes": {"ready2air": {"op": "set", "value": True}}}
+        preview = self.client.post("/api/tracks/bulk/preview/", data=json.dumps(body), content_type="application/json").json()
+        return preview, self.client.post("/api/tracks/bulk/apply/", data=json.dumps({**body, "token": preview.get("token")}),
+                                         content_type="application/json")
+
+    def test_report_only_is_the_default(self):
+        self.assertFalse(MediaAdmissionConfig.requires_review())
+        track = self.suspect(ready=False)
+        self.assertEqual(self.switch_on(track).status_code, 200)
+
+    def test_a_suspect_file_is_reviewed_then_approved(self):
+        self.policy()
+        track, good = self.suspect(ready=False), self.track("good.wav")
+        self.ready(good, False)
+        self.post(good)
+        self.run_worker()
+        refused = self.switch_on(track)
+        self.assertEqual(refused.status_code, 409, refused.content)
+        self.assertIn("requires a media review", refused.json()["error"])
+        self.assertFalse(self.ready(track))
+        self.assertEqual(self.switch_on(good).status_code, 200)
+        self.assertEqual(self.act(track, "accept").status_code, 200)
+        self.assertEqual(self.switch_on(track).status_code, 200)
+        self.assertTrue(self.ready(track))
+
+    def test_an_existing_approval_is_never_touched(self):
+        track = self.suspect(ready=True)
+        self.policy()
+        self.post(track)
+        self.run_worker()
+        self.assertTrue(self.ready(track))
+        self.assertEqual(self.switch_on(track).status_code, 200)                       # already on: nothing is asked
+        self.assertEqual(self.client.patch(f"/api/tracks/{track.pk}/", data=json.dumps({"title": "New"}),
+                                           content_type="application/json").status_code, 200)
+        self.assertTrue(self.ready(track))
+        self.assertFalse(MediaReview.objects.exists())
+        self.assertEqual(self.act(track, "hold", need="repair").status_code, 200)        # a hold and its release restore it
+        self.assertEqual(self.act(track, "release", ready2air=True).status_code, 200)
+        self.assertTrue(self.ready(track))
+
+    def test_a_release_does_not_approve_a_suspect_file_that_was_not_ready(self):
+        self.policy()
+        track = self.suspect(ready=False)
+        self.act(track, "hold", need="repair")
+        self.assertEqual(self.act(track, "release", ready2air=True).status_code, 409)
+        self.assertEqual(self.act(track, "release", ready2air=False).status_code, 200)
+
+    def test_a_file_that_cannot_be_played_at_all_has_no_override(self):
+        self.policy()
+        gone, empty = self.track("gone.wav"), self.track("empty.wav")
+        Path(gone.filepath).unlink()
+        Path(empty.filepath).write_bytes(b"")
+        for track in (gone, empty):
+            self.ready(track, False)
+            self.assertIn("cannot be approved", self.switch_on(track).json()["error"])
+            self.assertEqual(self.act(track, "accept").status_code, 409)
+
+    def test_no_answer_is_no_refusal(self):
+        self.policy()
+        waiting, failed = self.track("waiting.wav"), self.track("failed.wav")
+        TrackAnalysisJob.objects.create(track=waiting, state="pending", origin="import", requested_at=timezone.now())
+        TrackAnalysisJob.objects.create(track=failed, state="failed", origin="import", requested_at=timezone.now(), finished_at=timezone.now(),
+                                        error_code="unexpected", error_class="operational", source=audio_identity.stat_source(failed.filepath))
+        with patch.object(playback_checks, "play", return_value=(None, "inconclusive", "it took too long")):
+            self.client.post(f"/api/tracks/{failed.pk}/check-integrity/")
+        for track in (waiting, failed):
+            self.ready(track, False)
+        preview, answer = self.bulk(waiting, failed)
+        self.assertIn(f"The analysis has not finished: #{waiting.pk}.", " ".join(preview["warnings"]))
+        self.assertEqual(answer.status_code, 200, answer.content)
+        self.assertTrue(self.ready(waiting) and self.ready(failed))
+
+    def test_bulk_approval_names_the_tracks_it_leaves(self):
+        track, good = self.suspect(ready=False), self.track("good.wav")
+        self.ready(good, False)
+        self.policy()
+        _preview, answer = self.bulk(track, good)
+        self.assertEqual((self.ready(track), answer.status_code), (False, answer.status_code), answer.content)
+        self.assertIn(str(track.pk), answer.content.decode())
+        self.ready(good, False)
+        page = self.client.post(reverse("admin:library_track_changelist"), {
+            "action": "mark_ready2air", "_selected_action": [track.pk, good.pk]}, follow=True)
+        self.assertContains(page, f"#{track.pk}")
+        self.assertEqual((self.ready(track), self.ready(good)), (False, True))
+
+    def test_the_setting_is_one_audited_row(self):
+        add = reverse("admin:library_mediaadmissionconfig_add")
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self.client.post(add, {"approval": "review"}).status_code, 302)
+        self.assertTrue(MediaAdmissionConfig.requires_review())
+        self.assertEqual(self.client.get(add).status_code, 403)
+        self.assertTrue(SystemEvent.objects.filter(title="Media admission policy updated").exists())
 
 
 class AccessTests(_Review):

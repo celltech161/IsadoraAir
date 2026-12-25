@@ -23,7 +23,7 @@ from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import Cast, Coalesce
 from django.utils import timezone
 
-from library.models import (LogItem, MediaPlaybackIncident, MediaReview, PlaylistItem, RotationSlot, Track,
+from library.models import (LogItem, MediaAdmissionConfig, MediaPlaybackIncident, MediaReview, PlaylistItem, RotationSlot, Track,
                             TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck)
 from library.services import (audio_identity, integrity_checks, library_audit, media_holds, media_integrity, native_flac,
                               waveform_cache)
@@ -397,6 +397,7 @@ def upcoming(track_id, limit=10) -> dict:
 
 def describe(track_id) -> dict | None:
     """Everything the review panel shows about one Track. Reads the database, the file's status and the waveform file."""
+    from library.services import media_remediation
     track = _load(track_id)
     if track is None:
         return None
@@ -425,6 +426,7 @@ def describe(track_id) -> dict | None:
         "can_compare": state != D.HELD and stale and bool(review.file_sha256) and witness is not None
         and witness["size"] == review.source["size"],
         "held_but_ready": state == D.HELD and track.ready2air, "upcoming": upcoming(track.pk),
+        "remediation": media_remediation.describe(track, witness, review, refreshing=verifying(track)),
     }
 
 
@@ -496,6 +498,11 @@ def decide(track_id, action, *, user, token, reason="", need="", ready=None) -> 
                 raise Refused("There is no finding to accept.")
         if ready and witness is None:
             raise Refused("The audio file is missing, so Ready to Air cannot be switched on.")
+        # A Track that was on the air before its hold may go back as it was; one that never was needs its review first.
+        if ready and action == "release" and not review.ready_before and MediaAdmissionConfig.requires_review() \
+                and any(f["open"] for f in found):
+            raise Refused("This station requires a review before such a file is approved. Accept it as-is instead, or release "
+                          "the hold without switching Ready to Air on.")
     decision = {"accept": D.ACCEPTED, "hold": D.HELD, "release": D.RESOLVED}[action]
     return _record(track.pk, decision, user=user, expected=witness, check=check, reason=reason.strip(),
                    need=need if action == "hold" else "", digest=digest, ready=False if action == "hold" else ready or None)
@@ -598,13 +605,28 @@ HELD_REFUSAL = "On hold for repair or replacement. Release the hold in Media rev
 
 
 def approval_refusal(track_id) -> str | None:
-    """Why an operator's ordinary edit cannot switch Ready to Air on: another operator's hold. Never a finding. Ask it while
-    holding the Track's row lock."""
-    return HELD_REFUSAL if held_among([track_id]) else None
+    """Why an operator's ordinary edit cannot switch Ready to Air on: another operator's hold and, only if the station requires
+    review (``MediaAdmissionConfig``), a file that needs one or cannot be played at all. Ask it while holding the Track's
+    row lock, and only for the step from off to on: a Track that is Ready to Air is never asked. An analysis that has not
+    finished, or a check without an answer, is no reason; ``approval_warnings`` names it."""
+    if held_among([track_id]):
+        return HELD_REFUSAL
+    track = _load(track_id) if MediaAdmissionConfig.requires_review() else None
+    if track is None:
+        return None
+    witness = audio_identity.stat_source(track.filepath)
+    found = findings(track, witness)
+    unusable = _unusable(track, found, witness)
+    if unusable:
+        return f"{unusable} It cannot be approved. Replace the file first."
+    if state_of(track, current(track_id), found, witness)[0] != NEEDS_REVIEW:
+        return None
+    why = " ".join(dict.fromkeys(f"{f['label']}: {f['text']}" for f in found if f["open"]))
+    return f"This station requires a media review first. {why} Listen to it, then accept it as-is or hold it."
 
 
 def approval_warnings(track_ids) -> list:
-    """What an operator who approves these Tracks should know. In this release nothing is refused for it."""
+    """What an operator who approves these Tracks should know. Nothing is refused for it here (``approval_refusal``)."""
     ids = list(track_ids)
     tracks = Track.objects.filter(pk__in=ids)
     accepted = MediaReview.objects.filter(current=True, decision=D.ACCEPTED, track_id__in=ids)

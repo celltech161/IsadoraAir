@@ -1479,6 +1479,9 @@ class HourRefillPolicy(models.Model):
     capture_operator_swap = models.BooleanField(default=False)
     # A scheduled song that a crash or power loss interrupted and the restarted engine did not resume.
     capture_interrupted_playback = models.BooleanField(default=False)
+    # An automatic skip because an operator holds the Track (HourRefillCause: automatic_skip, reason "media_hold").
+    HOLD_CHOICES = [("follow", "Follow the Automatic skip cause"), ("on", "On"), ("off", "Off")]
+    capture_media_hold = models.CharField(max_length=6, choices=HOLD_CHOICES, default="follow", null=True)   # empty: follow
     # library.services.hour_refill_arming.resolve_arming() is the only reader.
     INSTALL_ARMING_CHOICES = [
         ("legacy", "Follow legacy configuration (the station's .env file)"),
@@ -1535,6 +1538,17 @@ class HourRefillPolicy(models.Model):
         if row is None or not row[0]:
             return (False,) * (len(columns) - 1)
         return tuple(bool(v) for v in row[1:])
+
+    @staticmethod
+    def hold_enabled(choice, automatic_skip) -> bool:
+        """Whether the On Hold cause is on. ``automatic_skip``: the Automatic skip switch, which it follows by default."""
+        return choice == "on" or choice != "off" and bool(automatic_skip)
+
+    @classmethod
+    def captures_media_hold(cls):
+        """Is the On Hold cause captured now? Read like capture_flags()."""
+        row = cls.objects.filter(pk=1).values_list("enabled", "capture_media_hold", "capture_automatic_skip").first()
+        return bool(row and row[0] and cls.hold_enabled(row[1], row[2]))
 
     @classmethod
     def captures_operator_swap(cls):
@@ -3612,3 +3626,101 @@ class MediaReview(models.Model):
 
     def __str__(self):
         return f"Track {self.track_id}: {self.decision}"
+
+
+class MediaAdmissionConfig(models.Model):
+    """Singleton: what an operator's approval of a Track with adverse findings needs (docs/MEDIA_REVIEW.md). Read by
+    ``library.services.media_review`` when a decision is made. No row means the defaults. There is deliberately no setting
+    that holds a Track or withdraws Ready to Air because of a finding."""
+
+    class Approval(models.TextChoices):
+        REPORT = "report", "Report only: warn, and allow it"
+        REVIEW = "review", "Require review: accept the file in Media review first"
+
+    approval = models.CharField(
+        max_length=10, choices=Approval.choices, default=Approval.REPORT, verbose_name="Approving media with adverse findings",
+        help_text="Applies when an operator switches Ready to Air on. Tracks that are already Ready to Air are never asked, "
+                  "held or withdrawn. An unfinished analysis or a check without an answer only warns.")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Media Review and Admission"
+        verbose_name_plural = "Media Review and Admission"
+
+    def __str__(self):
+        return "Media Review and Admission"
+
+    def save(self, *args, **kwargs):
+        self.pk = 1
+        super().save(*args, **kwargs)
+
+    @classmethod
+    def requires_review(cls) -> bool:
+        return cls.objects.filter(pk=1, approval=cls.Approval.REVIEW).exists()
+
+
+class MediaRemediation(models.Model):
+    """One repair or replacement of a Track's audio file, from the candidate to the kept original (docs/MEDIA_REPAIR.md).
+    Written only by ``library.services.media_remediation``. Rows are kept as the record of the operation, and outlive the
+    Track: they name it by number, without a reference that a deletion would have to know about."""
+
+    class Kind(models.TextChoices):
+        REPAIR = "repair", "Repair"
+        REPLACE = "replace", "Replacement"
+
+    class State(models.TextChoices):
+        PENDING = "pending", "Preparing a candidate"
+        PREPARING = "preparing", "Verifying"
+        READY = "ready", "Awaiting operator approval"
+        APPROVED = "approved", "Waiting to be applied"
+        APPLYING = "applying", "Applying"
+        COMPLETED = "completed", "Completed"
+        FAILED = "failed", "Failed"
+        CANCELLED = "cancelled", "Cancelled"
+
+    OPEN = ("pending", "preparing", "ready", "approved", "applying")
+
+    track_id = models.PositiveBigIntegerField(db_index=True)
+    track_label = models.CharField(max_length=300, blank=True)
+    kind = models.CharField(max_length=8, choices=Kind.choices)
+    state = models.CharField(max_length=10, choices=State.choices, default=State.PENDING)
+    folder = models.CharField(max_length=32, unique=True, help_text="Name of its private folder.")
+    candidate = models.CharField(max_length=300, blank=True, help_text="The candidate's file name inside that folder.")
+    candidate_size = models.PositiveBigIntegerField(default=0)
+    upload_name = models.CharField(max_length=255, blank=True)
+    from_original = models.PositiveBigIntegerField(null=True, blank=True, help_text="The operation whose kept original this is.")
+    created_at = models.DateTimeField()
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    requested_by_name = models.CharField(max_length=150, blank=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    detail = models.CharField(max_length=500, blank=True, help_text="Why it failed, or why it waits again.")
+    # What was verified, and what an operator was shown.
+    live = models.JSONField(null=True, blank=True, help_text="The Track's file when the candidate was verified.")
+    report = models.JSONField(default=dict, blank=True)
+    # The approval, bound to the review decision of that moment.
+    approved_at = models.DateTimeField(null=True, blank=True)
+    approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    approved_by_name = models.CharField(max_length=150, blank=True)
+    review_id = models.PositiveBigIntegerField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    result = models.JSONField(default=dict, blank=True)
+    # The kept original.
+    original_name = models.CharField(max_length=255, blank=True)
+    original_path = models.CharField(max_length=1024, blank=True, help_text="Where the Track's file was, and is.")
+    original_sha256 = models.CharField(max_length=64, blank=True)
+    original_size = models.PositiveBigIntegerField(default=0)
+    retain_until = models.DateTimeField(null=True, blank=True)
+    original_deleted_at = models.DateTimeField(null=True, blank=True)
+    original_deleted_by_name = models.CharField(max_length=150, blank=True)
+
+    class Meta:
+        verbose_name = "Media repair or replacement"
+        verbose_name_plural = "Media repairs and replacements"
+        ordering = ["-id"]
+        constraints = [models.UniqueConstraint(
+            fields=["track_id"], condition=models.Q(state__in=("pending", "preparing", "ready", "approved", "applying")),
+            name="media_remediation_one_open")]
+        indexes = [models.Index(fields=["state"], name="media_remediation_state")]
+
+    def __str__(self):
+        return f"{self.get_kind_display()} of Track {self.track_id}: {self.state}"

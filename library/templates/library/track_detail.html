@@ -792,15 +792,15 @@
     </div>
     <div class="field-row">
       <label>Sample Rate</label>
-      <span class="field-static">{% if track.sample_rate %}{{ track.sample_rate }} Hz{% endif %}</span>
+      <span class="field-static" id="fileSampleRate">{% if track.sample_rate %}{{ track.sample_rate }} Hz{% endif %}</span>
     </div>
     <div class="field-row">
       <label>Channels</label>
-      <span class="field-static">{{ track.channels|default_if_none:"" }}</span>
+      <span class="field-static" id="fileChannels">{{ track.channels|default_if_none:"" }}</span>
     </div>
     <div class="field-row">
       <label>Bit Depth</label>
-      <span class="field-static">{% if track.bit_depth %}{{ track.bit_depth }}-bit{% endif %}</span>
+      <span class="field-static" id="fileBitDepth">{% if track.bit_depth %}{{ track.bit_depth }}-bit{% endif %}</span>
     </div>
     <div class="field-row">
       <label>Filename</label>
@@ -2085,6 +2085,9 @@ async function adoptAnalysis() {
     const m = Math.floor(total / 60);
     document.getElementById('displayDuration').textContent = m + ':' + String(total - m * 60).padStart(2, '0');
   }
+  document.getElementById('fileSampleRate').textContent = data.sample_rate ? data.sample_rate + ' Hz' : '';
+  document.getElementById('fileChannels').textContent = data.channels ?? '';
+  document.getElementById('fileBitDepth').textContent = data.bit_depth ? data.bit_depth + '-bit' : '';
   if (!edited.length) loadCueState();
   return edited;
 }
@@ -2257,7 +2260,7 @@ class TrackReview extends MediaReviewPanel {
     this.parts.actions.remove();
     const desk = document.getElementById('reviewDesk');
     desk.classList.add('mr-panel');
-    desk.append(this.parts.message, this.parts.form);
+    desk.append(this.parts.message, this.parts.form, this.parts.operation);
   }
   showListen() { bindPlayer(this.data.audio_revision, this.data.file_present); }
   showActions() {
@@ -2274,6 +2277,7 @@ class TrackReview extends MediaReviewPanel {
 document.addEventListener('click', event => {
   document.querySelectorAll('.review-menu[open]').forEach(menu => { if (!menu.contains(event.target)) menu.open = false; });
 });
+let operationSeen = '';
 let readyStored = {{ track.ready2air|yesno:"true,false" }}, reviewedWith = null, analysisUnfinished = false;
 if (document.getElementById('mediaReview')) {
   reviewPanel = new TrackReview(document.getElementById('mediaReview'), TRACK_ID, {onData: data => {
@@ -2281,6 +2285,9 @@ if (document.getElementById('mediaReview')) {
       readyStored = data.ready2air;
       document.getElementById('f_ready2air').checked = readyStored;
     }
+    const op = data.remediation.operation, now = op ? op.id + op.state : '';
+    if (operationSeen && now !== operationSeen && op && op.state === 'completed') followAnalysis();      // the new file, waveform and cue points
+    operationSeen = now || 'none';
     if (conditionShown && conditionShown.status !== 'analyzing' || data.condition.status !== 'analyzing') showCondition(data.condition);
   }});
   reviewPanel.refresh();

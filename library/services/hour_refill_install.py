@@ -36,6 +36,7 @@ from library.services.hour_refill_causality import (
     CAUSE_OPERATOR_SWAP,
     CAUSE_REQUEST_SUBSTITUTION,
     CAUSE_START_NEXT,
+    MEDIA_HOLD,
 )
 from library.services.hour_refill_projection import EVIDENCE_NOTE, project_refill
 from library.services.hour_refill_proposal import (
@@ -78,7 +79,7 @@ def install_permitted(*, cause_types=(), lock=False):
     """True only when real installation is allowed: the policy row is
     enabled and not dry_run_only, installation is armed
     (hour_refill_arming.resolve_arming), and every cause type in
-    `cause_types` has its switch on. A missing row is Off. lock=True reads
+    `cause_types` (hour_refill_causality.policy_cause) has its switch on. A missing row is Off. lock=True reads
     the row FOR UPDATE inside the install transaction, so an operator save
     either commits first and is seen, or waits for this transaction."""
     from library.models import HourRefillPolicy
@@ -91,9 +92,9 @@ def install_permitted(*, cause_types=(), lock=False):
         row = rows.values_list("enabled", "dry_run_only", "capture_request_substitution",
                                "capture_operator_eject", "capture_start_next", "capture_automatic_skip",
                                "capture_media_failure", "capture_operator_swap", "capture_interrupted_playback",
-                               "install_arming").first()
+                               "install_arming", "capture_media_hold").first()
     except ProgrammingError:
-        # A database without every column (0097/0098/0114): refuse. Inside a
+        # A database without every column (0097/0098/0114/0117): refuse. Inside a
         # transaction the error must propagate (it aborts the transaction,
         # so nothing is written either way). Lock timeouts and other
         # OperationalErrors are not caught here: callers report them.
@@ -104,7 +105,7 @@ def install_permitted(*, cause_types=(), lock=False):
         return False
     switches = {CAUSE_REQUEST_SUBSTITUTION: row[2], CAUSE_OPERATOR_EJECT: row[3], CAUSE_START_NEXT: row[4],
                 CAUSE_AUTOMATIC_SKIP: row[5], CAUSE_MEDIA_FAILURE: row[6], CAUSE_OPERATOR_SWAP: row[7],
-                CAUSE_INTERRUPTED_PLAYBACK: row[8]}
+                CAUSE_INTERRUPTED_PLAYBACK: row[8], MEDIA_HOLD: HourRefillPolicy.hold_enabled(row[10], row[5])}
     return all(switches.get(cause_type, False) for cause_type in cause_types)
 
 
@@ -270,7 +271,7 @@ def safety_budget():
 
 
 def _cause_types(projection):
-    return tuple(sorted({c.cause_type for c in projection.qualified_causes}))
+    return tuple(sorted({c.policy_cause for c in projection.qualified_causes}))
 
 
 # ---------------------------------------------------------------------------

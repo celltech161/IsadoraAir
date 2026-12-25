@@ -20,11 +20,18 @@
     padding: 0.35rem 0.5rem; font-size: 0.8rem; width: 100%; max-width: 32rem; box-sizing: border-box;
   }
   .mr-form label { display: block; margin: 0.45rem 0 0.15rem; }
+  .mr-op { border: 1px solid var(--border-subtle); border-left: 3px solid var(--accent); border-radius: 8px; padding: 0.5rem 0.8rem; margin: 0.5rem 0; }
+  .mr-op table { border-collapse: collapse; margin: 0.3rem 0; max-width: 100%; }
+  .mr-op th, .mr-op td { text-align: left; padding: 0.1rem 0.8rem 0.1rem 0; font-weight: normal; vertical-align: top; }
+  .mr-op th { color: var(--text-muted); }
   .mr-limits { border-left: 3px solid #f59e0b; padding: 0.1rem 0.6rem; margin: 0.5rem 0; }
 </style>
 <script>
 // Everything shown is text from the server and is only ever inserted with textContent. Findings (what the checks say) and
 // the disposition (what an operator decided) are separate lines and stay separate.
+const MR_CUE_LABELS = {cue_in_seconds: 'Cue In', cue_out_seconds: 'Cue Out', next_start_seconds: 'Next Start', intro_until_seconds: 'Intro Until',
+  sweep_start_seconds: 'Sweep Start', outro_starts_seconds: 'Outro Starts', hook_in_seconds: 'Hook In', hook_out_seconds: 'Hook Out'};
+const MR_MOVING = ['pending', 'preparing', 'approved', 'applying'];       // the background analyzer has the next step
 const MEDIA_REVIEW_STATE = {
   needs_review: ['Needs review', 'mr-warn'], accepted: ['Accepted as-is', ''], held: ['Held: needs repair or replacement', 'mr-error'],
   resolved: ['Resolved', ''], none: ['Nothing to review', 'mr-muted'],
@@ -40,6 +47,18 @@ function mrLine(label, text, cls) {
   p.append(mrEl('strong', label + ': '), mrEl('span', text, cls));
   return p;
 }
+function mrSize(bytes) { return bytes == null ? '' : (bytes / 1e6).toFixed(bytes < 1e7 ? 2 : 1) + ' MB'; }
+function mrLength(seconds) {
+  if (seconds == null) return 'unknown';
+  const tenths = Math.round(seconds * 10), m = Math.floor(tenths / 600);
+  return m + ':' + ((tenths - m * 600) / 10).toFixed(1).padStart(4, '0');
+}
+function mrButton(text, run) {
+  const b = mrEl('button', text, 'mr-btn');
+  b.type = 'button';
+  b.addEventListener('click', () => run(b));
+  return b;
+}
 function mrWhen(iso) { return iso ? new Date(iso).toLocaleString() : ''; }
 function mrCookie(name) {
   const hit = document.cookie.split(';').map(c => c.trim()).find(c => c.startsWith(name + '='));
@@ -54,7 +73,7 @@ class MediaReviewPanel {
     this.audio = null; this.closed = false;
     this.parts = {};
     root.classList.add('mr-panel');
-    root.replaceChildren(...['message', 'summary', 'listen', 'checks', 'actions', 'form', 'history'].map(name => {
+    root.replaceChildren(...['message', 'summary', 'listen', 'checks', 'actions', 'form', 'operation', 'history'].map(name => {
       const part = mrEl('div');
       part.dataset.part = name;
       return this.parts[name] = part;
@@ -62,7 +81,12 @@ class MediaReviewPanel {
     this.parts.message.setAttribute('role', 'status');
     this.parts.message.setAttribute('aria-live', 'polite');
   }
-  close() { this.closed = true; clearTimeout(this.timer); if (this.audio) this.audio.pause(); }
+  close() {
+    this.closed = true;
+    clearTimeout(this.timer);
+    if (this.audio) this.audio.pause();
+    this.parts.operation.querySelector('audio')?.pause();
+  }
   say(text, cls) { this.parts.message.replaceChildren(...(text ? [mrEl('p', text, cls)] : [])); }
 
   async send(url, body) {
@@ -71,7 +95,8 @@ class MediaReviewPanel {
     let resp = {ok: false, status: 0}, data = {};
     try {
       resp = await fetch(url, body === undefined ? {headers: {Accept: 'application/json'}} : {
-        method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRFToken': mrCookie('csrftoken')}, body: JSON.stringify(body)});
+        method: 'POST', headers: {...(body instanceof FormData ? {} : {'Content-Type': 'application/json'}), 'X-CSRFToken': mrCookie('csrftoken')},
+        body: body instanceof FormData ? body : JSON.stringify(body)});
       data = await resp.json().catch(() => ({}));
     } catch (e) { /* no answer */ }
     if (this.closed || generation !== this.generation) return null;      // a newer request owns the panel
@@ -97,11 +122,12 @@ class MediaReviewPanel {
       this.parts.form.replaceChildren();
       this.say('The file, the findings or the review changed meanwhile. Look again before you decide.', 'mr-warn');
     }
-    this.showSummary(); this.showListen(before); this.showChecks(); this.showActions(); this.showHistory();
+    this.showSummary(); this.showListen(before); this.showChecks(); this.showActions(); this.showOperation(); this.showHistory();
     if (this.options.onData) this.options.onData(data);
     const busy = [data.integrity.state, data.playback.state].some(s => s === 'pending' || s === 'running');
     clearTimeout(this.timer);
-    if (busy && !this.options.page) this.timer = setTimeout(() => this.refresh(), 2000);
+    const moving = data.remediation.operation && MR_MOVING.includes(data.remediation.operation.state);
+    if (moving || busy && !this.options.page) this.timer = setTimeout(() => this.refresh(), 2000);
   }
   showSummary() {
     const d = this.data, out = [], [label, cls] = MEDIA_REVIEW_STATE[d.state];
@@ -198,6 +224,8 @@ class MediaReviewPanel {
     if (d.can_compare) add('Compare with the accepted file', () => this.decide({action: 'confirm_same_file'}, d.token));
     if (d.can_hold || d.held_but_ready && !d.managed_by) add('Hold: needs repair or replacement…', () => this.open('hold'));
     if (d.can_release) add('Release hold…', () => this.open('release'));
+    if (d.remediation.can_repair) add('Prepare repair', () => this.operate({action: 'repair'}));
+    if (d.remediation.can_replace) add('Replace file…', () => this.openReplace());
     return buttons;
   }
   showActions() {
@@ -250,6 +278,131 @@ class MediaReviewPanel {
     this.parts.form.replaceChildren(form);
     (need || reason).focus();
   }
+  // --- Repair and replacement (docs/MEDIA_REPAIR.md): the server keeps the operation; this only shows it ---
+  async operate(body, waiting) {
+    this.say(waiting || 'Saving…', 'mr-muted');
+    const answer = await this.send(`/api/tracks/${this.id}/remediation/`, body);
+    if (!answer) return;
+    this.parts.form.replaceChildren();
+    if (answer.resp.ok) { this.say(''); this.show(answer.data); return; }
+    const error = answer.data.error || (answer.resp.status === 413 ? 'The file is larger than this server accepts.'
+      : answer.resp.status ? 'Nothing was changed.' : 'No answer; the current state is shown.');
+    await this.refresh();
+    this.say(error, 'mr-error');
+  }
+  openReplace() {
+    const r = this.data.remediation, form = mrEl('form', null, 'mr-form'), label = mrEl('label', `New file (${r.extension}, up to ${r.max_mb} MB)`);
+    const input = mrEl('input'), go = mrEl('button', 'Upload and check', 'mr-btn'), row = mrEl('div', null, 'mr-row');
+    input.type = 'file';
+    input.accept = r.extension;
+    input.required = true;
+    input.id = label.htmlFor = `mr-${this.id}-file`;
+    go.type = 'submit';
+    row.append(go, mrButton('Cancel', () => this.parts.form.replaceChildren()));
+    form.append(mrEl('strong', 'Replace the audio file'),
+      mrEl('p', 'The file is checked privately first. Nothing changes until you have looked at it, listened to it and applied it. The Track keeps its ' +
+                'title, artist, categories, schedule, play history, Ready to Air and any hold.'), label, input, row);
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (!input.files.length) return;
+      const data = new FormData();
+      data.append('file', input.files[0]);
+      go.disabled = true;
+      this.operate(data, 'Uploading… Stay on this page until the upload is complete.');
+    });
+    this.parts.form.replaceChildren(form);
+    input.focus();
+  }
+  showOperation() {
+    const op = this.data.remediation.operation, part = this.parts.operation;
+    const recent = op && (MR_MOVING.includes(op.state) || op.state === 'ready' || op.state !== 'cancelled' &&
+      (this.followed === op.id || Date.now() - new Date(op.finished_at) < 864e5));
+    if (op && (MR_MOVING.includes(op.state) || op.state === 'ready')) this.followed = op.id;       // its end is shown too
+    const shown = recent ? JSON.stringify([op, this.data.state]) : '';
+    if (part.dataset.shown === shown) return;                  // never interrupts listening
+    part.dataset.shown = shown;
+    part.querySelector('audio')?.pause();
+    if (!recent) { part.replaceChildren(); return; }
+    const box = mrEl('div', null, 'mr-op'), title = mrEl('p');
+    title.append(mrEl('strong', op.kind_label + ': '), mrEl('span', op.stage, 'mr-state ' + ({failed: 'mr-error', completed: 'mr-ok', ready: 'mr-warn'}[op.state] || '')));
+    box.append(title);
+    if (op.name) box.append(mrEl('p', (op.from_original ? 'The kept original ' : 'File: ') + op.name, 'mr-muted'));
+    if (op.detail) box.append(mrEl('p', op.detail, op.state === 'failed' ? 'mr-error' : 'mr-warn'));
+    if (MR_MOVING.includes(op.state)) box.append(mrEl('p', op.state === 'applying' ? 'The new file is being put in place. You can leave this page.'
+      : op.state === 'approved' ? 'The background analyzer puts the new file in place next. You can leave this page.' : 'The background analyzer is working on a private copy. The Track is unchanged. You can leave this page.', 'mr-muted'));
+    if (op.state === 'ready' || op.state === 'failed') this.describeCandidate(op, box);
+    if (op.state === 'completed') this.describeResult(op, box);
+    const row = mrEl('div', null, 'mr-row');
+    if (op.state === 'ready') {
+      row.append(mrButton(op.kind === 'repair' ? 'Apply repair' : 'Replace the Track\'s file', b => {
+        b.disabled = true;
+        this.operate({action: 'approve', operation: op.id, token: op.token});
+      }));
+    }
+    if (op.can_cancel) row.append(mrButton(op.state === 'ready' ? 'Discard' : 'Cancel', b => { b.disabled = true; this.operate({action: 'cancel', operation: op.id}); }));
+    if (op.state === 'completed' && this.data.can_release) row.append(mrButton('Release hold…', () => this.open('release')));
+    if (row.childElementCount) box.append(row);
+    part.replaceChildren(box);
+  }
+  describeCandidate(op, box) {
+    const r = op.report, table = mrEl('table'), list = (label, items, cls) => {
+      if (!items || !items.length) return;
+      box.append(mrEl('p', label, cls));
+      const ul = mrEl('ul');
+      items.forEach(text => ul.append(mrEl('li', text)));
+      box.append(ul);
+    };
+    const line = (label, text, cls) => {
+      const tr = mrEl('tr');
+      tr.append(mrEl('th', label), mrEl('td', text, cls));
+      table.append(tr);
+    };
+    (r.changes || []).forEach(text => box.append(mrEl('p', text)));
+    if (op.proof && op.state === 'ready') box.append(mrEl('p', op.proof, 'mr-ok'));
+    if (r.duration != null) line('Duration', mrLength(r.duration));
+    if (r.size != null) line('Size', mrSize(r.size) + (r.size_before != null ? ` (now ${mrSize(r.size_before)})` : ''));
+    (r.answers || []).forEach(a => line(a.label, a.text, 'mr-' + (a.tone || 'muted')));
+    (r.differences || []).forEach(d => {
+      const show = v => v == null ? 'unknown' : d.unit === 's' ? mrLength(v) : v + (d.unit ? ' ' + d.unit : '');
+      if (d.before == null) line(d.label, show(d.after));
+      else line(d.label + ', now and new', `${show(d.before)} → ${show(d.after)}`, d.material ? 'mr-warn' : '');
+    });
+    if (r.playback) line('On-air decoder', {played: 'GStreamer played it to its end.', refused: 'GStreamer could not play it.',
+      inconclusive: 'Playback was not verified' + (r.playback_detail ? ` (${r.playback_detail})` : '') + '.'}[r.playback],
+      {played: 'mr-ok', refused: 'mr-error'}[r.playback] || 'mr-warn');
+    if (r.tags && (r.tags.title || r.tags.artist)) line('Its own tags say', [r.tags.artist, r.tags.title].filter(Boolean).join(' – '));
+    if (table.childElementCount) box.append(table);
+    if (r.notes && r.notes.length) box.append(mrEl('p', 'Also found: ' + r.notes.join(' '), 'mr-muted'));
+    list('Only the metadata that is removed says this; it stays in the kept original:', r.lost_tags, 'mr-warn');
+    if (op.state !== 'ready') return;
+    if (op.kind === 'replace') {
+      box.append(mrEl('p', r.identical ? 'The audio is identical to the present file: the waveform and all cue points are kept.'
+        : 'The audio is not proven to be the same as now: automatic cue points are calculated again, and protected ones are kept for you to check.', 'mr-muted'));
+      box.append(mrEl('p', 'The Track keeps its own title, artist and other details, and they are written into the new file\'s tags.', 'mr-muted'));
+    }
+    box.append(mrEl('p', 'Decoding without errors does not prove that the recording is complete. Listen to it first. The present file is kept privately for at least 90 days.', 'mr-muted'));
+    const audio = mrEl('audio'), row = mrEl('div', null, 'mr-row');
+    audio.controls = true;
+    audio.preload = 'none';
+    audio.src = op.audio;
+    audio.setAttribute('aria-label', 'Listen to the new file');
+    audio.addEventListener('play', () => document.querySelectorAll('audio').forEach(other => { if (other !== audio) other.pause(); }));
+    row.append(mrEl('span', 'New file:'), audio, mrButton('Last 20 seconds', () => {
+      const go = () => { audio.currentTime = Number.isFinite(audio.duration) ? Math.max(0, audio.duration - 20) : 0; audio.play().catch(() => {}); };
+      if (audio.readyState >= 1) go();
+      else { audio.addEventListener('loadedmetadata', go, {once: true}); audio.preload = 'metadata'; audio.load(); }
+    }));
+    box.append(row);
+  }
+  describeResult(op, box) {
+    const r = op.result, names = keys => keys.map(k => MR_CUE_LABELS[k] || k).join(', ');
+    box.append(mrEl('p', `Applied by ${op.approved_by}, ${mrWhen(op.finished_at)}.`, 'mr-muted'));
+    box.append(mrEl('p', r.identical ? 'The audio is identical, so the cue points and their protection are unchanged.'
+      : 'The audio is new. Automatic cue points were calculated again.'));
+    if (r.attention && r.attention.length) box.append(mrEl('p', `Check these cue points, which were set for the earlier audio: ${names(r.attention)}.`, 'mr-warn'));
+    if (r.tags === 'refused') box.append(mrEl('p', 'The Track\'s details could not be written into the new file\'s tags. The Track itself keeps them.', 'mr-warn'));
+    if (this.data.state === 'held') box.append(mrEl('p', 'The Track is still on hold. Listen to it, check its cue points, then release the hold.', 'mr-warn'));
+  }
   limits() {                       // what a hold does, and where the Track is planned now
     const u = this.data.upcoming, box = mrEl('div', null, 'mr-limits');
     box.append(mrEl('p', 'From now on the Track is not loaded for air: not by rotations, fixed slots, playlists, fill, song requests or ' +
@@ -281,15 +434,23 @@ class MediaReviewPanel {
     this.say(error, 'mr-error');
   }
   showHistory() {
-    const h = this.data.history;
-    if (h.length < 2) { this.parts.history.replaceChildren(); return; }
+    const h = this.data.history, kept = this.data.remediation.originals, wasOpen = !!this.parts.history.querySelector('.mr-originals[open]');
+    const originals = mrEl('details', null, 'mr-originals'), ul = mrEl('ul');
+    originals.open = wasOpen;
+    originals.append(mrEl('summary', `Kept originals (${kept.length})`), ul);
+    kept.forEach(o => {
+      const li = mrEl('li', `${mrSize(o.size)}, replaced ${mrWhen(o.at)}, kept at least until ${new Date(o.retain_until).toLocaleDateString()}. `);
+      if (this.data.remediation.can_replace) li.append(mrButton('Prepare to put it back', b => { b.disabled = true; this.operate({action: 'original', operation: o.operation}); }));
+      ul.append(li);
+    });
+    if (h.length < 2) { this.parts.history.replaceChildren(...(kept.length ? [originals] : [])); return; }
     const details = mrEl('details'), list = mrEl('ul');
-    details.open = !!this.parts.history.querySelector('details[open]');
+    details.open = !!this.parts.history.querySelector('details[open]:not(.mr-originals)');
     details.append(mrEl('summary', `Earlier decisions (${h.length - 1}${h.length === 10 ? ' or more' : ''})`));
     h.slice(1).forEach(r => list.append(mrEl('li', `${mrWhen(r.at)}: ${r.label}${r.need_label ? ' (' + r.need_label.toLowerCase() + ')' : ''} by ${r.reviewer}.` +
       (r.reason ? ` Reason: ${r.reason}` : '') + (r.findings.length ? ` Findings then: ${r.findings.join(' ')}` : ''))));
     details.append(list);
-    this.parts.history.replaceChildren(details);
+    this.parts.history.replaceChildren(details, ...(kept.length ? [originals] : []));
   }
 }
 </script>
