@@ -43,7 +43,7 @@
   }
 
   @media (max-width: 900px) {
-    .detail-grid { grid-template-columns: 1fr; }
+    .detail-grid { grid-template-columns: minmax(0, 1fr); }
   }
 
   .detail-section {
@@ -138,7 +138,8 @@
   .wave-transport {
     display: flex;
     align-items: center;
-    gap: 0.9rem;
+    flex-wrap: wrap;
+    gap: 0.5rem 0.9rem;
     margin-top: 0.6rem;
     padding-top: 0.55rem;
     border-top: 1px solid var(--border-subtle);
@@ -433,10 +434,66 @@
   .cue-notice[data-tone="error"] { color: var(--danger); }
   .cue-notice[data-tone="warn"] { color: #f59e0b; }
   .cue-notice button { margin-left: 0.4rem; }
-  .action-row { flex-wrap: wrap; row-gap: 0.4rem; }   /* the analysis buttons wrap on narrow screens */
-  .reanalyze-hint { display: block; width: 100%; margin: 0.35rem 0 0 118px; font-size: 0.7rem; color: var(--text-muted); }
+  .save-btn.small { padding: 0.4rem 1rem; font-size: 0.78rem; }
+  .save-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-top: 0.9rem; padding-top: 0.75rem;
+                  border-top: 1px solid var(--border-subtle); }
+  .card-actions .save-msg:empty { display: none; }
+  .danger-zone { justify-content: flex-end; }
+  .long-value { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+
+  /* --- Integrity: one status, one sentence, everything else folded away --- */
+  .integrity-row { align-items: flex-start; }
+  .integrity-row > label { padding-top: 0.3rem; }
+  .integrity-cell { flex: 1; min-width: 0; }
+  .integrity-pill {
+    --led: #94a3b8;
+    display: inline-flex; align-items: center; gap: 0.45rem; max-width: 100%; box-sizing: border-box;
+    border: 1px solid var(--led); border-radius: 999px; background: var(--bg-darker); color: var(--text-main);
+    font: inherit; font-size: 0.78rem; font-weight: 600; padding: 0.25rem 0.75rem; text-align: left;
+  }
+  button.integrity-pill { cursor: pointer; }
+  button.integrity-pill:hover { filter: brightness(1.2); }
+  .integrity-pill:focus-visible, #lastSecondsBtn:focus-visible, .wave-review summary:focus-visible,
+  .integrity-details summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .integrity-pill .led { width: 9px; height: 9px; flex-shrink: 0; border-radius: 50%; background: var(--led); box-shadow: 0 0 6px var(--led); }
+  .integrity-pill[data-status="excellent"] { --led: #22c55e; }
+  .integrity-pill[data-status="needs_review"] { --led: #f59e0b; }
+  .integrity-pill[data-status="damaged"] { --led: #ef4444; }
+  .integrity-pill[data-status="analyzing"] { --led: #38bdf8; }
+  .integrity-pill[data-status="analyzing"] .led { animation: ledPulse 1.2s ease-in-out infinite; }
+  @keyframes ledPulse { 50% { opacity: 0.25; } }
+  @media (prefers-reduced-motion: reduce) { .integrity-pill .led { animation: none !important; } }
+  .integrity-summary { margin: 0.35rem 0 0; font-size: 0.78rem; color: var(--text-main); overflow-wrap: anywhere; }
+  .integrity-summary:empty { display: none; }
+  .integrity-details { margin: 0 0 0.6rem 118px; font-size: 0.78rem; overflow-wrap: anywhere; }
+  .integrity-details > summary { cursor: pointer; color: var(--text-muted); }
+  .integrity-details h4 { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); margin: 0.7rem 0 0.25rem; }
+
+  /* --- Review controls beside the player --- */
+  .wave-review { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  .wave-review:empty, .review-desk:empty { display: none; }
+  .review-menu { display: none; position: relative; }
+  .review-menu summary { list-style: none; }
+  .review-menu summary::-webkit-details-marker { display: none; }
+  .review-menu .menu-items { position: absolute; right: 0; top: calc(100% + 0.3rem); z-index: 20; display: grid; gap: 0.3rem;
+    width: max-content; max-width: 78vw; padding: 0.4rem; background: var(--bg-darker); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); border: 1px solid var(--border-subtle); border-radius: 8px; }
+  .review-menu .mr-btn { text-align: left; }
+  .review-desk { font-size: 0.8rem; margin: 0.5rem 0 0; }
   @media (max-width: 700px) {
-    .cue-detail, .reanalyze-hint { margin-left: 0; }
+    .wave-transport { gap: 0.5rem; }
+    .wave-review > .mr-btn { display: none; }
+    .review-menu { display: block; }
+    .wave-volume-wrap { margin-left: 0; flex: 1 1 8rem; }
+    .wave-volume-wrap input[type="range"] { flex: 1; min-width: 0; width: auto; }
+    .wave-transport { position: relative; }
+    .review-menu { position: static; }                       /* its list spans the player */
+    .review-menu .menu-items { left: 0; right: 0; width: auto; max-width: none; }
+    .integrity-details { margin-left: 0; }
+  }
+  .reanalyze-hint { display: block; width: 100%; margin: 0.35rem 0 0; font-size: 0.7rem; color: var(--text-muted); }
+  @media (max-width: 700px) {
+    .cue-detail { margin-left: 0; }
     .cue-bulk .cue-bulk-actions { margin-left: 0; }
   }
 </style>
@@ -448,22 +505,28 @@
   <h1>{{ track.title }} <span class="track-artist">— {{ track.artist.name }}</span></h1>
 </div>
 
-<div class="waveform-wrap" id="waveformWrap" style="display:none;">
+<div class="waveform-wrap" id="waveformWrap">
+  <div id="waveformView" style="display:none;">
   <div class="cue-selector" id="cueSelector"></div>
   <div class="cue-hint" id="cueHint">Click the waveform to seek. Pick a cue name above to set that cue's position on the next click.</div>
   <canvas id="waveformCanvas"></canvas>
+  </div>
   <div class="wave-transport">
     <button type="button" class="wave-play-btn" id="wavePlayBtn" title="Play / pause (Space)">
       <svg id="wavePlayIcon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
       <svg id="wavePauseIcon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" style="display:none;"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
     </button>
     <div class="wave-time"><span id="waveCurTime">0:00</span> / <span id="waveDurTime">0:00</span></div>
+    <button type="button" class="mr-btn" id="lastSecondsBtn">Last 20 seconds</button>
+    <div class="wave-review" id="reviewActions"></div>
     <div class="wave-volume-wrap">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8.03v7.94A4.5 4.5 0 0 0 16.5 12z"/></svg>
       <input type="range" min="0" max="1" step="0.01" value="1" id="waveVolume" title="Volume">
     </div>
   </div>
-  <audio id="trackPlayer" preload="metadata" src="{% url 'library:api-track-audio' track.pk %}" style="display:none;"></audio>
+  <div class="review-desk" id="reviewDesk"></div>
+  <p class="review-desk" id="playerNote" role="status" hidden></p>
+  <audio id="trackPlayer" preload="metadata" style="display:none;"></audio>
 </div>
 
 <div class="detail-grid">
@@ -506,14 +569,14 @@
       <label>Comments</label>
       <textarea id="f_comments">{{ track.comments }}</textarea>
     </div>
-    <div class="field-row">
-      <label></label>
-      <button type="button" class="save-btn" style="padding:0.4rem 1rem;font-size:0.78rem;" onclick="readMetadata()" id="readMetaBtn">Read Track Metadata</button>
+    {% if not is_library_read_only %}
+    <div class="card-actions">
+      <button type="button" class="save-btn small" onclick="readMetadata()" id="readMetaBtn">Read Track Metadata</button>
+      <button type="button" class="save-btn small js-save" onclick="saveTrack()">Save Changes</button>
+      <span class="save-msg js-save-msg"></span>
+      <span class="save-msg" id="metaMsg"></span>
     </div>
-    <div class="field-row">
-      <label></label>
-      <span class="save-msg" id="metaMsg">Done</span>
-    </div>
+    {% endif %}
   </div>
 
   <!-- Scheduling -->
@@ -582,6 +645,12 @@
       <label></label>
       <span class="field-muted">Comma-separated artists treated as the same artist for rotation separation.</span>
     </div>
+    {% if not is_library_read_only %}
+    <div class="card-actions">
+      <button type="button" class="save-btn small js-save" onclick="saveTrack()">Save Changes</button>
+      <span class="save-msg js-save-msg"></span>
+    </div>
+    {% endif %}
   </div>
 
   <!-- Cue Points -->
@@ -605,7 +674,6 @@
       <label for="f_cue_out_seconds">Cue Out</label>
       <input type="number" step="0.001" id="f_cue_out_seconds" value="{{ track.cue_out_seconds|default_if_none:'' }}">
     </div>
-    <p class="cue-notice" id="cueOutHint" hidden></p>
     <div class="field-row cue-row" data-marker="next_start_seconds">
       <label for="f_next_start_seconds">Next Start</label>
       <input type="number" step="0.001" id="f_next_start_seconds" value="{{ track.next_start_seconds|default_if_none:'' }}">
@@ -630,6 +698,17 @@
       <label for="f_hook_out_seconds">Hook Out</label>
       <input type="number" step="0.001" id="f_hook_out_seconds" value="{{ track.hook_out_seconds|default_if_none:'' }}">
     </div>
+    {% if not is_library_read_only %}
+    <div class="card-actions">
+      <button type="button" class="save-btn small" onclick="reanalyzeTrack()" id="reanalyzeBtn" aria-describedby="reanalyzeHint">Reanalyze Track</button>
+      <button type="button" class="save-btn small" onclick="repickCuePoints()" id="repickCueBtn" title="Fast re-pick of Cue In, Next Start and automatic Cue Out from the saved analysis with this track's category settings (or global defaults). No audio decode.">Reset Cue Points</button>
+      <button type="button" class="save-btn small js-save" onclick="saveTrack()">Save Changes</button>
+      <span class="save-msg js-save-msg" id="saveMsg"></span>
+      <span class="save-msg" id="reanalyzeMsg"></span>
+      <span class="reanalyze-hint" id="reanalyzeStatus" role="status" aria-live="polite"></span>
+      <span class="reanalyze-hint" id="reanalyzeHint">Reanalyze Track regenerates the waveform and re-detects Cue In, Next Start and, if automatic Cue Out is on, Cue Out. Locked and historical cue points keep their values, and the other five cue points are never changed.</span>
+    </div>
+    {% endif %}
   </div>
 
   {% if can_edit_voicetracks %}
@@ -700,8 +779,8 @@
   </div>
   {% endif %}
 
-  <!-- File Info (read-only) -->
-  <div class="detail-section">
+  <!-- File Info -->
+  <div class="detail-section" id="fileInfoSection">
     <h2>File Info</h2>
     <div class="field-row">
       <label>Duration</label>
@@ -725,27 +804,37 @@
     </div>
     <div class="field-row">
       <label>Filename</label>
-      <span class="field-muted" style="word-break:break-all;white-space:normal;">{{ track_source_filename }}</span>
-    </div>
-    <div class="field-row">
-      <label>Integrity</label>
-      <span class="field-static" id="integrityStatus" role="status" aria-live="polite" style="white-space:normal;">Not checked</span>
+      <span class="field-muted long-value" id="fileName">{{ track_source_filename }}</span>
     </div>
     {% if not is_library_read_only %}
     <div class="field-row">
-      <label>Media Review</label>
-      <div class="field-static" id="mediaReview" style="white-space:normal;flex:1;min-width:0;"></div>
-    </div>
-    {% elif track.uploaded_by_id == request.user.id %}
-    <div class="field-row">
-      <label>Media Review</label>
-      <span class="field-static" id="ownReview"></span>
+      <label>File Path</label>
+      <span class="field-muted long-value" id="fileFolder">{{ track_source_folder }}</span>
     </div>
     {% endif %}
-    <div class="field-row" id="flacRow" style="display:none;">
-      <label title="Compared with what the FLAC says about itself, whenever the track is analyzed. Only reported: nothing about the track or its use on air changes.">FLAC Verification</label>
-      <span class="field-static" id="flacStatus" role="status" aria-live="polite" style="white-space:normal;"></span>
+    <div class="field-row integrity-row">
+      <label>Integrity</label>
+      <div class="integrity-cell">
+        {% if not is_library_read_only %}
+        <button type="button" class="integrity-pill" id="integrityPill" data-status="unknown" onclick="verifyIntegrity()" aria-describedby="integritySummary"><span class="led" aria-hidden="true"></span><span id="integrityText">Checking…</span></button>
+        {% else %}
+        <span class="integrity-pill" id="integrityPill" data-status="unknown"><span class="led" aria-hidden="true"></span><span id="integrityText">Checking…</span></span>
+        {% if track.uploaded_by_id == request.user.id %}<p class="integrity-summary" id="ownReview"></p>{% endif %}
+        {% endif %}
+        <p class="integrity-summary" id="integritySummary" role="status" aria-live="polite"></p>
+      </div>
     </div>
+    <details class="integrity-details" id="integrityDetails">
+      <summary>Technical details and review history</summary>
+      <p id="analysisDetail" hidden></p>
+      <h4>File check</h4>
+      <div id="integrityStatus">Not checked</div>
+      <div id="flacRow" hidden>
+        <h4 title="Compared with what the FLAC says about itself, whenever the track is analyzed. Only reported: nothing about the track or its use on air changes.">FLAC verification</h4>
+        <div id="flacStatus"></div>
+      </div>
+      {% if not is_library_read_only %}<div id="mediaReview"></div>{% endif %}
+    </details>
     <div class="field-row">
       <label>Date Added</label>
       <time class="field-static" datetime="{{ track.created_at|localtime|date:'c' }}">{{ track.created_at }}</time>
@@ -766,17 +855,8 @@
         <span>Download Audio</span>
       </a>
     </div>
-    <div class="field-row action-row">
-      <label></label>
-      <button class="save-btn" style="padding:0.4rem 1rem;font-size:0.78rem;" onclick="saveTrack()">Save Changes</button>
-      <button type="button" class="save-btn" style="padding:0.4rem 1rem;font-size:0.78rem;margin-left:0.4rem;" onclick="reanalyzeTrack()" id="reanalyzeBtn" aria-describedby="reanalyzeHint">Reanalyze Track</button>
-      <button type="button" class="save-btn" style="padding:0.4rem 1rem;font-size:0.78rem;margin-left:0.4rem;" onclick="repickCuePoints()" id="repickCueBtn" title="Fast re-pick of Cue In, Next Start and automatic Cue Out from the saved analysis with this track's category settings (or global defaults). No audio decode.">Reset Cue Points</button>
-      <button type="button" class="save-btn" style="padding:0.4rem 1rem;font-size:0.78rem;margin-left:0.4rem;" onclick="checkIntegrity()" id="integrityBtn" title="Looks for damaged or missing audio in this track's file, in the background. Only reports; nothing is changed.">Check Media Integrity</button>
-      <button type="button" class="save-btn danger" style="padding:0.4rem 1rem;font-size:0.78rem;margin-left:0.4rem;" onclick="deleteTrack()" id="deleteTrackBtn" title="Permanently delete this track's DB row AND remove the audio file from disk. Cannot be undone.">Delete Track</button>
-      <span class="save-msg" id="saveMsg" style="margin-left:0.6rem;">Saved</span>
-      <span class="save-msg" id="reanalyzeMsg">Done</span>
-      <span class="reanalyze-hint" id="reanalyzeHint">Reanalyze Track regenerates the waveform and re-detects Cue In, Next Start and, if automatic Cue Out is on, Cue Out. Locked and historical cue points keep their values, and the other five cue points are never changed.</span>
-      <span class="reanalyze-hint" id="reanalyzeStatus" role="status" aria-live="polite"></span>
+    <div class="card-actions danger-zone">
+      <button type="button" class="save-btn small danger" onclick="deleteTrack()" id="deleteTrackBtn" title="Permanently delete this track's DB row AND remove the audio file from disk. Cannot be undone.">Delete Track</button>
     </div>
     {% else %}
     <div class="field-row">
@@ -833,7 +913,7 @@
 {% endblock %}
 
 {% block extra_js %}
-{% if not is_library_read_only %}{% include "library/_media_review.html" %}{% endif %}
+{% include "library/_media_review.html" %}
 <script>
 const TRACK_ID = {{ track.id }};
 
@@ -1052,7 +1132,6 @@ function renderCueState(data) {
     }
     renderCueDetail(key, info);
   }
-  renderCueOutHint(data);
   const wave = data.waveform || {};
   renderWaveTrust(wave);
   const repick = document.getElementById('repickCueBtn');
@@ -1066,20 +1145,6 @@ function renderCueState(data) {
     const b = document.getElementById(id);
     if (b) b.disabled = cueActionBusy;
   }
-}
-
-// What analysis does with this Track's Cue Out, and what it needs. Nothing to say while it is off.
-function renderCueOutHint(data) {
-  const hint = document.getElementById('cueOutHint');
-  if (!hint) return;
-  const setting = data.cue_out || {mode: 'off'};
-  const shown = ((data.cue_marker_review || {}).cue_out_seconds || {}).display;
-  if (setting.mode === 'off' || PROTECTED_DISPLAY.includes(shown)) { hint.textContent = ''; hint.hidden = true; return; }
-  hint.textContent = 'Automatic Cue Out: ' + (setting.mode === 'digital' ? 'digital silence only'
-    : 'below ' + setting.threshold_db + ' dBFS') + '. ' + (setting.needs_analysis
-    ? 'The saved analysis cannot show where the final silence begins. Reanalyze Track to set it.'
-    : shown === 'unset' ? 'Reset Cue Points applies it. Empty means there is no silent tail of 0.5 s or more, or it has not been applied yet.' : '');
-  hint.hidden = false;
 }
 
 // The label is for scanning; the sentence says what it means; the validator's own result stays on hover.
@@ -1347,7 +1412,28 @@ function getVal(id) {
   return el.value;
 }
 
-async function saveTrack() {
+// Every Save Changes button is the same save of the whole page, and there is one at a time.
+let saving = null;
+function saveTrack() {
+  if (!saving) {
+    const buttons = document.querySelectorAll('.js-save');
+    buttons.forEach(b => { b.disabled = true; b.textContent = 'Saving…'; });
+    saving = savePage().finally(() => {
+      saving = null;
+      buttons.forEach(b => { b.disabled = false; b.textContent = 'Save Changes'; });
+    });
+  }
+  return saving;
+}
+let saveMsgTimer = null;
+function showSaved(text, ok, ms) {
+  clearTimeout(saveMsgTimer);
+  const all = document.querySelectorAll('.js-save-msg');
+  all.forEach(m => { m.textContent = text; m.style.color = ok ? 'var(--accent)' : 'var(--danger)'; m.classList.add('show'); });
+  saveMsgTimer = setTimeout(() => all.forEach(m => m.classList.remove('show')), ms);
+}
+
+async function savePage() {
   const body = {
     title: getVal('f_title'),
     artist: getVal('f_artist'),
@@ -1384,13 +1470,7 @@ async function saveTrack() {
     )].map(cb => cb.value),
   };
 
-  const msg = document.getElementById('saveMsg');
-  const fail = (text, ms) => {
-    msg.textContent = text;
-    msg.style.color = 'var(--danger)';
-    msg.classList.add('show');
-    setTimeout(() => msg.classList.remove('show'), ms || 2000);
-  };
+  const fail = (text, ms) => showSaved(text, false, ms || 2000);
   // Package C: replacing a protected cue point (locked, needs-review or
   // historical) is an explicit decision. Ask before sending; the server
   // refuses the edit without "confirm_override" naming the marker anyway.
@@ -1484,6 +1564,11 @@ async function saveTrack() {
       }),
     });
     const fData = await fResp.json().catch(() => ({}));
+    if (fData.waveform && fData.waveform !== 'unchanged') {    // the file was written: what is verified about it, and its revision
+      if (fData.waveform === 'reanalyzing') fileNote = '. The waveform is being verified again';
+      loadCueState();
+      followAnalysis();
+    }
     if (!fResp.ok) {
       fileOk = false;
       fileNote = ` (file tags: ${fData.error || 'write failed'})`;
@@ -1495,9 +1580,9 @@ async function saveTrack() {
       // that case reads as alarming even though the DB save succeeded.
       // Only the partial-skip case is worth naming fields for.
       if (skipped.length && written === 0) {
-        fileNote = ' (file has no tag support)';
+        fileNote += ' (file has no tag support)';
       } else if (skipped.length) {
-        fileNote = ` (file skipped: ${skipped.join(', ')})`;
+        fileNote += ` (file skipped: ${skipped.join(', ')})`;
       }
     }
   } catch (e) {
@@ -1507,10 +1592,7 @@ async function saveTrack() {
 
   readyStored = body.ready2air;
   if (reviewPanel) reviewPanel.refresh();        // the file's tags may have been written
-  msg.textContent = 'Saved' + fileNote;
-  msg.style.color = fileOk ? 'var(--accent)' : 'var(--danger)';
-  msg.classList.add('show');
-  setTimeout(() => msg.classList.remove('show'), fileOk ? 2000 : 4000);
+  showSaved('Saved' + fileNote, fileOk, fileOk && !fileNote ? 2000 : 4000);
 }
 
 function confirmProtectedReplacement(keys, review) {
@@ -1774,7 +1856,7 @@ async function loadWaveform() {
   waveformSamplesRight = data.samples_right;
   waveformDuration = data.analysis_duration || dur || 1;
 
-  document.getElementById('waveformWrap').style.display = '';
+  document.getElementById('waveformView').style.display = '';
   drawWaveform();
 }
 
@@ -1843,8 +1925,45 @@ if (audioEl) {
     }
     refreshTransport();
   });
-  refreshTransport();  // In case metadata is already loaded from cache.
+  audioEl.addEventListener('error', () => {
+    if (!audioEl.getAttribute('src')) return;
+    playerNote('This browser could not play the file, or the file has just changed. Browsers do not play every format; ' +
+               'the Integrity status also tests playback on air.');
+    followAnalysis();                 // learns the present revision
+    if (reviewPanel) reviewPanel.refresh();
+  });
+  audioEl.addEventListener('playing', () => playerNote(''));
+  refreshTransport();
 }
+function playerNote(text) {
+  const el = document.getElementById('playerNote');
+  el.textContent = text;
+  el.hidden = !text;
+}
+
+// The player plays exactly the file the page describes, or nothing: the server refuses another revision. After a change
+// (a tag edit, say) it goes on with the new file where it was.
+let playerRevision = null;
+function bindPlayer(revision, present) {
+  document.getElementById('wavePlayBtn').disabled = document.getElementById('lastSecondsBtn').disabled = !present;
+  if (!present || revision === playerRevision) return;
+  const at = audioEl.currentTime || 0, playing = !audioEl.paused && !audioEl.ended;
+  playerRevision = revision;
+  playerNote('');
+  audioEl.src = `/api/tracks/${TRACK_ID}/audio/?revision=${encodeURIComponent(revision)}`;
+  if (at) audioEl.addEventListener('loadedmetadata', () => { audioEl.currentTime = Math.min(at, audioEl.duration || at); }, {once: true});
+  if (playing) audioEl.play().catch(() => {});
+}
+document.getElementById('lastSecondsBtn').addEventListener('click', () => {
+  const go = () => {
+    audioEl.currentTime = Number.isFinite(audioEl.duration) ? Math.max(0, audioEl.duration - 20) : 0;
+    audioEl.play().catch(() => {});
+  };
+  if (audioEl.readyState >= 1) go();
+  else { audioEl.addEventListener('loadedmetadata', go, {once: true}); audioEl.load(); }
+});
+let reviewPanel = null;
+bindPlayer("{{ audio_revision|escapejs }}", {{ audio_revision|yesno:"true,false" }});
 loadWaveform();
 
 // --- Reanalyze ---
@@ -1940,7 +2059,12 @@ let analysisCheck = 0;          // only the newest status request may change the
 
 function showAnalysis(job) {
   const [text, tone] = describeAnalysis(job);
-  reanalyzeStatus(text, tone);
+  const long = job.state === 'failed' || job.state === 'retry';     // the whole story is with the integrity details
+  const detail = document.getElementById('analysisDetail');
+  detail.textContent = long ? text : '';
+  detail.hidden = !long;
+  reanalyzeStatus(job.state === 'failed' ? 'Analysis failed. ' + (job.analysis_kept ? 'The earlier waveform and cue points are kept. ' : '') +
+                  'See Integrity under File Info.' : job.state === 'retry' ? text.split(' Reason: ')[0] + ' See Integrity under File Info.' : text, tone);
   const btn = document.getElementById('reanalyzeBtn');
   if (btn) btn.disabled = job.state === 'pending' && !job.never_analyzed || job.state === 'running';
 }
@@ -1976,15 +2100,21 @@ async function followAnalysis() {
     const job = await resp.json();
     if (check !== analysisCheck) return;
     analysisUnfinished = ['pending', 'running', 'retry'].includes(job.state);
-    const known = [job.state, job.finished_at, job.integrity.state, job.integrity.finished_at].join();
+    const known = [job.state, job.finished_at, job.integrity.state, job.integrity.finished_at, job.audio_revision,
+                   JSON.stringify(job.condition)].join();
+    bindPlayer(job.audio_revision, job.file_present);
+    showCondition(job.condition, job);
     if (reviewPanel && known !== reviewedWith) { reviewedWith = known; reviewPanel.refresh(); }
     showIntegrity(job.integrity);
     if (job.native_flac) {
-      document.getElementById('flacRow').style.display = '';
+      document.getElementById('flacRow').hidden = false;
       showFindings(document.getElementById('flacStatus'), job.native_flac.map(a => [a.label, a.text, a.tone]));
     }
-    if (!document.getElementById('reanalyzeStatus')) return;                      // a read-only page
     showAnalysis(job);
+    if (!document.getElementById('reanalyzeStatus')) {                             // a read-only page
+      if (job.condition.status === 'analyzing' && check === analysisCheck) analysisTimer = setTimeout(followAnalysis, 5000);
+      return;
+    }
     if (job.state === 'completed' && job.finished_at !== analysisShown) {
       // The page loaded with this result, unless it finished around that moment.
       if (analysisSeen || job.finished_seconds_ago < 15) {
@@ -1998,7 +2128,7 @@ async function followAnalysis() {
     }
     analysisSeen = true;
     delay = ANALYSIS_POLL_MS[job.state];
-    if (['pending', 'running'].includes(job.integrity.state)) delay = 2000;
+    if (job.condition.status === 'analyzing') delay = 2000;
   } catch (e) {
     if (check !== analysisCheck) return;
     reanalyzeStatus('The analysis status is unavailable right now. Trying again…', 'warn');
@@ -2010,9 +2140,7 @@ async function followAnalysis() {
 // The analyzer looks at the file after an analysis was given up, or when asked here. It only reports.
 function showIntegrity(check) {
   const el = document.getElementById('integrityStatus');
-  const btn = document.getElementById('integrityBtn');
   const waiting = check.state === 'pending' || check.state === 'running';
-  if (btn) btn.disabled = waiting;
   const lines = [];              // [label, text, tone]; completeness, decoding and verification are separate answers
   if (waiting) {
     lines.push(['', check.state === 'running' ? 'Checking the file…' : 'Waiting to be checked…', '']);
@@ -2048,26 +2176,43 @@ function showFindings(el, lines) {            // [label, text, tone] each
   }));
 }
 
-async function checkIntegrity() {
-  const btn = document.getElementById('integrityBtn');
-  btn.disabled = true;
+// The status names the condition of the file and, beside it, the operator's decision. Neither ever hides the other.
+let conditionShown = null;
+function showCondition(condition, job) {
+  conditionShown = condition;
+  const pill = document.getElementById('integrityPill'), summary = document.getElementById('integritySummary');
+  const review = reviewPanel && reviewPanel.data;
+  const decision = !review ? '' : review.state === 'held' ? 'Held' : review.state === 'accepted' ? 'Accepted as-is'
+    : review.stale && review.current && review.current.decision === 'accepted' ? 'Earlier acceptance outdated' : '';
+  pill.dataset.status = condition.status;
+  document.getElementById('integrityText').textContent = condition.label + (decision ? ' · ' + decision : '');
+  if (pill.tagName === 'BUTTON') {
+    pill.title = 'Click to verify the file and test it with the on-air decoder, in the background. Only reports: no decision, cue point ' +
+                 'or Ready to Air changes.' + (condition.status === 'excellent' ? ' Excellent means that no problem is known, not that ' +
+                 'the original recording was complete.' : '');
+  }
+  if (condition.status !== 'analyzing') {
+    // An accepted or held Track needs no more advice to accept or hold it.
+    say(condition.summary + (condition.action && (!decision || decision.startsWith('Earlier')) ? ' ' + condition.action : ''));
+  } else if (job) {
+    say(job.state === 'running' ? 'Analyzing the audio…' : job.integrity.state === 'running' ? 'Checking the file…' : 'Waiting for the background analyzer…');
+  }
+  function say(text) { if (summary.textContent !== text) summary.textContent = text; }
+}
+
+async function verifyIntegrity() {
+  const summary = document.getElementById('integritySummary');
+  summary.textContent = 'Requesting the verification…';
+  clearTimeout(analysisTimer);
+  analysisCheck++;
   try {
-    const resp = await fetch(`/api/tracks/${TRACK_ID}/check-integrity/`, {
-      method: 'POST',
-      headers: { 'X-CSRFToken': getCookie('csrftoken') },
-    });
-    const data = await resp.json().catch(() => ({}));
+    const resp = await fetch(`/api/tracks/${TRACK_ID}/verify/`, {method: 'POST', headers: {'X-CSRFToken': getCookie('csrftoken')}});
     if (resp.status !== 202) {
-      const el = document.getElementById('integrityStatus');
-      el.textContent = data.error || 'The check could not be requested.';
-      delete el.dataset.shown;
-      el.style.color = 'var(--danger)';
-      btn.disabled = false;
+      const data = await resp.json().catch(() => ({}));
+      summary.textContent = data.error || 'The verification could not be requested.';
       return;
     }
-  } catch (e) {
-    btn.disabled = false;         // the request may have arrived; the server knows
-  }
+  } catch (e) { /* the request may have arrived; the server knows */ }
   followAnalysis();
 }
 
@@ -2104,13 +2249,39 @@ async function reanalyzeTrack() {
 }
 
 // --- Media review (the panel is shared with Library Reconciliation) ---
-let readyStored = {{ track.ready2air|yesno:"true,false" }}, reviewPanel = null, reviewedWith = null, analysisUnfinished = false;
+// Here its parts are spread over the page: decisions beside the player, which plays for them, and the record under File Info.
+class TrackReview extends MediaReviewPanel {
+  constructor(root, trackId, options) {
+    super(root, trackId, {...options, page: true});
+    this.parts.listen.remove();
+    this.parts.actions.remove();
+    const desk = document.getElementById('reviewDesk');
+    desk.classList.add('mr-panel');
+    desk.append(this.parts.message, this.parts.form);
+  }
+  showListen() { bindPlayer(this.data.audio_revision, this.data.file_present); }
+  showActions() {
+    const place = document.getElementById('reviewActions'), buttons = this.actionButtons();
+    const wasOpen = place.querySelector('.review-menu')?.open;
+    const menu = mrEl('details', null, 'review-menu'), items = mrEl('div', null, 'menu-items');
+    menu.append(mrEl('summary', 'Review…', 'mr-btn'), items);
+    items.append(...this.actionButtons());
+    items.addEventListener('click', () => { menu.open = false; });
+    menu.open = !!wasOpen;
+    place.replaceChildren(...(buttons.length ? [...buttons, menu] : []));
+  }
+}
+document.addEventListener('click', event => {
+  document.querySelectorAll('.review-menu[open]').forEach(menu => { if (!menu.contains(event.target)) menu.open = false; });
+});
+let readyStored = {{ track.ready2air|yesno:"true,false" }}, reviewedWith = null, analysisUnfinished = false;
 if (document.getElementById('mediaReview')) {
-  reviewPanel = new MediaReviewPanel(document.getElementById('mediaReview'), TRACK_ID, {onData: data => {
+  reviewPanel = new TrackReview(document.getElementById('mediaReview'), TRACK_ID, {onData: data => {
     if (data.ready2air !== readyStored) {              // a decision, here or elsewhere, changed it
       readyStored = data.ready2air;
       document.getElementById('f_ready2air').checked = readyStored;
     }
+    if (conditionShown && conditionShown.status !== 'analyzing' || data.condition.status !== 'analyzing') showCondition(data.condition);
   }});
   reviewPanel.refresh();
 }
@@ -2162,7 +2333,7 @@ async function repickCuePoints() {
 }
 
 // --- Delete track (row + file + waveform) ---
-const TRACK_FILEPATH = "{{ track.filepath|escapejs }}";
+const TRACK_FILEPATH = "{% if not is_library_read_only %}{{ track.filepath|escapejs }}{% endif %}";
 async function deleteTrack() {
   // Show title + filepath in the confirmation so the operator has a
   // chance to catch a misclick before it's irreversible.

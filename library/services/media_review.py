@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import time
+from datetime import timedelta
 
 from django.db import transaction
 from django.db.models import BigIntegerField, F, OuterRef, Q, Subquery
@@ -37,6 +38,8 @@ REASON_MAX_CHARS = 500
 HASH_MAX_BYTES, HASH_MAX_SECONDS = 256 * 1024 * 1024, 10.0
 #: Accepted files whose status one list request looks at, and for how long.
 ACCEPTED_MAX, ACCEPTED_SECONDS = 5000, 1.5
+#: A repeated request to verify a file is not one to verify it again.
+JUST_VERIFIED = timedelta(seconds=20)
 
 # --------------------------------------------------------------- technical findings
 
@@ -54,6 +57,8 @@ FINDINGS = {
     "flac_mismatch": ("FLAC verification", "The audio does not match the FLAC's own checksum or length.", "error", True),
     "playback_failed": ("On air", "Playback of this file failed on air, and a check of the file confirmed it.", "error", True),
     "decoder_refused": ("On-air decoder", "GStreamer could not play the file.", "error", True),
+    "range": ("Strict decoding", "The audio decodes without errors, but not the file as a whole: there is other data around the "
+              "audio.", "warn", False),
     "unchecked": ("Analysis", "Could not be completed. This says nothing about the audio.", "warn", False),
 }
 ADVERSE = tuple(code for code, entry in FINDINGS.items() if entry[3])
@@ -114,8 +119,9 @@ def _entry(code, *, detail="", at=None, outdated=False, superseded=False) -> dic
             "open": adverse and not (outdated and superseded), "at": at.isoformat() if at else None}
 
 
-def findings(track, witness, *, flac=True, incidents=None) -> list:
-    """What is known about the file as it is now (``witness``). A finding about an earlier file is marked and not counted."""
+def findings(track, witness, *, flac=True, incidents=None, waveform=None) -> list:
+    """What is known about the file as it is now (``witness``). A finding about an earlier file is marked and not counted.
+    ``flac``: also what the waveform file says, which is read for it unless ``waveform`` is its verdict."""
     found = []
     job = getattr(track, "analysis_job", None)
 
@@ -155,16 +161,133 @@ def findings(track, witness, *, flac=True, incidents=None) -> list:
             witness["size"], witness["mtime_ns"])
         found.append(_entry("playback_failed", at=incident.detected_at, outdated=old, superseded=superseded(
             incident.detected_at, incident.file_size_snapshot, incident.file_mtime_ns_snapshot)))
+    waveform = waveform or (waveform_cache.validate(track) if flac else None)
     if flac and native_flac.is_flac(track):
-        wrong = [f"{answer['label']}: {answer['text']}" for answer in _flac_answers(track) if answer["tone"] == "warn"]
+        wrong = [f"{answer['label']}: {answer['text']}" for answer in _flac_answers(track, waveform) if answer["tone"] == "warn"]
         if wrong:
             found.append(_entry("flac_mismatch", detail=" ".join(wrong)))
+    if waveform is not None and (waveform.range_verified or _in_range(check, witness)):
+        if not any(f["code"] in ("damaged", "last_frame", "unproven") and not f["outdated"] for f in found):
+            found.append(_entry("range"))
     return found
 
 
-def _flac_answers(track):
-    table = native_flac.current(track)
+def _in_range(check, witness) -> bool:
+    """Whether an integrity check verified the audio of this file, but not the file as a whole."""
+    return bool(check and check.state == "done" and check.report.get("status") == media_integrity.INSPECTED
+                and check.report.get("method") == media_integrity.STRICT_RANGE and _same(check.source, witness))
+
+
+def _flac_answers(track, waveform=None):
+    table = native_flac.current(track, waveform)
     return native_flac.describe(table) if table is not None else ()
+
+
+# --------------------------------------------------------------- the condition in one word
+
+ANALYZING, EXCELLENT, DAMAGED, UNKNOWN = "analyzing", "excellent", "damaged", "unknown"
+CONDITIONS = {EXCELLENT: "Excellent", NEEDS_REVIEW: "Needs Review", DAMAGED: "Damaged", ANALYZING: "Analyzing",
+              UNKNOWN: "Unknown"}
+_REPAIR = "Audition and hold for repair or replacement if necessary."
+#: The first of these that is known about the present file is shown: code -> (condition, summary, what to do).
+_SAID = {
+    "missing": (DAMAGED, "The audio file is missing.", "Restore or replace the file."),
+    "empty": (DAMAGED, "The audio file is empty.", "Replace the file."),
+    "decoder_refused": (DAMAGED, "GStreamer, which plays audio on air, cannot play this file.",
+                        "Hold the Track until its file is repaired or replaced."),
+    "damaged": (DAMAGED, "Audio is missing or damaged within the recording.", _REPAIR),
+    "flac_short": (DAMAGED, "Audio is missing: the FLAC holds less than it states.", _REPAIR),
+    "playback_failed": (DAMAGED, "Playback of this file failed on air, and a check of the file confirmed it.", _REPAIR),
+    "last_frame": (NEEDS_REVIEW, "The final MP3 frame is incomplete.", "Audition the ending and accept or hold the Track."),
+    "flac_mismatch": (NEEDS_REVIEW, "The audio does not match the FLAC's own checksum or length.",
+                      "Audition the Track and accept or hold it."),
+    "unproven": (NEEDS_REVIEW, "Part of the file could not be identified or read, so missing audio cannot be ruled out.",
+                 "Audition the Track and accept or hold it."),
+    "refused": (NEEDS_REVIEW, "The file does not decode without errors. How much of the audio is affected is not known.",
+                "Click the status to verify it, then audition the Track."),
+}
+_FOREIGN = {"foreign_metadata", "valid_historical_metadata", "malformed_metadata_bounded", "malformed_id3v2", "malformed_apev2",
+            "malformed_lyrics3", "metadata_between_frames"}
+
+
+def verifying(track) -> bool:
+    """Whether an analysis or a check of the Track waits or runs. From the rows already loaded."""
+    job = getattr(track, "analysis_job", None)
+    rows = (job, getattr(track, "integrity_check", None), getattr(track, "playback_check", None))
+    return any(row is not None and row.state in ("pending", "running") for row in rows) \
+        or track.analysis_requested_at is not None or job is None and track.next_start_seconds is None
+
+
+def condition(track, witness, *, found=None, waveform=None) -> dict:
+    """The technical findings in one word, for the status on Track Detail, with one sentence and one advice. It adds no
+    judgement of its own and knows nothing of an operator's decision. "Excellent" means that the file passed the strict
+    decoder and nothing adverse is known, not that the recording was complete when the file was made."""
+    def said(status, summary="", action=""):
+        return {"status": status, "label": CONDITIONS[status], "summary": summary, "action": action}
+    if witness is None or witness["size"] == 0:
+        return said(*_SAID["empty" if witness else "missing"])
+    if verifying(track):
+        return said(ANALYZING)
+    waveform = waveform or waveform_cache.validate(track)
+    found = findings(track, witness, waveform=waveform) if found is None else found
+    played, check = getattr(track, "playback_check", None), getattr(track, "integrity_check", None)
+    plays = played is not None and played.state == "done" and played.outcome == "played" \
+        and audio_identity.same_witness(played.source, witness)
+    codes = {f["code"]: f for f in found if not f["outdated"]}
+    if "flac_mismatch" in codes and (native_flac.current(track, waveform) or {}).get("samples") == native_flac.SHORTER:
+        codes["flac_short"] = codes["flac_mismatch"]
+    if plays and "playback_failed" in codes and (codes["playback_failed"]["at"] or "") < played.finished_at.isoformat():
+        del codes["playback_failed"]                         # the same file has played to its end since
+    for code, answer in _SAID.items():
+        if code in codes:
+            return said(*answer)
+    if any(f["open"] and f["outdated"] for f in found):
+        return said(NEEDS_REVIEW, "The file was changed or moved since a problem was found in it.",
+                    "Click the status to verify the file as it is now.")
+    if "range" in codes:
+        evidence = (waveform.payload or {}).get("verification") if waveform.range_verified else None
+        seen = set(evidence["findings"]) if evidence else {f["code"] for f in check.report.get("findings", ())}
+        what = "Foreign metadata detected." if seen & _FOREIGN else "Data that is not audio was found in the file."
+        return said(NEEDS_REVIEW, f"{what} The audio range was verified" + (" and plays normally." if plays else "."),
+                    "" if plays else "Click the status to check playback too, or audition the Track.")
+    strict = check is not None and check.state == "done" and check.report.get("status") == media_integrity.INSPECTED \
+        and check.report.get("strict") is True and _same(check.source, witness)
+    if waveform.trusted or strict:
+        return said(EXCELLENT)
+    return said(UNKNOWN)
+
+
+def verify(track_id, user) -> None:
+    """The click on the status: a media integrity check and an on-air playback check of the file as it is now, by the
+    background analyzer. What waits or runs is not asked for again, nor what is already known about exactly this file; if
+    both are, the operator wants them repeated, unless they have just finished. Changes nothing about the Track."""
+    from library.services import analysis_jobs, playback_checks
+    decoder = audio_identity.decoder_version()               # asks the program once, so not under the lock
+    with transaction.atomic():
+        if Track.objects.select_for_update().only("pk").filter(pk=track_id).first() is None:
+            raise Refused("The Track no longer exists.", 404)
+        track = _load(track_id)
+        witness = audio_identity.stat_source(track.filepath)
+        if witness is None:
+            raise Refused("The audio file is missing, so there is nothing to verify.")
+        check, played = getattr(track, "integrity_check", None), getattr(track, "playback_check", None)
+        busy = [row is not None and row.state in ("pending", "running") for row in (check, played)]
+        inspected = check is not None and check.state == "done" and check.report.get("status") == media_integrity.INSPECTED \
+            and check.report.get("inspector") == media_integrity.INSPECTOR \
+            and check.report.get("decoder") == decoder \
+            and audio_identity.same_witness(check.source, witness)
+        answered = played is not None and played.state == "done" and played.outcome in ("played", "refused") \
+            and audio_identity.same_witness(played.source, witness)
+        if inspected and answered:
+            if timezone.now() - max(check.finished_at, played.finished_at) < JUST_VERIFIED:
+                return
+            inspected = answered = False
+        # An automatic check that waits becomes the operator's, which runs first.
+        if not inspected and not (busy[0] and not check.automatic):
+            integrity_checks.request_by_operator(track, user)
+        if not answered and not busy[1]:
+            playback_checks.request(track, user)
+        analysis_jobs.wake()
 
 
 def _examined(track, witness) -> bool:
@@ -272,15 +395,16 @@ def describe(track_id) -> dict | None:
     if track is None:
         return None
     witness = audio_identity.stat_source(track.filepath)
-    review, found = current(track.pk), findings(track, witness)
+    waveform = waveform_cache.validate(track)
+    review, found = current(track.pk), findings(track, witness, waveform=waveform)
     state, stale = state_of(track, review, found, witness)
     played = getattr(track, "playback_check", None)
     managed = owner(track)
-    adverse = any(f["adverse"] for f in found)
+    acceptable = any(f["adverse"] or f["code"] == "range" for f in found)
     return {
         "track_id": track.pk, "title": track.title, "artist": track.artist.name if track.artist_id else "",
         "format": track.format, "duration_seconds": track.duration_seconds, "ready2air": track.ready2air,
-        "state": state, "stale": stale, "token": _token(track, review, found, witness),
+        "state": state, "stale": stale, "condition": condition(track, witness, found=found, waveform=waveform), "token": _token(track, review, found, witness),
         "audio_revision": revision_token(witness), "file_present": witness is not None, "findings": found,
         "integrity": integrity_checks.status(track), "playback": {
             "state": played.state if played else "none", "outcome": played.outcome if played else "",
@@ -289,7 +413,7 @@ def describe(track_id) -> dict | None:
             "file_unchanged": bool(played) and audio_identity.same_witness(played.source, witness)},
         "managed_by": managed, "current": _decision(review) if review else None,
         "history": [_decision(r) for r in MediaReview.objects.filter(track_id=track.pk).order_by("-id")[:10]],
-        "can_accept": managed is None and (adverse or state == D.HELD) and _unusable(track, found, witness) is None,
+        "can_accept": managed is None and (acceptable or state == D.HELD) and _unusable(track, found, witness) is None,
         "cannot_accept": _unusable(track, found, witness),
         "can_hold": managed is None and state != D.HELD, "can_release": managed is None and state == D.HELD,
         "can_compare": state != D.HELD and stale and bool(review.file_sha256) and witness is not None
@@ -362,7 +486,7 @@ def decide(track_id, action, *, user, token, reason="", need="", ready=None) -> 
             why = _unusable(track, found, witness)
             if why:
                 raise Refused(why)
-            if state != D.HELD and not any(f["adverse"] for f in found):
+            if state != D.HELD and not any(f["adverse"] or f["code"] == "range" for f in found):
                 raise Refused("There is no finding to accept.")
         if ready and witness is None:
             raise Refused("The audio file is missing, so Ready to Air cannot be switched on.")

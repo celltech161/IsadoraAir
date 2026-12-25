@@ -120,7 +120,7 @@ class TrackDetailAnalysisTests(StaticLiveServerTestCase):
         page = self.open()
         self.says(page, "Analyzed ")
         page.click("#reanalyzeBtn")
-        for code, text in (("time_limit", "Retry scheduled in about"), ("undecodable", "Analysis failed (D4-P")):
+        for code, text in (("time_limit", "Retry scheduled in about"), ("undecodable", "Analysis failed.")):
             with patch.object(stereo_analysis, "analyze",
                               side_effect=stereo_analysis.AnalysisFailed("<b>bad frame", code)), \
                     patch.object(range_analysis, "after_refusal",
@@ -128,7 +128,8 @@ class TrackDetailAnalysisTests(StaticLiveServerTestCase):
                 self.worker().join(20)
             page.evaluate("followAnalysis()")
             self.says(page, text)
-            shown = page.inner_text("#reanalyzeStatus")
+            self.assertNotIn("bad frame", page.inner_text("#reanalyzeStatus"))       # there it is short
+            shown = page.text_content("#analysisDetail")
             self.assertIn("<b>bad frame", shown)                 # text, never markup
             self.assertIn("The earlier waveform and cue points are kept.", shown)
             self.assertFalse(page.is_disabled("#reanalyzeBtn"))
@@ -169,24 +170,25 @@ class TrackDetailAnalysisTests(StaticLiveServerTestCase):
         page.click("#reanalyzeBtn")
         self.says(page, "Analysis pending")
         self.worker().join(20)
-        self.says(page, "Analysis failed (D4-P")
+        self.says(page, "Analysis failed.")
         shows("Audio completeness: Damaged or cut short.")
         shows("Strict decoding: Refused")
         shows("Verification method: None")
         shows("as part of an analysis.")
-        self.assertNotIn("check_media_integrity", page.inner_text("#reanalyzeStatus"))
+        self.assertNotIn("check_media_integrity", page.text_content("#analysisDetail"))
+        self.assertIn("Damaged", page.inner_text("#integrityPill"))
         path.write_bytes(whole)
         page.reload()
         shows("The file has changed since this check; check it again.")
-        page.click("#integrityBtn")
+        page.click("#integrityPill")
         shows("Waiting to be checked")
-        self.assertTrue(page.is_disabled("#integrityBtn"))
+        self.assertIn("Analyzing", page.inner_text("#integrityPill"))
         self.worker().join(20)
         shows("Audio completeness: Complete")
         shows("Strict decoding: Passed")
         shows("Verification method: The whole file")
-        self.assertNotIn("changed since", page.inner_text("#integrityStatus"))
-        self.assertFalse(page.is_disabled("#integrityBtn"))
+        self.assertNotIn("changed since", page.text_content("#integrityStatus"))
+        page.wait_for_function("document.getElementById('integrityText').textContent !== 'Analyzing'")
         self.assertEqual(self.errors, [])
 
     def test_a_file_whose_audio_alone_is_intact(self):
@@ -209,7 +211,7 @@ class TrackDetailAnalysisTests(StaticLiveServerTestCase):
         self.assertNotIn("Waveform verified for", page.inner_text("#reanalyzeStatus"))
         page.wait_for_function("document.getElementById('integrityStatus').textContent.includes("
                                "'Verification method: The audio alone')")
-        self.assertIn("Strict decoding: Refused", page.inner_text("#integrityStatus"))
+        self.assertIn("Strict decoding: Refused", page.text_content("#integrityStatus"))
         page.wait_for_function("document.body.innerText.includes('Audio range verified')")
         self.assertNotIn("not used on air", page.inner_text("body"))
         self.assertAlmostEqual(float(page.input_value("#f_cue_out_seconds")), 6.05, delta=0.1)
@@ -243,8 +245,8 @@ class TrackDetailAnalysisTests(StaticLiveServerTestCase):
                     self.says(page, "Analysis pending")
                 self.worker().join(20)
                 page.wait_for_function("t => document.getElementById('flacStatus').textContent.includes(t)", arg=checksum)
-                self.assertIn(samples, page.inner_text("#flacStatus"))
-                self.assertIn("Not checked", page.inner_text("#integrityStatus"))
+                self.assertIn(samples, page.text_content("#flacStatus"))
+                self.assertIn("Not checked", page.text_content("#integrityStatus"))
                 self.says(page, "Waveform verified for")
         self.assertEqual(self.errors, [])
 

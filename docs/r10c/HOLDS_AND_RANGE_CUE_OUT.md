@@ -15,6 +15,11 @@ Baseline r0184 `c9f6a536`. For operators: [MEDIA_REVIEW.md](../MEDIA_REVIEW.md),
 | Refusal | views, `queue_replace` | the operator learns why |
 | Approval | `Track.save`, the Track queryset (`update`, `bulk_update`, `update_or_create`) | no program makes a held Track ready again |
 
+**Approval.** A write that may switch Ready to Air on locks exactly its own rows, in key order, and then reads their holds, in one transaction. Held
+ones get every other value of the write and Ready to Air off. Decisions take the same row lock, so a release that commits first counts, and one that
+comes later is not overwritten. Other Tracks are neither read nor locked; one that an r0184 process left held and ready stays so until it is
+written, held again or released, and the claim refuses it meanwhile.
+
 The position poll (every 250 ms) and the audio path ask nothing.
 
 ### The boundary
@@ -37,7 +42,7 @@ in a loop with one reading of the holds for all of them. An hour in which everyt
 
 ## 2. Audit of the paths
 
-**T** tested, **R** tested on real decks, *read*: checked in the code only.
+**T** tested, **R** tested on real decks.
 
 | Path | Place | With a held Track | |
 |---|---|---|---|
@@ -48,14 +53,15 @@ in a loop with one reading of the holds for all of them. An hour in which everyt
 | Built and approved hours, next hour loaded early, DST repeat, carried and forced rows | walk and claim | passed over | R |
 | Hour Refill: install, projection, closing block | `hour_refill_install`, `_projection`, `_proposal` | refused under its lock; counted as no program | T |
 | Console and Remote DJ insert, *set next* | views | 409 with the reason | T, browser |
-| Song Swap; swap in a draft | `queue_replace`; views | 409 with the reason | T |
+| Song Swap **to** it; swap in a draft | `queue_replace`; views | 409 with the reason | T |
+| Song Swap **away from** it in *Coming Up* | `_held_preview`, `queue_replace` | allowed while unclaimed | R, browser |
 | Song Swap or hold after the queue was read | claim | the committed Track decides | R |
 | New song request, web catalog, scheduling of a request | `webrequests` | refused, left out | T |
 | Dedication | `_restore_followup_for_intro` | the intro does not air without its song | T |
-| Urgent category insert | `_insert_urgent_next_inner` | another Track, or none | read |
+| Urgent category insert | `_insert_urgent_next_inner` | another Track, or none | R |
 | Sound effects cart, from the page and from weather | `_fx_fire`; views | does not start; a running one is not cut off | T |
 | Restart, interrupted Track | `_read_resume_hint` | not resumed | T |
-| Restart, an earlier date's queue | `_prior_date_startup_continuation` | does not count as something to play | read |
+| Restart, an earlier date's queue | `_prior_date_startup_continuation` | does not count as something to play | R |
 | Seek, pause, resume, fallback, retry | claim | goes on | R |
 | Recurring deliveries, imports, road report, announcements, Admin, bulk edit, any `Track` write | `Track.save`, queryset | audio and fields stored, Ready to Air stays off | T |
 | Spoken, Active Messages, Weather/AMBER alerts | own authority | cannot be held; unchanged | existing tests |
@@ -125,18 +131,18 @@ At each station after the restart, with one unimportant music Track:
 
 Hour Refill, startup with a held Track and long runs of held rows need no staging; they are covered by the tests.
 
-## 7. Rollback
+## 7. Recovery
 
 - **Only the Cue Outs:** Django Admin > Analysis Configuration > Cue Out playout > Disabled. Counts from the next Track; it ends all Cue Outs.
 - **One Track:** clear its Cue Out, or lock it to the end.
 - **One hold:** release it.
-- **The release:** back to r0184 through the normal rollback. No schema and no data to undo. Holds stay stored, with Ready to Air off, and have the limits of r0184
-  again. An old Cue Out lock that was approved again on range-verified audio plays to the end of the file there.
+- **A fault in the release itself:** ordinarily corrected by a following numbered release through the Update Center, which only goes forward. Do
+  not check out an older release by hand and do not reverse migrations.
 
 ## 8. Limits
 
 - A held row in an approved hour leaves a gap. Hour Refill fills it only if its *automatic skip* cause is on and the shortage is large enough; otherwise live fill does.
-- An hour whose build picked up a Track before it was held keeps the row. Song Swap can replace it.
+- An hour whose build picked up a Track before it was held keeps the row. Song Swap can replace it until the item before it starts; then it is passed over.
 - Holds are found for carts by the exact path. A copy of the file under another path is another file.
 - A cart in *stop* mode sends no reason to the page when it is refused; the engine reports it in Recent Events.
 - Planning an hour takes longer in a very large library (section 4). It runs outside the audio path.

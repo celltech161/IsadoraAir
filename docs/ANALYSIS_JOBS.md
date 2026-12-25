@@ -71,7 +71,7 @@ the audio inside it is intact, that audio is analyzed and the job is completed a
 ## Track Detail
 
 **Reanalyze Track** records the request and returns at once, whatever the length. The line under the buttons follows the
-job: pending, the stage and elapsed time, the result, or the reason and the next retry. It survives a refresh, navigation
+job: pending, the stage and elapsed time, the result, a failure or the next retry; the reason is with the integrity details. It survives a refresh, navigation
 and restarts. When an analysis succeeds the waveform and cue points are redrawn in place. Unsaved cue-point edits are never
 replaced; the page says so instead.
 

@@ -15,7 +15,8 @@ person's decision does, and only what this page describes.
 ## Where
 
 - **Library Reconciliation, Media review:** the list. It needs no scan.
-- **Track Detail, File Info, Media Review:** the same panel for one Track.
+- **Track Detail:** the decisions stand beside the page's player, which plays for them (on a phone under *Review…*). The Integrity
+  status under File Info names condition and decision; findings and history are folded away below it.
 
 Both need `library.manage_tracks`. A Contributor sees only the state of an own upload. Every decision stays in Django Admin
 under *Media reviews* (read only) and is reported in Recent Events.
@@ -43,8 +44,8 @@ to 256 MB, read once, at that moment) and the revision of the decoded audio if i
   its change time gives it away;
 - after a move by the station (Track Detail, bulk edit, Reconciliation), if the moved file still has the accepted SHA-256. It is
   read once for that, after the move, and only for an accepted Track;
-- for another file with proven equal decoded audio (tags edited in a readable file), once an analysis has seen it: the waveform
-  file must name the same audio and the present file;
+- for another file with proven equal decoded audio (tags edited in a readable file): the waveform file must name the same audio
+  and the present file. Track Detail sees to that when it writes tags ([CUE_MARKERS.md](CUE_MARKERS.md)); otherwise an analysis does;
 - for a file with the same SHA-256 that was moved or restored by other means, after *Compare with the accepted file*.
 
 A permission change or a new hard link also changes the change time and needs that comparison. A playback check counts only for
@@ -58,11 +59,12 @@ changes before the operator decides, nothing is recorded and the page shows the 
 says the same. That the audio is not managed by another part of the system is checked again at the moment of recording.
 
 **Cannot be accepted:** a missing or empty file; one the on-air decoder refused; one without usable audio, until the on-air
-playback check has played it.
+playback check has played it. A file of which only the audio inside is verified has no adverse finding and is not in the list, but can
+be accepted.
 
 ## Playing is not completeness
 
-Three separate things: the browser plays it (not every format), GStreamer plays it on request (*Check on-air playback*, in the background
+Three separate things: the browser plays it (not every format), GStreamer plays it on request (*Check on-air playback* in the list, the Integrity status in Track Detail; in the background
 analyzer, without sound), and the recording is complete (integrity check). Neither way of playing proves the last.
 
 The on-air check has three answers:
@@ -90,11 +92,18 @@ again, which is always the operator's choice. A release counts at once, without 
 | restart of the engine | an interrupted held Track is not resumed; the next item plays |
 | delivery, import, Admin, any other program | the new audio is stored, Ready to Air stays off |
 
+Only the Tracks that a write reaches are checked and locked for this. An approval and a release at the same time wait for each other,
+and the later one sees the other's result; other Tracks are never touched.
+
 **A deck that has loaded the Track or is playing it is never interrupted,** neither by a hold nor by a finding. The exact limit:
 the engine looks for a hold inside the database transaction in which it claims the row for a deck, just before it opens the file.
 A hold that is committed by then keeps the file closed. A later one lets this occurrence play to its end, including seek, pause,
 resume and the engine's own retries. The next occurrence of the Track is refused. After a restart of the engine nothing is loaded,
 so nothing is exempt. A sound effect that is playing also ends normally.
+
+**In *Coming Up*** such a row stays visible at its place, marked *On hold*. It is not a candidate for air: it has no NEXT, cannot be
+dragged and has no expected time. Only **Swap** is offered, to put another Track in its place. A row is passed over when the
+item before it starts, so it can be swapped until then.
 
 A row that is passed over is not claimed, has no play event and is not marked as played. Recent Events names it with the reason.
 Hour Refill counts it as an automatic skip (reason `media_hold`), like a missing file, if that cause is switched on.

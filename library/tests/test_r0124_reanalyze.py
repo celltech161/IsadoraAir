@@ -232,7 +232,8 @@ class MarkerProtectionTests(_Reanalyze):
         outcome = SimpleNamespace(
             waveform_installed=True, waveform_error="", audio_problem="", markers=None,
         )
-        verdict = SimpleNamespace(displayable=False, status="incomplete", trusted=False)
+        verdict = SimpleNamespace(displayable=False, status="incomplete", trusted=False, measurable=False, range_verified=False,
+                                  payload=None)
         with patch.object(analyze_tracks, "analyze_one_track", return_value=outcome), \
                 patch.object(waveform_cache, "validate", return_value=verdict):
             status, body = self.analyze(track)

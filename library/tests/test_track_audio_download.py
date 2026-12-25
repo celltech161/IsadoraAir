@@ -199,9 +199,10 @@ class TrackAudioDownloadTests(TestCase):
                 self.assertEqual(detail.status_code, 200)
                 self.assertNotContains(detail, "Download Audio")
                 self.assertNotContains(detail, download_url)
+                self.assertNotContains(detail, "File Path")
                 self.assertEqual(direct.status_code, 403)
 
-    def test_authorized_track_detail_shows_download_but_not_absolute_path(self):
+    def test_track_detail_shows_download_and_folder_only_to_those_who_manage_tracks(self):
         track, source = self.make_track()
         detail_url = reverse("library:track-detail", args=[track.pk])
         download_url = reverse("library:api-track-download", args=[track.pk])
@@ -212,7 +213,8 @@ class TrackAudioDownloadTests(TestCase):
         self.assertContains(response, "Download Audio")
         self.assertContains(response, download_url)
         self.assertContains(response, source.name)
-        self.assertNotContains(response, str(source.parent))
+        self.assertContains(response, str(source.parent), count=1)              # File Info's File Path
+        self.assertNotContains(response, str(source))                           # never the whole path in one piece
 
     def test_existing_audio_full_and_range_responses_are_unchanged(self):
         content = b"0123456789abcdefghijklmnopqrstuvwxyz"

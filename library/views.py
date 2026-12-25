@@ -1831,7 +1831,7 @@ def api_media_review_list(request):
     get = request.GET.get
     state, finding, sort = get("state") or media_review.NEEDS_REVIEW, get("finding") or "", get("sort") or "next_air"
     category, page, ready = get("category") or "", get("page") or "1", get("ready") or ""
-    listed = {*media_review.FINDINGS, "not_inspected"} - {"flac_mismatch"}
+    listed = {*media_review.FINDINGS, "not_inspected"} - {"flac_mismatch", "range"}
     if state not in media_review.STATES or sort not in media_review.SORTS or finding and finding not in listed \
             or ready not in ("", "yes", "no") or not page.isdecimal() or len(page) > 9 \
             or category and (not category.isdecimal() or len(category) > 9):
@@ -1880,6 +1880,21 @@ def api_track_playback_check(request, pk):
     track = get_object_or_404(Track, pk=pk)
     playback_checks.request(track, request.user)
     return JsonResponse(media_review.describe(pk), status=202)
+
+
+@require_http_methods(["POST"])
+def api_track_verify(request, pk):
+    """The Integrity status on Track Detail: ask the background analyzer to verify the file and to play it with the on-air
+    decoder. ``api_track_analysis`` follows both. Nothing about the Track is changed."""
+    denied = _require_track_manager(request)
+    if denied is not None:
+        return denied
+    from library.services import media_review
+    try:
+        media_review.verify(pk, request.user)
+    except media_review.Refused as exc:
+        return JsonResponse({"error": str(exc)}, status=exc.status)
+    return JsonResponse({"track_id": pk, "queued": True}, status=202)
 
 
 @require_http_methods(["GET"])
@@ -2657,8 +2672,11 @@ def track_detail_page(request, pk):
     voicetracks = {
         vt.position: vt for vt in VoiceTrack.objects.filter(track=track)
     }
+    from library.services import audio_identity, media_review
     return render(request, "library/track_detail.html", {
         "track": track,
+        "track_source_folder": str(Path(track.filepath).parent) if track.filepath else "",
+        "audio_revision": media_review.revision_token(audio_identity.stat_source(track.filepath)),
         "track_source_filename": Path(track.filepath).name if track.filepath else "",
         "categories": categories,
         "holidays": holidays,
@@ -3281,12 +3299,16 @@ def api_track_reanalyze(request, pk):
 def api_track_analysis(request, pk):
     """The state of this Track's background analysis and media integrity check (polled by Track Detail while either
     is not finished)."""
-    from library.services import analysis_jobs, integrity_checks, native_flac
-    track = get_object_or_404(Track, pk=pk)
+    from library.services import analysis_jobs, audio_identity, integrity_checks, media_review, native_flac, waveform_cache
+    track = get_object_or_404(Track.objects.select_related("analysis_job", "integrity_check", "playback_check"), pk=pk)
     data = analysis_jobs.status(track) | {"integrity": integrity_checks.status(track)}
-    # Read from the stored waveform, so not while the page asks every few seconds.
+    witness = audio_identity.stat_source(track.filepath)
+    # The stored waveform is read for these, so not while the page asks every few seconds.
+    waveform = None if media_review.verifying(track) else waveform_cache.validate(track)
+    data |= {"condition": media_review.condition(track, witness, waveform=waveform), "file_present": witness is not None,
+             "audio_revision": media_review.revision_token(witness)}
     if native_flac.is_flac(track) and data["state"] not in ("pending", "running"):
-        data["native_flac"] = native_flac.describe(native_flac.current(track))
+        data["native_flac"] = native_flac.describe(native_flac.current(track, waveform))
     response = JsonResponse(data)
     response["Cache-Control"] = "no-store"
     return response
@@ -3420,16 +3442,23 @@ def api_track_write_metadata(request, pk):
 
     from library.services import media_publication, source_paths
     from django.conf import settings as django_settings
+    from library.services import tag_edits
     from weather import provenance as weather_provenance
+    edit = tag_edits.Edit(track)
     try:
         with media_publication.editing(fp), weather_provenance.authorized_tag_edit(
                 getattr(django_settings, "WEATHER_DATA_DIR", "/var/lib/isadoraair/weather"), fp,
                 request.user.get_username()):
-            written, skipped = _write_file_tags(fp, body)
+            edit.begin()
+            try:
+                written, skipped = _write_file_tags(fp, body)
+            finally:
+                edit.end()
     except source_paths.PathFenced as exc:
         return JsonResponse({"error": f"Nothing was changed: {exc}. Try again in a minute."}, status=409)
     except Exception as exc:
-        return JsonResponse({"error": f"Failed to write tags: {exc}"}, status=400)
+        return JsonResponse({"error": f"Failed to write tags: {exc}", "waveform": edit.settle(request.user)}, status=400)
+    waveform = edit.settle(request.user)
 
     if body.get("title"):
         track.title = body["title"]
@@ -3468,6 +3497,7 @@ def api_track_write_metadata(request, pk):
     result = _track_to_dict(track)
     result["written"] = written
     result["skipped"] = skipped
+    result["waveform"] = waveform
     return JsonResponse(result)
 
 

@@ -22,7 +22,7 @@ OVERFLOW = "document.documentElement.scrollWidth - document.documentElement.clie
 
 @unittest.skipIf(sync_playwright is None, "Playwright is not installed")
 @override_settings(SECURE_SSL_REDIRECT=False, SESSION_COOKIE_SECURE=False, CSRF_COOKIE_SECURE=False, TRACK_ANALYSIS_BACKEND="d4p")
-class MediaReviewBrowserTests(StaticLiveServerTestCase):
+class ReviewBrowser(StaticLiveServerTestCase):
     serialized_rollback = True
 
     def setUp(self):
@@ -80,6 +80,9 @@ class MediaReviewBrowserTests(StaticLiveServerTestCase):
             data = base64.b64encode(page.screenshot(full_page=True)).decode()
             for start in range(0, len(data), 4000):
                 print(f"SHOT {name} {data[start:start + 4000]}", flush=True)
+
+
+class MediaReviewBrowserTests(ReviewBrowser):
 
     def test_review_from_the_list(self):
         first, second, third = (self.suspect(name) for name in ("alpha", "beta", "gamma"))
@@ -166,36 +169,34 @@ class MediaReviewBrowserTests(StaticLiveServerTestCase):
     def test_track_detail(self):
         track = self.suspect("detail", ready2air=False)
         page = self.open(f"/track/{track.pk}/")
-        panel = page.locator("#mediaReview")
-        panel.get_by_text("Needs review", exact=True).wait_for()
+        panel, save = page.locator("#waveformWrap"), page.locator(".js-save").first
+        panel.get_by_role("button", name="Accept as-is…").wait_for()
         asked = []
         page.once("dialog", lambda d: (asked.append(d.message), d.dismiss()))
         page.check("#f_ready2air")
-        page.get_by_role("button", name="Save Changes").click()
-        page.get_by_text("Ready to Air was not switched on").wait_for()
+        save.click()
+        page.get_by_text("Ready to Air was not switched on").first.wait_for()
         self.assertIn("needs media review", asked[0])
         track.refresh_from_db()
         self.assertFalse(track.ready2air)
         page.once("dialog", lambda d: d.accept())
-        page.get_by_role("button", name="Save Changes").click()                           # only a reminder
+        save.click()                                                                       # only a reminder
         page.wait_for_function("document.getElementById('saveMsg').textContent.startsWith('Saved')")
         track.refresh_from_db()
         self.assertTrue(track.ready2air)
 
         other = self.open(f"/track/{track.pk}/")
-        other.locator("#mediaReview").get_by_text("Needs review", exact=True).wait_for()
+        other.get_by_role("button", name="Accept as-is…").wait_for()
         panel.get_by_role("button", name="Hold: needs repair or replacement…").click()
         panel.get_by_role("button", name="Hold", exact=True).click()
-        panel.get_by_text("Held: needs repair or replacement", exact=True).wait_for()
+        page.locator("#integrityPill").get_by_text("Damaged · Held").wait_for()
         self.assertFalse(page.is_checked("#f_ready2air"))
         self.shot(page, "detail")
         # The second page still shows Ready to Air: saving it must not undo the hold.
-        other.get_by_role("button", name="Save Changes").click()
+        other.locator(".js-save").first.click()
         other.wait_for_function("document.getElementById('saveMsg').textContent.includes('hold')")
         track.refresh_from_db()
         self.assertFalse(track.ready2air)
-        panel.get_by_role("button", name="Check on-air playback").click()
-        panel.get_by_text("Waiting for the background analyzer…").wait_for()
         self.assertEqual(self.errors, [])
 
     def test_a_phone_and_a_contributor(self):
@@ -207,8 +208,8 @@ class MediaReviewBrowserTests(StaticLiveServerTestCase):
         self.assertLessEqual(page.evaluate(OVERFLOW), 0)
         self.shot(page, "phone-list")
         page = self.open(f"/track/{track.pk}/", phone)
-        page.locator("#mediaReview").get_by_text("Needs review", exact=True).wait_for()
-        box = page.locator("#mediaReview").bounding_box()
+        page.get_by_text("Review…").wait_for()
+        box = page.locator("#fileInfoSection").bounding_box()
         self.assertLessEqual(box["x"] + box["width"], 376)
         self.shot(page, "phone-detail")
 
@@ -217,5 +218,6 @@ class MediaReviewBrowserTests(StaticLiveServerTestCase):
         Track.objects.filter(pk=track.pk).update(uploaded_by=contributor)
         page = self.open(f"/track/{track.pk}/", self.context_for(contributor))
         page.get_by_text("Needs review by the station").wait_for()
+        self.assertEqual(page.get_by_role("button", name="Accept as-is…").count(), 0)
         self.assertEqual(page.locator("#mediaReview, .mr-panel").count(), 0)
         self.assertEqual(self.errors, [])

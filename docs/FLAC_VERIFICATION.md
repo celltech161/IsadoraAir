@@ -27,7 +27,7 @@ changed since, or this kind of FLAC is not covered. It is not a warning. The rea
 
 The findings appear when a Track is analyzed for any other reason. **Do not reanalyze a library for them.**
 
-A mismatch and **Check Media Integrity** can both be asked about the same file: the check also runs `flac -t` and says what else is
+A mismatch and the **Integrity** check can both be asked about the same file: the check also runs `flac -t` and says what else is
 wrong. `flac -t` accepts a file that is longer than stated; this check reports it.
 
 ## What is covered
@@ -40,7 +40,7 @@ wrong. `flac -t` accepts a file that is longer than stated; this check reports i
 | FLAC inside Ogg or another container; all other formats | no field | no field |
 | the legacy backend; a changed `analysis_sample_rate` | not verified | legacy: not verified; changed rate: yes |
 
-A checksum that would need another decode is never made: Check Media Integrity does that when asked.
+A checksum that would need another decode is never made: the Integrity check does that when asked.
 
 ## How it works
 

@@ -11,6 +11,9 @@ the drag handle appear only on upcoming rows (the engine's live queue). Played, 
 (Show played items) carry none of them. Pressing NEXT or Swap never starts a drag; dragging starts only
 from the handle. While the console is stale (no status for 3 s) every queue control is disabled.
 
+A row whose Track is on hold is shown at its place as *On hold* with Swap alone. The engine publishes these rows apart from the
+queue (`held_queue`), so nothing that reads the queue takes them for something that will play.
+
 ## Swap
 
 The Swap button (two opposed arrows, `currentColor`) replaces **one upcoming occurrence in place** with

@@ -157,11 +157,11 @@ def is_flac(track) -> bool:
     return str(track.filepath or "").lower().endswith(".flac")
 
 
-def current(track) -> dict | None:
+def current(track, verdict=None) -> dict | None:
     """The findings about the Track's file as it is now, or None: never checked, or the file changed since. Reads the
-    waveform cache; decodes nothing."""
+    waveform cache, unless the caller has its ``verdict``; decodes nothing."""
     from library.services import waveform_cache
-    verdict = waveform_cache.validate(track)
+    verdict = verdict or waveform_cache.validate(track)
     if not verdict.measurable:
         return None
     table = verdict.payload.get(KEY)

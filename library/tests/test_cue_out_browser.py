@@ -32,15 +32,13 @@ class CueOutPageTests(_Browser):
     def test_automatic_locked_to_the_end_and_unlocked(self):
         page = self.open()
         self.badge(page, "Not set")
-        self.assertIn("Reanalyze Track to set it", page.inner_text("#cueOutHint"))
+        self.assertNotIn("Automatic Cue Out:", page.inner_text("#cuePointsSection"))     # its configuration is in Admin
         page.click("#cueLock_cue_out_seconds")                                     # lock an empty one
         self.badge(page, "plays to end")
-        self.assertTrue(page.is_hidden("#cueOutHint"))
         self.reanalyze(page)
         self.badge(page, "plays to end")
         page.click("#cueLock_cue_out_seconds")
         self.badge(page, "Not set")
-        self.assertIn("Reset Cue Points applies it", page.inner_text("#cueOutHint"))
         page.click("#repickCueBtn")
         self.badge(page, "Auto")
         self.assertEqual(page.input_value("#f_cue_out_seconds"), "8.05")
@@ -50,21 +48,22 @@ class CueOutPageTests(_Browser):
         page.click("#cueLock_cue_out_seconds")
         self.badge(page, "Unlocked")
         page.fill("#f_cue_out_seconds", "")                                        # clearing it means the same as locking
-        page.click("text=Save Changes")
+        page.click("#cuePointsSection .js-save")
+        page.wait_for_function("document.getElementById('saveMsg').textContent.startsWith('Saved')")
         self.badge(page, "plays to end")
         self.assertIsNone(Track.objects.get(pk=self.track.pk).cue_out_seconds)
         self.assertEqual(self.errors, [])
 
-    def test_off_shows_no_hint_and_a_later_next_start_moves_the_automatic_value(self):
+    def test_off_and_a_later_next_start_moves_the_automatic_value(self):
         AnalysisConfig.objects.update(cue_out_mode="off")
         page = self.open()
         self.badge(page, "Not set")
-        self.assertTrue(page.is_hidden("#cueOutHint"))
         AnalysisConfig.objects.update(cue_out_mode="threshold")
         self.reanalyze(page)
         self.badge(page, "Auto")
         page.fill("#f_next_start_seconds", "10")
-        page.click("text=Save Changes")
+        page.click("#cuePointsSection .js-save")
+        page.wait_for_function("document.getElementById('saveMsg').textContent.startsWith('Saved')")
         page.wait_for_function("document.getElementById('f_cue_out_seconds').value === '10'")
         self.badge(page, "Auto")
         self.assertEqual(self.errors, [])

@@ -46,7 +46,8 @@ function mrCookie(name) {
   return hit ? decodeURIComponent(hit.slice(name.length + 1)) : '';
 }
 
-// options: onData(data) after every answer, onDecision(data) after a recorded decision, showIntegrity (Track Detail shows it itself)
+// options: onData(data) after every answer, onDecision(data) after a recorded decision, showIntegrity (Track Detail shows it itself),
+// page (Track Detail: the page around the panel follows the checks and shows Ready to Air)
 class MediaReviewPanel {
   constructor(root, trackId, options = {}) {
     this.root = root; this.id = trackId; this.options = options; this.generation = 0; this.timer = null; this.data = null;
@@ -100,7 +101,7 @@ class MediaReviewPanel {
     if (this.options.onData) this.options.onData(data);
     const busy = [data.integrity.state, data.playback.state].some(s => s === 'pending' || s === 'running');
     clearTimeout(this.timer);
-    if (busy) this.timer = setTimeout(() => this.refresh(), 2000);
+    if (busy && !this.options.page) this.timer = setTimeout(() => this.refresh(), 2000);
   }
   showSummary() {
     const d = this.data, out = [], [label, cls] = MEDIA_REVIEW_STATE[d.state];
@@ -130,7 +131,7 @@ class MediaReviewPanel {
     }
     if (d.held_but_ready) out.push(mrEl('p', 'Ready to Air was switched on although the Track is held, by a program of an earlier ' +
       'release. The Track is still not loaded for air. Hold it again to switch Ready to Air off.', 'mr-error'));
-    out.push(mrLine('Ready to Air', d.ready2air ? 'Yes' : 'No'));
+    if (!this.options.page) out.push(mrLine('Ready to Air', d.ready2air ? 'Yes' : 'No'));
     if (d.managed_by) out.push(mrEl('p', `This audio is managed elsewhere (${d.managed_by}) and is not reviewed here.`, 'mr-muted'));
     if (d.cannot_accept) out.push(mrEl('p', d.cannot_accept + ' It cannot be accepted as it is.', 'mr-error'));
     this.parts.summary.replaceChildren(...out);
@@ -171,7 +172,7 @@ class MediaReviewPanel {
       b.addEventListener('click', () => { b.disabled = true; this.ask(url); });
       return b;
     };
-    row.append(button('Check on-air playback', `/api/tracks/${this.id}/playback-check/`, busy(p.state) || !d.file_present));
+    if (!this.options.page) row.append(button('Check on-air playback', `/api/tracks/${this.id}/playback-check/`, busy(p.state) || !d.file_present));
     if (this.options.showIntegrity) {
       row.append(button('Check media integrity again', `/api/tracks/${this.id}/check-integrity/`, busy(d.integrity.state) || !d.file_present));
     }
@@ -180,21 +181,27 @@ class MediaReviewPanel {
       : {played: 'GStreamer, which plays audio on air, played the file to its end.', refused: 'GStreamer could not play the file.',
          inconclusive: 'No answer'}[p.outcome] + (p.detail ? ` (${p.detail})` : '') + (p.outcome === 'inconclusive' ? '.' : '');
     this.parts.checks.replaceChildren(mrEl('h4', 'Playback'),
-      mrLine('On-air decoder', text, p.outcome === 'refused' && p.file_unchanged ? 'mr-error' : ''), row,
+      mrLine('On-air decoder', text, p.outcome === 'refused' && p.file_unchanged ? 'mr-error' : ''),
+      ...(p.state === 'done' && p.finished_at ? [mrEl('p', `Checked ${mrWhen(p.finished_at)}.`, 'mr-muted')] : []), row,
       mrEl('p', 'Playing in the browser and playing on air are two different tests. Neither shows that the recording is complete.', 'mr-muted'));
   }
-  showActions() {
-    const d = this.data, row = mrEl('div', null, 'mr-row');
+  actionButtons() {                // only what this operator can do with this Track now
+    const d = this.data, buttons = [];
     const add = (text, run) => {
       const b = mrEl('button', text, 'mr-btn');
       b.type = 'button';
       b.addEventListener('click', run);
-      row.append(b);
+      buttons.push(b);
     };
     if (d.can_accept) add('Accept as-is…', () => this.open('accept'));
     if (d.can_compare) add('Compare with the accepted file', () => this.decide({action: 'confirm_same_file'}, d.token));
     if (d.can_hold || d.held_but_ready && !d.managed_by) add('Hold: needs repair or replacement…', () => this.open('hold'));
     if (d.can_release) add('Release hold…', () => this.open('release'));
+    return buttons;
+  }
+  showActions() {
+    const row = mrEl('div', null, 'mr-row');
+    row.append(...this.actionButtons());
     this.parts.actions.replaceChildren(...(row.childElementCount ? [mrEl('h4', 'Decide'), row] : []));
   }
   open(action) {

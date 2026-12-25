@@ -248,7 +248,7 @@ r0184 is described in [MEDIA_REVIEW.md](../MEDIA_REVIEW.md).
 | **FLAC checksum and length mismatches in the review list** (FLAC-J). r0184 shows them on the Track only | with that same scan step: it reads the existing waveform files, decodes nothing, and stores the answer for the list |
 | Refused deliveries kept and reviewable; critical alert for failed publication (FLAC-I/J, 2.7) | r0187 |
 | Protected *Quarantine* category (FLAC-I, R10-C text) | **replaced** by the separate hold record, as accepted |
-| Metadata synchronization and lifecycle policy (3.11) | not part of R10-C |
+| Metadata synchronization and lifecycle policy (3.11) | not part of R10-C; for tags in Bulk Edit see [BULK_TAGS.md](BULK_TAGS.md) |
 
 ## 16. Limits
 

@@ -228,12 +228,29 @@ database's current values; an old snapshot never reaches a client as authoritati
 and leaves out the source witness. `check_waveform_integrity` reads v2 caches unchanged, and
 its incident checks and short-clip exclusions are kept.
 
+## Editing tags in Track Detail
+
+Writing tags makes another file of it, so the witness in the cache no longer fits, although the audio is the same.
+`library.services.tag_edits` therefore proves it, directly after the write and before Save answers:
+
+1. Only if the waveform was verified for the file as it was right before the write. Otherwise nothing is claimed.
+2. The file is decoded once more as it is now, in at most 6 s, and its audio identity compared with the one in the cache. For
+   audio that is only verified inside its file, the whole inspection is repeated and must find the same audio.
+3. If they are equal, the same cache is written again with the new witness, through `promote`. Waveform, cue points,
+   marker revision, locks, approvals and an acceptance stay; nothing is measured or calculated.
+4. In every other case (other audio, a change meanwhile, time limit, more than an hour long, cache busy or replaced by a
+   newer analysis) a background reanalysis is requested, unless one already waits. Until it is done the page says *Analyzing*,
+   the waveform is not verified, and an automatic Cue Out is not used on air. Locked and historical cue points are kept.
+
+Equal tags write nothing and so ask for nothing, nor do changes of scheduling or cue points. Tags changed by other means
+(another program, recurring deliveries) are not covered: there the analysis decides, as before.
+
 ## Writing caches: one writer, one lock order
 
 Every replacement or removal of a cache file goes through `waveform_cache`:
 
 * `promote(track_id, payload, dir, expected_source=…)`: used by analysis (every
-  `analyze_one_track` path, including Reanalyze Track).
+  `analyze_one_track` path, including Reanalyze Track) and after a tag edit with proven equal audio.
 * `install_file`: weather publication and Active Messages playout, which analyze into a
   private scratch directory first.
 * `restore_file` and `remove`: the announcement renderer's rotation-asset rollback, plus

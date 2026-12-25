@@ -53,6 +53,7 @@ urlpatterns = [
     path('api/tracks/bulk/apply/', views.api_track_bulk_edit_apply, name='api-track-bulk-edit-apply'),
     path('api/tracks/media-review/', views.api_media_review_list, name='api-media-review-list'),
     path('api/tracks/<int:pk>/review/', views.api_track_review, name='api-track-review'),
+    path('api/tracks/<int:pk>/verify/', views.api_track_verify, name='api-track-verify'),
     path('api/tracks/<int:pk>/playback-check/', views.api_track_playback_check, name='api-track-playback-check'),
     path('api/tracks/reconciliation/', views.api_reconciliation_summary, name='api-reconciliation-summary'),
     path('api/tracks/reconciliation/run/', views.api_reconciliation_run, name='api-reconciliation-run'),

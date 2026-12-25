@@ -10,21 +10,37 @@ D4-P, after it has refused a file, analyzes the audio alone if the answer is `st
 
 ## On the Track's page
 
-**Integrity** under File Info shows the last check, and says so if the file has changed since. Three answers stand beside each
+**Integrity** under File Info is one status, worked out from what the analysis and the checks have already found:
+
+| Status | When |
+|---|---|
+| Excellent | the whole file passed strict decoding and nothing adverse is known. Also a FLAC without a checksum. **Not** a proof that the recording was complete when the file was made |
+| Needs Review | only the audio inside the file is verified (foreign metadata, Lyrics3); incomplete last MP3 frame; FLAC checksum differs, or it holds more than it states; refused with unknown extent; a problem of the file before it was changed |
+| Damaged | audio missing or broken; a FLAC with fewer samples than it states; GStreamer refused it twice; it failed on air and has not played in a check since; missing or empty file |
+| Analyzing | an analysis or a check waits or runs |
+| Unknown | nothing is known about the present file, or only that a check could not be done |
+
+An operator's decision stands beside it (*Damaged · Accepted as-is*, *· Held*, *· Earlier acceptance outdated*) and never changes its
+colour. **A click** asks the background analyzer for an integrity check and an on-air playback check of the same file
+(`POST /api/tracks/<id>/verify/`). What waits, runs or is already known about exactly this file is not done twice; if both are
+known, a click repeats both, except within 20 seconds. The status stays *Analyzing* until both have an answer, also after a refresh. Nothing else
+changes: no decision, cue point, Ready to Air or playout. *Reanalyze Track* is something else.
+
+**Technical details and review history** has everything behind it, and says so if the file has changed since. Three answers stand beside each
 other, because none follows from another: **Audio completeness** (is any audio missing or broken), **Strict decoding** (does
 the whole file decode without errors) and **Verification method** (whole file, the audio alone, or none). A file can pass
 strict decoding and still be cut short, and intact audio can sit in a file that strict decoding refuses. A check runs
 
 - **by itself, as part of a background analysis** that D4-P refused. The same unchanged file is not looked at again;
 - **by itself, once, when a background analysis is given up** without such an answer (the legacy backend, for example);
-- **when an operator clicks Check Media Integrity**, for any Track (needs the permission to manage Tracks).
+- **when an operator clicks the status**, for any Track (needs the permission to manage Tracks).
 
 The background analyzer runs it (`library.services.integrity_checks`), one file at a time. An operator's check goes after
 operators' analyses and before new Tracks and category reanalyses; one after a failed background analysis waits until no
 analysis is due. One file gets at most 10 minutes, during which nothing else is analyzed. An interrupted check is started
 once more. There is one row per Track in `library_trackintegritycheck`, without paths or tag contents; it is not a history.
 
-**FLAC Verification**, the field below it, is something else: what every D4-P analysis of a FLAC finds out on the way
+**FLAC verification**, below it in the details, is something else: what every D4-P analysis of a FLAC finds out on the way
 ([FLAC_VERIFICATION.md](FLAC_VERIFICATION.md)). It needs no check, and a check does not change it.
 
 ## Checking files
