@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "release_id": "r0186",
+  "previous_release_id": "r0185",
+  "minimum_updater_protocol_version": 5,
+  "summary": "An operator can repair a FLAC losslessly or replace a Track's audio file; the Track stays the same and the original is kept for at least 90 days. New setting for approving media with findings (Report only stays the default) and an own On Hold cause for Hour Refill. Nothing is repaired, replaced, held or withdrawn by itself. One additive migration; restarts Gunicorn and the audio engine. From r0185 only.",
+  "migrations_required": [
+    "library.0117_media_remediation"
+  ],
+  "migration_compatibility": "additive",
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-engine"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0185",
+  "protected_runtime": null
+}
