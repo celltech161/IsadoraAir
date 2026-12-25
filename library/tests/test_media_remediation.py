@@ -233,6 +233,53 @@ class RepairTests(_Remediation, TransactionTestCase):
         self.assertIsNotNone(self.row(track)["next_start_seconds"])
 
 
+    def repaired_with(self, name, waveform=True, **values):
+        """``(before, after)`` of a wrapped FLAC that has only ``values``, no marker records and no Next Start."""
+        track = self.flac(name, seconds=9)
+        self.wrap(track)
+        with cue_markers._authorized():
+            Track.objects.filter(pk=track.pk).update(cue_marker_state={}, **({} if waveform else {"waveform_path": ""}),
+                                                     **{**dict.fromkeys(cue_markers.MARKERS), "cue_in_seconds": 0, **values})
+        job = TrackAnalysisJob.objects.get(track_id=track.pk)
+        job.result["no_next_start"] = True
+        job.save(update_fields=["result"])
+        before = self.row(track)
+        self.assertEqual(self.post(track, {"action": "repair"}).status_code, 202)
+        self.worker()
+        self.approve(track)
+        self.worker()
+        self.assertEqual(self.op(track)["state"], "completed", self.op(track))
+        return before, self.row(track)
+
+    def assert_markers_kept(self, before, after):
+        for name in cue_markers.MARKERS:
+            self.assertEqual(after[name], before[name], name)
+            protection = cue_markers.protection_of(name, before)
+            if name == "cue_in_seconds" and not before["waveform_path"]:       # by the authority's rule its default 0 counts as set
+                protection = cue_markers.LEGACY                               # from the first waveform on
+            self.assertEqual(cue_markers.protection_of(name, after), protection, name)
+        self.assertEqual(after["cue_marker_state"], before["cue_marker_state"])
+
+    def test_a_historical_marker_at_exactly_zero_is_a_marker(self):
+        """Hook In at 0.000 and nothing else, with and without a waveform: a position, protected like any historical value."""
+        for waveform in (True, False):
+            with self.subTest(waveform=waveform):
+                before, after = self.repaired_with(f"zero{waveform}.flac", waveform, hook_in_seconds=0.0)
+                self.assertEqual(cue_markers.protection_of("hook_in_seconds", before), cue_markers.LEGACY)
+                self.assertEqual(after["hook_in_seconds"], 0.0)
+                self.assert_markers_kept(before, after)
+
+    def test_cue_in_at_zero_of_an_analyzed_track_is_a_marker(self):
+        before, after = self.repaired_with("analyzed.flac")
+        self.assertTrue(before["waveform_path"])
+        self.assertEqual(cue_markers.protection_of("cue_in_seconds", before), cue_markers.LEGACY)
+        self.assert_markers_kept(before, after)
+
+    def test_the_default_cue_in_of_a_never_analyzed_track_is_none(self):
+        before, after = self.repaired_with("never.flac", waveform=False)
+        self.assertEqual(cue_markers.protection_of("cue_in_seconds", before), cue_markers.UNSET)
+        self.assertIsNotNone(after["next_start_seconds"])
+
     def test_historical_cue_points_without_next_start_stay_as_they_are(self):
         """A Track from before the marker records: some values, no Next Start, no state. Unset is a decision there, too."""
         for values in ({"cue_in_seconds": 0.5, "intro_until_seconds": 2.0, "hook_in_seconds": 3.0}, {"cue_out_seconds": 8.0}):

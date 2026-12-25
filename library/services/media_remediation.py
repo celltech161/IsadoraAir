@@ -702,8 +702,9 @@ class _Swap:
             values["duration_seconds"] = length
         Track.objects.filter(pk=track.pk).update(updated_at=now, **values)
         # The same audio keeps every cue point, set or not, also those from before the marker records. Only a Track without
-        # any, which was never analyzed, gets its first ones. (Cue In is 0 until something sets it.)
-        keep = self.identical and bool(track.cue_marker_state or any(getattr(track, name) for name in cue_markers.MARKERS))
+        # any gets its first ones. What counts as one, also at 0 seconds, is the marker authority's rule.
+        row = {name: getattr(track, name) for name in (*cue_markers.PROTECTED_COLUMNS, "waveform_path")}
+        keep = self.identical and bool(track.cue_marker_state or any(cue_markers.meaningful(name, row) for name in cue_markers.MARKERS))
         if self.identical:
             cue_markers.rename_audio(track.pk, {audio_identity.RANGE_PREFIX + revision}, revision)
         settings = AnalysisConfig.load()

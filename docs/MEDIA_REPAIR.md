@@ -32,8 +32,9 @@ history, Ready to Air, a hold. A replacement's own tags are shown, not used; the
 | **identical** (every repair; a replacement proven equal sample by sample) | all eight stay, with their protection | stays |
 | **other, or not provable** | automatic ones are calculated again. Protected ones keep their value and are marked for review. An automatic Cue Out of the old audio is gone, and a protected one is not used on air until approved again | ends |
 
-"All eight" includes those that are not set, also on an older Track with only some cue points and no record of who set them. Only a Track
-without any cue point, which was never analyzed, gets its first automatic ones from a repair.
+"All eight" includes those that are not set, also on an older Track with only some cue points and no record of who set them. A cue point
+at exactly 0 seconds counts, too. Only a Track without any, or with just the Cue In of 0 that every Track has before its first analysis,
+gets its first automatic ones from a repair.
 
 If a kept cue point does not fit the new audio, for example beyond its end, nothing is applied and the reason is shown. Change or unlock
 that cue point, then apply again.
@@ -46,7 +47,7 @@ the engine cannot say. A place later in the hour is no obstacle. A deck that alr
 
 ## The original
 
-The replaced file is kept privately for at least 90 days, and after that until somebody deletes it: Django Admin, *Media remediations*,
+The replaced file is kept privately for at least 90 days, and after that until somebody deletes it: Django Admin, *Media repairs and replacements*,
 which shows each original with its Track, operation, checksum, operator and date, and the space all of them use. Nothing is deleted by
 age or size. **Prepare to put it back** (Track Detail, technical details) uses an original as a new replacement, with the same checks.
 First its size and SHA-256 are compared with the record, on the bytes that are copied. A file that is not the one put away is refused and the

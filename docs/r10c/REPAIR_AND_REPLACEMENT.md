@@ -106,7 +106,7 @@ and a Gunicorn restart. Until then the Media review list shows suspect imports.
 
 After a numbered release is installed. KOGR first, off air, with a generated or spare file in a Track that is not Ready to Air.
 
-1. **Media remediations** opens in Django Admin and shows 0 originals. **Media Review and Admission** says *Report only*, On Hold follows *Automatic skip*.
+1. **Media repairs and replacements** opens in Django Admin and shows 0 originals. **Media Review and Admission** says *Report only*, On Hold follows *Automatic skip*.
 2. Replace the file. Leave the page while it is prepared and come back. Discard. The Track is unchanged.
 3. Replace it again, listen, apply. Title, categories and Ready to Air are as before, the waveform is new, one original is listed.
 4. Put the original back.
