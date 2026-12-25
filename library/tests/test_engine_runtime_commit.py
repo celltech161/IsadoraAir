@@ -54,6 +54,7 @@ def make_minimal_stand_in():
     obj._remote_dj_gate_open = lambda: False
     obj._fx_fires_state = lambda: []
     obj._compute_queue_eta_state = lambda snapshot: []
+    obj._held_preview = lambda queue: []
     obj._runtime_commit = None
     return obj
 
