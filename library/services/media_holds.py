@@ -58,11 +58,13 @@ def keep_unapproved(track_id, using=None) -> bool:
     return True
 
 
-def keep_all_unapproved(using=None) -> None:
-    """The same after a write to a set of Tracks."""
+def lock_for_approval(tracks) -> tuple[set, set]:
+    """Before a write to a set of Tracks that may switch Ready to Air on, in the same transaction: lock exactly those rows, in
+    the order of their keys, then read which of them are held. ``(ids, held)``. A decision takes the same lock, so none about
+    these Tracks can be made until the write is committed, and one that was just being made is seen. No other Track is
+    locked or read."""
     from library.models import Track
 
-    rows = Track._base_manager.using(using).filter(ready2air=True)
-    ids = list(rows.filter(pk__in=current(using).values("track_id")).values_list("pk", flat=True))
-    if ids:
-        rows.filter(pk__in=ids).update(ready2air=False)
+    rows = Track._base_manager.using(tracks.db).filter(pk__in=tracks.order_by().values("pk"))
+    ids = set(rows.select_for_update(of=("self",)).order_by("pk").values_list("pk", flat=True))
+    return ids, set(current(tracks.db).filter(track_id__in=ids).values_list("track_id", flat=True)) if ids else set()

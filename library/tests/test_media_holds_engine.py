@@ -5,6 +5,7 @@ real database (docs/MEDIA_REVIEW.md, docs/RANGE_ANALYSIS.md). All audio is gener
 import tempfile
 import threading
 import time
+from datetime import date, timedelta
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -13,6 +14,7 @@ import gi
 from django.core.management import call_command
 from django.db import connection, connections, transaction
 from django.test import SimpleTestCase, TransactionTestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 gi.require_version("Gst", "1.0")
@@ -21,7 +23,7 @@ from gi.repository import Gst                                                   
 import library.services.engine as eng_module                                     # noqa: E402
 from library.models import (Category, CategoryKind, FXCart, LogItem, MediaReview, PlayEvent,  # noqa: E402
                             PlayEventSegment, PlaylistLog, Track, TrackAnalysisJob)
-from library.services import cue_markers, media_holds, playout_end, waveform_cache               # noqa: E402
+from library.services import cue_markers, media_holds, playout_end, queue_replace, waveform_cache  # noqa: E402
 from library.services.engine import PlaybackEngine                               # noqa: E402
 from library.tests import media_integrity_fixtures as fixtures                   # noqa: E402
 from library.tests._vt_b0_lab import GLib, Lab, pump, wait_until                 # noqa: E402
@@ -243,6 +245,53 @@ class HoldAndQueueOnDecks(_Pipeline, Station, TransactionTestCase):
         self.assertEqual(handed_over[0], handed_over[1])
         self.assertEqual([self.played(self.rows[n]) for n in (1, 3)], [self.NEVER, self.NEVER])
 
+    def test_urgent_insertion_takes_one_that_is_not_held(self):
+        songs = self.songs(4)
+        urgent = Category.objects.create(code="UrgentPA", name="Urgent", kind=self.category.kind)
+        Track.objects.filter(pk__in=[t.pk for t in songs[2:]]).update(category=urgent)
+        candidates = list(Track.objects.filter(category=urgent))
+        engine, retries = self.lab(songs[:2]), []
+        engine._urgent_retry_counts = {}
+        self.start()
+        with patch.object(engine, "_schedule_urgent_retry", side_effect=lambda code, exc: retries.append(str(exc))):
+            hold(candidates[0])                                          # the one it would take first
+            Track._base_manager.filter(pk=candidates[0].pk).update(ready2air=True)          # and an r0184 left it ready
+            engine._insert_urgent_next("UrgentPA")
+            self.assertEqual(retries, [])
+            row, = LogItem.objects.filter(category=urgent)
+            self.assertEqual(row.track_id, candidates[1].pk)
+            hold(candidates[1])                                          # all: nothing is inserted, the bounded retry has it
+            before = list(LogItem.objects.values_list("pk", flat=True))
+            engine._insert_urgent_next("UrgentPA")
+            self.assertEqual((list(LogItem.objects.values_list("pk", flat=True)), len(retries)), (before, 1))
+        self.finish()
+        self.assertEqual(self.opened, self.ids(0, 1))                    # the inserted one was held before it was loaded
+        self.assertEqual(self.played(row), self.NEVER)
+
+    def test_held_rows_are_offered_for_a_swap_and_nothing_else(self):
+        songs = self.songs(5)
+        for n in (1, 2, 4):
+            hold(songs[n])
+        engine = self.lab(songs)
+        engine._start_next_track(slot="A")
+        with CaptureQueriesContext(connection) as queries:
+            queue = engine._compute_queue_eta_state(engine.decks)
+            held = engine._held_preview(queue)
+        self.assertEqual([q for q in queries.captured_queries if "library_mediareview" in q["sql"]], [])
+        self.assertEqual([row["item_id"] for row in queue], self.ids(3))
+        self.assertEqual([(row["item_id"], row["track_id"], row["before"]) for row in held],
+                         [(self.rows[1].id, songs[1].pk, self.rows[3].id), (self.rows[2].id, songs[2].pk, self.rows[3].id),
+                          (self.rows[4].id, songs[4].pk, None)])
+        state = {"timestamp": time.time(), "engine_session_id": "e", "state_revision": {"instance": "e", "seq": 1},
+                 "log_id": engine.current_log.id, "decks": {"A": {"log_item_id": self.rows[0].id}}, "queue": queue,
+                 "held_queue": held}
+        LogItem.objects.filter(pk=self.rows[1].pk).update(category=self.category)
+        outcome = queue_replace.replace_upcoming_item(item_id=self.rows[1].id, expected_track_id=songs[1].pk,
+                                                      track_id=songs[3].pk, engine_instance="e", state=state)
+        self.assertTrue(outcome.ok, outcome)
+        self.finish()
+        self.assertEqual(self.opened, self.ids(0, 1, 3))                 # in its place, without waiting for a reload
+
     def test_operator_and_alert_items_are_checked_too(self):
         songs = self.songs(3)
         engine = self.lab(songs)
@@ -286,8 +335,103 @@ class HoldAndQueueOnDecks(_Pipeline, Station, TransactionTestCase):
         self.assertEqual(len([e for e in self.events if e["title"].startswith("FX cart not played")]), 2)
 
 
+class HoldAndRetryOnDecks(_Pipeline, Station, TransactionTestCase):
+    songs, skips = HoldOnDecks.songs, HoldOnDecks.skips
+
+    def test_the_first_audio_retry_of_an_opened_occurrence_goes_on(self):
+        """The file was opened and gave no audio in time. A hold made meanwhile, and seen by the queue, does not take the
+        one retry away; the next occurrence of the Track is passed over."""
+        songs = self.songs(2)
+        engine = self.lab([songs[0], songs[1], songs[0]])
+        real, late = engine._schedule_occurrence_air_start_from_probe, []
+        engine._schedule_occurrence_air_start_from_probe = lambda deck, *a: late.append(deck)       # no audio yet
+        with engine._first_audio_unattended():
+            self.start()
+        first = engine.decks["A"]
+        self.assertEqual(first.first_audio_attempt, 1)
+        hold(songs[0])
+        engine._mark_holds(engine.log_items)
+        self.assertEqual([item.media_hold for item in engine.log_items], [False, False, True])
+        engine._schedule_occurrence_air_start_from_probe = real
+        engine._first_audio_deadline("A", first.generation, self.rows[0].id)
+        self.finish()
+        self.assertEqual(self.opened, self.ids(0, 0, 1))
+        self.assertEqual((self.played(self.rows[0])[:3], self.played(self.rows[2])), ((True, True, 1), self.NEVER))
+        self.assertNotIn("First-audio retry withdrawn", [event["title"] for event in self.events])
+
+
 class HoldRaces(_Pipeline, Station, TransactionTestCase):
     songs = HoldOnDecks.songs
+
+    def together(self, *calls):
+        def run(call):
+            try:
+                barrier.wait(10)
+                call()
+            finally:
+                connection.close()
+        barrier = threading.Barrier(len(calls))
+        threads = [threading.Thread(target=run, args=(call,)) for call in calls]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(20)
+            self.assertFalse(thread.is_alive())
+
+    def deciding(self, track, how):
+        def call():
+            with transaction.atomic():                                  # as media_review.decide does
+                Track.objects.select_for_update().get(pk=track.pk)
+                how(track)
+        return call
+
+    def test_a_release_is_never_overwritten_by_an_approval(self):
+        """Not of other Tracks, and not of the same one: whichever is first, the released Track stays ready."""
+        track, other = self.songs(2)
+        for n in range(24):
+            hold(track)
+            if n % 2:
+                Track._base_manager.filter(pk=track.pk).update(ready2air=True)            # left so by an r0184 process
+            rows = Track.objects.filter(pk__in=[other.pk] if n % 4 < 2 else [other.pk, track.pk])
+            self.together(self.deciding(track, release), lambda: rows.update(ready2air=True))
+            self.assertEqual(set(Track.objects.filter(pk__in=[track.pk, other.pk]).values_list("ready2air", flat=True)), {True})
+
+    def test_an_approval_does_not_wait_for_a_decision_about_another_track(self):
+        track, other = self.songs(2)
+        hold(track)
+        Track._base_manager.filter(pk=track.pk).update(ready2air=True)
+        ready, go = threading.Event(), threading.Event()
+
+        def undecided():
+            try:
+                with transaction.atomic():
+                    Track.objects.select_for_update().get(pk=track.pk)
+                    release(track)
+                    ready.set()
+                    go.wait(10)
+            finally:
+                connection.close()
+        thread = threading.Thread(target=undecided)
+        thread.start()
+        self.addCleanup(thread.join, 10)
+        self.addCleanup(go.set)
+        self.assertTrue(ready.wait(10))
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute("SET LOCAL lock_timeout = '500ms'")
+            self.assertEqual(Track.objects.filter(pk=other.pk).update(ready2air=True), 1)
+        go.set()
+        thread.join(10)
+        self.assertTrue(Track.objects.get(pk=track.pk).ready2air)
+
+    def test_a_hold_during_an_approval_of_many_wins(self):
+        tracks = self.songs(6)
+        for _ in range(10):
+            MediaReview.objects.all().delete()
+            Track._base_manager.update(ready2air=False)
+            self.together(self.deciding(tracks[3], hold),
+                          lambda: Track.objects.filter(pk__in=[t.pk for t in tracks]).update(ready2air=True))
+            self.assertEqual([Track.objects.get(pk=t.pk).ready2air for t in tracks], [n != 3 for n in range(6)])
 
     def claim(self, item):
         return self.engine._claim_playback_occurrence(item)
@@ -356,6 +500,33 @@ class HoldRaces(_Pipeline, Station, TransactionTestCase):
 
 
 class HoldAtStartup(RestartResumeFixture):
+    def yesterday(self, *held):
+        """00:30 the next day, no log of its own; yesterday's last hour has one aired row and two to come."""
+        PlaylistLog.objects.all().delete()
+        self.log = PlaylistLog.objects.create(date=date(2026, 9, 30), hour=23, status="approved")
+        now = timezone.make_aware(timezone.datetime(2026, 10, 1, 0, 30))
+        self.make_item(0, self.track_n, played_at=now - timedelta(hours=1), scheduled_time=now - timedelta(hours=1))
+        rows = [self.make_item(n, track, played_at=None, scheduled_time=now - timedelta(minutes=50 - n))
+                for n, track in ((1, self.track_n), (2, self.track_next))]
+        for track in held:
+            hold(track)
+        engine = self.engine()
+        for name in ("_mark_holds", "_queue_row_playable", "_report_held_occurrence", "_pass_over_held",
+                     "_prior_date_startup_continuation", "_load_log_for"):
+            setattr(engine, name, getattr(PlaybackEngine, name).__get__(engine))
+        with patch.object(eng_module.timezone, "localtime", return_value=now):
+            engine._load_current_hour_log()
+        return engine, rows
+
+    def test_yesterdays_queue_goes_on_past_a_held_row(self):
+        engine, rows = self.yesterday(self.track_n)
+        self.assertEqual(engine.current_log, self.log)
+        self.assertEqual([item for item, _ in self.start_tracks(engine, 1)], [rows[1].id])
+
+    def test_yesterdays_queue_of_held_rows_only_is_not_taken_up(self):
+        engine, _rows = self.yesterday(self.track_n, self.track_next)
+        self.assertIsNone(engine.current_log)
+
     def test_an_interrupted_track_that_is_held_is_not_resumed(self):
         self.write_resume_state(queue_log=self.log, queue_resume_cursor=1, queue_resume_next_id=self.item_next.id)
         hold(self.track_n)

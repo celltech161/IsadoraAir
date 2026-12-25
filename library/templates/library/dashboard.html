@@ -1081,6 +1081,8 @@
     overflow-y: auto;
   }
   table.queue-table.qt-history th { position: sticky; top: 0; z-index: 1; }
+  table.queue-table tr.qt-held td { opacity: 0.6; font-style: italic; }
+  table.queue-table tr.qt-held td.qt-swap-cell { opacity: 1; }
   table.queue-table tr.qt-played td {
     background-image: linear-gradient(rgba(0, 0, 0, var(--played-item-darkening)), rgba(0, 0, 0, var(--played-item-darkening)));
     color: #e5e7eb;
@@ -5802,12 +5804,23 @@ function buildQueueRows(data) {
       });
     });
   }
-  queue.forEach(q => rows.push({
-    state: 'upcoming', itemId: q.item_id, trackId: q.track_id, artist: q.artist, title: q.title,
-    category: q.category, fillColor: q.fill_color, duration: q.duration,
-    isDedicationAnnouncement: q.is_dedication_announcement === true,
-    intro: q.intro_until_seconds, timeText: fmtEtaClock(data.timestamp, q.eta_seconds),
+  // Rows on hold are not in the queue: they will be passed over. Shown where they stand, only to be swapped.
+  const held = data.held_queue || [];
+  const addHeld = before => held.filter(q => q.before === before).forEach(q => rows.push({
+    state: 'held', itemId: q.item_id, trackId: q.track_id, artist: q.artist, title: q.title,
+    category: q.category, fillColor: null, duration: q.duration, isDedicationAnnouncement: false,
+    intro: q.intro_until_seconds, timeText: 'On hold',
   }));
+  queue.forEach(q => {
+    addHeld(q.item_id);
+    rows.push({
+      state: 'upcoming', itemId: q.item_id, trackId: q.track_id, artist: q.artist, title: q.title,
+      category: q.category, fillColor: q.fill_color, duration: q.duration,
+      isDedicationAnnouncement: q.is_dedication_announcement === true,
+      intro: q.intro_until_seconds, timeText: fmtEtaClock(data.timestamp, q.eta_seconds),
+    });
+  });
+  addHeld(null);
   return rows;
 }
 
@@ -5872,6 +5885,7 @@ function renderQueue(data) {
     const upcoming = r.state === 'upcoming';
     const cls = r.state === 'played' ? ' class="qt-played"'
       : r.state === 'current' ? ' class="qt-current" aria-current="true"'
+      : r.state === 'held' ? ' class="qt-held" title="On hold for repair or replacement: it will be passed over. Swap it to fill its place."'
       : r.state === 'ondeck' ? ' class="qt-ondeck"' : '';
     return `
     <tr${cls} data-item-id="${r.itemId}" data-row-state="${r.state}"${upcoming ? ' data-queue-row="1"' : ''} style="background-color: ${r.fillColor || 'transparent'};">
@@ -5879,7 +5893,7 @@ function renderQueue(data) {
         : r.state === 'current' ? `<td class="qt-pos"><span class="qt-playing-icon" role="img" aria-label="Currently playing" title="Currently playing">${ICON_PLAY}</span></td>`
         : '<td class="qt-pos"></td>'}
       <td class="qt-act qt-next-cell">${upcoming ? `<button type="button" class="qt-next-btn" title="Play this next" aria-label="Play this next" onclick="event.stopPropagation(); setNext(${r.itemId})">NEXT<span class="qt-next-badge" aria-hidden="true">${ICON_NEXT}</span></button>` : ''}</td>
-      <td class="qt-act qt-swap-cell">${upcoming ? swapButtonHtml(r) : ''}</td>
+      <td class="qt-act qt-swap-cell">${upcoming || r.state === 'held' ? swapButtonHtml(r) : ''}</td>
       <td class="qt-num">${i + 1}</td>
       <td>${artistCell}</td>
       <td>${titleCell}</td>
@@ -6168,9 +6182,13 @@ function swapRender() {
   }
 }
 
+function swappableRow(data, itemId) {
+  return [...(data.queue || []), ...(data.held_queue || [])].find(q => q.item_id === itemId);
+}
+
 function openSwapDialog(itemId) {
   if (!CAN_QUEUE_SWAP || connectionStale || !lastQueueData) return;
-  const row = (lastQueueData.queue || []).find(q => q.item_id === itemId);
+  const row = swappableRow(lastQueueData, itemId);
   const engineInstance = startNextInstance(lastQueueData);
   if (!row || !engineInstance) return;
   swapCtx = Object.freeze({
@@ -6227,7 +6245,7 @@ function swapBackToSearch() {
 // from the same engine. Otherwise nothing can be committed from this dialog.
 function swapSyncWithQueue(data) {
   if (!swapCtx || swapSubmitting) return;
-  const row = (data.queue || []).find(q => q.item_id === swapCtx.itemId);
+  const row = swappableRow(data, swapCtx.itemId);
   let why = null;
   if (startNextInstance(data) !== swapCtx.engineInstance) why = 'The engine restarted; this row can no longer be swapped.';
   else if (!row) why = 'This track is no longer upcoming (it may have started or been removed).';

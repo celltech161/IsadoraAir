@@ -12,7 +12,8 @@ Authority. A stale browser display is never sufficient. The caller states the oc
 the track it showed, the engine instance it was talking to) and every part is re-checked here:
 
 1. the engine's own published state must be fresh, from that same engine instance, list the item in its
-   live upcoming queue and not hold it on a deck;
+   live upcoming queue (or beside it, as a row it will pass over for an operator's hold) and not hold it on a
+   deck;
 2. under row locks taken in the same order as Web Requests and live fill (PlaylistLog, then LogItem,
    bounded lock wait), the occurrence must be unplayed and unclaimed (``playback_claimed_at`` is the
    engine's one-way commitment taken before any deck opens), in an approved log, a music slot of an
@@ -181,7 +182,7 @@ def replace_upcoming_item(*, item_id, expected_track_id, track_id, engine_instan
         return ReplaceOutcome(False, "engine_changed")
     if any(deck and deck.get("log_item_id") == item_id for deck in (state.get("decks") or {}).values()):
         return ReplaceOutcome(False, "on_deck")
-    if not any(entry.get("item_id") == item_id for entry in state.get("queue") or []):
+    if not any(entry.get("item_id") == item_id for name in ("queue", "held_queue") for entry in state.get(name) or []):
         return ReplaceOutcome(False, "not_upcoming")
 
     track = Track.objects.select_related("artist", "category", "category__kind").filter(pk=track_id).first()

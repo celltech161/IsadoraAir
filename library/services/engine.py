@@ -7509,8 +7509,10 @@ class PlaybackEngine(FadeToStopTransport):
         do not need it: their rows come with the mark (media_holds.with_marks)."""
         try:
             held = media_holds.held_among(getattr(item, "track_id", None) for item in items)
+            opened = self.__dict__.get("_opened_occurrences", ())
             for item in items:
-                item.media_hold = getattr(item, "track_id", None) in held
+                track_id = getattr(item, "track_id", None)
+                item.media_hold = track_id in held and (item.id, track_id) not in opened      # a retry stays allowed
         except Exception as exc:  # noqa: BLE001 -- advisory; the claim decides
             print(f"  Holds could not be read for the queue (non-fatal): {exc!r}")
         return items
@@ -7533,9 +7535,10 @@ class PlaybackEngine(FadeToStopTransport):
         except Exception as exc:  # noqa: BLE001 -- keep what was read last
             print(f"  Holds could not be read again: {exc!r}")
             return False, reason
+        opened = self.__dict__.get("_opened_occurrences", ())
         for row in items:
             if row.id in tracks:
-                row.media_hold = tracks[row.id] in held
+                row.media_hold = tracks[row.id] in held and (row.id, tracks[row.id]) not in opened
         self._holds_confirmed = (time.monotonic(), {row.id for row in items if row.media_hold})
         return _log_item_playable(item)
 
@@ -7608,6 +7611,32 @@ class PlaybackEngine(FadeToStopTransport):
             and not self._occurrence_handed_out(it)
             and _log_item_playable(it)[0]
         ]
+
+    def _held_preview(self, queue):
+        """The rows of the live queue that will be passed over for a hold, so that an operator can swap them (published
+        apart from ``queue``, which has only what will play). ``before``: the row of ``queue`` it stands before. From
+        the marks already read: no query and no file."""
+        items = self.log_items[self._queue_cursor:]
+        if not items:
+            peek = self._peek_next_hour()
+            items = peek[1] if peek else []
+        if not any(getattr(item, "media_hold", False) is True for item in items):
+            return []
+        playable, before, rows = {row["item_id"] for row in queue}, None, []
+        for item in reversed(items):
+            if item.id in playable:
+                before = item.id
+            elif (getattr(item, "media_hold", False) is True and item.track is not None and item.played_at is None
+                    and item.playback_claimed_at is None and not self._is_poison_guarded(item)
+                    and not self._occurrence_handed_out(item)):
+                track = item.track
+                rows.append({
+                    "item_id": item.id, "track_id": track.id, "title": track.title,
+                    "artist": track.artist.name if track.artist else "", "duration": track.duration_seconds or 0,
+                    "category": track.category.code if track.category else "",
+                    "fill_color": track.category.kind.fill_color if track.category else None,
+                    "intro_until_seconds": track.intro_until_seconds, "before": before})
+        return rows[::-1]
 
     def _start_next_track(self, slot=None):
         """Load the next queued item into `slot` (or whichever slot is
@@ -20943,6 +20972,7 @@ class PlaybackEngine(FadeToStopTransport):
             # follow-up) and why the current-deck and future-queue
             # offsets use deliberately different formulas.
             queue = self._compute_queue_eta_state(snapshot)
+            held_queue = self._held_preview(queue)
             queue_resume_cursor, queue_resume_next_id = self._queue_resume_context(
                 snapshot, decks_out
             )
@@ -20972,6 +21002,7 @@ class PlaybackEngine(FadeToStopTransport):
                     decks_out, captured_at=captured_at, transport=transport
                 ),
                 "queue": queue,
+                "held_queue": held_queue,
                 "queue_cursor": self._queue_cursor,
                 # Restart-only queue identity (see _queue_resume_context):
                 # ``log_id`` above is the ACTIVE QUEUE's log, which can be

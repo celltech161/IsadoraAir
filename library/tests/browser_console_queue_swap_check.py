@@ -286,6 +286,38 @@ def search_and_choose(p, text="Rock", index=0):
     p.page.locator("#swapResults .qir-btn").nth(index).click()
 
 
+def scenario_held_rows(browser, html, page_name="console", path="/"):
+    """Rows on hold: shown where they stand, with Swap only, never part of the queue."""
+    engine = Engine()
+    engine.queue = [item(904, "Upcoming One", 60), item(906, "Upcoming Three", 540)]
+    held = [{**item(n, f"Held {n}", None), "before": before} for n, before in ((905, 906), (907, None))]
+    engine.committed = {n: n + 1000 for n in (904, 905, 906, 907)}
+    status = engine.status
+    engine.status = lambda: {**status(), "held_queue": held}
+    p = Page(browser, html, engine, path=path)
+    p.page.wait_for_function("document.querySelectorAll('#queueList tr[data-row-state]').length === 4", timeout=8000)
+    states = p.js("""[...document.querySelectorAll('#queueList tr[data-item-id]')].map(tr => [tr.dataset.itemId,
+        tr.dataset.rowState, !!tr.querySelector('.qt-next-btn'), !!tr.querySelector('.qt-swap-btn'),
+        !!tr.querySelector('.qt-drag-handle'), tr.querySelector('.qt-time').textContent === 'On hold', tr.children.length])""")
+    check(f"{page_name}: held rows stand in place and offer Swap only", states == [
+        ["904", "upcoming", True, True, True, False, 10], ["905", "held", False, True, False, True, 10],
+        ["906", "upcoming", True, True, True, False, 10], ["907", "held", False, True, False, True, 10]], states)
+    check(f"{page_name}: held rows are not in the order a drag sends", p.js("queueItemIds") == [904, 906])
+    check(f"{page_name}: a held row is not shown as Up Next",
+          "Held" not in p.js("[...document.querySelectorAll('.deck')].map(d => d.textContent).join(' ')"))
+    open_swap(p, 905)
+    p.page.wait_for_timeout(1500)                                       # a poll: the dialog stays usable
+    search_and_choose(p, "Rock", 0)
+    airtime_text(p)
+    p.page.click("#swapConfirm")
+    p.page.wait_for_function("!document.getElementById('swapDialog').open", timeout=3000)
+    sent = [b for path_, b in engine.posts if path_.endswith("/replace/")]
+    check(f"{page_name}: Swap of a held row sends the row and its track",
+          sent == [{"item_id": 905, "expected_track_id": 1905, "track_id": 7000, "engine_instance": "eng-1"}], sent)
+    check(f"{page_name}: no page errors", not p.errors, p.errors)
+    p.close()
+
+
 def scenario_swap_dialog(browser, html):
     engine = Engine()
     p = Page(browser, html, engine)
@@ -625,6 +657,7 @@ def main():
         browser = pw.chromium.launch()
         for scenario, html in ((scenario_layout, console), (scenario_layout_remote_dj, rdj),
                                (scenario_row_states, history), (scenario_empty_queue, console),
+                               (scenario_held_rows, console),
                                (scenario_swap_dialog, console), (scenario_swap_guards, console),
                                (scenario_swap_airtime, console), (scenario_swap_unknown_outcome, console),
                                (scenario_swap_unavailable_on_remote_dj, rdj)):

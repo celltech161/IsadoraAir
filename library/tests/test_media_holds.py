@@ -1,8 +1,8 @@
 """An operator's hold keeps a Track off the air (docs/MEDIA_REVIEW.md): choosing, approving, inserting.
 
 The engine's side, with real decks, is in ``test_media_holds_engine``. Generated files in temporary directories only."""
-import inspect
 import json
+import re
 import tempfile
 import time
 from dataclasses import replace
@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
-from django.db import connection
+from django.db import connection, models
 from django.test import Client, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -130,6 +130,41 @@ class ApprovalTests(Songs, TestCase):
             row = Track.objects.get(pk=track.pk)
             row.save()
         self.assertFalse([q for q in queries.captured_queries if "library_mediareview" in q["sql"]])
+
+    def test_a_write_reaches_only_its_own_tracks(self):
+        """During the change from r0184 an older process can leave a held Track ready. The next write to other Tracks is no
+        occasion to decide about it (the claim refuses it anyway); the next approval of it is."""
+        left, other = self.song("left"), self.song("other")
+        hold(left)
+        models.QuerySet(Track).filter(pk=left.pk).update(ready2air=True)                  # r0184 wrote this
+        mine = Track.objects.filter(pk=other.pk)
+
+        def in_bulk():
+            row = mine.get()
+            row.ready2air = True
+            Track.objects.bulk_update([row], ["ready2air"])
+        for write in (lambda: mine.update(ready2air=True), in_bulk,
+                      lambda: Track.objects.update_or_create(filepath=other.filepath, defaults={"ready2air": True})):
+            with CaptureQueriesContext(connection) as queries:
+                write()
+            self.assertEqual((self.ready(left), self.ready(other)), (True, True))
+            written = [q["sql"] for q in queries.captured_queries if q["sql"].startswith(("UPDATE", "SELECT"))
+                       and '"library_track"' in q["sql"] and re.search(rf"(IN \(|= |, ){left.pk}\b", q["sql"])]
+            self.assertEqual(written, [])
+        self.assertEqual(media_holds.held_among([left.pk]), {left.pk})
+        self.assertEqual(Track.objects.filter(pk__in=[left.pk, other.pk]).update(ready2air=True), 2)
+        self.assertEqual((self.ready(left), self.ready(other)), (False, True))
+
+    def test_the_result_and_the_other_fields_of_a_mixed_write(self):
+        tracks = [self.song(f"t{n}") for n in range(4)]
+        for track in tracks[:2]:
+            hold(track)
+        rows = Track.objects.filter(pk__in=[t.pk for t in tracks])
+        rows.filter(pk=tracks[3].pk).update(ready2air=False)
+        self.assertEqual(rows.filter(ready2air=False).update(ready2air=True, title="New"), 3)
+        self.assertEqual(sorted(rows.values_list("title", "ready2air")),
+                         [("New", False), ("New", False), ("New", True), ("t2", True)])
+        self.assertEqual(rows.none().update(ready2air=True), 0)
 
     def test_an_accepted_or_only_suspect_track_is_not_touched(self):
         track = self.song("accepted")
@@ -256,8 +291,17 @@ class HourRefillTests(Songs, TestCase):
         self.assertAlmostEqual(engine._committed_future_runway_seconds(), 2 * 195.0, delta=1)
 
     def test_the_closing_block_is_not_anchored_on_one(self):
-        source = inspect.getsource(hour_refill_proposal)
-        self.assertIn('"closer_unplayable" if row.track_id is None or row.held else None', source)
+        nothing = hour_refill_proposal.RequestContext(frozenset(), frozenset(), frozenset())
+        block = [window.item(5, 60.0, kind="spot"), window.item(6, 10.0, kind="legal_id")]
+        on_deck = window.item(3, played=True)
+        for held in (None, 0, 1):
+            rows = [replace(row, held=n == held) for n, row in enumerate(block)]
+            snap = window.snapshot([window.item(1, played=True), window.item(2, played=True), on_deck, window.item(4, 290.0),
+                                    *rows], 3, [window.deck(on_deck, 10)])
+            placement = hour_refill_proposal.assess_placement(snap, nothing)
+            self.assertEqual((placement.mode, placement.anchor_log_item_id, placement.reason),
+                             ("insert_before", 5, "protected_closing_block") if held is None
+                             else (None, 5, "closer_unplayable"))
 
 
 class OperatorTests(Songs, TestCase):

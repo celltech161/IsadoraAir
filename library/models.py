@@ -376,9 +376,14 @@ class TrackQuerySet(models.QuerySet):
         if kwargs.get("ready2air") is not None and kwargs["ready2air"] is not False:
             from library.services import media_holds
             with transaction.atomic(using=self.db):
-                written = self._update_claimed(kwargs)
-                media_holds.keep_all_unapproved(self.db)
-                return written
+                target = kwargs.get("filepath")
+                if isinstance(target, str) and target:
+                    _claim_source_paths([target], self.db)      # a path before any row, as everywhere
+                ids, held = media_holds.lock_for_approval(self)
+                if not held:
+                    return self.filter(pk__in=ids)._update_claimed(kwargs) if ids else 0
+                return sum(self.filter(pk__in=chosen)._update_claimed(values) for chosen, values in (
+                    (ids - held, kwargs), (held, {**kwargs, "ready2air": False})) if chosen)
         return self._update_claimed(kwargs)
 
     def _update_claimed(self, kwargs):
@@ -395,12 +400,7 @@ class TrackQuerySet(models.QuerySet):
         objs = list(objs)
         for _save, _update, bulk in TRACK_WRITE_GUARDS:
             bulk(objs, fields)
-        if "ready2air" in fields and any(obj.ready2air for obj in objs):
-            from library.services import media_holds
-            with transaction.atomic(using=self.db):
-                written = self._bulk_update_claimed(objs, fields, batch_size)
-                media_holds.keep_all_unapproved(self.db)
-                return written
+        # Django writes each batch through ``update``, which keeps the held ones of the batch off.
         return self._bulk_update_claimed(objs, fields, batch_size)
 
     def _bulk_update_claimed(self, objs, fields, batch_size):

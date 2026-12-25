@@ -25,6 +25,7 @@ from library.models import (
 from library.services import hour_refill_install as inst
 from library.services import hour_refill_projection as proj
 from library.services import hour_refill_proposal as svc
+from library.tests import test_media_holds as track_holds
 from library.tests.schedule_profile_helpers import ensure_schedule_profile_state
 from library.tests.test_hour_refill_proposal_2_27 import DAY, GENERATED, RefillFixtures, _NoQueries, at, stand_in
 from library.tests.test_schedule_minute_resolution_3_1c import make_row
@@ -236,6 +237,22 @@ class CoreInstallTests(InstallFixtures, TestCase):
         self.assertEqual(self.reload(engine), (ids, 3))
         restarted = self.engine(cursor=3, deck_index=2, deck_position=12.0)
         self.assertEqual([item.id for item in restarted.log_items], ids)
+
+    def test_a_held_row_in_the_closing_block_leaves_the_hour_as_it_is(self):
+        """Until the hold is released, or the row swapped: then the same hour is refilled before the block."""
+        engine = self.closer_engine()
+        self.track(300.0, self.recur), self.track(290.0, self.recur)
+        before = self.rows()
+        track_holds.hold(self.closer_legal.track)
+        engine._mark_holds(engine.log_items)
+        result = self.attempt(engine)
+        self.assertNotEqual(result.status, inst.STATUS_INSTALLED)
+        self.assertIn("closer_unplayable", str(result.as_dict()))
+        self.assertEqual(self.rows(), before)
+        track_holds.release(self.closer_legal.track)
+        engine._mark_holds(engine.log_items)
+        result = self.attempt(engine)
+        self.assertEqual((result.status, result.anchor_log_item_id), (inst.STATUS_INSTALLED, self.closer_psa.id), result.reasons)
 
     def test_insert_before_with_residual_psa(self):
         engine = self.closer_engine()
