@@ -2145,7 +2145,7 @@ function showIntegrity(check) {
   if (waiting) {
     lines.push(['', check.state === 'running' ? 'Checking the file…' : 'Waiting to be checked…', '']);
   } else if (check.state === 'done') {
-    if (!check.file_unchanged) lines.push(['', 'The file has changed since this check; check it again.', 'warn']);
+    if (!check.file_unchanged) lines.push(['', 'The file was changed or moved since this check, so it is not proven for the file as it is now. Click the status to verify it.', 'warn']);
     if (check.problem) lines.push(['', check.problem, 'warn']);
     check.answers.forEach(a => lines.push([a.label, a.text, a.tone]));
     if (check.notes.length) lines.push(['Also found', check.notes.join(' '), '']);

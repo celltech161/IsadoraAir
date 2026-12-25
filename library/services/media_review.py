@@ -65,9 +65,9 @@ ADVERSE = tuple(code for code, entry in FINDINGS.items() if entry[3])
 
 
 def _same(a, b) -> bool:
-    """For findings of the analyzer and the integrity check, as their own services compare: a rename keeps them. Not enough
-    for a decision or a playback check, which use the complete witness (``audio_identity.same_witness``): a file rewritten
-    in place can keep its size and get its modification time back, but not its change time."""
+    """For adverse findings of the analyzer and the integrity check: a rename keeps them. Not enough for a decision, a playback
+    check or anything good said of the file, which need the complete witness (``audio_identity.same_witness``): a file
+    rewritten in place can keep its size and get its modification time back, but not its change time."""
     return bool(a and b) and audio_identity.same_content_witness(a, b)
 
 
@@ -175,7 +175,8 @@ def findings(track, witness, *, flac=True, incidents=None, waveform=None) -> lis
 def _in_range(check, witness) -> bool:
     """Whether an integrity check verified the audio of this file, but not the file as a whole."""
     return bool(check and check.state == "done" and check.report.get("status") == media_integrity.INSPECTED
-                and check.report.get("method") == media_integrity.STRICT_RANGE and _same(check.source, witness))
+                and check.report.get("method") == media_integrity.STRICT_RANGE
+                and audio_identity.same_witness(check.source, witness))
 
 
 def _flac_answers(track, waveform=None):
@@ -220,8 +221,8 @@ def verifying(track) -> bool:
 
 def condition(track, witness, *, found=None, waveform=None) -> dict:
     """The technical findings in one word, for the status on Track Detail, with one sentence and one advice. It adds no
-    judgement of its own and knows nothing of an operator's decision. "Excellent" means that the file passed the strict
-    decoder and nothing adverse is known, not that the recording was complete when the file was made."""
+    judgement of its own and knows nothing of an operator's decision. "Excellent" means that exactly this file passed the
+    strict decoder and nothing adverse is known, not that the recording was complete when the file was made."""
     def said(status, summary="", action=""):
         return {"status": status, "label": CONDITIONS[status], "summary": summary, "action": action}
     if witness is None or witness["size"] == 0:
@@ -233,7 +234,14 @@ def condition(track, witness, *, found=None, waveform=None) -> dict:
     played, check = getattr(track, "playback_check", None), getattr(track, "integrity_check", None)
     plays = played is not None and played.state == "done" and played.outcome == "played" \
         and audio_identity.same_witness(played.source, witness)
+    strict = check is not None and check.state == "done" and check.report.get("status") == media_integrity.INSPECTED \
+        and check.report.get("strict") is True and audio_identity.same_witness(check.source, witness)
+
+    def answered(finding):                                   # by a later strict pass of exactly this file
+        return strict and (finding["at"] or "") < check.finished_at.isoformat()
     codes = {f["code"]: f for f in found if not f["outdated"]}
+    if "refused" in codes and answered(codes["refused"]) and not audio_identity.same_witness(track.analysis_job.source, witness):
+        del codes["refused"]                                 # not known to be about this file, e.g. repaired in place since
     if "flac_mismatch" in codes and (native_flac.current(track, waveform) or {}).get("samples") == native_flac.SHORTER:
         codes["flac_short"] = codes["flac_mismatch"]
     if plays and "playback_failed" in codes and (codes["playback_failed"]["at"] or "") < played.finished_at.isoformat():
@@ -241,7 +249,7 @@ def condition(track, witness, *, found=None, waveform=None) -> dict:
     for code, answer in _SAID.items():
         if code in codes:
             return said(*answer)
-    if any(f["open"] and f["outdated"] for f in found):
+    if any(f["open"] and f["outdated"] and not answered(f) for f in found):
         return said(NEEDS_REVIEW, "The file was changed or moved since a problem was found in it.",
                     "Click the status to verify the file as it is now.")
     if "range" in codes:
@@ -250,8 +258,6 @@ def condition(track, witness, *, found=None, waveform=None) -> dict:
         what = "Foreign metadata detected." if seen & _FOREIGN else "Data that is not audio was found in the file."
         return said(NEEDS_REVIEW, f"{what} The audio range was verified" + (" and plays normally." if plays else "."),
                     "" if plays else "Click the status to check playback too, or audition the Track.")
-    strict = check is not None and check.state == "done" and check.report.get("status") == media_integrity.INSPECTED \
-        and check.report.get("strict") is True and _same(check.source, witness)
     if waveform.trusted or strict:
         return said(EXCELLENT)
     return said(UNKNOWN)

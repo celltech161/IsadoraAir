@@ -197,6 +197,11 @@ class TrackDetailBrowserTests(ReviewBrowser):
         page.wait_for_function("document.getElementById('integrityDetails').textContent.includes('played the file to its end')")
         self.assertIn("Audio completeness: Complete", page.text_content("#integrityStatus"))
         self.assertEqual(Track.objects.filter(pk=track.pk).values().get(), before)
+        TrackPlaybackCheck.objects.update(outcome="inconclusive", detail="time limit")
+        page.reload()
+        self.pill(page, "Excellent")                                             # strict decoding is a separate answer
+        page.wait_for_function("document.getElementById('integrityDetails').textContent.includes("
+                               "'Playback was not verified: the check gave no answer about this file (time limit).')")
         Path(track.filepath).unlink()
         page.click("#integrityPill")
         page.get_by_text("nothing to verify").wait_for()

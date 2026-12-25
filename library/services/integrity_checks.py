@@ -224,5 +224,6 @@ def status(track) -> dict:
     if check.state == S.DONE:
         problem, answers, notes = describe(check.report)
         data |= {"problem": problem, "answers": answers, "notes": notes, "finished_at": check.finished_at.isoformat(),
-                 "file_unchanged": check.source is None or _same(check.source, audio_identity.stat_source(track.filepath))}
+                 "file_unchanged": check.source is None or audio_identity.same_witness(
+                     check.source, audio_identity.stat_source(track.filepath))}
     return data

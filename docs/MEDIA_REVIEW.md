@@ -62,6 +62,10 @@ says the same. That the audio is not managed by another part of the system is ch
 playback check has played it. A file of which only the audio inside is verified has no adverse finding and is not in the list, but can
 be accepted.
 
+**A file rewritten in place** with the same size and modification time keeps its adverse findings, but nothing good is said of it: a
+click on the status verifies it afresh. A strict pass of exactly the present file then answers earlier findings that are not known to
+be about it. A failed analysis stays in the details and in the Media review list until *Reanalyze Track*.
+
 ## Playing is not completeness
 
 Three separate things: the browser plays it (not every format), GStreamer plays it on request (*Check on-air playback* in the list, the Integrity status in Track Detail; in the background
@@ -73,7 +77,7 @@ The on-air check has three answers:
 |---|---|---|
 | Played | GStreamer reached the end of the file | none on the findings |
 | Refused | GStreamer twice reported an error of the file: no known format, wrong format, demultiplexing, decoding, no audio in it | the file cannot be accepted |
-| No answer | anything else: time limit, unreadable file, missing decoder or element, no memory, failed pipeline, or an error that does not name its cause | none; it never prevents an acceptance |
+| No answer ("Playback was not verified") | anything else: time limit, unreadable file, missing decoder or element, no memory, failed pipeline, or an error that does not name its cause | none; it never prevents an acceptance |
 
 ## What a hold does
 

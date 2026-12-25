@@ -179,7 +179,7 @@ class TrackDetailAnalysisTests(StaticLiveServerTestCase):
         self.assertIn("Damaged", page.inner_text("#integrityPill"))
         path.write_bytes(whole)
         page.reload()
-        shows("The file has changed since this check; check it again.")
+        shows("The file was changed or moved since this check")
         page.click("#integrityPill")
         shows("Waiting to be checked")
         self.assertIn("Analyzing", page.inner_text("#integrityPill"))

@@ -179,9 +179,10 @@ class MediaReviewPanel {
     const text = busy(p.state) ? 'Waiting for the background analyzer…' : p.state === 'none' ? 'Not checked.'
       : !p.file_unchanged && p.outcome !== 'inconclusive' ? 'The file was changed or moved since this check.'
       : {played: 'GStreamer, which plays audio on air, played the file to its end.', refused: 'GStreamer could not play the file.',
-         inconclusive: 'No answer'}[p.outcome] + (p.detail ? ` (${p.detail})` : '') + (p.outcome === 'inconclusive' ? '.' : '');
+         inconclusive: 'Playback was not verified: the check gave no answer about this file'}[p.outcome] +
+        (p.detail ? ` (${p.detail})` : '') + (p.outcome === 'inconclusive' ? '.' : '');
     this.parts.checks.replaceChildren(mrEl('h4', 'Playback'),
-      mrLine('On-air decoder', text, p.outcome === 'refused' && p.file_unchanged ? 'mr-error' : ''),
+      mrLine('On-air decoder', text, p.outcome === 'refused' && p.file_unchanged ? 'mr-error' : p.state === 'done' && p.outcome === 'inconclusive' ? 'mr-warn' : ''),
       ...(p.state === 'done' && p.finished_at ? [mrEl('p', `Checked ${mrWhen(p.finished_at)}.`, 'mr-muted')] : []), row,
       mrEl('p', 'Playing in the browser and playing on air are two different tests. Neither shows that the recording is complete.', 'mr-muted'));
   }

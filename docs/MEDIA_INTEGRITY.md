@@ -14,7 +14,7 @@ D4-P, after it has refused a file, analyzes the audio alone if the answer is `st
 
 | Status | When |
 |---|---|
-| Excellent | the whole file passed strict decoding and nothing adverse is known. Also a FLAC without a checksum. **Not** a proof that the recording was complete when the file was made |
+| Excellent | the whole file passed strict decoding and nothing adverse is known, both for exactly this file: same path, size, modification **and change time**, or a waveform proven to belong to it. Also a FLAC without a checksum. **Not** a proof that the recording was complete when the file was made |
 | Needs Review | only the audio inside the file is verified (foreign metadata, Lyrics3); incomplete last MP3 frame; FLAC checksum differs, or it holds more than it states; refused with unknown extent; a problem of the file before it was changed |
 | Damaged | audio missing or broken; a FLAC with fewer samples than it states; GStreamer refused it twice; it failed on air and has not played in a check since; missing or empty file |
 | Analyzing | an analysis or a check waits or runs |

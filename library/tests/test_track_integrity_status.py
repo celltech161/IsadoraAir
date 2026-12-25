@@ -270,6 +270,62 @@ class ConditionTests(_Status):
         self.played(track, "inconclusive")
         self.assertEqual(self.shown(track)[0], "excellent")
 
+    def rewritten(self, track, data):
+        """Other content in place, with the size and the modification time of before. Only the change time tells."""
+        path, before = Path(track.filepath), audio_identity.stat_source(track.filepath)
+        self.assertEqual(len(data), before["size"])
+        with path.open("r+b") as file:
+            file.write(data)
+        os.utime(path, ns=(before["mtime_ns"], before["mtime_ns"]))
+        after = audio_identity.stat_source(path)
+        self.assertTrue(audio_identity.same_content_witness(before, after))
+        self.assertFalse(audio_identity.same_witness(before, after))
+
+    def test_nothing_good_is_said_of_a_file_rewritten_with_the_same_size_and_time(self):
+        track = self.analyzed()
+        good = Path(track.filepath).read_bytes()
+        for method in (mi.STRICT_FILE, mi.STRICT_RANGE):
+            Path(track.filepath).write_bytes(good)
+            self.checked(track, method=method, strict=method == mi.STRICT_FILE)
+            self.assertTrue(self.status(track)["integrity"]["file_unchanged"])
+            self.rewritten(track, good[:len(good) // 2] + bytes(len(good) - len(good) // 2))
+            self.assertEqual(self.shown(track), ("unknown", "", ""))
+            self.assertFalse(self.status(track)["integrity"]["file_unchanged"])
+        self.verify(track)
+        with patch.object(media_health, "_gstreamer_decode", return_value=PLAYS):
+            self.run_worker()
+        self.assertIn(self.shown(track)[0], ("needs_review", "damaged"))
+        self.rewritten(track, good)                                                      # an adverse finding is not dropped
+        self.assertIn(self.shown(track)[0], ("needs_review", "damaged"))
+        self.verify(track)
+        with patch.object(media_health, "_gstreamer_decode", return_value=PLAYS):
+            self.run_worker()
+        self.assertEqual(self.shown(track), ("excellent", "", ""))
+
+    def test_a_file_repaired_after_its_analysis_failed_recovers_by_a_click(self):
+        for in_place in (True, False):
+            with self.subTest(in_place=in_place):
+                track = self.track(f"{in_place}.flac")
+                good = Path(track.filepath).read_bytes()
+                bad = good[:len(good) // 2] + bytes(len(good) - len(good) // 2)
+                Path(track.filepath).write_bytes(bad)
+                self.post(track)
+                self.run_worker()
+                self.assertEqual(self.job(track).state, "failed")
+                self.assertIn(self.shown(track)[0], ("needs_review", "damaged"))
+                if in_place:
+                    self.rewritten(track, good)
+                else:
+                    Path(track.filepath).write_bytes(good)
+                self.assertIn(self.shown(track)[0], ("needs_review", "damaged"))
+                self.verify(track)
+                with patch.object(media_health, "_gstreamer_decode", return_value=PLAYS):
+                    self.run_worker()
+                self.assertEqual((self.shown(track)[0], self.job(track).state), ("excellent", "failed"))
+                self.checked(track)
+                TrackAnalysisJob.objects.filter(track=track).update(source=audio_identity.stat_source(track.filepath))
+                self.assertEqual(self.shown(track)[0], "needs_review")                   # a refusal of exactly this file stands
+
     def test_a_flac_that_disagrees_with_itself(self):
         track = self.analyzed()
         wrong = [{"label": "Checksum", "text": "Mismatch", "tone": "warn"}]
