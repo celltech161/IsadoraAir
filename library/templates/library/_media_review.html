@@ -440,7 +440,8 @@ class MediaReviewPanel {
     originals.append(mrEl('summary', `Kept originals (${kept.length})`), ul);
     kept.forEach(o => {
       const li = mrEl('li', `${mrSize(o.size)}, replaced ${mrWhen(o.at)}, kept at least until ${new Date(o.retain_until).toLocaleDateString()}. `);
-      if (this.data.remediation.can_replace) li.append(mrButton('Prepare to put it back', b => { b.disabled = true; this.operate({action: 'original', operation: o.operation}); }));
+      if (o.missing) li.append(mrEl('span', 'It is missing or changed on the disk and cannot be put back.', 'mr-warn'));
+      else if (this.data.remediation.can_replace) li.append(mrButton('Prepare to put it back', b => { b.disabled = true; this.operate({action: 'original', operation: o.operation}); }));
       ul.append(li);
     });
     if (h.length < 2) { this.parts.history.replaceChildren(...(kept.length ? [originals] : [])); return; }

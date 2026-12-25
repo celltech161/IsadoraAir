@@ -29,7 +29,8 @@ outlive a deleted Track.
 2. Lock the path, then the Track, then the waveform, in the order every publisher uses.
 3. Ask again: operation still approved; same Track at the same path; file unchanged since the approval; same review or hold; not managed by another
    part; on no deck; the prepared file holds the audio that was verified.
-4. Journal and a hard link of the original, both synced to disk. From here no deck opens the path.
+4. A hard link of the original, then the journal. Contents, link, the original's folder and the folder above it are synced first. If that
+   fails, the links go and the waveform is bound to the unchanged file again. From the journal on no deck opens the path.
 5. Rename over the live file. A deck that has the old file open keeps it.
 6. One database transaction: audio facts, markers, waveform, analysis job, acceptance, operation `completed`, retention date, journal receipt.
 7. Remove the journal.
@@ -40,7 +41,10 @@ outlive a deleted Track.
 | 4 to 6 | old file, markers and waveform back; the operation waits again |
 | after 6 | completed; the original is kept |
 
-Tested with SIGKILL at five boundaries, with a failing database, disk, full disk and decoder.
+Every candidate and its folders are synced before the row that names it. The first step compares the staged copy with the SHA-256
+of the verified candidate, before any tag is written.
+
+Tested with the order of every sync, a failing sync at each step, a lost original and a lost candidate, SIGKILL at five boundaries, with a failing database, disk, full disk and decoder.
 
 **Identical** means equal PCM digest, rate and frame count, from a decode of each file. Without a current measurement of the old file it is
 "not proven" and handled as other audio. A repair is identical by its own proof.

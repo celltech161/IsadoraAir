@@ -125,6 +125,12 @@ Whether a finding also refuses is the station's choice in Django Admin, **Media 
 | **Report only** (default) | warning; it can be approved |
 | **Require review** | must be accepted as-is first. Bulk edit and Admin leave it out and name it |
 
+It covers every way to approve: Track Detail, Bulk edit, Django Admin's action, list and form, and *Release hold* with Ready to Air. What
+counts is the file the Track has after the edit. In Admin's form, a new Track or a new path is judged by what is known about that file: missing,
+empty or refused by the on-air decoder is not approved, an analysis that has not finished is a warning. Such a new file also ends an earlier
+approval if it cannot be played. A hold can always be released without Ready to Air. A Track that was Ready to Air before its hold goes back
+without a review only with the file it had then.
+
 *Require review* counts from the next approval on, without a restart. It only looks at the step from not ready to ready: no Track that is
 Ready to Air loses that, and none is held. With it on, a file that is missing, empty, without audio or refused by the on-air decoder cannot
 be approved at all, only replaced. An unfinished analysis, or a check without an answer, is a warning and no obstacle. Deliveries and

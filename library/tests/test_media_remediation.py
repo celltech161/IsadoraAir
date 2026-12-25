@@ -233,6 +233,33 @@ class RepairTests(_Remediation, TransactionTestCase):
         self.assertIsNotNone(self.row(track)["next_start_seconds"])
 
 
+    def test_historical_cue_points_without_next_start_stay_as_they_are(self):
+        """A Track from before the marker records: some values, no Next Start, no state. Unset is a decision there, too."""
+        for values in ({"cue_in_seconds": 0.5, "intro_until_seconds": 2.0, "hook_in_seconds": 3.0}, {"cue_out_seconds": 8.0}):
+            with self.subTest(values):
+                track = self.flac(f"old{len(values)}{next(iter(values))[:5]}{int(sum(values.values()))}.flac", seconds=9)
+                self.wrap(track)
+                with cue_markers._authorized():
+                    Track.objects.filter(pk=track.pk).update(cue_marker_state={}, **{**dict.fromkeys(cue_markers.MARKERS), "cue_in_seconds": 0, **values})
+                job = TrackAnalysisJob.objects.get(track_id=track.pk)          # analyzed, and no Next Start was found
+                job.result["no_next_start"] = True
+                job.save(update_fields=["result"])
+                before = self.row(track)
+                protection = {name: cue_markers.protection_of(name, before) for name in cue_markers.MARKERS}
+                self.assertEqual(self.post(track, {"action": "repair"}).status_code, 202)
+                self.worker()
+                self.approve(track)
+                for _ in range(2):                                            # nor does the next analyzer run
+                    self.worker()
+                self.assertEqual(self.op(track)["state"], "completed", self.op(track))
+                after = self.row(track)
+                self.assertEqual({n: after[n] for n in (*cue_markers.MARKERS, "cue_marker_state")},
+                                 {n: before[n] for n in (*cue_markers.MARKERS, "cue_marker_state")})
+                self.assertEqual({name: cue_markers.protection_of(name, after) for name in cue_markers.MARKERS}, protection)
+                self.assertEqual(self.op(track)["result"]["changed"], [])
+                self.assertTrue(waveform_cache.validate(Track.objects.get(pk=track.pk)).trusted)
+
+
 class ReplacementTests(_Remediation, TransactionTestCase):
     def scheduled(self, track):
         playlist = Playlist.objects.create(name="Kept")
@@ -511,6 +538,126 @@ class OriginalTests(_Remediation, TransactionTestCase):
         self.assertEqual(audio_identity.compute(track.filepath)["sha256"], sound)
         self.assertEqual(len(self.originals()), 2)
 
+    def kept(self, name="keep.flac"):
+        track = self.flac(name)
+        self.replaced(track, self.new("n-" + name))
+        return track, MediaRemediation.objects.get(track_id=track.pk)
+
+    def put_back(self, track, op):
+        return self.post(track, {"action": "original", "operation": op.pk})
+
+    def refused_unchanged(self, track, op, spoil):
+        live, row = Path(track.filepath).read_bytes(), self.row(track)
+        path = mr.original_of(op)
+        spoil(path)
+        answer = self.put_back(track, op)
+        self.assertEqual(answer.status_code, 409, answer.content)
+        self.assertIn("could not be verified", answer.json()["error"])
+        self.worker()
+        self.assertEqual((Path(track.filepath).read_bytes(), self.row(track)), (live, row))
+        self.assertEqual(MediaRemediation.objects.filter(track_id=track.pk).count(), 1)
+        self.private_is_empty()
+
+    def test_only_the_retained_original_itself_is_restored(self):
+        def other(path):                                                      # decodes perfectly, and has the size of the original
+            size, data = path.stat().st_size, self.new("other.flac").read_bytes()
+            path.write_bytes(data[:size].ljust(size, b"\0"))
+
+        def link(path):
+            path.rename(self.tmp_file("elsewhere.flac"))
+            path.symlink_to(self.tmp_file("elsewhere.flac"))
+
+        def folder_link(path):
+            path.parent.rename(self.tmp_file("elsewhere"))
+            path.parent.symlink_to(self.tmp_file("elsewhere"))
+        for number, spoil in enumerate((
+                lambda path: path.write_bytes(self.new("perfect.flac").read_bytes()), other,
+                lambda path: path.write_bytes(path.read_bytes()[:-1000]),
+                lambda path: path.write_bytes(path.read_bytes()[:-1] + b"x"), link, folder_link)):
+            with self.subTest(number):
+                self.refused_unchanged(*self.kept(f"s{number}.flac"), spoil)
+
+    def tmp_file(self, name):
+        return self.lib.parent / name
+
+    def test_an_original_that_changes_while_it_is_copied(self):
+        track, op = self.kept()
+        path, real, done = mr.original_of(op), os.read, []
+
+        def read(fd, size):
+            data = real(fd, min(size, 4096))
+            if data and not done:
+                done.append(True)
+                with open(path, "r+b") as out:
+                    out.seek(-10, os.SEEK_END)
+                    out.write(b"0123456789")
+            return data
+        with patch.object(mr.os, "read", side_effect=read):
+            self.assertIn("could not be verified", self.put_back(track, op).json()["error"])
+        self.assertTrue(done)
+        self.private_is_empty()
+
+    def test_a_prepared_copy_that_is_no_longer_the_original(self):
+        """After it was verified: before it is examined, and between the approval and the tags."""
+        for late in (False, True):
+            with self.subTest(late):
+                track, op = self.kept(f"late{late}.flac")
+                before = Path(track.filepath).read_bytes(), self.row(track)
+                self.assertEqual(self.put_back(track, op).status_code, 202)
+                if late:
+                    self.worker()
+                    self.assertEqual(self.approve(track).status_code, 202)
+                again = MediaRemediation.objects.filter(track_id=track.pk, from_original=op.pk).get()
+                mr.candidate_of(again).write_bytes(self.new("swapped.flac").read_bytes())
+                self.worker()
+                self.assertEqual(self.op(track)["state"], "failed", self.op(track))
+                self.assertEqual((Path(track.filepath).read_bytes(), self.row(track)), before)
+
+    def test_deleting_and_restoring_at_once(self):
+        """Whoever is first: a restoration keeps the original, and one that comes too late is refused and leaves nothing."""
+        track, op = self.kept()
+        MediaRemediation.objects.filter(pk=op.pk).update(retain_until=timezone.now() - timedelta(days=1))
+        real = mr._begin
+
+        def deleted_first(*args, **kwargs):                                   # after the copy, before the record
+            mr.delete_original(op.pk, user=self.user)
+            return real(*args, **kwargs)
+        with patch.object(mr, "_begin", side_effect=deleted_first):
+            answer = self.put_back(track, op)
+        self.assertEqual((answer.status_code, "no longer kept" in answer.json()["error"]), (404, True))
+        self.private_is_empty()
+        self.assertEqual(self.put_back(track, op).status_code, 404)
+
+        track, op = self.kept("both.flac")
+        MediaRemediation.objects.filter(pk=op.pk).update(retain_until=timezone.now() - timedelta(days=1))
+        answers, start = {}, threading.Barrier(2)
+
+        def act(name, run):
+            start.wait()
+            try:
+                run()
+                answers[name] = True
+            except mr.Refused:
+                answers[name] = False
+            finally:
+                connections.close_all()
+        threads = [threading.Thread(target=act, args=args) for args in (
+            ("delete", lambda: mr.delete_original(op.pk, user=self.user)), ("restore", lambda: mr.request_original(track.pk, self.user, op.pk)))]
+        with patch.object(mr, "_wake"):
+            [t.start() for t in threads]
+            [t.join(30) for t in threads]
+        self.assertNotEqual(answers["delete"], answers["restore"])
+        op.refresh_from_db()
+        self.assertEqual((mr.original_of(op).exists(), op.original_deleted_at is None), (answers["restore"], answers["restore"]))
+
+    def test_a_missing_original_is_never_called_kept(self):
+        track, op = self.kept()
+        mr.original_of(op).unlink()
+        self.assertTrue(self.look(track)["remediation"]["originals"][0]["missing"])
+        self.assertEqual(mr.storage()["missing"], 1)
+        self.assertContains(self.client.get("/admin/library/mediaremediation/"), "missing or changed")
+        self.assertEqual(self.put_back(track, op).status_code, 404)
+
     def test_the_record_outlives_the_track(self):
         track = self.flac()
         self.replaced(track, self.new("x.flac"))
@@ -582,6 +729,119 @@ class InterruptionTests(_Remediation, TransactionTestCase):
                 MediaRemediation.objects.all().delete()
                 for path in (*self.originals(), self.dest("i.flac")):
                     path.unlink()
+
+    def synced(self):
+        """Every path that is made durable from now on, in order, with "journal", "commit" and "record" where they happen."""
+        seen, real, write = [], os.fsync, mp._write_json
+
+        def fsync(fd):
+            seen.append(os.readlink(f"/proc/self/fd/{fd}"))
+            return real(fd)
+
+        def journal(path, data):
+            seen.append("journal")
+            return write(path, data)
+        for patched in (patch.object(os, "fsync", side_effect=fsync), patch.object(mp, "_write_json", side_effect=journal)):
+            patched.start()
+            self.addCleanup(patched.stop)
+        return seen
+
+    def test_the_original_is_durable_before_the_journal_and_the_commit(self):
+        track = self.ready()
+        op, seen = MediaRemediation.objects.get(), self.synced()
+        self.worker()
+        control = self.lib / mp.CONTROL_DIRNAME
+        journal = seen.index("journal")
+        folder = control / "originals" / op.folder
+        for path in (track.filepath, folder, folder.parent, control, self.lib):           # contents, name, folder, its folder
+            self.assertIn(str(path), seen[:journal], seen)
+        self.assertLess(seen.index(str(track.filepath)), seen.index(str(folder)))
+        self.assertEqual(self.op(track)["state"], "completed")
+
+    def test_a_candidate_is_durable_before_its_record_says_so(self):
+        track, seen, states = self.flac("c.flac"), self.synced(), []
+        real = mr._begin
+
+        def begin(*args, **kwargs):
+            states.append(list(seen))
+            return real(*args, **kwargs)
+        with patch.object(mr, "_begin", side_effect=begin):
+            self.upload(track, self.new("n.flac"))
+        op = MediaRemediation.objects.get()
+        folder = mr.folder_of(op)
+        for path in (folder / op.candidate, folder, folder.parent, folder.parent.parent):
+            self.assertIn(str(path), states[0])
+        self.wrap(self.flac("r.flac"))
+        repair = Track.objects.get(filepath=str(self.dest("r.flac")))
+        self.assertEqual(self.post(repair, {"action": "repair"}).status_code, 202)
+        del seen[:]
+        self.worker()
+        op = MediaRemediation.objects.get(track_id=repair.pk)
+        self.assertEqual(op.state, "ready")
+        self.assertIn(str(mr.candidate_of(op)), seen)
+        self.assertGreater(len(seen) - seen[::-1].index(str(mr.folder_of(op))), seen.index(str(mr.candidate_of(op))))
+
+    def test_a_disk_that_cannot_make_the_original_durable(self):
+        """Each synchronization of the retention fails once: the last-good file stays, and nothing is called retained."""
+        track = self.ready()
+        op, real, control = MediaRemediation.objects.get(), os.fsync, self.lib / mp.CONTROL_DIRNAME
+        folder = control / "originals" / op.folder
+        for number, broken in enumerate((track.filepath, folder, folder.parent)):
+            with self.subTest(str(broken)):
+                def fsync(fd, broken=broken):
+                    if os.readlink(f"/proc/self/fd/{fd}") == str(broken):
+                        raise OSError(5, "I/O error")
+                    return real(fd)
+                with patch.object(os, "fsync", side_effect=fsync):
+                    self.worker()
+                op.refresh_from_db()
+                self.assertEqual((op.state, op.original_name), ("ready", ""), op.detail)
+                self.assertEqual((self.state("i.flac"), self.originals()), (self.before, []))
+                self.assertEqual(self.approve(track).status_code, 202)
+        self.worker()
+        self.assertEqual((self.op(track)["state"], len(self.originals())), ("completed", 1))
+
+    def test_an_upload_that_cannot_be_made_durable_leaves_no_record(self):
+        track, real = self.flac("u.flac"), os.fsync
+
+        def fsync(fd):
+            if os.path.isdir(f"/proc/self/fd/{fd}") and "remediation/" in os.readlink(f"/proc/self/fd/{fd}"):
+                raise OSError(5, "I/O error")
+            return real(fd)
+        with patch.object(os, "fsync", side_effect=fsync):
+            self.assertEqual(self.upload(track, self.new("n.flac")).status_code, 507)
+        self.assertFalse(MediaRemediation.objects.exists())
+        self.private_is_empty()
+
+    def test_recovery_with_a_missing_file(self):
+        """After the commit, before the journal was settled: a lost second name of the original is made again from the one that
+        recovery has; if that is gone, too, the Track keeps its new file, and nothing says that an original is kept."""
+        for both in (False, True):
+            with self.subTest(both):
+                track = self.ready()
+                old = Path(track.filepath).read_bytes()
+                self.killed(mp, "_finish", True)
+                op = MediaRemediation.objects.get()
+                mr.original_of(op).unlink()
+                if both:
+                    mp._file(Path(track.filepath), "prev").unlink()
+                self.worker()
+                self.assertFalse(self.fenced(track))
+                shown = self.look(track)["remediation"]["originals"][0]
+                self.assertEqual(shown["missing"], both)
+                self.assertEqual(SystemEvent.objects.filter(detail__action="media_remediation.original_lost").exists(), both)
+                if not both:
+                    self.assertEqual(mr.original_of(op).read_bytes(), old)
+                Track.objects.all().delete()
+                MediaRemediation.objects.all().delete()
+                for path in (*self.originals(), self.dest("i.flac")):
+                    path.unlink()
+
+    def test_a_lost_candidate_is_no_replacement(self):
+        track = self.ready()
+        mr.candidate_of(MediaRemediation.objects.get()).unlink()
+        self.worker()
+        self.assertEqual((self.op(track)["state"], self.state("i.flac")), ("failed", self.before))
 
     def test_a_failing_database_disk_or_decoder(self):
         track = self.ready()

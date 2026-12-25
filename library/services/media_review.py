@@ -497,10 +497,16 @@ def decide(track_id, action, *, user, token, reason="", need="", ready=None) -> 
             if state != D.HELD and not any(f["adverse"] or f["code"] == "range" for f in found):
                 raise Refused("There is no finding to accept.")
         if ready and witness is None:
-            raise Refused("The audio file is missing, so Ready to Air cannot be switched on.")
-        # A Track that was on the air before its hold may go back as it was; one that never was needs its review first.
-        if ready and action == "release" and not review.ready_before and MediaAdmissionConfig.requires_review() \
-                and any(f["open"] for f in found):
+            raise Refused("The audio file is missing, so Ready to Air cannot be switched on. Release the hold without "
+                          "switching Ready to Air on.")
+        if not ready or action != "release" or not MediaAdmissionConfig.requires_review():
+            return
+        why = _unusable(track, found, witness)
+        if why:
+            raise Refused(f"{why} Release the hold without switching Ready to Air on, or replace the file.")
+        # A Track that was on the air before its hold may go back as it was, with the file it had. One that never was, or
+        # that has another file now, needs its review first.
+        if not (review.ready_before and still_applies(review, track, witness)) and any(f["open"] for f in found):
             raise Refused("This station requires a review before such a file is approved. Accept it as-is instead, or release "
                           "the hold without switching Ready to Air on.")
     decision = {"accept": D.ACCEPTED, "hold": D.HELD, "release": D.RESOLVED}[action]
@@ -604,11 +610,13 @@ def held_among(track_ids) -> set:
 HELD_REFUSAL = "On hold for repair or replacement. Release the hold in Media review first."
 
 
-def approval_refusal(track_id) -> str | None:
+def approval_refusal(track_id, *, new_source=False, approved=False) -> str | None:
     """Why an operator's ordinary edit cannot switch Ready to Air on: another operator's hold and, only if the station requires
     review (``MediaAdmissionConfig``), a file that needs one or cannot be played at all. Ask it while holding the Track's
     row lock, and only for the step from off to on: a Track that is Ready to Air is never asked. An analysis that has not
-    finished, or a check without an answer, is no reason; ``approval_warnings`` names it."""
+    finished, or a check without an answer, is no reason; ``approval_warnings`` names it. ``new_source``: the same edit gave
+    the Track this file, so only what is known about this one counts, and not what was found in the one before. ``approved``: the Track was Ready to Air already, so
+    only a file that cannot be played ends that."""
     if held_among([track_id]):
         return HELD_REFUSAL
     track = _load(track_id) if MediaAdmissionConfig.requires_review() else None
@@ -619,7 +627,16 @@ def approval_refusal(track_id) -> str | None:
     unusable = _unusable(track, found, witness)
     if unusable:
         return f"{unusable} It cannot be approved. Replace the file first."
-    if state_of(track, current(track_id), found, witness)[0] != NEEDS_REVIEW:
+    if approved:
+        return None
+    if new_source:
+        review = current(track_id)
+        if review is not None and review.decision == D.ACCEPTED and still_applies(review, track, witness):
+            return None
+        found = [f for f in found if not f["outdated"]]
+        if not any(f["open"] for f in found):
+            return None
+    elif state_of(track, current(track_id), found, witness)[0] != NEEDS_REVIEW:
         return None
     why = " ".join(dict.fromkeys(f"{f['label']}: {f['text']}" for f in found if f["open"]))
     return f"This station requires a media review first. {why} Listen to it, then accept it as-is or hold it."

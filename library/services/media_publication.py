@@ -624,7 +624,11 @@ def _commit(batch):
                 cursor.execute("SELECT pg_current_xact_id()::text")
                 xid = cursor.fetchone()[0]
             for prepared in batch:
-                _journal(prepared, xid, kept[prepared.dest])
+                try:
+                    _journal(prepared, xid, kept[prepared.dest])
+                except Exception:
+                    _forget_links(prepared, kept[prepared.dest])
+                    raise
             for prepared in batch:
                 os.replace(prepared.staged, prepared.dest)
                 replaced.add(prepared.dest)
@@ -723,6 +727,7 @@ def _journal(prepared, xid, kept):
         if original is not None:
             os.link(prepared.dest, original)     # stays when the publication is complete; recovery drops it otherwise
             _fsync_dir(original.parent)
+            _fsync_dir(original.parent.parent)   # its folder is new as well
     for folder in (prepared.dest.parent, *prepared.dest.parent.parents):
         if folder == _root().parent:
             break
@@ -736,6 +741,21 @@ def _journal(prepared, xid, kept):
         **({} if prepared.swap is None else {
             "operation": prepared.swap.operation,
             "original": str(prepared.swap.original) if prepared.swap.original and prepared.prior is not None else ""})})
+
+
+def _forget_links(prepared, kept):
+    """The journal could not be written, so nothing is replaced and there is nothing to recover. Take back the second names
+    of the last-good file. They changed its change time, so its waveform is bound to it again, once its bytes are proven."""
+    name = key(prepared.dest)
+    if os.path.lexists(_file(name, "json")):
+        return                                   # it is there after all: recovery decides
+    with contextlib.suppress(Exception):         # at worst the waveform needs a new analysis
+        _file(name, "prev").unlink(missing_ok=True)
+        if getattr(prepared.swap, "original", None) is not None:
+            prepared.swap.original.unlink(missing_ok=True)
+        if prepared.prior_track_id is not None and kept is not None:
+            _restore_cache(name, prepared.dest, prepared.prior_track_id, kept, _kept_cache(name, prepared.prior_track_id, kept))
+        _file(name, "renewed").unlink(missing_ok=True)
 
 
 # ------------------------------------------------------------------ recovery
@@ -778,8 +798,33 @@ def _operation(name):
 def _drop_original(journal):
     """The second name of a last-good file that was not replaced after all."""
     original = journal.get("original")
-    if original and private(original):
-        Path(original).unlink(missing_ok=True)
+    if original and private(original) and os.path.lexists(original):
+        Path(original).unlink()
+        _fsync_dir(Path(original).parent)
+
+
+def _keep_original(name, journal):
+    """The publication is complete, so the replaced file stays under its second name. If that name was lost, make it again
+    from the one recovery has. If that is gone or damaged, too, the new file is still good and stays on air: say that no
+    original is kept (``media_remediation`` looks at the file, never at its record alone)."""
+    original, prior = journal.get("original"), journal["prior"]
+    if not original or not private(original):
+        return
+    original, previous = Path(original), _file(name, "prev")
+    if not audio_identity.same_content_witness(audio_identity.stat_source(original), prior):
+        if not audio_identity.same_content_witness(audio_identity.stat_source(previous), prior) \
+                or _digest(previous) != journal["prior_digest"]:
+            from library.services import library_audit
+            print(f"  Interrupted delivery {name}: the replaced original is missing and cannot be kept")
+            library_audit.record("media_remediation.original_lost", user=None, outcome="failed", level="warning",
+                                 title=f"The original replaced by operation {journal.get('operation')} is missing",
+                                 detail={"track_id": journal["track_id"], "operation": journal.get("operation")})
+            return
+        original.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        original.unlink(missing_ok=True)
+        os.link(previous, original)
+    _fsync_dir(original.parent)
+    _fsync_dir(original.parent.parent)
 
 
 def _receipt(name, token, using):
@@ -857,6 +902,7 @@ def _settle(name, journal, path, state, owner, receipt) -> str:
         if not same(live, staged):
             raise _Damaged("the published file is missing")
         _complete(owner)
+        _keep_original(name, journal)
         return COMPLETED
     if state == "committed":
         raise _Damaged("the transaction number reports committed but has no matching publication receipt")

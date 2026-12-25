@@ -564,19 +564,29 @@ class TrackAdmin(admin.ModelAdmin):
         return format_html('<audio controls preload="none" src="{}"></audio>', url)
 
     def save_model(self, request, obj, form, change):
-        # Also the list's own checkboxes. A hold stays until it is released in Media review.
+        # Also the list's own checkboxes. A hold stays until it is released in Media review. This form can also give a Track
+        # its file, so the Track is saved first and Ready to Air is decided for the file it has then, in one transaction.
         from library.services import media_review
         with transaction.atomic():
-            stored = Track.objects.select_for_update().filter(pk=obj.pk).values_list("ready2air", flat=True).first()
-            if change and obj.ready2air and stored is False:
-                refusal = media_review.approval_refusal(obj.pk)
-                if refusal:
-                    obj.ready2air = False
-                    messages.warning(request, f"Ready to Air was not switched on for “{obj}”. {refusal}")
-                else:
-                    for text in media_review.approval_warnings([obj.pk]):
-                        messages.warning(request, text)
+            stored = Track.objects.select_for_update().filter(pk=obj.pk).values("ready2air", "filepath").first()
+            new_file = stored is None or stored["filepath"] != obj.filepath
+            if not obj.ready2air or stored and stored["ready2air"] and not new_file:
+                super().save_model(request, obj, form, change)       # nothing is approved; an earlier approval stays
+                return
+            obj.ready2air = False
             super().save_model(request, obj, form, change)
+            refusal = media_review.approval_refusal(
+                obj.pk, new_source=new_file, approved=bool(stored and stored["ready2air"]))
+            if refusal:
+                messages.warning(request, f"“{obj}” is not Ready to Air. {refusal}")
+                return
+            obj.ready2air = True
+            obj.save(update_fields=["ready2air", "updated_at"])
+            warnings = media_review.approval_warnings([obj.pk])
+            if new_file:
+                warnings = [f"The analysis has not finished for the file of “{obj}”. It is Ready to Air all the same."]
+            for text in warnings:
+                messages.warning(request, text)
 
     def get_deleted_objects(self, objs, request):
         # The review history is read-only in Admin, and goes with its Track all the same.
@@ -686,6 +696,9 @@ class MediaRemediationAdmin(admin.ModelAdmin):
             return "–"
         if obj.original_deleted_at:
             return f"deleted by {obj.original_deleted_by_name}"
+        from library.services import media_remediation
+        if not media_remediation.original_present(obj):
+            return "missing or changed on the disk"
         return f"kept, {obj.original_size / 1e6:,.1f} MB"
 
     def changelist_view(self, request, extra_context=None):
@@ -693,7 +706,8 @@ class MediaRemediationAdmin(admin.ModelAdmin):
         try:
             s = media_remediation.storage()
             title = (f"Media repairs and replacements: {s['originals']} original(s) kept, {s['original_bytes'] / 1e6:,.1f} MB "
-                     f"({s['deletable']} past the retention date); {s['candidates']} in progress, "
+                     f"({s['deletable']} past the retention date)"
+                     f"{', ' + str(s['missing']) + ' missing or changed' if s['missing'] else ''}; {s['candidates']} in progress, "
                      f"{s['candidate_bytes'] / 1e6:,.1f} MB; {s['free_bytes'] / 1e9:,.1f} GB free")
         except OSError:
             title = "Media repairs and replacements"

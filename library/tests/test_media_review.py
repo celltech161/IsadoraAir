@@ -788,6 +788,121 @@ class RequireReviewTests(_Review):
         self.assertContains(page, f"#{track.pk}")
         self.assertEqual((self.ready(track), self.ready(good)), (False, True))
 
+    # -- Django Admin's own form
+    def admin_save(self, track=None, **changes):
+        """Save the Track form as the page would, with some fields changed. Returns ``(page, Track)``."""
+        url = reverse("admin:library_track_change", args=[track.pk]) if track else reverse("admin:library_track_add")
+        form = self.client.get(url).context["adminform"].form
+        data = {}
+        for bound in form:
+            value = bound.value()
+            if value is not None and value is not False and value != "" and bound.name != "blocked_slots":
+                data[bound.html_name] = value if not hasattr(value, "pk") else value.pk
+        data.update(changes)
+        data = {name: value for name, value in data.items() if value is not None}
+        before = set(Track.objects.values_list("pk", flat=True))
+        page = self.client.post(url, data, follow=True)
+        self.assertFalse(page.context.get("errors"), page.context.get("errors"))
+        return page, track and Track.objects.get(pk=track.pk) or Track.objects.exclude(pk__in=before).get()
+
+    def new_file(self, name, data=b""):
+        path = Path(self.track(f"source-{name}").filepath).with_name(name)
+        path.write_bytes(data or Path(path.with_name(f"source-{name}")).read_bytes())
+        return path
+
+    def test_admin_creation_asks_about_the_file(self):
+        model = self.track("model.wav")
+        fields = {"title": "New", "artist": model.artist_id, "category": model.category_id, "ready2air": "on"}
+        empty, good = self.new_file("empty.wav"), self.new_file("good.wav")
+        empty.write_bytes(b"")
+        for policy, path, ready, said in (("review", empty, False, "The audio file is empty"), ("review", "/nonexistent/x.wav", False, "missing"),
+                                          ("review", good, True, "analysis has not finished"), ("report", empty, True, "")):
+            with self.subTest(policy=policy, path=str(path)):
+                self.policy(policy)
+                page, track = self.admin_save(filepath=str(path), filename="x.wav", **fields)
+                self.assertEqual((track.ready2air, track.filepath), (ready, str(path)))
+                self.assertContains(page, said)
+                track.delete()
+
+    def test_admin_judges_the_new_file_and_not_the_earlier_one(self):
+        self.policy()
+        empty, good = self.new_file("empty.wav"), self.new_file("good.wav")
+        empty.write_bytes(b"")
+        track = self.track("was-good.wav")
+        self.ready(track, False)
+        page, track = self.admin_save(track, filepath=str(empty), ready2air="on")
+        self.assertEqual((track.ready2air, track.filepath), (False, str(empty)))
+        self.assertContains(page, "The audio file is empty")
+        suspect = self.suspect(ready=False)                                   # what is known about its old file says nothing here
+        page, suspect = self.admin_save(suspect, filepath=str(good), ready2air="on")
+        self.assertEqual((suspect.ready2air, suspect.filepath), (True, str(good)))
+        self.assertContains(page, "analysis has not finished")
+
+    def test_admin_does_not_carry_an_approval_over_to_an_unplayable_file(self):
+        empty = self.new_file("empty.wav")
+        empty.write_bytes(b"")
+        for policy, ready in (("review", False), ("report", True)):
+            self.policy(policy)
+            track = self.track(f"{policy}.wav")
+            self.ready(track, True)
+            _page, track = self.admin_save(track, filepath=str(empty))
+            self.assertEqual(track.ready2air, ready)
+            track.delete()
+        self.policy()
+        moved = self.suspect(ready=True)                                      # the same suspect file under another name
+        moved.refresh_from_db()
+        path = Path(moved.filepath).rename(Path(moved.filepath).with_name("moved-" + Path(moved.filepath).name))
+        self.assertTrue(self.admin_save(moved, filepath=str(path))[1].ready2air)
+
+    def test_admin_leaves_an_existing_approval_alone(self):
+        self.policy()
+        track, gone = self.suspect(ready=True), self.track("gone.wav")
+        self.ready(gone, True)
+        Path(gone.filepath).unlink()
+        for each in (track, gone):
+            _page, saved = self.admin_save(each, title="Other title")
+            self.assertEqual((saved.ready2air, saved.title), (True, "Other title"))
+        self.ready(track, False)                                              # suspect but playable: reviewed, then approved
+        self.assertFalse(self.admin_save(track, ready2air="on")[1].ready2air)
+        self.assertEqual(self.act(track, "accept").status_code, 200)
+        self.assertTrue(self.admin_save(track, ready2air="on")[1].ready2air)
+
+    def test_a_release_does_not_return_an_unplayable_file(self):
+        """Even to a Track that was Ready to Air before its hold. The hold can always be ended without it."""
+        self.policy()
+        empty, refused, silent = (self.track(name) for name in ("empty.wav", "refused.wav", "silent.wav"))
+        for track in (empty, refused, silent):
+            self.ready(track, True)
+            self.assertEqual(self.act(track, "hold", need="replace").status_code, 200)
+        Path(empty.filepath).write_bytes(b"")
+        now, source = timezone.now(), audio_identity.stat_source
+        TrackPlaybackCheck.objects.create(track=refused, state="done", outcome="refused", requested_at=now, finished_at=now,
+                                          source=source(refused.filepath))
+        TrackAnalysisJob.objects.update_or_create(track=silent, defaults={
+            "state": "failed", "origin": "operator", "requested_at": now, "finished_at": now, "error_code": "no_audio",
+            "error_class": "content", "source": source(silent.filepath)})
+        for track in (empty, refused, silent):
+            with self.subTest(track.filename):
+                answer = self.act(track, "release", ready2air=True)
+                self.assertEqual(answer.status_code, 409, answer.content)
+                self.assertIn("without switching Ready to Air on", answer.json()["error"])
+                self.assertEqual(self.act(track, "release", ready2air=False).status_code, 200)
+                self.assertFalse(self.ready(track))
+
+    def test_a_release_judges_the_file_as_it_is_now(self):
+        """A Track goes back as it was before its hold only with the file it had then."""
+        self.policy()
+        track = self.suspect(ready=True)
+        self.act(track, "hold", need="replace")
+        path = Path(track.filepath)
+        path.write_bytes(path.read_bytes() + b"more")
+        self.post(track)
+        self.run_worker()
+        answer = self.act(track, "release", ready2air=True)
+        self.assertEqual(answer.status_code, 409, answer.content)
+        self.assertEqual(self.act(track, "accept", ready2air=True).status_code, 200)
+        self.assertTrue(self.ready(track))
+
     def test_the_setting_is_one_audited_row(self):
         add = reverse("admin:library_mediaadmissionconfig_add")
         with self.captureOnCommitCallbacks(execute=True):

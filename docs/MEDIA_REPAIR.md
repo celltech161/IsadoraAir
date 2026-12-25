@@ -32,6 +32,9 @@ history, Ready to Air, a hold. A replacement's own tags are shown, not used; the
 | **identical** (every repair; a replacement proven equal sample by sample) | all eight stay, with their protection | stays |
 | **other, or not provable** | automatic ones are calculated again. Protected ones keep their value and are marked for review. An automatic Cue Out of the old audio is gone, and a protected one is not used on air until approved again | ends |
 
+"All eight" includes those that are not set, also on an older Track with only some cue points and no record of who set them. Only a Track
+without any cue point, which was never analyzed, gets its first automatic ones from a repair.
+
 If a kept cue point does not fit the new audio, for example beyond its end, nothing is applied and the reason is shown. Change or unlock
 that cue point, then apply again.
 
@@ -46,6 +49,8 @@ the engine cannot say. A place later in the hour is no obstacle. A deck that alr
 The replaced file is kept privately for at least 90 days, and after that until somebody deletes it: Django Admin, *Media remediations*,
 which shows each original with its Track, operation, checksum, operator and date, and the space all of them use. Nothing is deleted by
 age or size. **Prepare to put it back** (Track Detail, technical details) uses an original as a new replacement, with the same checks.
+First its size and SHA-256 are compared with the record, on the bytes that are copied. A file that is not the one put away is refused and the
+Track stays as it is. An original that is gone or has another size is shown as *missing or changed*, never as kept.
 An original that does not decode without errors therefore cannot be put back this way.
 
 Originals and candidates are in `.media-publication/` inside the Library, in folders only the service account can read. Selection,
@@ -57,6 +62,11 @@ reconciliation and the web do not see them. They are on the same disk as the Lib
 The file and the database change together or not at all. Before the file is exchanged, a journal and a second name of the original are
 written to disk. After a crash or power loss, the next analyzer run or delivery finishes or undoes it, and no deck opens the file until then.
 An interrupted preparation starts once more. Recent Events names every step.
+
+The original, its name and its folders are on the disk before the journal, the journal before the exchange, and a candidate before its
+record says that it is there. If the disk refuses, nothing is applied, and the Track keeps its file and its verified waveform. If the
+original should be lost all the same after a completed exchange, recovery makes it again from the journal's own copy; failing that, the new file
+stays on air, a warning is in Recent Events, and the original is shown as missing.
 
 ## For developers
 

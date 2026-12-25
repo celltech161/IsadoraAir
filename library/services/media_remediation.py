@@ -14,10 +14,12 @@ jobs. ``MediaRemediation`` is the record, so an operation survives leaving the p
 Nothing here starts by itself, decides that a file is good enough, or ends a hold."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import logging
 import os
 import shutil
+import stat
 import time
 import uuid
 from datetime import timedelta
@@ -59,11 +61,19 @@ class _Failed(Exception):
 # ------------------------------------------------------------------ private files
 
 def _private(*names) -> Path:
+    """A private folder; each part of its path is durable, also one an interrupted process had only just made."""
     folder = publication._control()
     for name in names:
         folder = folder / name
         folder.mkdir(mode=0o700, exist_ok=True)
+        publication._fsync_dir(folder.parent)
     return folder
+
+
+def _durable(candidate) -> None:
+    """Contents and name on the disk, before a record in the database says that the file is there."""
+    publication._fsync(candidate)
+    publication._fsync_dir(candidate.parent)
 
 
 def folder_of(op) -> Path:
@@ -76,6 +86,65 @@ def candidate_of(op) -> Path | None:
 
 def original_of(op) -> Path | None:
     return publication._root() / publication.CONTROL_DIRNAME / "originals" / op.folder / op.original_name if op.original_name else None
+
+
+def _open_original(op) -> int:
+    """The kept original itself: no part of the way to it below the control folder may be a symbolic link."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+    folder = os.open(publication._root() / publication.CONTROL_DIRNAME, flags | os.O_DIRECTORY)
+    try:
+        for name in ("originals", op.folder):
+            inner = os.open(name, flags | os.O_DIRECTORY, dir_fd=folder)
+            os.close(folder)
+            folder = inner
+        return os.open(op.original_name, flags | os.O_NONBLOCK, dir_fd=folder)
+    finally:
+        os.close(folder)
+
+
+def original_present(op) -> bool:
+    """Whether a file of the recorded size is there. Cheap, for lists; its content is verified when it is put back."""
+    try:
+        fd = _open_original(op)
+    except OSError:
+        return False
+    try:
+        found = os.fstat(fd)
+        return stat.S_ISREG(found.st_mode) and found.st_size == op.original_size
+    finally:
+        os.close(fd)
+
+
+UNVERIFIED = ("The kept original could not be verified: it is not the file that was put away. It was not used, and nothing was "
+              "changed.")
+
+
+def _copy_original(op, target) -> None:
+    """Copy the kept original, and prove that the bytes that were written are the recorded ones: they are counted and hashed
+    on their way, so it does not matter what happens to the source meanwhile."""
+    try:
+        fd = _open_original(op)
+    except FileNotFoundError as exc:
+        raise Refused("This original is no longer kept.", 404) from exc
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):    # a link in place of the file or of a folder
+            raise Refused(UNVERIFIED) from exc
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Refused(UNVERIFIED)
+        digest, size = hashlib.sha256(), 0
+        with open(target, "xb") as out:
+            while size <= op.original_size and (block := os.read(fd, 1 << 20)):
+                digest.update(block)
+                size += len(block)
+                out.write(block)
+            out.flush()
+            os.fsync(out.fileno())
+        if not op.original_sha256 or (size, digest.hexdigest()) != (op.original_size, op.original_sha256):
+            raise Refused(UNVERIFIED)
+    finally:
+        os.close(fd)
 
 
 def _discard_folder(op) -> None:
@@ -142,6 +211,10 @@ def _begin(track_id, user, **values) -> MediaRemediation:
             raise Refused(reason)
         if _open(track_id) is not None:
             raise Refused("A repair or replacement of this Track is already in progress.")
+        # Under the lock that ``delete_original`` takes: either the deletion finds this operation, or this finds the deletion.
+        if values.get("from_original") and not MediaRemediation.objects.select_for_update(of=("self",)).filter(
+                pk=values["from_original"], original_deleted_at__isnull=True).exists():
+            raise Refused("This original is no longer kept.", 404)
         op = MediaRemediation.objects.create(
             track_id=track_id, track_label=f"{track.artist.name} – {track.title}"[:300], created_at=timezone.now(),
             requested_by=user, requested_by_name=user.get_username()[:150], original_path=track.filepath,
@@ -189,6 +262,7 @@ def request_replacement(track_id, user, upload) -> MediaRemediation:
                 out.write(chunk)
             out.flush()
             os.fsync(out.fileno())
+        publication._fsync_dir(folder)
         return _begin(track_id, user, kind=K.REPLACE, folder=name, candidate=f"candidate{wanted}",
                       candidate_size=upload.size, upload_name=Path(str(upload.name)).name[:255])
     except BaseException as exc:
@@ -199,10 +273,10 @@ def request_replacement(track_id, user, upload) -> MediaRemediation:
 
 
 def request_original(track_id, user, operation_id) -> MediaRemediation:
-    """A kept original of this Track as the candidate: how a wrong replacement is undone."""
+    """A kept original of this Track as the candidate: how a wrong replacement is undone. Only the recorded file itself."""
     earlier = MediaRemediation.objects.filter(pk=operation_id, track_id=track_id, original_deleted_at__isnull=True).first()
     source, track = earlier and original_of(earlier), Track.objects.filter(pk=track_id).first()
-    if track is None or source is None or not source.is_file():
+    if track is None or source is None:
         raise Refused("This original is no longer kept.", 404)
     if source.suffix.lower() != Path(track.filepath).suffix.lower():
         raise Refused("The kept original has another format than the Track's file now.")
@@ -210,11 +284,14 @@ def request_original(track_id, user, operation_id) -> MediaRemediation:
     name, target = uuid.uuid4().hex, f"candidate{source.suffix.lower()}"
     folder = _private("remediation", name)
     try:
-        shutil.copy2(source, folder / target)
+        _copy_original(earlier, folder / target)
+        publication._fsync_dir(folder)
         return _begin(track_id, user, kind=K.REPLACE, folder=name, candidate=target, candidate_size=earlier.original_size,
                       upload_name=earlier.original_name, from_original=earlier.pk)
     except BaseException as exc:
         shutil.rmtree(folder, ignore_errors=True)
+        if isinstance(exc, Refused) and str(exc) == UNVERIFIED:
+            _audit(earlier, "original_unverified", user)
         if isinstance(exc, OSError):
             raise Refused(f"The original could not be read: {exc.strerror or type(exc).__name__}. Nothing was changed.", 507) from exc
         raise
@@ -284,7 +361,8 @@ def delete_original(operation_id, *, user) -> int:
         path.unlink(missing_ok=True)
         try:
             path.parent.rmdir()
-        except OSError:
+            publication._fsync_dir(path.parent.parent)
+        except OSError:                                  # not empty, or gone; if the name comes back, the record still has it
             pass
         MediaRemediation.objects.filter(pk=op.pk).update(
             original_deleted_at=timezone.now(), original_deleted_by_name=user.get_username()[:150])
@@ -294,8 +372,10 @@ def delete_original(operation_id, *, user) -> int:
 
 def storage() -> dict:
     kept = MediaRemediation.objects.exclude(original_name="").filter(original_deleted_at__isnull=True)
+    lost = [op.original_size for op in kept.only("folder", "original_name", "original_size") if not original_present(op)]
     waiting = MediaRemediation.objects.filter(state__in=MediaRemediation.OPEN)
-    return {"originals": kept.count(), "original_bytes": kept.aggregate(n=Sum("original_size"))["n"] or 0,
+    return {"originals": kept.count() - len(lost), "missing": len(lost),
+            "original_bytes": (kept.aggregate(n=Sum("original_size"))["n"] or 0) - sum(lost),
             "deletable": kept.filter(retain_until__lte=timezone.now()).count(),
             "candidates": waiting.count(), "candidate_bytes": waiting.aggregate(n=Sum("candidate_size"))["n"] or 0,
             "free_bytes": shutil.disk_usage(publication._root()).free}
@@ -353,7 +433,11 @@ def _sweep() -> None:
             continue
     for folder in (root / "originals").glob("*"):
         try:
-            folder.rmdir()                               # only an empty one: nothing was replaced after all
+            state = MediaRemediation.objects.filter(folder=folder.name).values_list("state", flat=True).first()
+            if state in (S.FAILED, S.CANCELLED):         # a second name from an attempt that lost its power
+                shutil.rmtree(folder, ignore_errors=True)
+            else:
+                folder.rmdir()                           # only an empty one: nothing was replaced after all
         except OSError:
             continue
 
@@ -409,6 +493,8 @@ def _prepare(op) -> None:
         live = audio_identity.stat_source(track.filepath)
         candidate, report = (_repaired if op.kind == K.REPAIR else _uploaded)(op, track, live)
         report.update(_played(candidate, report))
+        report["candidate_sha256"] = publication._digest(candidate)       # what applying copies must be this
+        _durable(candidate)
         if not audio_identity.same_witness(live, audio_identity.stat_source(track.filepath)) and op.kind == K.REPAIR:
             raise _Failed("The Track's file changed while the repair was prepared.")
     except _Failed as exc:
@@ -418,6 +504,10 @@ def _prepare(op) -> None:
     if not MediaRemediation.objects.filter(pk=op.pk, state=S.PREPARING).update(
             state=S.READY, candidate=candidate.name, candidate_size=size, live=live, report=report, detail=""):
         _discard_folder(op)                              # cancelled meanwhile
+        return
+    for other in candidate.parent.iterdir():             # the upload, if its repaired copy is the candidate
+        if other != candidate:
+            shutil.rmtree(other, ignore_errors=True) if other.is_dir() else other.unlink(missing_ok=True)
 
 
 def _length(identity) -> float:
@@ -475,6 +565,9 @@ def _uploaded(op, track, live):
     candidate = candidate_of(op)
     if candidate is None or audio_identity.stat_source(candidate) is None:
         raise _Failed("The uploaded file is no longer there.")
+    if op.from_original and publication._digest(candidate) != MediaRemediation.objects.values_list(
+            "original_sha256", flat=True).get(pk=op.from_original):
+        raise _Failed(UNVERIFIED)
     report, changes = media_integrity.inspect(candidate), []
     wanted = _KINDS.get(candidate.suffix)
     if report.status == media_integrity.INSPECTED and wanted and report.kind != wanted:
@@ -483,6 +576,7 @@ def _uploaded(op, track, live):
         # The same proven repair a Library file gets, on the private copy: many purchased FLAC files carry an ID3 tag.
         evidence = media_repair.stage(candidate, folder_of(op), report.repair["operation"], accept_metadata_loss=True, control=True)
         if evidence["result"] == media_repair.STAGED:
+            candidate = folder_of(op) / f"repaired{candidate.suffix}"     # beside it: an interrupted attempt starts from the upload
             os.replace(evidence["staged"], candidate)
             shutil.rmtree(Path(evidence["staged"]).parent, ignore_errors=True)
             report = media_integrity.inspect(candidate)
@@ -535,10 +629,14 @@ class _Swap:
         self.op, self.operation, self.tags = op, op.pk, "unchanged"
         self.original = _private("originals", op.folder) / Path(track.filepath).name
         self.identical = self.accepted = None
+        self.spoiled = False                             # the candidate is not the verified one, so there is nothing to retry
 
     def edit(self, staged):
         """A replacement gets the Track's own metadata into its tags; the Track never gets the file's. A repair keeps every
-        tag of the original file."""
+        tag of the original file. First of all, ``staged`` must be a copy of exactly what was verified."""
+        if publication._digest(staged) != self.op.report.get("candidate_sha256"):
+            self.spoiled = True
+            raise publication.PublicationFailed("changed", "the prepared file is not the one that was verified")
         if self.op.kind == K.REPAIR:
             return
         from library.services import tag_edits
@@ -603,8 +701,9 @@ class _Swap:
         if not self.identical or track.duration_seconds is None or waveform_cache._duration_mismatch(track.duration_seconds, length):
             values["duration_seconds"] = length
         Track.objects.filter(pk=track.pk).update(updated_at=now, **values)
-        # A Track whose file could never be analyzed has no cue points to keep.
-        keep = self.identical and not (track.next_start_seconds is None and not track.cue_marker_state)
+        # The same audio keeps every cue point, set or not, also those from before the marker records. Only a Track without
+        # any, which was never analyzed, gets its first ones. (Cue In is 0 until something sets it.)
+        keep = self.identical and bool(track.cue_marker_state or any(getattr(track, name) for name in cue_markers.MARKERS))
         if self.identical:
             cue_markers.rename_audio(track.pk, {audio_identity.RANGE_PREFIX + revision}, revision)
         settings = AnalysisConfig.load()
@@ -626,6 +725,8 @@ class _Swap:
         analysis_jobs.finish_published(after, source=outcome.source, config=config,
                                        result=_Worker.result(after, outcome, outcome.markers, ""))
         kept = prepared.prior is not None
+        if kept and not audio_identity.same_content_witness(audio_identity.stat_source(self.original), prepared.prior):
+            raise publication.PublicationFailed("storage", "the original could not be kept", path=prepared.dest)
         row = {name: getattr(after, name) for name in (*cue_markers.MARKERS, "cue_marker_state", "waveform_path")}
         attention = [] if self.identical else [
             name for name in cue_markers.MARKERS if row[name] is not None
@@ -656,6 +757,8 @@ def _apply(op) -> None:
         if exc.last_good == "uncertain":
             MediaRemediation.objects.filter(pk=op.pk, state=S.APPLYING).update(
                 detail="The outcome is being established. The Track is not loaded for air until then.")
+        elif swap.spoiled:
+            _finish_failed(op, "The prepared file is not the one that was verified. The Track's file is unchanged.", op.report)
         else:
             _wait_again(op, f"Not applied: {exc}. The Track's file is unchanged.")
     finally:
@@ -712,5 +815,5 @@ def describe(track, witness, review, *, refreshing=False) -> dict:
         "can_repair": bool(offer), "repair_text": _OFFER.get(offer, ""), "can_replace": not reason and not busy, "cannot": reason,
         "extension": Path(track.filepath).suffix.lower(), "max_mb": UploadConfig.load().max_batch_size_mb,
         "originals": [{"operation": op.pk, "at": op.finished_at.isoformat(), "size": op.original_size,
-                       "retain_until": op.retain_until.isoformat()} for op in kept],
+                       "retain_until": op.retain_until.isoformat(), "missing": not original_present(op)} for op in kept],
     }
