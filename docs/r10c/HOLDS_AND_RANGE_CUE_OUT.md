@@ -80,6 +80,7 @@ The one restriction was that `playout_end.resolve` compared with a strict revisi
 | `cue_markers` approve, Lock All | an old lock without a revision can be approved again; it then names the present audio |
 | Track Detail | the note "not used on air yet" is gone |
 | `playout_end.after_seek` | unchanged. A FLAC with foreign bytes behind its audio is as exact after a seek as a plain one (tested) |
+| `tag_edits`, after Track Detail wrote tags | new: carries such a waveform over only after a complete new inspection found the same audio in a verified range |
 | `current_audio_revision` | strict as before; only tests use it now |
 | Guarded publication, imports, duplicates, reconciliation, scheduler, Next Start | unchanged |
 
@@ -101,6 +102,10 @@ KOGR's test database, untouched r0184 beside this candidate, 40,000 Tracks and 2
 From the start call to the open deck behind held rows: 0 rows 22 to 30 ms, 1 row 32 to 36 ms, 20 rows 31 to 50 ms, 100 rows 32 to 48 ms
 (medians; the higher figure when the holds are newer than the queue in memory). An earlier version of this
 candidate read each row by itself and needed 1.15 s for 100 rows; that is why one reading now serves the whole walk.
+
+After the review corrections: claim 6 queries, median 10.5 ms, p95 12.6; plan an hour 71 queries, median 1.18 s; approve one Track 3.3 ms,
+1,000 Tracks in one write 58 ms. Saving changed tags of a 4-minute song takes 0.32 s (FLAC) or 0.40 s (MP3) with the proof of
+[CUE_MARKERS.md](../CUE_MARKERS.md), 15 ms without it.
 
 ## 5. Release contract, derived
 
