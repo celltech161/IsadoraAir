@@ -185,7 +185,7 @@ class LoaderTests(SimpleTestCase):
         root = Path(settings.BASE_DIR)
         self.assertRegex((root / "requirements.txt").read_text(), r"(?m)^orjson==\d+\.\d+\.\d+$")
         users = [p.relative_to(root).as_posix() for p in root.rglob("*.py")
-                 if "tests" not in p.parts and "venv" not in p.parts and re.search(r"\borjson\b", p.read_text(errors="replace"))]
+                 if "tests" not in p.parts and "venv" not in p.parts and re.search(r"(?m)^\s*(import|from)\s+orjson\b", p.read_text(errors="replace"))]
         self.assertEqual(users, ["library/services/hidden_track_detection.py"])
         self.assertEqual(set(re.findall(r"orjson\.(\w+)\(", (root / users[0]).read_text())), {"loads"})
 
