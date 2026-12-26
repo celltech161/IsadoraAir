@@ -71,9 +71,9 @@ import numpy as np
 from library.services import cue_markers, stereo_analysis, waveform_cache
 
 try:
-    import orjson
+    import jiter
 except ImportError:  # the scan is then slower, with the same results
-    orjson = None
+    jiter = None
 
 log = logging.getLogger(__name__)
 
@@ -214,14 +214,13 @@ MAX_WAVEFORM_BYTES = 64 * 1024 * 1024
 
 
 def _parse(raw):
-    """The parsed JSON. orjson takes a third of the time and gives the same floats, but refuses more: NaN, Infinity,
-    numbers beyond a double, lone surrogates. Whatever it refuses goes to the standard parser, whose verdict counts.
+    """The parsed JSON. Jiter takes a fifth of the time and gives the same values, but, called like this, refuses more:
+    NaN, Infinity, lone surrogates, deep nesting. Whatever it refuses goes to the standard parser, whose verdict counts.
 
-    orjson is used for this alone: ``loads`` on the bytes of the station's own waveform files. Not for data from
-    outside, and never ``dumps`` (docs/HIDDEN_TRACK_DETECTION.md, "orjson")."""
-    if orjson is not None:
+    Whole documents only, and no cache of strings shared between files (docs/HIDDEN_TRACK_DETECTION.md, "Jiter")."""
+    if jiter is not None:
         try:
-            return orjson.loads(raw)
+            return jiter.from_json(raw, allow_inf_nan=False, cache_mode="none", partial_mode=False)
         except ValueError:
             pass
     return json.loads(raw.decode("utf-8"))

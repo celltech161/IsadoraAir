@@ -4,10 +4,10 @@ django-admin-sortable2==2.3.1
 django-axes==8.3.1
 django-ipware==7.0.1
 gunicorn==26.0.0
+jiter==0.21.0
 musicbrainzngs==0.7.1
 mutagen==1.47.0
 numpy==2.4.4
-orjson==3.13.0
 pillow==12.3.0
 psutil==7.2.2
 psycopg2-binary==2.9.12

@@ -61,4 +61,4 @@ if hasattr(h, "scan_for_hidden_tracks_batch"):
     _, summary, _, _ = h.scan_for_hidden_tracks_batch(Track.objects.filter(pk__in=[pk for pk, _, _ in sample]), SETTINGS)
     seconds = time.perf_counter() - began
     print(f"one batch of {summary['tracks_considered']} as the page asks for it, files in memory: {seconds:.2f} s "
-          f"(the web server stops a request at 30 s); orjson: {'yes' if getattr(h, 'orjson', None) else 'no'}")
+          f"(the web server stops a request at 30 s); jiter: {'yes' if getattr(h, 'jiter', None) else 'no'}")

@@ -32,18 +32,16 @@ the scan raises its levels by that much. Digital silence (-120 dB) stays. Stereo
 waveforms are used as they are. Levels were rounded when they were stored, so one within a few hundredths of a dB of a
 threshold can still fall on its other side.
 
-## orjson
+## Jiter
 
-`orjson` parses a waveform file in about a third of the time of Python's own parser. It is pinned in `requirements.txt`.
+`jiter` (Pydantic's JSON parser) parses a waveform file in about a fifth of the time of Python's own parser. It is pinned
+in `requirements.txt`, has no dependencies of its own, and had no published vulnerability when this was written.
 
 - It is optional at run time. Without it the scan gives the same results more slowly, and the site is unaffected.
-- What it refuses goes to Python's parser, so its stricter rules lose no Track.
-- It is used only for `loads` on the bytes of the station's own waveform files; a test enforces that. At 3.13.0, the
-  newest version when this was written, four published vulnerabilities have no fixed version. Three need `dumps` or a
-  `memoryview`, which are not used. The fourth (CVE-2026-111182) lets crafted object keys be confused with others in
-  `loads`. The analyzer writes the waveform files, and names that come from outside, such as a file name, are values there,
-  never keys.
-  Do not use orjson for uploads, requests or anything fetched, and check for a fixed version at each release.
+- It is told to refuse NaN, Infinity and incomplete documents. What it refuses goes to Python's parser, whose verdict
+  counts, so its stricter rules lose no Track.
+- It can keep strings from one document for the next. That is switched off: nothing here gains from it.
+- Only the scan uses it, on the station's own waveform files; a test enforces that.
 
 ## What a scan costs
 

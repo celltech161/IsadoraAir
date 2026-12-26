@@ -162,11 +162,11 @@ class LoaderTests(SimpleTestCase):
                     self.assertEqual(got.ok, got.skip_reason is None)
 
     def test_same_verdict_and_values_as_r0187(self):
-        self.assertIsNotNone(h.orjson, "orjson is pinned in requirements.txt")
+        self.assertIsNotNone(h.jiter, "jiter is pinned in requirements.txt")
         self.compare()
 
-    def test_the_same_without_orjson(self):
-        with patch.object(h, "orjson", None):
+    def test_the_same_without_jiter(self):
+        with patch.object(h, "jiter", None):
             self.compare()
 
     def test_what_used_to_stop_the_scan_is_now_a_skipped_file(self):
@@ -181,13 +181,32 @@ class LoaderTests(SimpleTestCase):
             with patch.object(h, "MAX_WAVEFORM_BYTES", 10):
                 self.assertEqual(h.load_envelope(str(path)).skip_reason, h.WaveformSkipReason.INVALID_JSON)
 
-    def test_orjson_is_pinned_and_used_for_waveform_files_only(self):
+    def test_jiter_alone_accepts_nothing_that_python_refuses(self):
+        """Without the way back to Python's parser, whatever is accepted is a whole document with the same values."""
+        cases = {**self.CASES, "two documents": self.GOOD + self.GOOD, "trailing nul": self.GOOD + b"\0", "trailing comma": self.GOOD[:-1] + b",}",
+                 "leading zero": self.GOOD.replace(b"-20.5", b"-020.5"), "bare point": self.GOOD.replace(b"-20.5", b"-20."),
+                 "halfway": self.GOOD.replace(b"-20.5", b"-9007199254740993.0"),
+                 **{f"cut at {n}": self.GOOD[:n] for n in range(len(self.GOOD))}}
+        accepted = 0
+        for name, raw in cases.items():
+            with self.subTest(name), patch.object(h.json, "loads", side_effect=ValueError("not here")):
+                try:
+                    value = h._parse(raw)
+                except ValueError:
+                    continue
+            accepted += 1
+            self.assertEqual(repr(value), repr(json.JSONDecoder().decode(raw.decode())), name)
+        self.assertGreater(accepted, 10)
+        self.assertLess(accepted, len(self.CASES))
+
+    def test_jiter_is_pinned_and_used_here_only(self):
         root = Path(settings.BASE_DIR)
-        self.assertRegex((root / "requirements.txt").read_text(), r"(?m)^orjson==\d+\.\d+\.\d+$")
-        users = [p.relative_to(root).as_posix() for p in root.rglob("*.py")
-                 if "tests" not in p.parts and "venv" not in p.parts and re.search(r"(?m)^\s*(import|from)\s+orjson\b", p.read_text(errors="replace"))]
+        requirements = (root / "requirements.txt").read_text()
+        self.assertRegex(requirements, r"(?m)^jiter==\d+\.\d+\.\d+$")
+        self.assertNotIn("orjson", requirements)
+        users = [p.relative_to(root).as_posix() for p in root.rglob("*.py") if "tests" not in p.parts and "venv" not in p.parts
+                 and re.search(r"(?m)^\s*(import|from)\s+(jiter|orjson)\b", p.read_text(errors="replace"))]
         self.assertEqual(users, ["library/services/hidden_track_detection.py"])
-        self.assertEqual(set(re.findall(r"orjson\.(\w+)\(", (root / users[0]).read_text())), {"loads"})
 
 
 @override_settings(SECURE_SSL_REDIRECT=False)
