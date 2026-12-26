@@ -11,7 +11,10 @@ repick_cue_points_from_json already does) for the classic CD-rip
 
 This module never decodes audio (no ffmpeg/Mutagen/GStreamer/
 subprocess) and never writes to the database or filesystem -- it is a
-pure, read-only analysis pass over data that already exists. See
+pure, read-only analysis pass over data that already exists. It stats
+each Track's audio file to learn whether the waveform is still that of
+the current audio (waveform_cache), and says so if it is not. See
+docs/HIDDEN_TRACK_DETECTION.md, and
 library/services/related_artists.py's module docstring for the
 project's general "shared service, not embedded in a view" convention
 this follows.
@@ -60,9 +63,12 @@ import stat
 import time as _time
 from dataclasses import dataclass, field
 from statistics import median
+from types import SimpleNamespace
 from typing import List, Optional
 
 import numpy as np
+
+from library.services import cue_markers, stereo_analysis, waveform_cache
 
 try:
     import orjson
@@ -186,6 +192,7 @@ SKIP_REASON_LABELS = {
     WaveformSkipReason.LENGTH_MISMATCH: "envelope_times/envelope_db length mismatch",
     WaveformSkipReason.NON_FINITE: "Non-finite (NaN/Infinity) value in envelope data",
     WaveformSkipReason.INSUFFICIENT_DATA: "Insufficient duration or time resolution to analyze",
+    "detector_error": "The detector failed on this waveform",
 }
 
 
@@ -199,6 +206,7 @@ class EnvelopeLoadResult:
     # The same two lists as float64 arrays, for can_contain_gap.
     times_array: Optional[np.ndarray] = field(default=None, repr=False)
     db_array: Optional[np.ndarray] = field(default=None, repr=False)
+    payload: Optional[dict] = field(default=None, repr=False)
 
 
 #: No waveform file is anywhere near this large (the limit of waveform_cache.read).
@@ -295,7 +303,70 @@ def load_envelope(waveform_path):
         return EnvelopeLoadResult(False, skip_reason=WaveformSkipReason.INSUFFICIENT_DATA)
 
     return EnvelopeLoadResult(True, times=times, envelope_db=envelope_db, duration=float(duration),
-                              times_array=times_array, db_array=db_array)
+                              times_array=times_array, db_array=db_array, payload=payload)
+
+
+# =====================================================================
+# Whose audio is it, and at what level? (r0188)
+# =====================================================================
+
+#: Why a waveform that was scanned is not known to be that of the Track's current audio, by waveform_cache's verdict.
+UNVERIFIED_LABELS = {
+    waveform_cache.UNVERIFIED_AUDIO: "Audio file changed, moved or missing since the waveform was made, or never identified",
+    waveform_cache.LEGACY: "Older waveform that does not record which audio it was made from",
+    waveform_cache.INCONSISTENT: "Waveform contradicts the Track's duration or cue points",
+    waveform_cache.WRONG_TRACK: "Waveform names another Track",
+    waveform_cache.INCOMPLETE: "Waveform has no stereo picture",
+    waveform_cache.UNSUPPORTED: "Waveform format unknown to this release",
+    waveform_cache.MALFORMED: "Waveform data fails validation",
+}
+
+
+def _envelope_problem(load_result):
+    """waveform_cache's check of the envelope, on the arrays load_envelope has made and found finite. The values of the
+    waveform picture (samples_left/right) are not looked at: nothing here uses them."""
+    def check(payload, *, versioned):
+        times, levels, duration = load_result.times_array, load_result.db_array, payload.get("analysis_duration")
+        if isinstance(duration, bool) or not _positive(duration):
+            return "analysis_duration is not a positive finite number"
+        if times[0] < 0 or (times[1:] <= times[:-1]).any():
+            return "envelope_times are negative or not strictly increasing"
+        analysis = payload.get("analysis") if versioned else None
+        window = analysis.get("window_seconds") if isinstance(analysis, dict) else None
+        slack = window if _positive(window) else max(times[-1] - times[-2], 0.0)
+        if times[-1] > duration + slack + 1e-6:
+            return "envelope extends past analysis_duration"
+        if levels.min() < waveform_cache.ENVELOPE_DB_FLOOR - 1e-6 or levels.max() > waveform_cache.ENVELOPE_DB_CEILING:
+            return "envelope_db outside the analyzer's range"
+        left, right = payload.get("samples_left"), payload.get("samples_right")
+        if not isinstance(left, list) or not isinstance(right, list) or len(left) != len(right):
+            return "samples_left/samples_right missing or of different lengths"
+        return None
+    return check
+
+
+def _verdict(track, load_result):
+    """waveform_cache's verdict on the envelope just loaded: is it that of the Track's current audio? Stats the audio
+    file; opens and decodes nothing. ``measurable`` covers strict, range and incomplete-last-frame verification."""
+    try:
+        return waveform_cache.validate_payload(track, load_result.payload, _envelope_problem(load_result))
+    except Exception as exc:  # odd metadata must cost the waveform its standing, not the scan its result
+        log.warning("hidden track detection: Track %s: waveform not verified: %s", track.pk, exc)
+        return waveform_cache.Verdict(waveform_cache.MALFORMED, "the waveform's metadata could not be checked")
+
+
+def _correct_mono(load_result, verdict):
+    """Raise an envelope known to be D4-P's attenuated one of a mono source (before r0181) to the level it stands for.
+    True if it was one. stereo_analysis.threshold_shift decides; digital silence was not attenuated and stays."""
+    if verdict.payload is None or verdict.status == waveform_cache.LEGACY:
+        return False
+    shift = stereo_analysis.threshold_shift(verdict.payload)
+    if not shift:
+        return False
+    levels = load_result.db_array
+    load_result.db_array = np.where(levels > stereo_analysis.DB_FLOOR, levels - shift, levels)
+    load_result.envelope_db = load_result.db_array.tolist()
+    return True
 
 
 # =====================================================================
@@ -701,10 +772,15 @@ class DetectionSettings:
 SCAN_CHUNK_SIZE = 500
 
 
+#: What a scan reads of each Track: for the report, and for waveform_cache's verdict.
+_VERDICT_COLUMNS = ("filepath", "cue_marker_revision", *cue_markers.MARKERS)
+ROW_FIELDS = ("id", "title", "artist__name", "album__title", "duration_seconds", "waveform_path", *_VERDICT_COLUMNS)
+ROW_ATTRIBUTES = ("pk", "title", "artist_name", "album_title", "duration_seconds", "waveform_path", *_VERDICT_COLUMNS)
+
+
 def _process_track_rows(rows, settings):
     """Shared core: run the detector over an already-fetched iterable
-    of (track_id, title, artist_name, album_title, duration_seconds,
-    waveform_path) row tuples. No DB/queryset access of its own -- the
+    of ROW_FIELDS tuples. No DB/queryset access of its own -- the
     caller (scan_for_hidden_tracks or scan_for_hidden_tracks_batch)
     owns fetching rows, so this function works identically whether
     those rows are the complete filtered queryset or one bounded
@@ -712,40 +788,55 @@ def _process_track_rows(rows, settings):
     or an unexpected exception from the detector itself, is caught and
     counted -- never aborts the rest of the rows.
 
-    Returns (results, considered, scanned, skipped_counts) -- unsorted
-    and untimed; callers assemble the final summary dict and apply the
-    strongest-first sort themselves (batch callers merge across
-    batches before doing either)."""
+    A waveform that is not known to be that of the Track's current audio
+    (_verdict) is scanned all the same, but its result says so, and the
+    Track is listed under "attention" with every Track that was skipped.
+
+    Returns (results, counts): results unsorted, counts the summary's
+    entries without the timing; callers apply the strongest-first sort
+    themselves."""
     results = []
     considered = 0
     scanned = 0
+    mono_corrected = 0
     skipped_counts = {}
+    unverified_counts = {}
+    attention = []
 
-    for track_id, title, artist_name, album_title, duration_seconds, waveform_path in rows:
+    for row in rows:
+        track = SimpleNamespace(**dict(zip(ROW_ATTRIBUTES, row)))
+        track_id = track.pk
         considered += 1
-        load_result = load_envelope(waveform_path)
+
+        def attend(reason, was_scanned):
+            attention.append({"track_id": track_id, "title": track.title, "artist": track.artist_name or "",
+                              "reason": reason, "scanned": was_scanned})
+
+        load_result = load_envelope(track.waveform_path)
         if not load_result.ok:
             skipped_counts[load_result.skip_reason] = skipped_counts.get(load_result.skip_reason, 0) + 1
+            attend(SKIP_REASON_LABELS[load_result.skip_reason], False)
             continue
-        scanned += 1
 
+        verdict = _verdict(track, load_result)
         try:
-            if not can_contain_gap(
+            corrected = _correct_mono(load_result, verdict)
+            candidates = []
+            if can_contain_gap(
                 load_result.times_array, load_result.db_array,
                 silence_threshold_db=settings.silence_threshold_db,
                 min_silence_seconds=settings.min_silence_seconds,
                 min_position_seconds=settings.min_position_seconds,
             ):
-                continue
-            candidates = detect_hidden_track_candidates(
-                load_result.times, load_result.envelope_db,
-                silence_threshold_db=settings.silence_threshold_db,
-                min_silence_seconds=settings.min_silence_seconds,
-                resumed_audio_threshold_db=settings.resumed_audio_threshold_db,
-                min_resumed_audio_seconds=settings.min_resumed_audio_seconds,
-                required_active_ratio=settings.required_active_ratio,
-                min_position_seconds=settings.min_position_seconds,
-            )
+                candidates = detect_hidden_track_candidates(
+                    load_result.times, load_result.envelope_db,
+                    silence_threshold_db=settings.silence_threshold_db,
+                    min_silence_seconds=settings.min_silence_seconds,
+                    resumed_audio_threshold_db=settings.resumed_audio_threshold_db,
+                    min_resumed_audio_seconds=settings.min_resumed_audio_seconds,
+                    required_active_ratio=settings.required_active_ratio,
+                    min_position_seconds=settings.min_position_seconds,
+                )
         except Exception as exc:
             # Defense in depth against any per-track oddity the loader
             # itself didn't already categorize -- never let one track
@@ -753,7 +844,15 @@ def _process_track_rows(rows, settings):
             # surfaced to the browser (see the view).
             skipped_counts["detector_error"] = skipped_counts.get("detector_error", 0) + 1
             log.warning("hidden track detection: Track %s: %s", track_id, exc)
+            attend(SKIP_REASON_LABELS["detector_error"], False)
             continue
+
+        scanned += 1
+        mono_corrected += corrected
+        if not verdict.measurable:
+            label = UNVERIFIED_LABELS.get(verdict.status, verdict.status)
+            unverified_counts[label] = unverified_counts.get(label, 0) + 1
+            attend(verdict.reason, True)
 
         if not candidates:
             continue
@@ -761,10 +860,10 @@ def _process_track_rows(rows, settings):
         primary = candidates[0]
         results.append({
             "track_id": track_id,
-            "title": title,
-            "artist": artist_name or "",
-            "album": album_title or "",
-            "duration_seconds": duration_seconds,
+            "title": track.title,
+            "artist": track.artist_name or "",
+            "album": track.album_title or "",
+            "duration_seconds": track.duration_seconds,
             "silence_start": primary.silence_start,
             "silence_end": primary.silence_end,
             "silence_duration": primary.silence_duration,
@@ -774,9 +873,21 @@ def _process_track_rows(rows, settings):
             "representative_level_db": primary.representative_level_db,
             "strength": primary.strength,
             "other_gap_count": len(candidates) - 1,
+            "verified": verdict.measurable,
+            "unverified_reason": "" if verdict.measurable else verdict.reason,
         })
 
-    return results, considered, scanned, skipped_counts
+    return results, {
+        "tracks_considered": considered,
+        "waveforms_scanned": scanned,
+        "suspects_found": len(results),
+        "skipped": {SKIP_REASON_LABELS.get(k, k): v for k, v in skipped_counts.items()},
+        "skipped_total": sum(skipped_counts.values()),
+        "unverified": unverified_counts,
+        "unverified_total": sum(unverified_counts.values()),
+        "mono_corrected": mono_corrected,
+        "attention": attention,
+    }
 
 
 def _sort_results_strongest_first(results):
@@ -829,26 +940,20 @@ def scan_for_hidden_tracks(queryset, settings):
     rows = (
         queryset
         .select_related("artist", "album")
-        .values_list(
-            "id", "title", "artist__name", "album__title",
-            "duration_seconds", "waveform_path",
-        )
+        .values_list(*ROW_FIELDS)
         .iterator(chunk_size=SCAN_CHUNK_SIZE)
     )
 
     scan_start = _time.monotonic()
-    results, considered, scanned, skipped_counts = _process_track_rows(rows, settings)
+    results, counts = _process_track_rows(rows, settings)
+    scanned = counts["waveforms_scanned"]
     scan_elapsed = _time.monotonic() - scan_start
     total_elapsed = _time.monotonic() - t0
 
     _sort_results_strongest_first(results)
 
     summary = {
-        "tracks_considered": considered,
-        "waveforms_scanned": scanned,
-        "suspects_found": len(results),
-        "skipped": {SKIP_REASON_LABELS.get(k, k): v for k, v in skipped_counts.items()},
-        "skipped_total": sum(skipped_counts.values()),
+        **counts,
         "scan_seconds": round(scan_elapsed, 3),
         "total_seconds": round(total_elapsed, 3),
         "avg_ms_per_scanned_track": round((scan_elapsed / scanned) * 1000, 2) if scanned else 0.0,
@@ -907,11 +1012,12 @@ def scan_for_hidden_tracks_batch(queryset, settings, cursor=None, batch_size=DEF
     # UNBOUNDED queryset, which this already-sliced one isn't.
     rows = list(
         qs.select_related("artist", "album")
-        .values_list("id", "title", "artist__name", "album__title", "duration_seconds", "waveform_path")
+        .values_list(*ROW_FIELDS)
         [:batch_size]
     )
 
-    results, considered, scanned, skipped_counts = _process_track_rows(rows, settings)
+    results, counts = _process_track_rows(rows, settings)
+    scanned = counts["waveforms_scanned"]
     elapsed = _time.monotonic() - t0
 
     # Sorted within THIS batch (cheap -- bounded to batch_size items).
@@ -927,11 +1033,7 @@ def scan_for_hidden_tracks_batch(queryset, settings, cursor=None, batch_size=DEF
     is_last_batch = len(rows) < batch_size
 
     summary = {
-        "tracks_considered": considered,
-        "waveforms_scanned": scanned,
-        "suspects_found": len(results),
-        "skipped": {SKIP_REASON_LABELS.get(k, k): v for k, v in skipped_counts.items()},
-        "skipped_total": sum(skipped_counts.values()),
+        **counts,
         "scan_seconds": round(elapsed, 3),
         "total_seconds": round(elapsed, 3),
         "avg_ms_per_scanned_track": round((elapsed / scanned) * 1000, 2) if scanned else 0.0,

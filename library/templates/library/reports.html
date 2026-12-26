@@ -111,6 +111,7 @@
     font-size: 0.72rem; font-weight: 700; text-transform: uppercase;
   }
   .rpt-strength.high   { background: rgba(220,80,80,0.18); color: #e88; }
+  .rpt-strength.unverified { background: rgba(150,150,150,0.2); color: #bbb; }
   .rpt-strength.medium { background: rgba(220,180,80,0.18); color: #dc6; }
 
   .rpt-summary-grid {
@@ -550,6 +551,7 @@ async function runHiddenTrackScan() {
   const mergedSummary = {
     tracks_considered: 0, waveforms_scanned: 0, suspects_found: 0,
     skipped: {}, skipped_total: 0, scan_seconds: 0, total_seconds: 0,
+    unverified: {}, unverified_total: 0, mono_corrected: 0, attention: [],
   };
   let cursor = null;
   let totalEligible = null;
@@ -588,8 +590,13 @@ async function runHiddenTrackScan() {
       mergedSummary.skipped_total += data.summary.skipped_total;
       mergedSummary.scan_seconds += data.summary.scan_seconds;
       mergedSummary.total_seconds += data.summary.total_seconds;
-      for (const [label, count] of Object.entries(data.summary.skipped || {})) {
-        mergedSummary.skipped[label] = (mergedSummary.skipped[label] || 0) + count;
+      mergedSummary.unverified_total += data.summary.unverified_total;
+      mergedSummary.mono_corrected += data.summary.mono_corrected;
+      mergedSummary.attention = mergedSummary.attention.concat(data.summary.attention);
+      for (const kind of ['skipped', 'unverified']) {
+        for (const [label, count] of Object.entries(data.summary[kind] || {})) {
+          mergedSummary[kind][label] = (mergedSummary[kind][label] || 0) + count;
+        }
       }
 
       status.textContent =
@@ -609,7 +616,10 @@ async function runHiddenTrackScan() {
     status.textContent =
       `Done in ${mergedSummary.total_seconds.toFixed(1)}s -- ` +
       `${mergedSummary.waveforms_scanned} of ${mergedSummary.tracks_considered} tracks scanned, ` +
-      `${mergedSummary.suspects_found} suspect(s) found.`;
+      `${mergedSummary.suspects_found} suspect(s) found.` +
+      (mergedSummary.skipped_total + mergedSummary.unverified_total
+        ? ` Not covered reliably: ${mergedSummary.skipped_total} skipped, ${mergedSummary.unverified_total} with an unverified waveform (listed below).`
+        : '');
     renderHiddenTrackResults({ results: allResults, summary: mergedSummary });
   } catch (e) {
     status.className = 'rpt-status err';
@@ -627,24 +637,30 @@ function renderHiddenTrackResults(data) {
   const s = data.summary;
 
   const skippedTotal = s.skipped_total || 0;
-  const skippedBreakdown = Object.entries(s.skipped || {})
-    .map(([label, count]) => `${label}: ${count}`).join(', ');
+  const breakdown = counts => Object.entries(counts || {})
+    .map(([label, count]) => `${escapeHtml(label)}: ${count}`).join(', ');
+  const skippedBreakdown = breakdown(s.skipped);
+  const unverifiedBreakdown = breakdown(s.unverified);
 
   summaryGrid.innerHTML = `
     <div><div class="val">${s.tracks_considered}</div><div class="lbl">Considered</div></div>
     <div><div class="val">${s.waveforms_scanned}</div><div class="lbl">Scanned OK</div></div>
     <div><div class="val">${skippedTotal}</div><div class="lbl">Skipped</div></div>
+    <div><div class="val">${s.unverified_total}</div><div class="lbl">Unverified</div></div>
     <div><div class="val">${s.suspects_found}</div><div class="lbl">Suspects</div></div>
     <div><div class="val">${s.total_seconds.toFixed(1)}s</div><div class="lbl">Elapsed</div></div>
     <div><div class="val">${s.avg_ms_per_scanned_track}ms</div><div class="lbl">Avg / track</div></div>
-  ` + (skippedBreakdown ? `<div style="grid-column:1/-1;" class="rpt-hint">Skipped breakdown: ${skippedBreakdown}</div>` : '');
+  ` + (skippedBreakdown ? `<div style="grid-column:1/-1;" class="rpt-hint">Skipped breakdown: ${skippedBreakdown}</div>` : '')
+    + (unverifiedBreakdown ? `<div style="grid-column:1/-1;" class="rpt-hint">Unverified breakdown: ${unverifiedBreakdown}</div>` : '')
+    + (s.mono_corrected ? `<div style="grid-column:1/-1;" class="rpt-hint">${s.mono_corrected} older mono waveform(s) were measured 3 dB too low; the scan allowed for it.</div>` : '');
 
   if (!data.results.length) {
     tableWrap.innerHTML = '<div class="rpt-empty">No suspected hidden tracks found with these settings.</div>';
   } else {
     const rows = data.results.map(r => `
       <tr>
-        <td><span class="rpt-strength ${r.strength}">${r.strength}</span></td>
+        <td><span class="rpt-strength ${r.strength}">${r.strength}</span>${r.verified ? '' :
+          ` <span class="rpt-strength unverified" title="${escapeAttr(r.unverified_reason)}">unverified</span>`}</td>
         <td><a href="${r.track_url}">${escapeHtml(r.artist || 'Unknown Artist')} — ${escapeHtml(r.title || '(untitled)')}</a></td>
         <td>${escapeHtml(r.album || '—')}</td>
         <td class="num">${fmtTime(r.duration_seconds)}</td>
@@ -676,7 +692,31 @@ function renderHiddenTrackResults(data) {
       </table>
     `;
   }
+  tableWrap.insertAdjacentHTML('beforeend', hiddenTrackAttention(s.attention));
   panel.style.display = 'block';
+}
+
+// The Tracks this scan says nothing reliable about: skipped, or scanned on a
+// waveform that is not known to be that of the Track's current audio.
+const HT_ATTENTION_SHOWN = 200;
+
+function hiddenTrackAttention(tracks) {
+  if (!tracks.length) return '';
+  const items = tracks.slice(0, HT_ATTENTION_SHOWN).map(t => `
+    <li><a href="${t.track_url}">${escapeHtml(t.artist || 'Unknown Artist')} — ${escapeHtml(t.title || '(untitled)')}</a>:
+      ${t.scanned ? 'unverified' : 'skipped'}, ${escapeHtml(t.reason)}</li>`).join('');
+  const rest = tracks.length - HT_ATTENTION_SHOWN;
+  return `
+    <details id="htAttention" style="margin-top:1rem;">
+      <summary>${tracks.length} track(s) not covered reliably</summary>
+      <div class="rpt-hint">Reanalyze Track, on the Track's own page, makes a new waveform where the audio file is in order.</div>
+      <ul>${items}</ul>
+      ${rest > 0 ? `<div class="rpt-hint">and ${rest} more</div>` : ''}
+    </details>`;
+}
+
+function escapeAttr(s) {
+  return escapeHtml(s).replace(/"/g, '&quot;');
 }
 
 function escapeHtml(s) {

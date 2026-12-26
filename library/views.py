@@ -6193,7 +6193,7 @@ def api_hidden_track_scan(request):
         qs, settings_obj, cursor=cursor,
     )
 
-    for r in results:
+    for r in results + summary["attention"]:
         r["track_url"] = reverse("library:track-detail", args=[r["track_id"]])
 
     return JsonResponse({

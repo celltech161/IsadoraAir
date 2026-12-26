@@ -228,7 +228,7 @@ def identity_consistent(identity, analysis_duration, window_seconds) -> bool:
     return audio_identity.duration_matches(identity, analysis_duration, window_seconds)
 
 
-def check_payload(payload: dict, track_id: int) -> Verdict | None:
+def check_payload(payload: dict, track_id: int, structure_problem=_structure_problem) -> Verdict | None:
     """Track-independent checks of a parsed payload: a failing verdict, or None (well formed)."""
     found = payload.get("track_id")
     if not _int(found) or found != track_id:
@@ -242,7 +242,7 @@ def check_payload(payload: dict, track_id: int) -> Verdict | None:
         versioned = True
     else:
         versioned = False
-    problem = _structure_problem(payload, versioned=versioned) or (_v2_metadata_problem(payload) if versioned else None)
+    problem = structure_problem(payload, versioned=versioned) or (_v2_metadata_problem(payload) if versioned else None)
     if problem:
         return Verdict(MALFORMED, problem)
     if versioned:
@@ -308,11 +308,15 @@ def range_problem(payload) -> str:
 def validate(track, path=None) -> Verdict:
     """The cache's verdict for ``track`` (default path: ``track.waveform_path``). Reads the cache and
     stats the Track's file; never decodes audio."""
-    from library.services import cue_markers
     payload, failure = read(path if path is not None else track.waveform_path)
-    if failure:
-        return failure
-    failure = check_payload(payload, track.pk)
+    return failure or validate_payload(track, payload)
+
+
+def validate_payload(track, payload, structure_problem=_structure_problem) -> Verdict:
+    """``validate`` for a payload its caller has parsed. ``structure_problem`` is for a caller with a faster check of
+    the envelope (hidden_track_detection, which reads the whole library)."""
+    from library.services import cue_markers
+    failure = check_payload(payload, track.pk, structure_problem)
     if failure:
         return failure
     if _duration_mismatch(track.duration_seconds, payload["analysis_duration"]):
