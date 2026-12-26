@@ -56,7 +56,7 @@ UNWRAP_FLAC, REPLACE_ARTWORK = "unwrap_flac", "replace_artwork"
 FINDINGS = {
     "audio_truncated": "audio", "audio_damaged": "audio", "partial_final_frame": "audio", "frames_missing": "audio",
     "decoded_length_differs": "audio", "flac_integrity_failed": "audio", "extra_partial_frame": "audio",
-    "more_frames_than_declared": "audio", "frame_count_off_by_one": "audio", "no_streaminfo_md5": "audio",
+    "more_frames_than_declared": "audio", "frame_count_inconsistent": "audio", "frame_count_off_by_one": "audio", "no_streaminfo_md5": "audio",
     "unidentified_bytes": "structure", "metadata_between_frames": "structure", "flac_structure": "structure",
     "mp4_structure": "structure", "unsupported_or_ambiguous": "structure", "padding": "structure",
     "valid_historical_metadata": "metadata", "foreign_metadata": "metadata", "malformed_metadata_bounded": "metadata",
@@ -67,7 +67,9 @@ FINDINGS = {
 AUDIO_FINDINGS = {"audio_truncated", "audio_damaged", "partial_final_frame", "decoded_length_differs", "frames_missing"}
 #: The audio may be whole, but that cannot be shown.
 DOUBTS = {"unidentified_bytes", "metadata_between_frames", "more_frames_than_declared", "extra_partial_frame",
-          "flac_integrity_failed", "flac_structure"}
+          "flac_integrity_failed", "flac_structure", "frame_count_inconsistent"}
+#: What the file states about its length does not fit, and that is no evidence that audio is missing.
+LENGTH_DOUBTS = {"more_frames_than_declared", "frame_count_inconsistent"}
 #: Frames.  An encoder's count may or may not include the frame that carries it; anything beyond that is substantial.
 MINOR_FRAMES = 1
 _SIGNATURES = (b"LYRICSBEGIN", b"APETAGEX", b"TAG", b"ID3", b"3DI")
@@ -200,7 +202,10 @@ def _mpeg(fd, s, report):
     if declared:
         off, detail = present - declared, f"the encoder wrote {declared} frames, {present} are here"
         if off < -MINOR_FRAMES:
-            find("frames_missing", detail)
+            # The same header may state the bytes, too. If they are all here, its count is wrong and nothing is missing.
+            stated, here = facts.get("declared_bytes"), facts["frames_end"] - facts["first_frame"]
+            whole = stated and here >= stated - here / facts["frames"]
+            find("frame_count_inconsistent" if whole else "frames_missing", detail)
         elif off > MINOR_FRAMES:
             find("more_frames_than_declared", detail)
         elif off:
@@ -348,8 +353,8 @@ def _inspect(fd, report, left, refusal=None, measure=None):
 
 def missing_audio(path, *, timeout=DEFAULT_TIMEOUT_SECONDS) -> Report:
     """For a file that the strict decoder has verified as a whole: does its own structure say that audio is missing? A file
-    that ends early can decode without an error. Reads the frame headers, decodes nothing. Only ``AUDIO_FINDINGS`` are looked
-    for: what else is unusual did not disturb the decoder."""
+    that ends early can decode without an error. Reads the frame headers, decodes nothing. Only ``AUDIO_FINDINGS`` and
+    ``LENGTH_DOUBTS`` are looked for: what else is unusual did not disturb the decoder."""
     report = Report(str(path))
     try:
         fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -365,7 +370,7 @@ def missing_audio(path, *, timeout=DEFAULT_TIMEOUT_SECONDS) -> Report:
         report.reason = f"the inspection itself failed ({type(exc).__name__})"
         return report
     report.kind, report.status, report.range_decodes, report.strict = s.kind, INSPECTED, True, {"verified": True, "reason": ""}
-    report.findings = [finding for finding in report.findings if finding["code"] in AUDIO_FINDINGS]
+    report.findings = [finding for finding in report.findings if finding["code"] in AUDIO_FINDINGS | LENGTH_DOUBTS]
     return report
 
 

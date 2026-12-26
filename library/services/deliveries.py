@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.utils import timezone
 
 from library.models import MediaAdmissionConfig, RecurringDelivery
@@ -32,7 +32,11 @@ FETCH_AGAIN = "fetch_again"
 RESERVE_BYTES = 1 << 30                     # free space that keeping a refused file must leave
 ABANDONED = timedelta(hours=6)              # a producer that was to fetch again and was never heard of
 
+SOURCE_STATES = (S.CHECKED, S.RECOVERED, S.ACCEPTED)       # further files may be made from the same checked source
+STORAGE_WAIT = 30.0                         # seconds for another delivery to finish reckoning
+
 MINOR, PROMINENT, DAMAGED, UNKNOWN = "minor", "prominent", "damaged", "unknown"
+UNCHECKED = "unchecked"                     # all of it decodes, but whether some is missing could not be looked up
 
 
 @dataclass
@@ -62,6 +66,8 @@ def judge(report, reason="") -> Finding:
     if report is None or report.status != integrity.INSPECTED:
         return Finding(UNKNOWN, "The file could not be checked.", [], (report.reason if report else "") or reason)
     codes = sorted(report.codes)
+    if report.codes and report.codes <= integrity.LENGTH_DOUBTS and report.strict["verified"]:
+        return Finding(MINOR, "The file states another length than it has. All of its audio decodes, and none was found missing.", codes, reason)
     if report.method == integrity.STRICT_RANGE:             # never for an incomplete last frame
         return Finding(MINOR, "The file has foreign or unusual data around its audio. The audio itself was verified.", codes, reason)
     broken = report.codes & (integrity.AUDIO_FINDINGS - {"partial_final_frame"})
@@ -117,8 +123,29 @@ def structural_finding(path) -> Finding | None:
     if cut := wav_finding(path):
         return cut
     report = integrity.missing_audio(path)
+    if report.status != integrity.INSPECTED:
+        return Finding(UNCHECKED, "All of the audio decodes, but the file could not be inspected for missing audio.", [], report.reason)
     return judge(report) if report.codes else None
 
+
+def decoded_finding(prepared) -> Finding | None:
+    """Of a staged file that decoded strictly as a whole. Nothing is decoded again: a FLAC's length and checksum were compared
+    by that analysis, or its length is compared with the decoded one here (the other backend); others tell by their structure."""
+    from library.services import media_structure, native_flac
+    if prepared.staged.suffix.lower() != ".flac":
+        return structural_finding(prepared.staged)
+    table = prepared.native_flac
+    if table and table["samples"] not in (native_flac.NOT_VERIFIED, native_flac.FAILED):
+        return flac_finding(table)
+    with open(prepared.staged, "rb") as f:
+        stated = media_structure.streaminfo(f.fileno())
+    if stated is None:
+        return structural_finding(prepared.staged)          # FLAC in another container, or not FLAC at all
+    if stated["rate"] != prepared.identity["sample_rate"]:
+        return None
+    total, decoded = stated["total_samples"], prepared.identity["frames"]
+    return flac_finding({"samples": native_flac.SHORTER if decoded < total else native_flac.LONGER if 0 < total < decoded else "",
+                         "checksum": table["checksum"] if table else "", "decoded_samples": decoded, "stated_samples": total})
 
 def inspect_source(path) -> Finding | None:
     """A downloaded source that its producer will edit or convert: that would hide a damaged source behind a clean copy."""
@@ -148,20 +175,35 @@ def inspect_source(path) -> Finding | None:
 # ------------------------------------------------------------------ one delivery
 
 class Admission:
-    """The rules for one attempt of one delivery. ``token`` names the record of the first attempt, if there was one."""
+    """The rules for one attempt of one delivery. ``token`` names what an earlier step left: the first copy's finding, for the
+    attempt with a fresh one; or the checked source(s), for the publication of what their producer made of them.
+
+    ``product``: the audio is the producer's own work, or it cannot be fetched again. It is checked like any other, but no other
+    copy is asked for, and what the strict decoder refuses is refused."""
 
     def __init__(self, program="", *, can_fetch=False, token=""):
-        self.program, self.can_fetch, self.record = program, can_fetch, None
+        self.program, self.can_fetch, self.bound = program, can_fetch, False
+        self.record = self.source = None        # of this audio; of what it was made from
         if token:
-            self.record = RecurringDelivery.objects.filter(folder=token, state__in=RecurringDelivery.OPEN).first()
-            if self.record is None:
-                raise publication.PublicationFailed("configuration", "the earlier attempt this one refers to is not open")
+            found = RecurringDelivery.objects.filter(folder=token, created_at__gt=timezone.now() - ABANDONED).first()
+            if found is not None and found.state == S.FETCHING:
+                self.record = found
+            elif found is not None and found.state in SOURCE_STATES:
+                self.source = found
+            else:
+                raise _configuration("the earlier attempt this one refers to is not open")
         self.second = self.record is not None
+        self.product = self.source is not None or not (can_fetch or self.second)
 
-    @property
-    def strict(self):
-        """The audio is the producer's own work, made from a source that was checked already."""
-        return self.second and self.record.state == S.CHECKED
+    def bind(self, destinations) -> None:
+        """A token is good for the files it was given for, each of them once. The files made from checked sources may be published
+        one by one, or some of them not at all; a fresh copy stands for exactly the delivery whose first copy had a finding."""
+        wanted = {str(path) for path in destinations}
+        if self.record is not None and wanted != set(self.record.paths):
+            raise _configuration("this attempt is for other files than the earlier one it refers to")
+        if self.source is not None and not wanted <= set(self.source.paths) - set(self.source.published_paths()):
+            raise _configuration("the checked source this delivery refers to was not checked for these files")
+        self.bound = True
 
     # -- while the files are prepared (media_publication._decode)
 
@@ -200,30 +242,29 @@ class Admission:
     def decide(self, batch) -> None:
         """Return if ``batch`` may be published, else raise PublicationFailed. Nothing has been replaced."""
         for prepared in batch:
-            prepared.finding = prepared.finding or (
-                flac_finding(prepared.native_flac) if prepared.staged.suffix.lower() == ".flac"
-                else structural_finding(prepared.staged))
+            prepared.finding = prepared.finding or decoded_finding(prepared)
         self._decide([(number, prepared.staged, prepared.dest, prepared.finding, prepared.dest.name)
-                      for number, prepared in enumerate(batch)])
+                      for number, prepared in enumerate(batch)], [prepared.dest for prepared in batch])
 
-    def _decide(self, files) -> None:
+    def _decide(self, files, paths) -> None:
         found = [entry for entry in files if entry[3] is not None]
         if not found:
             return
-        paths = list(dict.fromkeys(entry[2] for entry in files))
         unknown = [entry for entry in found if entry[3].level == UNKNOWN]
         if unknown:
             raise self._refuse(paths, unknown, "operational", unknown[0])
-        if self.can_fetch and not self.second:
+        # A structure that could not be read is this system's fault, not the copy's.
+        again = [entry for entry in found if entry[3].level != UNCHECKED]
+        if again and self.can_fetch and not self.second and not self.product:
             self._open(paths, found, S.FETCHING)
-            failure = publication.PublicationFailed(FETCH_AGAIN, found[0][3].text, path=found[0][2])
-            failure.delivery, failure.items = self.record.folder, [entry[0] for entry in found]
+            failure = publication.PublicationFailed(FETCH_AGAIN, again[0][3].text, path=again[0][2])
+            failure.delivery, failure.items = self.record.folder, [entry[0] for entry in again]
             raise failure
         damaged = [entry for entry in found if entry[3].level == DAMAGED]
         if damaged:
             raise self._refuse(paths, found, "integrity", damaged[0])
         if MediaAdmissionConfig.current_deliveries() == MediaAdmissionConfig.Deliveries.STRICT:
-            raise self._refuse(paths, found, "strict_policy", found[0])
+            raise self._refuse(paths, found, "strict_policy" if again else "operational", (again or found)[0])
         from library.services import playback_checks as playback
         for entry in found:
             _source, entry[3].playback, entry[3].playback_detail = playback.play(entry[1])
@@ -243,6 +284,8 @@ class Admission:
         }.get(code, "")
         if self.second and code != "operational":
             reason += " A fresh copy was fetched, and has the problem, too."
+        if self.source is not None:
+            reason += " This is the finished file; the download it was made from had passed its check."
         self._open(paths, found, S.REFUSED, code=code, reason=reason)
         failure = publication.PublicationFailed(code, reason, path=worst[2], fingerprint=publication._digest(worst[1])
                                                 if os.path.isfile(worst[1]) else "")
@@ -277,75 +320,138 @@ class Admission:
     def commit(self, results) -> None:
         """Inside the publishing transaction: true if and only if the audio is published."""
         now, paths = timezone.now(), [entry["path"] for entry in results]
-        if self.record is not None:
-            fresh = RecurringDelivery.objects.select_for_update().get(pk=self.record.pk)
-            if fresh.state not in RecurringDelivery.OPEN:
-                raise publication.PublicationFailed("configuration", "this delivery was closed meanwhile")
-            accepted = fresh.state == S.CHECKED and fresh.second_outcome != "clean"
-            fresh.state, fresh.finished_at = S.ACCEPTED if accepted else S.RECOVERED, now
-            fresh.second_outcome = fresh.second_outcome or ("" if accepted else "clean")
+        for name, states in (("record", RecurringDelivery.OPEN), ("source", SOURCE_STATES)):
+            if getattr(self, name) is None:
+                continue
+            fresh = RecurringDelivery.objects.select_for_update().get(pk=getattr(self, name).pk)
+            if fresh.state not in states or set(paths) & set(fresh.published_paths()):
+                raise _configuration("this delivery was closed meanwhile")
+            if fresh.state in RecurringDelivery.OPEN:
+                if fresh.state == S.FETCHING:
+                    fresh.second_outcome = "clean"
+                fresh.state, fresh.finished_at = S.RECOVERED if fresh.second_outcome == "clean" else S.ACCEPTED, now
+            fresh.settle(published=paths)
             fresh.save()
-            self.record = fresh
+            setattr(self, name, fresh)
         RecurringDelivery.objects.filter(state=S.REFUSED, superseded_at__isnull=True, paths__overlap=paths).update(superseded_at=now)
 
-    def failed(self, failure) -> None:
-        """The publication failed for a reason of its own, which is reported as such."""
-        if self.record is not None and failure.published is False:
+    def failed(self, failure, paths) -> None:
+        """The publication failed: what is remembered of it says so. A token that was not good for it is not touched."""
+        if failure.published is not False or not self.bound:
+            return
+        now, reason = timezone.now(), publication._brief(failure)
+        if self.record is not None:
             waiting = RecurringDelivery.OPEN if self.second else (S.CHECKED,)      # FETCHING, first time: it was told to
             RecurringDelivery.objects.filter(pk=self.record.pk, state__in=waiting).update(
-                state=S.REFUSED, code=failure.code[:20], reason=publication._brief(failure), finished_at=timezone.now())
+                state=S.REFUSED, code=failure.code[:20], reason=reason, finished_at=now)
+        if self.source is not None:
+            with transaction.atomic():
+                source = RecurringDelivery.objects.select_for_update().get(pk=self.source.pk)
+                source.settle(refused={str(publication._destination(path)): reason for path in paths})
+                if source.state == S.CHECKED and set(source.paths) <= set(source.evidence["refused"]):     # none is left
+                    source.state, source.code, source.reason, source.finished_at = S.REFUSED, failure.code[:20], reason, now
+                source.save()
 
-    def published(self) -> None:
-        """After it: say so, and drop what was kept of the first candidate. Never raises."""
-        record = self.record
-        if record is None:
+    def outcome(self) -> dict:
+        """For the producer's own report, whatever was already sent to the station's recipients: ``clean``, ``fresh_copy`` (clean,
+        but the first copy was not) or ``findings`` (published although not everything is in order)."""
+        findings, first = [], ""
+        for record in (self.source, self.record):
+            if record is None:
+                continue
+            if record.second_outcome == "clean":
+                first = record.first_text()
+            else:
+                findings += [{name: entry[name] for name in ("segment", "text", "level")} for entry in record.last_findings()]
+        return {"outcome": "findings" if findings else "fresh_copy" if first else "clean", "findings": findings, "first_copy": first,
+                "fresh_copy": next((r.second_outcome for r in (self.record, self.source) if r and r.second_outcome), "")}
+
+    def published(self, paths) -> None:
+        """After it: tell the station, and drop what was kept of the first candidate. Never raises."""
+        for record in (self.source, self.record):
+            # Of a source that several files are made from, once.
+            if record is None or record is self.source and set(record.published_paths()) != {str(path) for path in paths}:
+                continue
+            try:
+                self._tell(record)
+            except Exception as exc:  # noqa: BLE001 -- it is published
+                print(f"  Delivery findings not reported: {type(exc).__name__}: {exc}")
+
+    def _tell(self, record) -> None:
+        _drop(record)
+        # Every delivery is an event of its own: a later one must not hide what was found in this one.
+        segments, key = ", ".join(Path(path).name for path in record.paths), f"media_delivery|{record.folder}"
+        if record.state == S.RECOVERED:
+            publication._emit("info", f"{record.program}: delivered after a fresh copy was fetched",
+                              {"segments": segments, "first copy": record.first_text()}, key=key)
             return
-        try:
-            _drop(record)
-            segments = ", ".join(Path(path).name for path in record.paths)
-            if record.state == S.RECOVERED:
-                publication._emit("info", f"{record.program}: delivered after a fresh copy was fetched",
-                                  {"segments": segments, "first copy": record.first_text()})
-                return
-            findings = record.evidence.get("2") or record.evidence["1"]
-            repeated = RecurringDelivery.objects.filter(
-                state=S.ACCEPTED, paths=record.paths, evidence=record.evidence, finished_at__gte=timezone.now() - timedelta(days=1)
-            ).exclude(pk=record.pk).exists()
-            title = f"{record.program} DELIVERED WITH FINDINGS"
-            lines = [f"Segment: {entry['segment']}: {entry['text']}" for entry in findings]
-            detail = {"segments": segments, "findings": [entry["text"] for entry in findings]}
-            if repeated:                      # the same finding of the same segment within a day
-                publication._emit("warning", title, detail)
-                return
-            publication._send("warning", title, [
-                *lines, "New audio published: Yes. It plays in the on-air decoder, but it was not fully verified",
-                "A fresh copy was fetched: " + ("Yes, it has the same problem" if record.second_outcome == "findings" else "No"),
-                "Action needed: Listen to it, and ask the provider for a clean copy if necessary"], detail)
-        except Exception as exc:  # noqa: BLE001 -- it is published
-            print(f"  Delivery findings not reported: {type(exc).__name__}: {exc}")
+        findings = record.last_findings()
+
+        def same(row):                        # without the decoder's words, which contain addresses
+            return [(entry["segment"], entry["text"]) for entry in row.last_findings()]
+        # The station's recipients are told once a day about the same finding of the same segments. The event is always
+        # recorded, and the producer always gets it for its own report (``outcome``).
+        repeated = any(same(other) == same(record) for other in RecurringDelivery.objects.filter(
+            state=S.ACCEPTED, paths=record.paths, finished_at__gte=timezone.now() - timedelta(days=1)).exclude(pk=record.pk))
+        title = f"{record.program} DELIVERED WITH FINDINGS"
+        detail = {"segments": segments, "findings": [entry["text"] for entry in findings]}
+        if repeated:
+            publication._emit("warning", title, detail, key=key)
+            return
+        publication._send("warning", title, [
+            *(f"Segment: {entry['segment']}: {entry['text']}" for entry in findings),
+            "New audio published: Yes. It plays in the on-air decoder, but it was not fully verified",
+            "A fresh copy was fetched: " + ("Yes, it has the same problem" if record.second_outcome == "findings" else "No"),
+            "Action needed: Listen to it, and ask the provider for a clean copy if necessary"], detail, key=key)
 
 
-def check(items, program="", *, can_fetch=False, token="") -> str:
-    """Judge downloaded sources before their producer edits them: ``[(source, destination), ...]``. Returns the token to
-    hand to the publication ("" if there is nothing to remember), or raises PublicationFailed like a publication."""
-    admission = Admission(program, can_fetch=can_fetch, token=token)
-    files = [(number, Path(source), publication._destination(dest)) for number, (source, dest) in enumerate(items)]
+def check(items, program="", *, can_fetch=False, token="") -> dict:
+    """Judge downloaded sources before their producer edits them: ``[(source, destination), ...]``, a source once for each file
+    that is made from it. Returns the ``delivery`` token to hand to the publication ("" if there is nothing to remember)
+    and the ``outcome``, or raises PublicationFailed like a publication."""
     try:
-        admission._decide([(*entry, inspect_source(entry[1]), entry[1].name) for entry in files])
+        admission = Admission(program, can_fetch=can_fetch, token=token)
+        if admission.source is not None:
+            raise _configuration("the earlier attempt this one refers to is not open")
+        paths = list(dict.fromkeys(publication._destination(dest) for _source, dest in items))
+        admission.bind(paths)
+        files = {}
+        for number, (source, dest) in enumerate(items):
+            files.setdefault(Path(source), (number, publication._destination(dest)))
+        admission._decide([(number, source, dest, inspect_source(source), source.name)
+                           for source, (number, dest) in files.items()], paths)
+        if admission.second and admission.record.state == S.FETCHING:        # the fresh copy is clean
+            admission.record.state, admission.record.second_outcome = S.CHECKED, "clean"
+            admission.record.save(update_fields=["state", "second_outcome"])
     except publication.PublicationFailed as failure:
         failure.stage = "checking the downloaded source"
         raise
-    if admission.second and admission.record.state == S.FETCHING:        # the fresh copy is clean
-        RecurringDelivery.objects.filter(pk=admission.record.pk).update(state=S.CHECKED, second_outcome="clean")
-    return admission.record.folder if admission.record else ""
+    except DatabaseError as exc:
+        failure = publication.PublicationFailed("database", f"{type(exc).__name__}: {exc}")
+        failure.stage = "checking the downloaded source"
+        raise failure from exc
+    return {"delivery": admission.record.folder if admission.record else "", **admission.outcome()}
 
 
-def fetch_failed(token, reason, *, state=S.FETCHING):
+def failure_outcome(failure) -> str:
+    """The same for a delivery that was not published."""
+    if failure.code == FETCH_AGAIN:
+        return FETCH_AGAIN
+    if failure.published is None:
+        return "unconfirmed"
+    return "rejected" if failure.code in ("validation", "integrity", "playback", "strict_policy") else "failed"
+
+
+def _configuration(reason):
+    return publication.PublicationFailed("configuration", reason)
+
+
+def fetch_failed(token, reason):
     """The fresh copy could not be fetched: ``(failure, paths, program)`` to report. The first candidate stays kept."""
     with transaction.atomic():
-        record = RecurringDelivery.objects.select_for_update().filter(folder=token, state=state).first()
+        record = RecurringDelivery.objects.select_for_update().filter(folder=token, state=S.FETCHING).first()
         if record is None:
-            raise publication.PublicationFailed("configuration", "the earlier attempt this one refers to is not open")
+            raise _configuration("the earlier attempt this one refers to is not open")
         text = f"{record.first_text()} A fresh copy could not be fetched: {publication._brief(reason)}"
         record.state, record.code, record.reason = S.REFUSED, "retrieval", text[:1000]
         record.second_outcome, record.finished_at = "failed", timezone.now()
@@ -371,17 +477,31 @@ def kept_file(record, number) -> Path | None:
     return path if path.parent.name == record.folder and audio_identity.stat_source(path) is not None and not path.is_symlink() else None
 
 
+def _storage():
+    """One producer at a time reckons with the kept files. What it is going to write is reserved in its record before the lock is
+    released, so nobody waits for the copying."""
+    return publication._exclusive([FOLDER], "keep", STORAGE_WAIT)
+
+
 def _keep(record, files) -> None:
-    """Keep these instead of what the record had. Never fails a refusal: without room it only says so."""
-    limit = MediaAdmissionConfig.load_or_default()
-    allowed, total = limit.keep_megabytes * 1_000_000, 0
-    _drop(record)
+    """Keep these instead of what the record had. Never fails or delays the decision: whatever goes wrong here, the record of the
+    refusal says why its file is not there."""
+    if not _drop(record):
+        record.not_kept = "It was not kept: the file kept before could not be deleted."
+        return
+    record.not_kept = ""
     try:
-        total = sum(os.path.getsize(path) for path, _name in files)
-        if not limit.keep_days or total > allowed or shutil.disk_usage(publication._root()).free < 2 * total + RESERVE_BYTES:
-            record.not_kept = "There was no room for it." if limit.keep_days else "Keeping refused files is switched off."
+        limit = MediaAdmissionConfig.load_or_default()
+        if not limit.keep_days:
+            record.not_kept = "Keeping refused files is switched off."
             return
-        prune(room=total)
+        total = sum(os.path.getsize(path) for path, _name in files)
+        with _storage():
+            if not _prune(room=total) or not _disk_has(total):
+                record.not_kept = "There was no room for it."
+                return
+            record.kept_bytes, record.keep_until = total, timezone.now() + timedelta(days=limit.keep_days)
+            record.save()
         publication._control(FOLDER)
         folder = _folder(record)
         folder.mkdir(mode=0o700, exist_ok=True)
@@ -393,56 +513,104 @@ def _keep(record, files) -> None:
             publication._fsync(target)
             kept.append({"name": target.name, "segment": name, "size": target.stat().st_size, "sha256": publication._digest(target)})
         publication._fsync_dir(folder)
-        record.files, record.kept_bytes, record.not_kept = kept, total, ""
-        record.keep_until = timezone.now() + timedelta(days=limit.keep_days)
+        record.files = kept
+    except Exception as exc:  # noqa: BLE001 -- the decision stands without it
+        reason = getattr(exc, "strerror", None) or type(exc).__name__
+        _drop(record)
+        record.not_kept = f"It could not be kept ({reason})."[:200]
+
+
+def _disk_has(total) -> bool:
+    """Room for the copy, and as much again for the publication that follows, above the reserve; less what others still write."""
+    writing = sum(RecurringDelivery.objects.filter(files=[]).values_list("kept_bytes", flat=True))
+    return shutil.disk_usage(publication._root()).free - writing >= 2 * total + RESERVE_BYTES
+
+
+def _drop(record) -> bool:
+    """Delete what is kept. False if something is left: it stays counted, and is tried again."""
+    folder, error, left = _folder(record), "", 0
+    try:
+        shutil.rmtree(folder)
     except OSError as exc:
-        shutil.rmtree(_folder(record), ignore_errors=True)
-        record.files, record.kept_bytes = [], 0
-        record.not_kept = f"It could not be kept ({exc.strerror or type(exc).__name__})."
-
-
-def _drop(record) -> None:
-    shutil.rmtree(_folder(record), ignore_errors=True)
-    record.files, record.kept_bytes, record.keep_until = [], 0, None
+        error = exc.strerror or type(exc).__name__
+    if error and os.path.lexists(folder):
+        try:
+            left = sum(entry.lstat().st_size for entry in folder.iterdir())
+        except OSError:
+            left = record.kept_bytes
+    values = {"kept_bytes": left}
+    if left:
+        values["not_kept"] = f"It could not be deleted ({error})."[:200]
+        if record.not_kept != values["not_kept"]:
+            publication._emit("warning", f"{record.program}: a refused delivery could not be deleted",
+                              {"reason": error, "bytes still used": left, "folder": record.folder})
+    else:
+        values.update(files=[], keep_until=None)
+        if record.not_kept.startswith("It could not be deleted"):
+            values["not_kept"] = ""
+    for name, value in values.items():
+        setattr(record, name, value)
     if record.pk:
-        RecurringDelivery.objects.filter(pk=record.pk).update(files=[], kept_bytes=0, keep_until=None)
+        RecurringDelivery.objects.filter(pk=record.pk).update(**values)
+    return not left
 
 
-def discard(pk, *, user) -> None:
+def discard(pk, *, user) -> bool:
     from library.services import library_audit
     record = RecurringDelivery.objects.filter(pk=pk, state=S.REFUSED).first()
-    if record is not None:
-        _drop(record)
-        library_audit.record("recurring_delivery.discarded", user=user, outcome="completed", level="info",
-                             title=f"Refused delivery deleted: {record.program}", detail={"delivery": record.pk})
+    if record is None:
+        return True
+    done = _drop(record)
+    library_audit.record("recurring_delivery.discarded", user=user, outcome="completed" if done else "failed",
+                         level="info" if done else "warning", detail={"delivery": record.pk},
+                         title=f"Refused delivery {'deleted' if done else 'NOT deleted'}: {record.program}")
+    return done
 
 
-def prune(*, room=0) -> None:
-    """Delete kept files past their date, then the oldest until ``room`` more bytes fit the station's limit."""
+def prune() -> None:
+    """The station's limits, which may have been lowered."""
+    try:
+        with _storage():
+            _prune()
+    except publication.PublicationFailed:
+        pass                                  # another delivery is reckoning; the next run does it
+
+
+def _prune(*, room=0) -> bool:
+    """Delete kept files past their date, then the oldest until ``room`` more bytes fit the station's limit. True if they do.
+    The files of open deliveries count, but stay; if they leave no room, nothing is deleted for it."""
     kept = RecurringDelivery.objects.exclude(kept_bytes=0)
     for record in kept.filter(keep_until__lte=timezone.now()):
         _drop(record)
     allowed = MediaAdmissionConfig.load_or_default().keep_megabytes * 1_000_000
-    rows = list(kept.exclude(state__in=RecurringDelivery.OPEN).order_by("created_at"))
     used = sum(kept.values_list("kept_bytes", flat=True))
+    # Without files: another producer is writing them.
+    rows = list(kept.exclude(state__in=RecurringDelivery.OPEN).exclude(files=[]).order_by("created_at"))
+    if room and used + room - sum(row.kept_bytes for row in rows) > allowed:
+        return False
     for record in rows:
         if used + room <= allowed:
             break
-        used -= record.kept_bytes
+        before = record.kept_bytes
         _drop(record)
+        used -= before - record.kept_bytes
+    return used + room <= allowed
 
 
 def tidy() -> None:
-    """From the background analyzer: limits, orphans, and producers that never came back with a fresh copy."""
+    """From the background analyzer: limits, orphans, and producers that never came back."""
     prune()
     for record in RecurringDelivery.objects.filter(state__in=RecurringDelivery.OPEN, created_at__lte=timezone.now() - ABANDONED):
-        waiting = record.state == S.FETCHING
+        if record.state == S.CHECKED:         # its own failure, if there was one, is reported already
+            RecurringDelivery.objects.filter(pk=record.pk, state=S.CHECKED).update(
+                state=S.REFUSED, code="abandoned", finished_at=timezone.now(),
+                reason=f"{record.first_text()} The audio was never published: its producer stopped before it did."[:1000])
+            continue
         try:
-            failure, paths, program = fetch_failed(record.folder, "its producer stopped before it did", state=record.state)
+            failure, paths, program = fetch_failed(record.folder, "its producer stopped before it did")
         except publication.PublicationFailed:
             continue                          # settled meanwhile
-        if waiting:
-            publication.report_failure(failure, publication.failure_facts(failure, paths, program), paths)
+        publication.report_failure(failure, publication.failure_facts(failure, paths, program), paths)
     root = publication._root() / publication.CONTROL_DIRNAME / FOLDER
     for folder in root.glob("*"):
         try:
@@ -463,7 +631,8 @@ def listing(limit=50) -> dict:
         "deliveries": [{
             "id": row.pk, "program": row.program, "segments": [Path(path).name for path in row.paths],
             "at": timezone.localtime(row.finished_at or row.created_at).strftime("%Y-%m-%d %H:%M"), "reason": row.reason,
-            "findings": row.evidence, "fresh_copy": row.second_outcome, "not_kept": row.not_kept,
+            "findings": {attempt: row.evidence[attempt] for attempt in ("1", "2") if attempt in row.evidence},
+            "fresh_copy": row.second_outcome, "not_kept": row.not_kept,
             "keep_until": timezone.localtime(row.keep_until).strftime("%Y-%m-%d") if row.keep_until else "",
             "superseded": timezone.localtime(row.superseded_at).strftime("%Y-%m-%d %H:%M") if row.superseded_at else "",
             "files": [{"number": number, "segment": entry["segment"], "size": entry["size"]}

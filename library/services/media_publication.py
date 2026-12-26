@@ -390,7 +390,7 @@ def _decode(staged: Path, dest: Path, parameters, backend, admission=None) -> Pr
         try:
             result = stereo_analysis.analyze(staged, witness, rate, window, points)
         except stereo_analysis.AnalysisFailed as exc:
-            if admission is not None and not admission.strict:
+            if admission is not None and not admission.product:
                 return admission.after_refusal(exc, staged, dest, parameters, backend, witness, started_ns)
             raise PublicationFailed("validation", f"the audio did not decode cleanly: {exc}") from exc
         times, levels, left, right = result.times, result.envelope_db, result.samples_left, result.samples_right
@@ -400,7 +400,7 @@ def _decode(staged: Path, dest: Path, parameters, backend, admission=None) -> Pr
         try:
             identity = audio_identity.compute(staged)
         except audio_identity.IdentityUnavailable as exc:
-            if admission is not None and not admission.strict and exc.code in stereo_analysis.CONTENT_CODES:
+            if admission is not None and not admission.product and exc.code in stereo_analysis.CONTENT_CODES:
                 return admission.after_refusal(exc, staged, dest, parameters, backend, witness, started_ns)
             raise PublicationFailed("validation", f"the audio did not decode cleanly: {exc}") from exc
         times, levels = analyze_tracks.compute_envelope(
@@ -514,8 +514,8 @@ def publish(items, program="", *, mtime_after_ns=None, swap=None, admission=None
     its last authorized generation (or zero). Its result also contains the staged file's
     ``audio`` identity (size and mtime_ns), captured before commit under the publication fences.
 
-    ``admission`` (library.services.deliveries): the rules for audio that is not strictly verified. Without it there are
-    none: such audio is refused.
+    ``admission`` (library.services.deliveries): the rules for recurring deliveries, also for audio that is not strictly
+    verified. Without it there are none: such audio is refused.
     """
     stage = "checking the request"
     try:
@@ -528,6 +528,8 @@ def publish(items, program="", *, mtime_after_ns=None, swap=None, admission=None
             raise PublicationFailed("configuration", "the canonical WxAlert asset requires publish_weather_asset")
         if mtime_after_ns is not None and destinations != [announcement]:
             raise PublicationFailed("configuration", "an alert timestamp applies only to the canonical WxAlert asset")
+        if admission is not None:
+            admission.bind(destinations)
         _require_durable_database()
         with _exclusive(destinations, "delivery", DELIVERY_LOCK_TIMEOUT_SECONDS), _staging() as folder:
             stage = "settling an earlier interrupted delivery"
@@ -545,7 +547,7 @@ def publish(items, program="", *, mtime_after_ns=None, swap=None, admission=None
                      for number, (source, dest) in enumerate(items)]
             for prepared in batch:
                 prepared.program = program
-            if admission is not None and not admission.strict:
+            if admission is not None:
                 admission.decide(batch)
             stage = "publishing the validated audio"
             with _exclusive(destinations, "lock", PUBLICATION_LOCK_TIMEOUT_SECONDS), _owning(destinations):
@@ -1307,14 +1309,15 @@ def _alert(name, fingerprint, title, lines, detail, *, settled=False) -> str:
         return "failed"
 
 
-def _emit(level, title, detail):
+def _emit(level, title, detail, *, key=None):
+    """``key``: events with the same one are shown as one repeated event; by default those with the same title."""
     from monitoring.models import emit_event
-    emit_event(category="media_delivery", level=level, title=title[:200], detail=detail)
+    emit_event(category="media_delivery", level=level, title=title[:200], detail=detail, dedupe_key=key)
 
 
-def _send(level, title, lines, detail) -> str:
+def _send(level, title, lines, detail, *, key=None) -> str:
     from monitoring.services.notify import send_operational_email
 
-    _emit(level, title, detail)
+    _emit(level, title, detail, key=key)
     prefix = {"critical": "[IsadoraAir] CRITICAL: ", "warning": "[IsadoraAir] WARNING: "}.get(level, "[IsadoraAir] ")
     return send_operational_email(prefix + title, "\n".join(lines))

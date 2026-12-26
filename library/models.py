@@ -3723,6 +3723,18 @@ class RecurringDelivery(models.Model):
     def first_text(self) -> str:
         return " ".join(dict.fromkeys(entry["text"] for entry in self.evidence.get("1", [])))
 
+    def last_findings(self) -> list:
+        return self.evidence.get("2") or self.evidence.get("1", [])
+
+    def published_paths(self) -> list:
+        return self.evidence.get("published", [])
+
+    def settle(self, *, published=(), refused=None) -> None:
+        """What became of each file of the delivery. A checked source can be the source of several that go out one by one."""
+        done = [*self.published_paths(), *published]
+        missing = {**self.evidence.get("refused", {}), **(refused or {})}
+        self.evidence = {**self.evidence, "published": done, "refused": {p: why for p, why in missing.items() if p not in done}}
+
     def first_digest(self) -> str:
         return self.files[0]["sha256"] if self.files else ""
 

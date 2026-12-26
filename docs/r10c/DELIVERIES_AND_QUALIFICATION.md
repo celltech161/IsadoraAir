@@ -47,7 +47,7 @@ published as downloaded are judged from the analysis they get anyway.
 
 1. **Only producers that say so take part.** Weather, alerts, spoken audio and repair stay strict, and so do the scripts installed today.
 2. **Unknown extent is accepted, prominently.** "The decoder reported errors" alone is no evidence of substantial damage. Such audio gets no waveform.
-3. **A frame count that does not fit is damage.** It cannot be told from missing audio; the price is described under Limits there.
+3. **Frame counts** (corrected in review). Only a deficit against a credible count is missing audio; the count is not credible if all bytes stated beside it are there. Surplus frames are a warning.
 4. **No "publish anyway".** A refused file never becomes a Track by a click; running the delivery again or Replace on Track Detail does it with all checks.
 5. **Cue Out of an incomplete last frame is used on air**, after the measurements in RANGE_ANALYSIS.md. The alternative, ending by itself, would lose a
    correct marker for a defect of at most 26 ms after it.
@@ -56,6 +56,17 @@ published as downloaded are judged from the analysis they get anyway.
 
 Consumers of identities and waveforms: `Verdict.trusted` stays false for both range classes, so publication, relink, duplicates, reconciliation and repair refuse them.
 The users of `measurable` are listed in RANGE_ANALYSIS.md, and a test fails if another module joins. A tag edit keeps the class only by a new analysis of the same frames.
+
+### Corrections after the review of `14fe46b2`
+
+| Finding | Before | Now |
+|---|---|---|
+| B1 limit | open records could exceed it; producers could, together; a failed deletion counted as freed | room is reserved under one lock before copying; open files count and stay; what cannot be deleted stays counted and is reported |
+| B2 finished files | only the strict decode, whatever the source was | length, checksum and structure too, from the measurements at hand; refused without another download |
+| B2 tokens | good for any file | bound to the named files, each once; `evidence.published` and `evidence.refused` record what became of each |
+| B2 failed inspection | looked like "nothing found" | its own finding: published if it plays, with a warning; refused under strict |
+| B3 messages | the scripts said SUCCESS | `outcome` and `findings` in the answer; all 20 mail functions and the PRX shows use them |
+| B3 repeats | decoder words with memory addresses defeated the once-a-day rule; events with one title were merged | compared by finding; one event for each delivery |
 
 ## 4. Qualification matrix (R10-D)
 

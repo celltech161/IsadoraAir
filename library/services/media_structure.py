@@ -365,8 +365,11 @@ def walk_mpeg(f, s, block=1 << 20):
         at = max(head.find(b"Xing"), head.find(b"Info"))
         if 0 < at < 40 and head[at + 7] & 1:
             s.facts["declared_frames"] = int.from_bytes(head[at + 8:at + 12], "big")
+            if head[at + 7] & 2:
+                s.facts["declared_bytes"] = int.from_bytes(head[at + 12:at + 16], "big")
         elif head[36:40] == b"VBRI":
             s.facts["declared_frames"] = int.from_bytes(head[50:54], "big")
+            s.facts["declared_bytes"] = int.from_bytes(head[46:50], "big")
 
 
 def _streaminfo(info):

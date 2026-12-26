@@ -5701,7 +5701,8 @@ def api_refused_delivery_delete(request, pk):
     if denied is not None:
         return denied
     from library.services import deliveries
-    deliveries.discard(pk, user=request.user)
+    if not deliveries.discard(pk, user=request.user):
+        return JsonResponse({"error": "The kept file could not be deleted. It still uses space; check the server."}, status=500)
     return JsonResponse(deliveries.listing())
 
 

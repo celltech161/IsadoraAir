@@ -31,6 +31,7 @@ _FINDINGS = {
     "flac_integrity_failed": "The FLAC checksum test failed.",
     "extra_partial_frame": "An incomplete extra frame follows the audio.",
     "more_frames_than_declared": "The file holds more audio than it states.",
+    "frame_count_inconsistent": "The stated frame count is too high, but all stated bytes are there.",
     "frame_count_off_by_one": "The stated frame count is off by one, which is harmless.",
     "no_streaminfo_md5": "The FLAC has no checksum of its whole audio, which is allowed.",
     "unidentified_bytes": "Some bytes in the file could not be identified.",

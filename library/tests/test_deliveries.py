@@ -5,7 +5,9 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import tempfile
+import threading
 import time
 from contextlib import redirect_stdout
 from datetime import timedelta
@@ -22,7 +24,7 @@ from django.utils import timezone
 
 from authz.models import Capability
 from library.models import MediaAdmissionConfig, RecurringDelivery, Track
-from library.services import (cue_markers, deliveries, media_integrity, media_publication as mp, playback_checks,
+from library.services import (audio_identity, cue_markers, deliveries, media_integrity, media_publication as mp, media_structure, playback_checks,
                               stereo_analysis, waveform_cache)
 from library.tests import media_integrity_fixtures as fixtures
 from library.tests.test_media_publication import MP3, Fixture, make
@@ -68,6 +70,12 @@ class Station(Fixture, TransactionTestCase):
     def one(self):
         return RecurringDelivery.objects.get()
 
+    def quiet(self):
+        SystemEvent.objects.all().delete()
+        self.sent.clear()
+        for incident in (self.lib / mp.CONTROL_DIRNAME).glob("*.incident"):       # as if the cooldown were over
+            incident.unlink()
+
     # the files: a sound one, one with foreign data, one whose last frame is cut, a damaged one
 
     def ranged(self, name="ranged.mp3", **kw):
@@ -100,10 +108,6 @@ class PublicationTests(Station):
         self.track = Track.objects.get(filepath=str(self.dest))
         self.old = self.dest.read_bytes()
         self.quiet()
-
-    def quiet(self):
-        SystemEvent.objects.all().delete()
-        self.sent.clear()
 
     def first(self, path):
         done, answer = self.command((path, self.dest), fetch_again=True)
@@ -409,7 +413,8 @@ class SourceCheckTests(Station):
         return self.command((path, self.dest), check=True, fetch_again=True, **options)
 
     def test_clean(self):
-        self.assertEqual(self.check(self.new("a.mp3")), (True, {"checked": True, "delivery": ""}))
+        self.assertEqual(self.check(self.new("a.mp3")), (True, {"checked": True, "delivery": "", "outcome": "clean", "findings": [],
+                                                                "first_copy": "", "fresh_copy": ""}))
         self.assertFalse(RecurringDelivery.objects.exists() or self.dest.exists())
 
     def test_findings_are_remembered_until_the_edited_audio_is_published(self):
@@ -454,6 +459,314 @@ class SourceCheckTests(Station):
         self.assertEqual(self.one().state, S.REFUSED)
 
 
+class RetentionTests(Station):
+    """The limit holds whatever is open, whoever writes, and whatever cannot be deleted; and it decides nothing else."""
+
+    def setUp(self):
+        super().setUp()
+        self.size = self.cut("size.mp3").stat().st_size
+
+    def limit(self, files, days=14):
+        return mock.patch.object(MediaAdmissionConfig, "load_or_default", return_value=mock.Mock(
+            keep_days=days, keep_megabytes=files * self.size / 1e6))
+
+    def hand_in(self, name):
+        done, answer = self.command((self.cut(name), self.lib / "Show" / name), fetch_again=True)
+        self.assertEqual((done, answer["code"]), (False, "fetch_again"))
+        return RecurringDelivery.objects.get(folder=answer["delivery"])
+
+    def on_disk(self):
+        return sum(p.stat().st_size for p in (self.lib / mp.CONTROL_DIRNAME / deliveries.FOLDER).rglob("*") if p.is_file())
+
+    def test_open_deliveries_count_and_stay(self):
+        with self.limit(2.5):
+            self.command(delivery=self.hand_in("old.mp3").folder, fetch_failed="HTTP 503")
+            waiting = self.hand_in("a.mp3")
+            other = self.hand_in("b.mp3")               # in place of the refused one
+            self.assertEqual(RecurringDelivery.objects.get(state=S.REFUSED).kept_bytes, 0)
+            third = self.hand_in("c.mp3")
+        self.assertEqual([r.kept_bytes for r in (waiting, other, third)], [self.size, self.size, 0])
+        self.assertEqual((third.not_kept, third.evidence["1"][0]["level"]), ("There was no room for it.", "prominent"))
+        self.assertEqual(self.on_disk(), 2 * self.size)
+
+    def test_nothing_is_deleted_for_a_file_that_would_not_fit_anyway(self):
+        with self.limit(2.5):
+            self.command(delivery=self.hand_in("old.mp3").folder, fetch_failed="HTTP 503")
+            self.hand_in("a.mp3")
+        with self.limit(1.5):
+            self.assertFalse(deliveries._prune(room=self.size))
+        self.assertEqual(self.on_disk(), 2 * self.size)
+
+    def test_simultaneous_deliveries(self):
+        """Six at once, room for two. Real threads and connections; the copying of each waits for all the reckoning."""
+        files = [self.cut(f"{n}.mp3") for n in range(6)]
+        rows = [RecurringDelivery(folder=f"{n:032x}", program="p", paths=[str(n)], state=S.FETCHING, created_at=timezone.now()) for n in range(6)]
+        copy, copying = shutil.copyfile, threading.Event()
+
+        def slowly(*args):
+            copying.wait(5)
+            return copy(*args)
+
+        def keep(n):
+            try:
+                deliveries._keep(rows[n], [(files[n], files[n].name)])
+                rows[n].save()
+            finally:
+                connections.close_all()
+        with self.limit(2.5), mock.patch.object(deliveries.shutil, "copyfile", slowly):
+            threads = [threading.Thread(target=keep, args=(n,)) for n in range(6)]
+            for thread in threads:
+                thread.start()
+            limit = time.monotonic() + 10
+            while sum(bool(r.not_kept) for r in rows) < 4 and time.monotonic() < limit:
+                time.sleep(0.02)
+            refused_while_copying = sum(bool(r.not_kept) for r in rows)
+            copying.set()
+            for thread in threads:
+                thread.join(30)
+        self.assertEqual(refused_while_copying, 4, "the copying of one keeps the others waiting")
+        self.assertEqual(sorted(RecurringDelivery.objects.values_list("kept_bytes", flat=True)), [0] * 4 + [self.size] * 2)
+        self.assertEqual(self.on_disk(), 2 * self.size)
+
+    def test_the_disk_reserve(self):
+        free = mock.Mock(free=deliveries.RESERVE_BYTES + 5 * self.size // 2)
+        with mock.patch.object(deliveries.shutil, "disk_usage", return_value=free):
+            self.assertEqual(self.hand_in("a.mp3").kept_bytes, self.size)
+            RecurringDelivery.objects.update(files=[])              # as if it were still being written
+            self.assertEqual(self.hand_in("b.mp3").not_kept, "There was no room for it.")
+
+    def test_a_file_that_cannot_be_deleted_stays_counted(self):
+        with self.limit(1.5):
+            old = self.hand_in("old.mp3")
+            self.command(delivery=old.folder, fetch_failed="HTTP 503")
+            self.quiet()
+            folder = deliveries._folder(old)
+            os.chmod(folder, 0o500)
+            try:
+                self.assertIn("no room", self.hand_in("a.mp3").not_kept)
+                self.assertIn("no room", self.hand_in("b.mp3").not_kept)
+                old.refresh_from_db()
+                self.assertEqual((old.kept_bytes, self.on_disk()), (self.size, self.size))
+                self.assertIn("could not be deleted", old.not_kept)
+                self.assertEqual(SystemEvent.objects.filter(title__contains="could not be deleted").count(), 1)
+                self.assertFalse(deliveries.discard(old.pk, user=None))
+            finally:
+                os.chmod(folder, 0o700)
+            self.assertTrue(deliveries.discard(old.pk, user=None))
+            old.refresh_from_db()
+            self.assertEqual((old.kept_bytes, old.not_kept, self.on_disk()), (0, "", 0))
+
+    def test_no_failure_of_it_changes_the_decision(self):
+        for number, target in enumerate((mock.patch.object(deliveries, "_storage", side_effect=mp.PublicationFailed("busy", "x")),
+                                         mock.patch.object(deliveries, "shutil", mock.Mock(wraps=shutil, copyfile=mock.Mock(side_effect=OSError(28, "No space left on device")))),
+                                         mock.patch.object(deliveries, "_prune", side_effect=RuntimeError),
+                                         self.limit(9, days=0))):
+            with self.subTest(number), target:
+                row = self.hand_in(f"{number}.mp3")
+                self.assertEqual((row.state, row.kept_bytes, row.files), (S.FETCHING, 0, []))
+                self.assertTrue(row.not_kept and row.evidence["1"])
+                done, answer = self.command((self.cut(f"{number}.mp3"), self.lib / "Show" / f"{number}.mp3"), fetch_again=True, delivery=row.folder)
+                self.assertTrue(done, answer)
+        self.assertEqual(self.on_disk(), 0)
+
+
+class FinishedFileTests(Station):
+    """B2: a checked source says nothing about what was made from it, and a token nothing about another delivery."""
+
+    def setUp(self):
+        super().setUp()
+        self.dest = self.lib / "Show" / "weekly.mp3"
+        self.assertTrue(self.command((make(self.src / "old.mp3", *MP3, lead=0.4, seconds=5), self.dest))[0])
+        self.old = self.dest.read_bytes()
+        self.quiet()
+
+    def stopped(self, name="stopped.mp3"):
+        """What a converter leaves that ends early: whole frames only, so that every decoder is content."""
+        path = self.new(name)
+        with open(path, "rb") as f:
+            s = media_structure.structure(f.fileno(), time.monotonic() + 9)
+        size = (s.facts["frames_end"] - s.facts["first_frame"]) // s.facts["frames"]
+        raw, end = path.read_bytes(), s.facts["first_frame"]
+        while end < len(raw) // 2:
+            end += media_structure.mpeg_frame(raw[end:end + 4])[0]
+        self.assertTrue(size)
+        path.write_bytes(raw[:end])
+        audio_identity.compute(path)                    # does not raise: the strict decoder alone does not notice
+        return path
+
+    def stopped_flac(self):
+        """The header promises more than there is, as after an encoder that was killed; its frames are whole."""
+        path = make(self.src / "stopped.flac", seconds=6)
+        raw = bytearray(path.read_bytes())
+        total = int.from_bytes(raw[18:26], "big") + 44100
+        raw[18:26] = total.to_bytes(8, "big")
+        path.write_bytes(raw)
+        return path
+
+    def token(self, second=None, dests=None):
+        items = lambda path: [(path, dest) for dest in dests or [self.dest]]
+        answer = self.command(*items(self.ranged("a.mp3")), check=True, fetch_again=True)[1]
+        done, answer = self.command(*items(second or self.new("b.mp3")), check=True, fetch_again=True, delivery=answer["delivery"])
+        self.assertTrue(done, answer)
+        return answer["delivery"]
+
+    def assertKept(self, answer, code="integrity"):
+        self.assertEqual((answer["code"], answer["published"], answer["outcome"]), (code, False, "rejected" if code == "integrity" else "failed"))
+        self.assertEqual(self.dest.read_bytes(), self.old)
+        self.assertEqual(SystemEvent.objects.filter(level="critical").count(), 1)
+
+    def test_a_truncated_product_of_a_clean_source(self):
+        self.assertEqual(self.command((self.new("s.mp3"), self.dest), check=True, fetch_again=True)[1]["delivery"], "")
+        answer = self.command((self.stopped(), self.dest))[1]
+        self.assertKept(answer)
+        self.assertIn("audio is missing", answer["reason"])
+        self.assertEqual(self.one().state, S.REFUSED)
+        self.assertNotIn("2", self.one().evidence, "nothing was to be fetched again")
+
+    def test_a_truncated_product_after_a_finding(self):
+        for second, name in ((None, "clean"), (self.ranged("c.mp3"), "accepted")):
+            with self.subTest(name):
+                self.quiet()
+                RecurringDelivery.objects.all().delete()
+                token = self.token(second)
+                answer = self.command((self.stopped(), self.dest), delivery=token)[1]
+                self.assertKept(answer)
+                self.assertIn("the download it was made from had passed", answer["reason"])
+                source = RecurringDelivery.objects.get(folder=token)
+                self.assertEqual((source.state, list(source.evidence["refused"])), (S.REFUSED, [str(self.dest)]))
+
+    def test_a_truncated_flac_on_both_backends(self):
+        dest = self.lib / "Show" / "weekly.flac"
+        for backend in ("d4p", "legacy"):
+            with self.subTest(backend), mock.patch("library.services.analysis_backend.for_category_code", return_value=backend):
+                self.quiet()
+                done, answer = self.command((self.stopped_flac(), dest))
+                self.assertEqual((done, answer["code"]), (False, "integrity"))
+                self.assertIn("Audio is missing", answer["reason"])
+                self.assertTrue(self.command((make(self.src / f"{backend}.flac", seconds=6), self.lib / "Show" / f"{backend}.flac"))[0])
+
+    def test_a_clean_product_is_not_decoded_again(self):
+        run, decodes = subprocess.Popen, []
+
+        def counted(command, *args, **kw):
+            decodes.append(command[0]) if "ffmpeg" in str(command[0]) else None
+            return run(command, *args, **kw)
+        for name, before in (("p.mp3", None), ("p.flac", None)):
+            path, counts = make(self.src / name, *(MP3 if name.endswith("mp3") else ()), lead=0.6, seconds=6), []
+            with mock.patch.object(subprocess, "Popen", counted):
+                for number, look in enumerate((lambda prepared: None, deliveries.decoded_finding)):
+                    decodes.clear()
+                    with mock.patch.object(deliveries, "decoded_finding", look):
+                        self.assertTrue(self.command((path, self.lib / "Show" / f"{number}{name}"))[0])
+                    counts.append(len(decodes))
+            self.assertEqual(counts[0], counts[1], name)
+
+    def test_a_token_for_another_file(self):
+        waiting = self.command((self.ranged("a.mp3"), self.lib / "Show" / "one.mp3"), fetch_again=True)[1]["delivery"]
+        checked = self.token(dests=[self.lib / "Show" / "two.mp3"])
+        for options in ({"delivery": waiting, "fetch_again": True}, {"delivery": waiting, "fetch_again": True, "check": True},
+                        {"delivery": checked}, {"delivery": checked, "check": True}, {"delivery": "0" * 32}):
+            with self.subTest(options):
+                self.quiet()
+                done, answer = self.command((self.new("n.mp3"), self.dest), **options)
+                self.assertFalse(done)
+                self.assertEqual((answer["code"], answer["outcome"], self.dest.read_bytes()), ("configuration", "failed", self.old))
+        self.assertEqual({r.folder: r.state for r in RecurringDelivery.objects.all()}, {waiting: S.FETCHING, checked: S.CHECKED})
+
+    def test_files_made_from_one_source(self):
+        """Published one by one, one of them badly made, one never: each is recorded as what it became."""
+        dests = [self.lib / "Show" / f"{n}.mp3" for n in "abcd"]
+        token = self.token(self.ranged("again.mp3"), dests)
+        self.quiet()
+        self.assertEqual(self.command((self.new("x.mp3"), dests[0]), delivery=token)[1]["outcome"], "findings")
+        self.assertFalse(self.command((self.stopped(), dests[1]), delivery=token)[0])
+        self.assertEqual(self.command((self.new("y.mp3"), dests[2]), delivery=token)[1]["outcome"], "findings")
+        self.assertEqual(self.command((self.new("y.mp3"), dests[2]), delivery=token)[1]["code"], "configuration", "each once")
+        row = RecurringDelivery.objects.get(folder=token)
+        self.assertEqual((row.state, row.evidence["published"], list(row.evidence["refused"])),
+                         (S.ACCEPTED, [str(dests[0]), str(dests[2])], [str(dests[1])]))
+        self.assertEqual(SystemEvent.objects.filter(title__contains="WITH FINDINGS").count(), 1)
+        self.assertTrue(self.command((self.new("z.mp3"), dests[1]), delivery=token)[0], "a second try of the same file")
+        row.refresh_from_db()
+        self.assertEqual(row.evidence["refused"], {})
+
+    def test_all_parts_or_none(self):
+        dests = [self.dest, self.lib / "Show" / "part2.mp3"]
+        token = self.token(dests=dests)
+        done, answer = self.command((self.new("p1.mp3"), dests[0]), (self.stopped(), dests[1]), delivery=token)
+        self.assertKept(answer)
+        self.assertEqual((done, answer["segment"], dests[1].exists()), (False, "part2.mp3", False))
+        row = RecurringDelivery.objects.get(folder=token)
+        self.assertEqual((row.state, set(row.evidence["refused"]), row.evidence["published"]), (S.REFUSED, {str(d) for d in dests}, []))
+
+    def test_an_inspection_that_fails_is_not_a_clean_one(self):
+        def broken(path, **kw):
+            return media_integrity.Report(str(path), reason="the inspection itself failed (RuntimeError)")
+        with mock.patch.object(media_integrity, "missing_audio", broken):
+            done, answer = self.command((self.new("n.mp3"), self.dest), fetch_again=True)
+            self.assertTrue(done, "not a finding of the copy: no other one is asked for")
+            self.assertEqual((answer["outcome"], answer["findings"][0]["level"]), ("findings", "unchecked"))
+            self.assertEqual(self.one().evidence["1"][0]["playback"], "played")
+            self.policy(deliveries="strict")
+            self.assertEqual(self.command((self.new("n.mp3"), self.dest), fetch_again=True)[1]["code"], "operational")
+
+    def test_stated_frame_counts(self):
+        """Only a credible count can say that audio is missing."""
+        whole = self.new("w.mp3").read_bytes()
+        at = whole.index(b"Info") if b"Info" in whole else whole.index(b"Xing")
+        frames, size = (int.from_bytes(whole[at + n:at + n + 4], "big") for n in (8, 12))
+        self.assertEqual(whole[at + 7] & 3, 3)
+        for name, count, length, level in (("fewer stated", frames - 40, size, "minor"), ("fewer of both", frames - 40, size - 9000, "minor"),
+                                           ("more stated, all bytes here", frames + 40, size, "minor"),
+                                           ("more of both", frames + 40, size + 9000, "damaged"), ("one off", frames + 1, size, None),
+                                           ("as it is", frames, size, None)):
+            with self.subTest(name):
+                path = self.src / "counted.mp3"
+                path.write_bytes(whole[:at + 8] + count.to_bytes(4, "big") + length.to_bytes(4, "big") + whole[at + 16:])
+                finding = deliveries.structural_finding(path)
+                self.assertEqual(finding and finding.level, level)
+                source = deliveries.inspect_source(path)
+                self.assertEqual(source and source.level, level)
+
+
+class OutcomeTests(Station):
+    """B3: what the producer is told, whatever the station's recipients were told before."""
+
+    def setUp(self):
+        super().setUp()
+        self.dest = self.lib / "Show" / "weekly.mp3"
+
+    def deliver(self, *copies):
+        done, answer = self.command((copies[0], self.dest), fetch_again=True)
+        for copy in copies[1:]:
+            self.assertEqual((done, answer["outcome"]), (False, "fetch_again"))
+            done, answer = self.command((copy, self.dest), fetch_again=True, delivery=answer["delivery"])
+        return answer
+
+    def test_consecutive_episodes_with_the_same_finding(self):
+        for number in range(3):
+            answer = self.deliver(self.ranged("a.mp3", lead=0.5 + number / 4), self.ranged("b.mp3", lead=0.5 + number / 4))
+            self.assertEqual((answer["outcome"], answer["fresh_copy"], len(answer["findings"])), ("findings", "findings", 1))
+            self.assertEqual(answer["findings"][0]["segment"], "weekly.mp3")
+        self.assertEqual(SystemEvent.objects.filter(title__contains="WITH FINDINGS").count(), 3)
+        self.assertEqual(sum("WITH FINDINGS" in subject for subject, *_ in self.sent), 1)
+
+    def test_a_clean_second_copy(self):
+        answer = self.deliver(self.ranged("a.mp3"), self.new("b.mp3"))
+        self.assertEqual((answer["outcome"], answer["findings"], answer["fresh_copy"]), ("fresh_copy", [], "clean"))
+        self.assertIn("foreign or unusual data", answer["first_copy"])
+
+    def test_clean(self):
+        self.assertEqual(self.deliver(self.new("a.mp3"))["outcome"], "clean")
+
+    def test_refused(self):
+        self.assertEqual(self.deliver(self.damaged("a.mp3"), self.damaged("b.mp3"))["outcome"], "rejected")
+
+    def test_a_fault_of_this_system(self):
+        with mock.patch.object(mp, "_require_durable_database", side_effect=mp.PublicationFailed("configuration", "x")):
+            self.assertEqual(self.deliver(self.new("a.mp3"))["outcome"], "failed")
+
+
 class CorpusTests(Station):
     def test_every_generated_file(self):
         """No damaged file is published, no sound one is refused, and the two checks agree."""
@@ -465,6 +778,7 @@ class CorpusTests(Station):
                 continue
             with self.subTest(name, truth=truth):
                 admission, level = deliveries.Admission("p"), None
+                admission.product = False               # as the last copy there is
                 try:
                     with redirect_stdout(StringIO()):
                         mp.publish([(source, dest / f"x{source.suffix}")], "p", admission=admission)

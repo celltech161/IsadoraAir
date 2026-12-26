@@ -43,24 +43,24 @@ class Command(BaseCommand):
             if not options["item"]:
                 raise CommandError("nothing to publish: give --item SOURCE DESTINATION")
             if options["check"]:
-                token = deliveries.check(options["item"], program, can_fetch=options["fetch_again"], token=token)
-                self.stdout.write(json.dumps({"checked": True, "delivery": token}))
+                self.stdout.write(json.dumps({"checked": True, **deliveries.check(
+                    options["item"], program, can_fetch=options["fetch_again"], token=token)}))
                 return
-            admission = (deliveries.Admission(program, can_fetch=options["fetch_again"], token=token)
-                         if token or options["fetch_again"] else None)
+            admission = deliveries.Admission(program, can_fetch=options["fetch_again"], token=token)
             published = media_publication.publish(options["item"], program, admission=admission)
         except media_publication.PublicationFailed as exc:
             if not paths:
                 raise CommandError(str(exc)) from exc
             if admission is not None:
-                admission.failed(exc)
+                admission.failed(exc, paths)
             facts = media_publication.failure_facts(exc, paths, program)
+            facts["outcome"] = deliveries.failure_outcome(exc)
             # The first finding is not reported yet: the fresh copy decides.
             if exc.code != deliveries.FETCH_AGAIN:
                 facts["notification"] = media_publication.report_failure(exc, facts, paths)
             self.stdout.write(json.dumps(facts))
             raise CommandError(f"{facts['segment']}: {facts['reason']}") from exc
-        media_publication.report_success([media_publication.Path(item["path"]) for item in published], program)
-        if admission is not None:
-            admission.published()
-        self.stdout.write(json.dumps({"published": True, "items": published}))
+        done = [media_publication.Path(item["path"]) for item in published]
+        media_publication.report_success(done, program)
+        admission.published(done)
+        self.stdout.write(json.dumps({"published": True, "items": published, **admission.outcome()}))
