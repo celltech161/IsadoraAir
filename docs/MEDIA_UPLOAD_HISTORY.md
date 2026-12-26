@@ -46,10 +46,38 @@ file's history entry:
 | Unknown | grey | the check could not conclude. **Not** damage |
 | Analyzing | blue | not finished |
 
-A file that ends early can decode without an error. So once a new file has been analyzed, its frame headers are read
-(nothing is decoded). If they say audio may be missing, the ordinary integrity check runs for that file, after all waiting
-analysis, and the file stays *Analyzing* until it has. Its answer is the one Track Detail and Media review show. No other
-file gets a check it would not have had, and nothing already in the Library is looked at.
+### The import check for missing audio
+
+A file that ends early can decode without an error, so "it decoded" does not mean "it is all there". Once the analyzer has
+verified a **newly imported** file, the file is read once more and its structure compared with what it says about itself:
+for MP3 and MP2 the frame headers and the stated frame count, for other formats only what the container's layout says.
+**Nothing is decoded.**
+
+| What the reading finds | What happens | Condition shown |
+|---|---|---|
+| Nothing against the file | nothing | Excellent |
+| The last frame is incomplete | the ordinary integrity check | Needs Review |
+| Frames missing, cut short or damaged | the ordinary integrity check | Damaged, if the check confirms it |
+| Audio may be missing, or the file could not be read, and the check cannot be completed | the check is recorded as failed | **Unknown** |
+
+The integrity check is the existing one (the same as after a failed analysis, or a click on a status). It does decode, it
+runs after all waiting analysis, and the file reads *Analyzing* until it has answered. Its answer replaces what the reading
+saw. While it has no answer, the file is never shown as Excellent, on Track Detail or here; replacing the file removes the
+doubt about the old one.
+
+How it relates to the other checks:
+
+- **D4-P analysis** decides whether the audio can be verified and measured, and finds an incomplete last frame or data
+  around the audio when the whole file is refused. It does not count frames in a file that decodes. The reading covers that
+  one gap and only runs when D4-P verified the file and no integrity check exists yet.
+- **Integrity verification** is unchanged in what it does and what its answers mean. The only new thing is one more reason
+  to ask for it.
+- **FLAC** checksum and length mismatches are still found by D4-P, not by this reading.
+- A file the analysis could not verify gets its check as before; the reading is not used.
+- Files already in the Library are never read by it.
+
+It is not proof of completeness: a WAV cut short, a file cut and then re-encoded, or an end lost before the file was made
+cannot be seen.
 
 The findings and condition at first qualification are kept as **original**. What happens later (a repair, a replacement, a
 decision, a deletion) changes what is shown as current and never rewrites the original. A deleted Track stays listed, without

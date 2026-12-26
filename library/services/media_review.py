@@ -262,6 +262,12 @@ def condition(track, witness, *, found=None, waveform=None) -> dict:
         what = "Foreign metadata detected." if seen & _FOREIGN else "Data that is not audio was found in the file."
         return said(NEEDS_REVIEW, f"{what} The audio range was verified" + (" and plays normally." if plays else "."),
                     "" if plays else "Click the status to check playback too, or audition the Track.")
+    screened = check.report.get("screen") if check is not None else None
+    if screened and audio_identity.same_witness(screened.get("source"), witness):
+        # The file decodes, but an import's look at its structure was never answered: not known to be whole.
+        doubt = "Audio may be missing" if screened.get("codes") else "Whether audio is missing was not checked"
+        return said(UNKNOWN, f"{doubt}, and the integrity check could not be completed.",
+                    "Click the status to check it again, or audition the end of the Track.")
     if waveform.trusted or strict:
         return said(EXCELLENT)
     return said(UNKNOWN)

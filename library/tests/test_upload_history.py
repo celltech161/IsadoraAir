@@ -3,6 +3,7 @@ bulk remediation of damaged Tracks.
 
 Audio is generated into per-test temporary directories; the engine state is a file in that directory. No station media,
 database or service is touched."""
+import contextlib
 import csv
 import io
 import json
@@ -30,6 +31,7 @@ from library.models import (Category, FXCart, LogItem, MediaRemediation, MediaRe
                             UploadItem, UploadSession)
 from library.services import (audio_identity, bulk_remediation, hidden_track_detection, media_review, upload_history,
                               track_deletion, upload_report, waveform_cache)
+from library.services import integrity_checks, media_integrity
 from library.tests import media_integrity_fixtures as fixtures
 from library.tests.test_integrity_checks import _Checks
 from library.tests.test_waveform_integrity_package_b import _audio
@@ -360,6 +362,63 @@ class QualificationTests(_History):
         self.assertEqual([summary[k] for k in ("imported", "excellent", "review", "damaged", "unknown", "analyzing")],
                          [7, 2, 3, 2, 0, 0])
         self.assertEqual(self.history()["sessions"]["rows"][0]["state"], "complete")
+
+    def test_the_classes_stay_apart_and_doubt_is_never_read_as_clean(self):
+        broken = media_integrity.Report("x", media_integrity.OPERATIONAL_FAILURE, "the tool failed")
+
+        def classed(track):
+            self.run_worker()
+            item = self.item(track)
+            check = TrackIntegrityCheck.objects.filter(track_id=track.pk).first()
+            self.assertEqual(item.condition, media_review.describe(track.pk)["condition"]["status"], track.title)
+            return item, check
+
+        for name, condition, checked in (
+                ("base.mp3", C.EXCELLENT, False), ("clean.flac", C.EXCELLENT, False),
+                ("clean.wav", C.EXCELLENT, False), ("clean-aac.m4a", C.EXCELLENT, False),
+                ("terminal-lyrics.mp3", C.NEEDS_REVIEW, True), ("partial-last-frame.mp3", C.NEEDS_REVIEW, True),
+                ("cut-between-frames.mp3", C.DAMAGED, True), ("junk-tail.mp3", C.NEEDS_REVIEW, True),
+                # A stray signature in a file that decodes as a whole: nothing inspects it, as before this release.
+                ("sign-tag.mp3", C.EXCELLENT, False)):
+            with self.subTest(name):
+                item, check = classed(self.case(name, f"as-{name.replace('.', '-')}{Path(name).suffix}"))
+                self.assertEqual((item.condition, check is not None), (condition, checked), item.summary)
+
+        with self.subTest("the confirming check cannot be made"), patch.object(media_integrity, "inspect",
+                                                                              return_value=broken):
+            track = self.case("cut-between-frames.mp3", "check-fails.mp3")
+            item, check = classed(track)
+            self.assertEqual((item.condition, item.original_condition), (C.UNKNOWN, C.UNKNOWN))
+            self.assertIn("Audio may be missing", item.summary)
+            # Asking again, and failing again, does not turn it into a clean file.
+            media_review.verify(track.pk, self.user)
+            item, check = classed(track)
+            self.assertEqual((item.condition, check.report["screen"]["codes"]), (C.UNKNOWN, ["frames_missing"]))
+        with self.subTest("and once it can"):
+            media_review.verify(track.pk, self.user)
+            item, check = classed(track)
+            self.assertEqual((item.condition, item.original_condition, "screen" in check.report),
+                             (C.DAMAGED, C.UNKNOWN, False))
+        with self.subTest("the analyzer stops in the middle of every attempt"):
+            with patch.object(media_integrity, "inspect", side_effect=SystemExit):
+                track = self.case("cut-between-frames.mp3", "stops.mp3")
+                for _ in range(integrity_checks.MAX_ATTEMPTS + 1):
+                    with contextlib.suppress(SystemExit):
+                        self.run_worker()
+            item, check = classed(track)
+            self.assertEqual((item.condition, check.report["status"]), (C.UNKNOWN, media_integrity.OPERATIONAL_FAILURE))
+        with self.subTest("the screen itself cannot read the file"), patch.object(media_integrity, "missing_audio",
+                                                                                return_value=broken):
+            item, check = classed(self.case("cut-between-frames.mp3", "unscreened.mp3"))
+            self.assertEqual((item.condition, check is not None), (C.DAMAGED, True))
+            item, check = classed(self.case("base.mp3", "unscreened-clean.mp3"))
+            self.assertEqual((item.condition, check is not None), (C.EXCELLENT, True))
+        with self.subTest("a replaced file is not doubted for the old one"), patch.object(media_integrity, "inspect",
+                                                                                        return_value=broken):
+            track = self.case("cut-between-frames.mp3", "replaced.mp3")
+            classed(track)
+            shutil.copyfile(self.cases / "base.mp3", track.filepath)
+            self.assertNotIn("Audio may be missing", media_review.describe(track.pk)["condition"]["summary"])
 
     def test_flac_that_does_not_match_its_own_header(self):
         from library.tests.test_native_flac import edit, flac

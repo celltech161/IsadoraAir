@@ -324,12 +324,14 @@ def qualify_safely(track_id, payload=None) -> None:
 
 def _screen(track) -> bool:
     """A file that ends early can decode without an error, so a verified import is not yet known to be whole. Its frame
-    headers say so at the price of reading it once; nothing is decoded. A file they speak against gets the ordinary
-    integrity check, whose answer is the one shown everywhere."""
+    headers say so at the price of reading it once; nothing is decoded. A file they speak against, or that could not be
+    read, gets the ordinary integrity check, whose answer is the one shown everywhere."""
+    source = audio_identity.stat_source(track.filepath)
     report = media_integrity.missing_audio(track.filepath, timeout=SCREEN_SECONDS)
-    if report.status != media_integrity.INSPECTED or not report.codes & media_integrity.AUDIO_FINDINGS:
+    found = sorted(report.codes & media_integrity.AUDIO_FINDINGS)
+    if report.status == media_integrity.INSPECTED and not found:
         return False
-    integrity_checks.request_for_import(track.pk)
+    integrity_checks.request_for_import(track.pk, {"codes": found, "source": source})
     return True
 
 

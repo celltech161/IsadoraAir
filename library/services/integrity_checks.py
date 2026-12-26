@@ -53,10 +53,17 @@ _FINDINGS = {
 
 # ------------------------------------------------------------------ asking
 
-def _ask(track_id, *, priority, automatic, user=None) -> None:
+def _unanswered(old, new) -> dict:
+    """``new``, still carrying why an import's check was asked for (``request_for_import``) until a check answers it."""
+    if "screen" in (old or {}) and new.get("status") != integrity.INSPECTED:
+        return {**new, "screen": old["screen"]}
+    return new
+
+
+def _ask(track_id, *, priority, automatic, user=None, report=None) -> None:
     values = dict(state=S.PENDING, priority=priority, automatic=automatic, requested_by=user,
                   requested_at=timezone.now(), attempts=0, attempt_token=None, started_at=None, finished_at=None,
-                  source=None, report={})
+                  source=None, report=report or {})
     with transaction.atomic():
         _, created = TrackIntegrityCheck.objects.get_or_create(track_id=track_id, defaults=values)
         if created:
@@ -67,7 +74,8 @@ def _ask(track_id, *, priority, automatic, user=None) -> None:
             return
         rows = TrackIntegrityCheck.objects.filter(pk=row.pk)
         if row.state == S.DONE or row.automatic and not automatic:
-            rows.update(**values)                        # an operator's request is never left an automatic one
+            # an operator's request is never left an automatic one
+            rows.update(**{**values, "report": _unanswered(row.report, values["report"])})
         elif row.priority > priority:                    # one that waits only moves up
             rows.update(priority=priority)
 
@@ -89,11 +97,13 @@ def request_after_failure(job) -> None:
     _ask(job.track_id, automatic=True, priority=OPERATOR if job.origin == job.Origin.OPERATOR else AUTOMATIC)
 
 
-def request_for_import(track_id) -> None:
-    """A newly imported file whose own structure says that audio may be missing, although it decodes (Media Upload
-    History): look at it once, like after a failure, behind all waiting analysis."""
+def request_for_import(track_id, screen) -> None:
+    """A newly imported file that decodes, but whose own structure says that audio may be missing, or could not be read
+    (Media Upload History): look at it once, like after a failure, behind all waiting analysis. ``screen``: what was seen
+    and of which file, kept with the check until one answers, so that a check that cannot be made does not read as a
+    clean file."""
     with transaction.atomic():
-        _ask(track_id, priority=AUTOMATIC, automatic=True)
+        _ask(track_id, priority=AUTOMATIC, automatic=True, report={"screen": screen})
 
 
 def record(track_id, report, began) -> bool:
@@ -141,8 +151,10 @@ def recover() -> None:
     TrackIntegrityCheck.objects.filter(~Exists(Track.objects.filter(pk=OuterRef("track_id")))).delete()
     stopped = TrackIntegrityCheck.objects.filter(state=S.RUNNING)
     stopped.filter(attempts__lt=MAX_ATTEMPTS).update(state=S.PENDING, attempt_token=None)
-    stopped.update(state=S.DONE, attempt_token=None, finished_at=timezone.now(), report={
-        "status": integrity.OPERATIONAL_FAILURE, "reason": "the analyzer stopped each time it checked this file"})
+    for row in stopped:
+        TrackIntegrityCheck.objects.filter(pk=row.pk).update(
+            state=S.DONE, attempt_token=None, finished_at=timezone.now(), report=_unanswered(row.report, {
+                "status": integrity.OPERATIONAL_FAILURE, "reason": "the analyzer stopped each time it checked this file"}))
 
 
 def pending() -> bool:
@@ -167,7 +179,8 @@ def run_next(next_analysis=None) -> bool:
         check.save(update_fields=["state", "attempt_token", "started_at", "attempts"])
     report = integrity.inspect(path, timeout=TIMEOUT_SECONDS)
     TrackIntegrityCheck.objects.filter(pk=check.pk, state=S.RUNNING, attempt_token=check.attempt_token).update(
-        state=S.DONE, attempt_token=None, finished_at=timezone.now(), source=report.witness, report=_kept(report))
+        state=S.DONE, attempt_token=None, finished_at=timezone.now(), source=report.witness,
+        report=_unanswered(check.report, _kept(report)))
     return True
 
 
