@@ -63,10 +63,10 @@ class ReadOnlyCommandTests(Lifecycle, TestCase):
             run("--no-attention")                                   # the old flag is gone (no contradictions)
 
     def test_pruning_and_the_closed_gate_never_alert(self):
-        from library.views import _delete_track_and_file
+        from library.services.track_deletion import delete_track
         from monitoring.models import SystemEvent
         execution, publication, _item = self.completed()
-        _delete_track_and_file(Track.objects.get(pk=publication.track_id_snapshot))
+        delete_track(Track.objects.get(pk=publication.track_id_snapshot), remove_source=True)
         with transaction.atomic(), mock.patch("active_messages.services.NATIVE_AIRING_AVAILABLE", False):
             count = SystemEvent.objects.count()
             run("--attention")

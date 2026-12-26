@@ -977,36 +977,39 @@ async function bulkDelete() {
   if (filterSelection) return;   // deletion takes explicitly ticked rows only
   const n = selectedIds.size;
   if (n === 0) return;
-  // Sample the titles we're about to delete so the operator can spot a
-  // misclick before it's irreversible. Cap at 5 for readability.
-  const rows = [...document.querySelectorAll('#trackBody tr')];
-  const titles = [];
-  for (const tr of rows) {
-    const id = parseInt(tr.dataset.id);
-    if (selectedIds.has(id)) {
-      // Title cell is the second <td> (index 1: after col-check).
-      const t = tr.cells[1];
-      titles.push(t ? t.textContent.trim() : `id ${id}`);
-      if (titles.length >= 5) break;
-    }
+  // The server names what would be deleted, and why anything cannot be, before anything is asked of the operator.
+  const post = body => fetch('/api/tracks/bulk/', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken')},
+    body: JSON.stringify(body),
+  });
+  const named = row => `${row.artist ? row.artist + ' — ' : ''}${row.title || 'Track ' + row.id}`;
+  // Cap the lists for readability.
+  const listed = (rows, line) => rows.slice(0, 5).map(r => `  • ${line(r)}`).join('\n') +
+    (rows.length > 5 ? `\n  … and ${rows.length - 5} more` : '');
+  const looked = await post({ action: 'delete_preview', ids: [...selectedIds] });
+  const preview = await looked.json().catch(() => ({}));
+  if (!looked.ok) {
+    alert('Delete failed: ' + (preview.error || looked.status));
+    return;
   }
-  const preview = titles.join('\n  • ');
-  const more = n > titles.length ? `\n  … and ${n - titles.length} more` : '';
+  const can = preview.rows.filter(r => !r.reasons.length);
+  const cannot = preview.rows.filter(r => r.reasons.length);
+  const left = cannot.length
+    ? `${cannot.length} of the ${n} cannot be deleted now:\n${listed(cannot, r => `${named(r)}: ${r.reasons.join('; ')}`)}`
+    : '';
+  if (!can.length) {
+    alert(left);
+    return;
+  }
   const msg =
-    `Delete ${n} track${n === 1 ? '' : 's'} permanently?\n\n` +
+    `Delete ${can.length} track${can.length === 1 ? '' : 's'} permanently?\n\n` +
     `This commits the database deletion and schedules source-audio cleanup. ` +
     `Cleanup status will be reported after the request. Cannot be undone.\n\n` +
-    `  • ${preview}${more}`;
+    listed(can, named) + (left ? `\n\n${left}` : '');
   if (!confirm(msg)) return;
 
-  const resp = await fetch('/api/tracks/bulk/', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-CSRFToken': getCookie('csrftoken'),
-    },
-    body: JSON.stringify({ action: 'delete', ids: [...selectedIds] }),
-  });
+  const resp = await post({ action: 'delete', token: preview.token });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     alert('Delete failed: ' + (data.error || resp.status));

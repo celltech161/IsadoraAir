@@ -2500,9 +2500,11 @@ def api_track_bulk(request):
     account via their /api/tracks/ GroupAccess prefix with zero other
     check. See PROJECT_NOTES.md's "Roadmap 2.5" section.
 
-    r0125: only "delete" remains (its accepted 3.11 deletion-integrity path is unchanged); the former
-    direct edit actions answer 410 Gone and are replaced by the previewed bulk editor
-    (api_track_bulk_edit_preview / api_track_bulk_edit_apply)."""
+    r0125: only deletion remains here; the former direct edit actions answer 410 Gone and are replaced by the
+    previewed bulk editor (api_track_bulk_edit_preview / api_track_bulk_edit_apply).
+
+    r0189: deletion is previewed too. ``delete_preview`` names the Tracks and says why any cannot be deleted;
+    ``delete`` takes the token it signed. Both use library.services.guarded_deletion."""
     result = authorize(request.user, "library.manage_tracks")
     if not result:
         return forbidden_response(result, user=request.user, capability_slug="library.manage_tracks")
@@ -2512,13 +2514,13 @@ def api_track_bulk(request):
     except (json.JSONDecodeError, ValueError):
         return JsonResponse({"error": "Invalid JSON"}, status=400)
 
+    from library.services import guarded_deletion
+
     action = body.get("action")
     ids = body.get("ids", [])
 
-    if not ids:
+    if not ids and not body.get("token"):
         return JsonResponse({"error": "No track IDs provided"}, status=400)
-
-    qs = Track.objects.filter(id__in=ids)
 
     if action in RETIRED_BULK_EDIT_ACTIONS:
         # r0125: every bulk metadata/category edit is previewed first; these direct, unreviewed edits were
@@ -2528,55 +2530,16 @@ def api_track_bulk(request):
                       "/api/tracks/bulk/preview/ and then /api/tracks/bulk/apply/ with the preview's token."),
             "retired": True,
         }, status=410)
-    if action == "delete":
-        # Best-effort per-track: PROTECT-FK blockers on ONE track
-        # (still in a Playlist or Rotation slot) shouldn't prevent
-        # the rest of the selection from being deleted. Report both
-        # counts and per-blocker detail so the operator sees exactly
-        # which ones need manual cleanup first.
-        deleted = 0
-        blocked = []
-        cleanup = {"completed": 0, "pending": 0, "retained": 0, "failed": 0}
-        cleanup_warnings = []
-        for t in qs.select_related("artist"):
-            track_id = t.id
-            title = t.title
-            artist = t.artist.name if t.artist else ""
-            ok, reason, cleanup_status = _delete_track_and_file(t, include_cleanup=True)
-            if ok:
-                deleted += 1
-                if cleanup_status in {"removed", "missing"}:
-                    cleanup["completed"] += 1
-                elif cleanup_status == "pending":
-                    cleanup["pending"] += 1
-                elif cleanup_status == "failed":
-                    cleanup["failed"] += 1
-                else:
-                    # No source deletion was requested/owned, or a new live
-                    # owner/replacement made retention the safe completed act.
-                    cleanup["retained"] += 1
-                if reason:
-                    cleanup_warnings.append({
-                        "id": track_id,
-                        "title": title,
-                        "artist": artist,
-                        "status": cleanup_status,
-                        "reason": reason,
-                    })
-            else:
-                blocked.append({
-                    "id": track_id,
-                    "title": title,
-                    "artist": artist,
-                    "reason": reason,
-                })
-        return JsonResponse({
-            "ok": True,
-            "deleted": deleted,
-            "blocked": blocked,
-            "cleanup": cleanup,
-            "cleanup_warnings": cleanup_warnings,
-        })
+    try:
+        if action == "delete_preview":
+            return JsonResponse({"ok": True, **guarded_deletion.preview(ids, request.user)})
+        if action == "delete":
+            if not body.get("token"):
+                return JsonResponse({"error": "Deleting is previewed first. Reload the page and delete again.",
+                                     "retired": True}, status=410)
+            return JsonResponse(_delete_previewed(guarded_deletion.signed(body["token"], request.user)))
+    except guarded_deletion.Refused as exc:
+        return JsonResponse({"error": str(exc)}, status=exc.status)
     return JsonResponse({"error": "Unknown action"}, status=400)
 
 
@@ -2735,69 +2698,15 @@ def track_detail_page(request, pk):
     })
 
 
-def _delete_track_and_file(track, *, include_cleanup=False):
-    """Delete a Track's row + on-disk file + waveform cache.
-
-    Returns ``(ok, reason)`` for compatibility, or
-    ``(ok, reason, cleanup_status)`` when ``include_cleanup`` is true.
-    ``reason`` is populated when the delete
-    is refused by a PROTECT FK (Track is still in a Playlist or
-    Rotation slot -- user has to remove it from those first), or when
-    the database deletion committed but source cleanup is not confirmed.
-    Mirrors
-    the standalone `remove_track_file` management command's cleanup
-    so the same shape works whether an operator triggers it from the
-    UI or an ingest pipeline recalls a delivered file."""
-    from django.db.models.deletion import ProtectedError
-    from library.models import PlaylistItem, RotationSlot
-    from library.services.track_deletion import delete_track
-
-    try:
-        cleanup = delete_track(track, remove_source=True)
-    except ProtectedError as exc:
-        # Django raises this when a PROTECT FK still points at this
-        # Track (Playlist.items.track and RotationSlot.track -- see
-        # library/models.py). Turn it into a user-actionable message
-        # rather than a 500, naming the specific parent Rotation /
-        # Playlist so the operator can jump straight to it instead of
-        # hunting through every rotation for the offending slot.
-        rotations = set()
-        playlists = set()
-        other = {}
-        for p in exc.protected_objects:
-            if isinstance(p, RotationSlot):
-                if p.rotation_id:
-                    rotations.add(p.rotation.name)
-            elif isinstance(p, PlaylistItem):
-                if p.playlist_id:
-                    playlists.add(p.playlist.name)
-            else:
-                kind = type(p).__name__
-                other[kind] = other.get(kind, 0) + 1
-
-        def _joined(kind_singular, names):
-            names = sorted(names)
-            label = kind_singular if len(names) == 1 else kind_singular + "s"
-            quoted = ", ".join(f"'{n}'" for n in names)
-            return f"{label} {quoted}"
-
-        parts = []
-        if rotations:
-            parts.append(_joined("rotation", rotations))
-        if playlists:
-            parts.append(_joined("playlist", playlists))
-        for kind, n in other.items():
-            parts.append(f"{n} {kind}")
-        result = (False, f"still referenced by {', '.join(parts)} -- remove from those first")
-        return (*result, "blocked") if include_cleanup else result
-
+def _cleanup_warning(cleanup, *, say_pending=False):
+    """What an operator must be told about the file of a Track that has been deleted, or None."""
     warning = None
     if cleanup.status == "failed":
         warning = (
             "Track database deletion committed, but source file cleanup failed "
             f"({cleanup.error}); operator cleanup is required."
         )
-    elif cleanup.status == "pending" and include_cleanup:
+    elif cleanup.status == "pending" and say_pending:
         warning = (
             "Track database deletion committed; source file cleanup is pending "
             "and will be recorded in application logs."
@@ -2822,8 +2731,31 @@ def _delete_track_and_file(track, *, include_cleanup=False):
             "Track database deletion committed, but the source file was kept because another operation "
             "was registering the same path; remove it manually if it is not needed."
         )
-    result = (True, warning)
-    return (*result, cleanup.status) if include_cleanup else result
+    return warning
+
+
+def _delete_previewed(seen) -> dict:
+    """Delete what an operator confirmed, one transaction each: a refusal for one Track neither undoes nor stops
+    another."""
+    from library.services import guarded_deletion
+
+    deleted, blocked, cleanup_warnings = 0, [], []
+    counts = {"completed": 0, "pending": 0, "retained": 0, "failed": 0}
+    for track_id, revision in seen:
+        track = Track.objects.select_related("artist").filter(pk=track_id).first()
+        named = {"id": track_id, "title": track.title if track else "",
+                 "artist": track.artist.name if track and track.artist_id else ""}
+        cleanup, reasons = guarded_deletion.delete(track_id, check=guarded_deletion.operator_check(revision))
+        if cleanup is None:
+            blocked.append({**named, "reason": "; ".join(reasons)})
+            continue
+        deleted += 1
+        # "retained": nothing was to be removed, or keeping the file was the safe completed act.
+        counts[{"removed": "completed", "missing": "completed", "pending": "pending",
+                "failed": "failed"}.get(cleanup.status, "retained")] += 1
+        if warning := _cleanup_warning(cleanup, say_pending=True):
+            cleanup_warnings.append({**named, "status": cleanup.status, "reason": warning})
+    return {"ok": True, "deleted": deleted, "blocked": blocked, "cleanup": counts, "cleanup_warnings": cleanup_warnings}
 
 
 @require_http_methods(["GET", "PATCH", "DELETE"])
@@ -2879,12 +2811,16 @@ def api_track_detail(request, pk):
             return forbidden_response(result, user=request.user, capability_slug="library.manage_tracks")
 
     if request.method == "DELETE":
-        ok, reason = _delete_track_and_file(track)
-        if not ok:
-            return JsonResponse({"error": f"Cannot delete: {reason}"}, status=409)
+        from library.services import guarded_deletion
+
+        # A page says which file it was showing; a script that does not is checked for use only.
+        cleanup, reasons = guarded_deletion.delete(
+            track.pk, check=guarded_deletion.operator_check(request.headers.get("X-Track-Revision")))
+        if cleanup is None:
+            return JsonResponse({"error": f"Cannot delete: {'; '.join(reasons)}"}, status=409)
         response = {"ok": True}
-        if reason:
-            response["warning"] = reason
+        if warning := _cleanup_warning(cleanup):
+            response["warning"] = warning
         return JsonResponse(response)
 
     try:

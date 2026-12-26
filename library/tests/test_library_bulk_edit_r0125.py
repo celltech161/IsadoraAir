@@ -20,6 +20,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from library import models as library_models
+from library.tests.engine_fixtures import fresh_engine
 from library.models import (
     Album, Artist, Category, CategoryKind, Genre, Holiday, LogItem, PlayEvent, PlaylistLog, Track,
     TrackWriteRefused,
@@ -613,9 +614,11 @@ class LegacyBulkEndpointTests(_Fixture):
 
     def test_bulk_delete_keeps_its_path_and_authorization(self):
         one = self.track("delete-me")
+        fresh_engine(self)
+        status, shown = self.post("library:api-track-bulk", {"action": "delete_preview", "ids": [one.pk]})
         with self.captureOnCommitCallbacks(execute=True):
-            status, body = self.post("library:api-track-bulk", {"action": "delete", "ids": [one.pk]})
-        self.assertEqual((status, body["deleted"]), (200, 1))
+            status, body = self.post("library:api-track-bulk", {"action": "delete", "token": shown["token"]})
+        self.assertEqual((status, body["deleted"]), (200, 1), body)
         self.assertFalse(Track.objects.filter(pk=one.pk).exists())
         status, _ = self.post("library:api-track-bulk", {"action": "nonsense", "ids": [1]})
         self.assertEqual(status, 400)

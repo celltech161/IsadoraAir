@@ -118,7 +118,25 @@ Both act only on Tracks that are **Damaged** now. Needs Review and Unknown are n
 Delete removes the Track, its file and its waveform through the same code as deleting one Track, keeps play history, and is
 reported in Recent Events. **It cannot be undone**; the file is gone unless a backup has it.
 
-The older **Delete** in the Library's bulk edit is unchanged and does not apply these checks.
+## Deleting from the Library and Track Detail
+
+The Library's **Delete** and Track Detail's **Delete Track** use the same checks and the same deletion as the bulk delete
+above, without the damage rules. A Track is left, with the reason, while it is:
+
+- in a playlist or a fixed rotation slot, or in the log of the current or a later hour;
+- on a deck, in the engine's queue, claimed by the engine, or played within its own length (plus a few minutes);
+- carrying voice tracks (delete those first: deleting the Track would take them with it);
+- used by a sound effects cart, or being repaired or replaced.
+
+**Nothing can be deleted while the playout engine is stopped or its state cannot be read**, because what is loaded cannot be
+known. The Library's Delete first shows what can and cannot go; if a file is repaired or replaced between that and your
+confirmation, it is left alone. Track Detail does the same for the file it was showing.
+
+Unlike the damaged-track delete, you may delete a Track that belongs to a spoken series or an Active Messages publication,
+a remote-hosted one, one outside the Library folder, or one whose file is already gone: those are deliberate acts that the
+owning feature already accounts for.
+
+Django Admin and the server's maintenance commands are unchanged and do not apply these checks.
 
 ## CSV
 
@@ -135,7 +153,7 @@ Entries stay until a user with `library.manage_tracks` deletes their session. De
 Track, file, waveform, play record, decision, hold or analysis job. A session that is still arriving or being analyzed cannot
 be deleted.
 
-The two tables are part of the ordinary database backup. A row holds no audio and is about 1 KB.
+The two tables are part of the ordinary database backup. A row holds no audio; allow about 1 KB.
 
 ## Limits
 

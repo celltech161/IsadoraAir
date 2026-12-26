@@ -2361,7 +2361,8 @@ async function deleteTrack() {
   try {
     const resp = await fetch(`/api/tracks/${TRACK_ID}/`, {
       method: 'DELETE',
-      headers: { 'X-CSRFToken': getCookie('csrftoken') },
+      // The file this page is showing: a Track repaired or replaced since is not deleted.
+      headers: { 'X-CSRFToken': getCookie('csrftoken'), 'X-Track-Revision': playerRevision || '' },
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {

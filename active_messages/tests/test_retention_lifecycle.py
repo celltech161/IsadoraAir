@@ -215,9 +215,9 @@ class RetirementTests(Lifecycle, TestCase):
 
     # -- reconciliation of publications ----------------------------------------------------------------
     def test_library_pruning_is_expected_and_never_alerts(self):
-        from library.views import _delete_track_and_file
+        from library.services.track_deletion import delete_track
         execution, publication, item = self.completed()
-        self.assertEqual(_delete_track_and_file(Track.objects.get(pk=publication.track_id_snapshot)), (True, None))
+        delete_track(Track.objects.get(pk=publication.track_id_snapshot), remove_source=True)
         LogItem.objects.filter(pk=item.pk).delete()
         report = reconcile.reconcile()
         self.assertEqual(codes(report, "expected_pruning"), ["insertion_log_item_pruned", "publication_pruned"])

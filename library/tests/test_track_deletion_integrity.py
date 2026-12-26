@@ -28,7 +28,8 @@ from library.models import (
 )
 from library.services import source_paths, track_deletion, waveform_cache
 from library.services.track_deletion import delete_track, delete_tracks
-from library.views import _delete_track_and_file
+from library.tests.engine_fixtures import fresh_engine
+from library.tests.test_upload_history import RestoresOverContentTypes
 
 
 def _payload(track_id):
@@ -42,9 +43,19 @@ def _payload(track_id):
     }
 
 
+def _delete_previewed(client, ids):
+    """What the Library page does: ask what can be deleted, then delete what was shown."""
+    url = reverse("library:api-track-bulk")
+    shown = client.post(url, data=json.dumps({"action": "delete_preview", "ids": ids}),
+                        content_type="application/json").json()
+    return client.post(url, data=json.dumps({"action": "delete", "token": shown["token"]}),
+                       content_type="application/json"), shown
+
+
 class _DeletionFixture:
     def setUp(self):
         super().setUp()
+        fresh_engine(self)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
@@ -134,11 +145,7 @@ class TrackDeletionWorkflowTests(_DeletionFixture, TestCase):
         source, _wave = self.paths(track)
         self.client.force_login(self.user)
         with self.captureOnCommitCallbacks(execute=True):
-            response = self.client.post(
-                reverse("library:api-track-bulk"),
-                data=json.dumps({"action": "delete", "ids": [track_id]}),
-                content_type="application/json",
-            )
+            response, _shown = _delete_previewed(self.client, [track_id])
 
         self.assertEqual(response.status_code, 200)
         body = response.json()
@@ -175,10 +182,11 @@ class TrackDeletionWorkflowTests(_DeletionFixture, TestCase):
         source, wave = self.paths(track)
         playlist = Playlist.objects.create(name="Protects track")
         PlaylistItem.objects.create(playlist=playlist, position=0, track=track)
+        self.client.force_login(self.user)
         with self.captureOnCommitCallbacks(execute=True):
-            ok, reason = _delete_track_and_file(track)
-        self.assertFalse(ok)
-        self.assertIn("still referenced", reason)
+            response = self.client.delete(reverse("library:api-track-detail", args=[track.pk]))
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("playlist 'Protects track'", response.json()["error"])
         self.assertTrue(Track.objects.filter(pk=track.pk).exists())
         self.assertTrue(source.exists())
         self.assertTrue(wave.exists())
@@ -507,7 +515,9 @@ class ConcurrentWaveformDeletionTests(_DeletionFixture, TransactionTestCase):
         self.assertEqual(raised.exception.code, "track_missing")
 
 
-class BulkDeletionReportingTests(_DeletionFixture, TransactionTestCase):
+class BulkDeletionReportingTests(RestoresOverContentTypes, _DeletionFixture, TransactionTestCase):
+    serialized_rollback = True        # the endpoint needs the capabilities the migrations seed
+
     def test_bulk_response_distinguishes_completed_failed_and_blocked_deletes(self):
         completed = self.track("completed.flac", cache=False)
         failed = self.track("failed.flac", cache=False)
@@ -526,14 +536,7 @@ class BulkDeletionReportingTests(_DeletionFixture, TransactionTestCase):
         self.client.force_login(self.user)
         with mock.patch.object(Path, "unlink", fail_one):
             with self.assertLogs("library.services.track_deletion", level="ERROR"):
-                response = self.client.post(
-                    reverse("library:api-track-bulk"),
-                    data=json.dumps({
-                        "action": "delete",
-                        "ids": [completed.pk, failed.pk, blocked.pk],
-                    }),
-                    content_type="application/json",
-                )
+                response, shown = _delete_previewed(self.client, [completed.pk, failed.pk, blocked.pk])
 
         self.assertEqual(response.status_code, 200)
         body = response.json()
@@ -547,8 +550,9 @@ class BulkDeletionReportingTests(_DeletionFixture, TransactionTestCase):
         self.assertEqual(len(body["cleanup_warnings"]), 1)
         self.assertEqual(body["cleanup_warnings"][0]["status"], "failed")
         self.assertIn("database deletion committed", body["cleanup_warnings"][0]["reason"])
-        self.assertEqual(len(body["blocked"]), 1)
-        self.assertEqual(body["blocked"][0]["id"], blocked_id)
+        # The one in a playlist is refused when it is shown, so it is never sent to be deleted.
+        self.assertEqual([row["id"] for row in shown["rows"] if row["reasons"]], [blocked_id])
+        self.assertEqual(body["blocked"], [])
         self.assertTrue(Track.objects.filter(pk=blocked_id).exists())
 
 

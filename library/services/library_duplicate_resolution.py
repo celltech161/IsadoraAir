@@ -618,7 +618,7 @@ def _owner(track, protection) -> str | None:
     return path_owner(path, os.path.relpath(path, root), path)
 
 
-def deletion_blockers(track, *, now=None) -> list[str]:
+def deletion_blockers(track, *, now=None, ownership=True) -> list[str]:
     """Why one Track may not be deleted now, by the safeguards duplicate resolution applies to its discarded Track.
 
     2.1-B Release D corrections (D5.1): Recording History's Delete reuses these, not a list of its own. The
@@ -630,13 +630,13 @@ def deletion_blockers(track, *, now=None) -> list[str]:
     or non-canonical file, voice tracks, the log of the current or a later hour and the engine's active log,
     a loaded deck, the engine's queue, an unplayed claim and recent play. Playlist and rotation membership is
     left to the deletion's PROTECT references, whose message names them. A historical log alone does not
-    block."""
+    block. ``ownership=False`` leaves out who owns the file, for an operator's own deletion (guarded_deletion)."""
     from library.models import VoiceTrack
 
     now = now or _now()
     engine, engine_problem = _engine_state()
     blockers = []
-    owner = _owner(track, _protection())
+    owner = _owner(track, _protection()) if ownership else None
     if owner:
         blockers.append(f"it is protected: {owner}")
     if VoiceTrack.objects.filter(track_id=track.pk).exists():

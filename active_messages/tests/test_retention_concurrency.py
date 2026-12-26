@@ -63,12 +63,12 @@ class CleanupRaceTests(Lifecycle, TransactionTestCase):
         self.assertFalse(self.file(publication).exists())
 
     def test_retirement_racing_a_library_track_deletion(self):
-        from library.views import _delete_track_and_file
+        from library.services.track_deletion import delete_track
         execution, publication, _item = self.completed()
 
         def library_delete():
             track = Track.objects.filter(pk=publication.track_id_snapshot).first()
-            return _delete_track_and_file(track) if track is not None else (True, None)
+            return delete_track(track, remove_source=True) if track is not None else None
 
         results, errors = run_threads(("retire", self.retire_now(execution)), ("library", library_delete))
         self.assertEqual(errors, {})

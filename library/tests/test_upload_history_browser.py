@@ -11,7 +11,7 @@ from unittest.mock import patch
 from django.test import override_settings
 from django.utils import timezone
 
-from library.models import MediaReview, Track, UploadItem, UploadSession
+from library.models import MediaReview, Playlist, PlaylistItem, Track, UploadItem, UploadSession
 from library.services import media_review, track_deletion, upload_history
 from library.tests.test_media_review_browser import OVERFLOW, ReviewBrowser
 from library.tests.test_upload_history import RestoresOverContentTypes
@@ -183,6 +183,56 @@ class UploadHistoryBrowserTests(RestoresOverContentTypes, ReviewBrowser):
         session = UploadSession.objects.get()
         self.assertEqual(list(session.items.order_by("position").values_list("original_filename", "result")),
                          [(name, "imported") for name in names])
+
+    def test_library_and_track_detail_delete_say_what_cannot_be_deleted(self):
+        busy, free, shown = self.tracks["Clean"], self.tracks["Hidden"], self.tracks["Amber"]
+        PlaylistItem.objects.create(playlist=Playlist.objects.create(name="Morning"), track=busy, position=1)
+        said, answer = [], []
+
+        def dialog(box):
+            said.append(box.message)
+            box.accept() if box.type == "alert" or answer.pop(0) else box.dismiss()
+
+        page = self.open("/library/")
+        page.on("dialog", dialog)
+        for track in (busy, free):
+            page.locator(f"#trackBody tr[data-id='{track.pk}'] input[type=checkbox]").check()
+        answer.append(False)                                   # read the confirmation, and say no
+        page.click("#bulkDeleteBtn")
+        page.wait_for_function("() => true")
+        self.until(lambda: said)
+        self.assertIn("Delete 1 track permanently?", said[0])
+        self.assertIn("playlist 'Morning'", said[0])
+        self.assertTrue(Track.objects.filter(pk=free.pk).exists())
+        answer.append(True)
+        page.click("#bulkDeleteBtn")
+        page.locator(f"#trackBody tr[data-id='{free.pk}']").wait_for(state="detached")
+        self.assertFalse(Track.objects.filter(pk=free.pk).exists())
+        self.assertTrue(Track.objects.filter(pk=busy.pk).exists())
+
+        detail = self.open(f"/track/{shown.pk}/")
+        detail.on("dialog", dialog)
+        path = Path(shown.filepath)
+        data = path.read_bytes()
+        path.write_bytes(data + b"\0\0")                        # replaced while the page is open
+        answer.append(True)
+        del said[:]
+        detail.click("#deleteTrackBtn")
+        self.until(lambda: len(said) == 2)
+        self.assertIn("its file changed", said[1])
+        self.assertTrue(Track.objects.filter(pk=shown.pk).exists())
+        detail.reload()
+        answer.append(True)
+        detail.click("#deleteTrackBtn")
+        detail.wait_for_url("**/library/")
+        self.assertFalse(Track.objects.filter(pk=shown.pk).exists())
+        self.assertEqual(self.errors, [])
+
+    def until(self, true, timeout=10):
+        end = time.monotonic() + timeout
+        while not true():
+            self.assertLess(time.monotonic(), end, "waited too long")
+            self.context.pages[-1].wait_for_timeout(50)
 
     def test_report_deletion_asks_first_and_keeps_the_media(self):
         page = self.open("/reports/uploads/")

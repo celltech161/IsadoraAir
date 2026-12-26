@@ -1,8 +1,8 @@
 """Holding or deleting many damaged Tracks at once (docs/MEDIA_UPLOAD_HISTORY.md), from Media Review and from Media Upload
 History.
 
-It adds no authority of its own. A hold is ``media_review.decide``; a deletion is ``track_deletion.delete_track`` behind
-the safeguards of duplicate resolution. It only ever acts on a Track whose condition is **Damaged** at the moment it acts:
+It adds no authority of its own. A hold is ``media_review.decide``; a deletion is ``guarded_deletion``, the same as every
+other deletion an operator asks for. It only ever acts on a Track whose condition is **Damaged** at the moment it acts:
 Needs Review and Unknown are not damage, and a Track an operator accepted as-is is left to that operator.
 
 Nothing is automatic. A preview says, for each selected Track, whether it may be acted on and why not, and signs what it
@@ -14,14 +14,10 @@ import logging
 import os
 
 from django.core import signing
-from django.db import OperationalError, connection, transaction
-from django.db.models.deletion import ProtectedError
+from django.db import OperationalError, connection
 
-from library.models import FXCart, MediaRemediation, Track
-from library.services import library_audit, media_review
-from library.services.library_duplicate_resolution import (CLEANUP_LOCK_TIMEOUT_SECONDS, _LockBudget, _references,
-                                                           deletion_blockers)
-from library.services.track_deletion import delete_track
+from library.models import Track
+from library.services import guarded_deletion, library_audit, media_review
 
 log = logging.getLogger(__name__)
 
@@ -46,7 +42,7 @@ def _checked_action(action):
 
 
 def _storage_problem(path) -> str:
-    """A missing file is damage only if the storage it belongs on is there: with a drive not mounted, every file is
+    """A missing file is evidence only if the storage it belongs on is there: with a drive not mounted, every file is
     missing, and nothing may be deleted on that evidence."""
     from library.services.library_reconciliation import library_root
     for folder, what in ((str(library_root()), "the Library folder"), (os.path.dirname(path or ""), "the file's folder")):
@@ -74,22 +70,16 @@ def assess(track_id, action) -> dict:
         reasons.append("an operator accepted it as-is; decide that on its Track Detail page")
     if data["managed_by"]:
         reasons.append(f"its audio is managed elsewhere ({data['managed_by']})")
-    if MediaRemediation.objects.filter(track_id=track_id, state__in=MediaRemediation.OPEN).exists():
-        reasons.append("a repair or replacement of it is in progress")
+    if repairing := guarded_deletion.repair_reason(track_id):
+        reasons.append(repairing)
     path = Track.objects.filter(pk=track_id).values_list("filepath", flat=True).first()
     if action == HOLD:
         if state == media_review.D.HELD and not data["ready2air"]:
             reasons.append("it is already held")
     else:
-        references = _references(track_id)
-        for kind, label in (("playlists", "playlist"), ("rotations", "fixed rotation slot in")):
-            if references[kind]:
-                reasons.append(f"it is in the {label} {', '.join(repr(name) for name in references[kind])}")
         track = Track.objects.select_related("artist", "category").filter(pk=track_id).first()
         if track is not None:
-            reasons.extend(deletion_blockers(track))
-        if FXCart.objects.filter(filepath=path).exists():
-            reasons.append("a sound effects cart plays this file")
+            reasons.extend(guarded_deletion.blockers(track))
         if not data["file_present"] and (problem := _storage_problem(path)):
             reasons.append(problem)
     return {"track_id": track_id, "title": data["title"], "artist": data["artist"], "condition": condition["status"],
@@ -167,28 +157,25 @@ def _hold(track_id, seen, path, user, need, reason) -> dict:
 
 
 def _delete(track_id, seen, path, user, need, reason) -> dict:
-    # The budget covers what can wait for a lock: the row and the deletion.  Not the reads in between, one of which streams
-    # from a server-side cursor that the wrapper's extra statement cannot share.
-    budget = _LockBudget(CLEANUP_LOCK_TIMEOUT_SECONDS)
-    with transaction.atomic():
-        with connection.execute_wrapper(budget):
-            track = Track.objects.select_for_update().filter(pk=track_id).first()
-        if track is None:
-            return _outcome(track_id, "blocked", "The Track no longer exists.")
-        row = assess(track_id, DELETE)               # again, under the lock
+    row = {}
+
+    def check(track):
+        row.update(assess(track_id, DELETE))             # again, under the lock
         if not row["eligible"]:
-            return _outcome(track_id, "blocked", "; ".join(row["reasons"]))
+            return row["reasons"]
         if row["review_token"] != seen or row["path"] != path or track.filepath != path:
-            return _outcome(track_id, "blocked", CHANGED)
-        try:
-            with connection.execute_wrapper(budget):
-                cleanup = delete_track(track, remove_source=True, cleanup_lock_timeout=CLEANUP_LOCK_TIMEOUT_SECONDS)
-        except ProtectedError:
-            return _outcome(track_id, "blocked", "Something else still refers to it.")
+            return [CHANGED]
+        return []
+
+    def record(_):
         library_audit.record("bulk_damaged_delete", user=user, level="warning",
                              title=f"Damaged Track {track_id} deleted: {row['artist']} - {row['title']}", outcome="deleted",
                              detail={"track_id": track_id, "title": row["title"], "artist": row["artist"],
                                      "finding": row["summary"]})
+
+    cleanup, reasons = guarded_deletion.delete(track_id, check=check, deleted=record)
+    if cleanup is None:
+        return _outcome(track_id, "blocked", "; ".join(reasons))
     # The source file is removed after the commit, so only now is it known what became of it.
     said = {"removed": "Track and audio file deleted.", "missing": "Track deleted; its audio file was already gone.",
             "failed": "Track deleted, but its audio file could not be removed.", "pending": "Track deleted."}
