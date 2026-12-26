@@ -906,7 +906,8 @@ class RequireReviewTests(_Review):
     def test_the_setting_is_one_audited_row(self):
         add = reverse("admin:library_mediaadmissionconfig_add")
         with self.captureOnCommitCallbacks(execute=True):
-            self.assertEqual(self.client.post(add, {"approval": "review"}).status_code, 302)
+            self.assertEqual(self.client.post(add, {
+                "approval": "review", "deliveries": "playable", "keep_days": 14, "keep_megabytes": 2000}).status_code, 302)
         self.assertTrue(MediaAdmissionConfig.requires_review())
         self.assertEqual(self.client.get(add).status_code, 403)
         self.assertTrue(SystemEvent.objects.filter(title="Media admission policy updated").exists())

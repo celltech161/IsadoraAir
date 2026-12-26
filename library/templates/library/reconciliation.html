@@ -1862,7 +1862,6 @@ function reviewCard(t) {
   card.append(head, mrEl('p', facts.join(' · '), 'rv-facts'), found, panel);
   return card;
 }
-const REFUSED_FRESH = {findings: 'A fresh copy had the problem, too.', failed: 'A fresh copy could not be fetched.', unknown: 'The fresh copy could not be checked.'};
 function showRefused(data) {
   const rows = data.deliveries;
   document.getElementById('rdCount').textContent = `(${rows.length})`;
@@ -1871,7 +1870,7 @@ function showRefused(data) {
   document.getElementById('rdList').replaceChildren(...rows.map(d => {
     const box = mrEl('div', null, 'mr-op mr-panel');
     box.append(mrLine(d.program, d.segments.join(', ')), mrLine('Refused', d.at), mrLine('Reason', d.reason, 'mr-warn'));
-    if (REFUSED_FRESH[d.fresh_copy]) box.append(mrEl('p', REFUSED_FRESH[d.fresh_copy]));
+    if (d.fresh_copy === 'unknown') box.append(mrEl('p', 'The fresh copy could not be checked.'));
     if (d.superseded) box.append(mrEl('p', `A later delivery was published on ${d.superseded}.`, 'mr-ok'));
     const details = mrEl('details'), list = mrEl('ul');
     Object.entries(d.findings).forEach(([attempt, found]) => found.forEach(f => list.append(mrEl('li',

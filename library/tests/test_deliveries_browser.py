@@ -44,7 +44,7 @@ class DeliveryBrowserTests(ReviewBrowser):
             page.wait_for_function("document.getElementById('rdCount').textContent === '(1)'")
             page.click("#rdBox > summary")
             box = page.locator("#rdList > div")
-            for text in ("The Weekly Show", "weekly.mp3", "A fresh copy had the problem, too.", "Audio is missing or damaged", "Kept until"):
+            for text in ("The Weekly Show", "weekly.mp3", "A fresh copy was fetched, and has the problem, too.", "Audio is missing or damaged", "Kept until"):
                 self.assertIn(text, box.inner_text())
             self.assertIn("Prefer playable fresh audio", page.inner_text("#rdPolicy"))
             box.locator("details summary").click()
