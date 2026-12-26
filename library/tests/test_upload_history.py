@@ -17,6 +17,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from django.contrib.auth.models import Group, User
+from django.contrib.contenttypes.models import ContentType
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.db import connection
@@ -790,7 +791,18 @@ class BulkTests(_History):
         self.assertContains(self.client.get("/library/reconciliation/"), "rvBulk")
 
 
-class ConcurrentUploadTests(TransactionTestCase):
+class RestoresOverContentTypes:
+    """For a class with ``serialized_rollback``, in any run. An earlier class that flushed leaves content types behind,
+    recreated under new keys, and restoring the migrated rows over them is a duplicate key."""
+
+    @classmethod
+    def _fixture_setup(cls):
+        ContentType.objects.all().delete()
+        ContentType.objects.clear_cache()
+        super()._fixture_setup()
+
+
+class ConcurrentUploadTests(RestoresOverContentTypes, TransactionTestCase):
     serialized_rollback = True        # leaves the database as the browser tests, which run after it, expect it
 
     def setUp(self):
