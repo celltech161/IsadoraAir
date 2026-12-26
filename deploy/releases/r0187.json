@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "release_id": "r0187",
+  "previous_release_id": "r0186",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Recurring deliveries: a download with a finding is fetched once more, then the station's policy decides; refused files are kept for review. An MP3 whose only defect is its incomplete last frame gets a waveform and cue points on Reanalyze. Import sends large selections in groups. Existing Tracks are not analyzed, held or withdrawn. One additive migration; restarts Gunicorn and the audio engine. From r0186 only.",
+  "migrations_required": [
+    "library.0118_recurring_deliveries"
+  ],
+  "migration_compatibility": "additive",
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-engine"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0186",
+  "protected_runtime": null
+}
