@@ -42,10 +42,11 @@ in `requirements.txt`, has no dependencies of its own, and had no published vuln
   counts, so its stricter rules lose no Track.
 - It can keep strings from one document for the next. That is switched off: nothing here gains from it.
 - Only the scan uses it, on the station's own waveform files; a test enforces that.
+- The updater does not install it: [hidden_track_detection/JITER_INSTALLATION.md](hidden_track_detection/JITER_INSTALLATION.md).
 
 ## What a scan costs
 
-At KOGR (SSD, 30,478 Tracks) the page took 158.5 s with r0187 and 30 s with this release. A hard disk that has to fetch every
+At KOGR (SSD, 30,496 Tracks) the page took 158.5 s with r0187 and 33 s with this release. A hard disk that has to fetch every
 waveform file spends its time there instead, which this release does not change; looking up each audio file adds a little.
 
 This optional command measures 300 random Tracks. It only reads, and needs about half a minute:
