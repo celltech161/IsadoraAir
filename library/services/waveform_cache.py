@@ -94,6 +94,11 @@ class Verdict:
         return self.status in (RANGE_VERIFIED, RANGE_VERIFIED_STALE_MARKERS)
 
     @property
+    def incomplete_end(self) -> bool:
+        """Range verified, but the file's last MP3 frame is incomplete: the end of the recording may be missing."""
+        return self.range_verified and _cut(self.payload)
+
+    @property
     def measurable(self) -> bool:
         """The envelope is exactly that of the current audio: it may feed a cue-point calculation, and an approval may
         name that audio. Says nothing about the file, its completeness or its use on air. Every user of this instead
@@ -261,7 +266,11 @@ def check_payload(payload: dict, track_id: int) -> Verdict | None:
 def _ranged(payload) -> bool:
     # The engine loads audio_identity when it starts and this module at its first Cue Out, which can be after an update.
     # Beside the audio_identity of an earlier release a range cache is unverified, and all else is as before.
-    return payload["audio_identity"]["algorithm"] == getattr(audio_identity, "RANGE_ALGORITHM", None)
+    return payload["audio_identity"]["algorithm"] == getattr(audio_identity, "RANGE_ALGORITHM", None) or _cut(payload)
+
+
+def _cut(payload) -> bool:
+    return payload["audio_identity"]["algorithm"] == getattr(audio_identity, "CUT_ALGORITHM", None)
 
 
 def range_problem(payload) -> str:
@@ -273,20 +282,26 @@ def range_problem(payload) -> str:
     from library.services import media_integrity as integrity
     if payload.get("schema_version") != M2_SCHEMA_VERSION:
         return "a range verification needs a D4-P waveform"
-    if not isinstance(evidence, dict) or evidence.get("method") != integrity.STRICT_RANGE:
+    # Read beside an earlier media_integrity (see _ranged), a cut range is as unknown as to that release.
+    cut = _cut(payload)
+    method = getattr(integrity, "STRICT_RANGE_CUT", None) if cut else integrity.STRICT_RANGE
+    if not isinstance(evidence, dict) or method is None or evidence.get("method") != method:
         return "the cache does not say how its audio range was verified"
     if evidence.get("inspector") != integrity.INSPECTOR:
         return "its audio range was verified by rules this release does not use"
-    if evidence.get("completeness") not in (integrity.COMPLETE, integrity.NO_LOSS_FOUND):
+    if evidence.get("completeness") not in ((integrity.INCOMPLETE,) if cut else (integrity.COMPLETE, integrity.NO_LOSS_FOUND)):
         return "its audio range was not found free of losses"
     findings = evidence.get("findings")
     if not isinstance(findings, list) or not all(isinstance(code, str) and code in integrity.FINDINGS for code in findings) \
-            or set(findings) & (integrity.AUDIO_FINDINGS | integrity.DOUBTS):
+            or cut != ("partial_final_frame" in findings) \
+            or set(findings) & (integrity.AUDIO_FINDINGS | integrity.DOUBTS) - {"partial_final_frame"}:
         return "its audio range comes with findings that rule it out"
     span = evidence.get("range")
     if not isinstance(span, dict) or not _int(span.get("offset")) or not _int(span.get("end"), 1) \
             or not span["offset"] < span["end"] <= source["size"]:
         return "its audio range does not lie within the file"
+    if cut and (not isinstance(evidence.get("last_frame"), dict) or evidence["last_frame"].get("offset") != span["end"]):
+        return "its audio range does not end at the incomplete frame"
     return ""
 
 

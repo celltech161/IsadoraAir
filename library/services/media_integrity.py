@@ -48,6 +48,8 @@ INSPECTED, SOURCE_CHANGED, TIME_LIMIT, OPERATIONAL_FAILURE = (
 COMPLETE, NO_LOSS_FOUND, INCOMPLETE, UNPROVEN, NOT_ASSESSED = (
     "complete", "no_loss_found", "incomplete_or_damaged", "unproven", "not_assessed")
 STRICT_FILE, STRICT_RANGE, NO_METHOD = "strict_file", "strict_audio_range", "none"
+#: Not a method of a report: what range_analysis calls the analysis of all whole frames in front of an incomplete last one.
+STRICT_RANGE_CUT = "strict_audio_range_incomplete_end"
 UNWRAP_FLAC, REPLACE_ARTWORK = "unwrap_flac", "replace_artwork"
 
 #: Every finding and the area it is about.
@@ -88,6 +90,7 @@ class Report:
     method: str = NO_METHOD
     identity: dict | None = None                # of the whole file or of the range, according to ``method``
     range_decodes: bool | None = None           # None: not tried
+    range_identity: dict | None = None          # of the range that was decoded, whatever that is worth
     findings: list = field(default_factory=list)        # {"code", "area", "detail"}
     regions: list = field(default_factory=list)         # {"name", "offset", "bytes", "status"}
     facts: dict = field(default_factory=dict)
@@ -322,7 +325,7 @@ def _inspect(fd, report, left, refusal=None, measure=None):
         finally:
             if close is not None:
                 os.close(close)
-        report.range_decodes = ranged is not None
+        report.range_decodes, report.range_identity = ranged is not None, ranged
         if ranged is None and not report.codes & (AUDIO_FINDINGS - {"partial_final_frame"} | {"unidentified_bytes"}):
             report.find("audio_damaged", message)
     elif whole is None:
@@ -341,6 +344,29 @@ def _inspect(fd, report, left, refusal=None, measure=None):
         report.method, report.identity = STRICT_RANGE, ranged
     report.terminal_frame = _terminal_frame(s, report)
     report.repair = _repair(s, report)
+
+
+def missing_audio(path, *, timeout=DEFAULT_TIMEOUT_SECONDS) -> Report:
+    """For a file that the strict decoder has verified as a whole: does its own structure say that audio is missing? A file
+    that ends early can decode without an error. Reads the frame headers, decodes nothing. Only ``AUDIO_FINDINGS`` are looked
+    for: what else is unusual did not disturb the decoder."""
+    report = Report(str(path))
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            s = structure(fd, time.monotonic() + timeout)
+            for code, detail in s.problems:
+                report.find(code, detail)
+            if s.kind == "mpeg":
+                _mpeg(fd, s, report)
+        finally:
+            os.close(fd)
+    except Exception as exc:  # noqa: BLE001 -- as inspect()
+        report.reason = f"the inspection itself failed ({type(exc).__name__})"
+        return report
+    report.kind, report.status, report.range_decodes, report.strict = s.kind, INSPECTED, True, {"verified": True, "reason": ""}
+    report.findings = [finding for finding in report.findings if finding["code"] in AUDIO_FINDINGS]
+    return report
 
 
 def inspect(path, *, timeout=DEFAULT_TIMEOUT_SECONDS, witness=None, refusal=None, measure=None) -> Report:

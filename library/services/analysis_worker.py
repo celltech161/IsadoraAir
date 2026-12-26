@@ -7,8 +7,8 @@ import time
 from django.db import DatabaseError, ProgrammingError, connection
 from django.utils import timezone
 
-from library.models import AnalysisConfig, MediaRemediation, Track, TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck
-from library.services import (analysis_jobs as jobs, audio_identity, cue_out, integrity_checks, media_publication, media_remediation,
+from library.models import AnalysisConfig, MediaRemediation, RecurringDelivery, Track, TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck
+from library.services import (analysis_jobs as jobs, audio_identity, cue_out, deliveries, integrity_checks, media_publication, media_remediation,
                               playback_checks)
 
 LOCK = (0x414E4C5A, 1)                                   # "ANLZ"; a PostgreSQL session advisory lock
@@ -22,7 +22,7 @@ def run(*, stdout, limit=0) -> None:
     jobs.consume_wake()
     media_publication.recover_all()
     try:
-        ready = {m._meta.db_table for m in (TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck, MediaRemediation)} <= set(
+        ready = {m._meta.db_table for m in (TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck, MediaRemediation, RecurringDelivery)} <= set(
             connection.introspection.table_names())
     except DatabaseError:
         ready = False
@@ -54,6 +54,7 @@ class _Worker:
         integrity_checks.recover()
         playback_checks.recover()
         media_remediation.recover()
+        deliveries.tidy()
         jobs.intake()
         jobs.sweep()
         self.stdout.write(f"Found {jobs.due().count()} tracks to analyze.")

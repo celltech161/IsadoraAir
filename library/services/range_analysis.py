@@ -4,10 +4,15 @@
 the file's structure, and D4-P analyzes exactly the audio's own bytes, strictly, from the same open file. The inspector's
 rules decide what that is worth: every other byte must be accounted for, and nothing may suggest missing audio.
 
-The result is ``strict_audio_range``. That is not a strictly verified file: its identity has another algorithm, so nothing
+One defect of the audio itself is let through (r0187): an MP3 whose last frame is incomplete, if that is all that is wrong
+(``media_integrity``'s ``terminal_frame``). All frames in front of it are analyzed. Its result has its own method and identity,
+the finding stays, and the recording stays unproven: its real end may be missing.
+
+Otherwise the result is ``strict_audio_range``. That is not a strictly verified file: its identity has another algorithm, so nothing
 that asks for a strict identity accepts it, and nothing here decides whether the file may be aired.
 
-Only the background analysis worker uses this. Publishers and imports stay strict (R10-C)."""
+The background analysis worker uses this, and recurring deliveries under their own policy (``deliveries``). All other
+publishers and imports stay strict (R10-C)."""
 from __future__ import annotations
 
 import re
@@ -60,10 +65,29 @@ def after_refusal(refused, path, witness, rate, window_seconds, target, *, timeo
         return Fallback(code, f"{report.reason or 'the file could not be inspected'} ({reason})")
     if report.strict["verified"]:
         return Fallback("waveform_failed", reason, report=report)
-    if report.method != integrity.STRICT_RANGE or report.completeness not in ACCEPTED or not measured:
+    algorithm, verification = evidence_of(report)
+    if algorithm is None or not measured:
         return Fallback(refused.code, reason, report=report)
     result = measured[0]
-    result.identity = {**result.identity, "algorithm": audio_identity.RANGE_ALGORITHM}
-    return Fallback(result=result, report=report, verification={
-        "method": report.method, "completeness": report.completeness, "inspector": integrity.INSPECTOR,
-        "findings": sorted(report.codes), "range": dict(report.audio_range)})
+    result.identity = {**result.identity, "algorithm": algorithm}
+    return Fallback(result=result, report=report, verification=verification)
+
+
+def evidence_of(report) -> tuple[str | None, dict | None]:
+    """``(identity algorithm, verification to store)`` for the audio range of an inspected file, or two times None."""
+    if report.method == integrity.STRICT_RANGE and report.completeness in ACCEPTED:
+        algorithm, method, more = audio_identity.RANGE_ALGORITHM, report.method, {}
+    elif only_the_last_frame(report):
+        algorithm, method = audio_identity.CUT_ALGORITHM, integrity.STRICT_RANGE_CUT
+        more = {"last_frame": {name: report.terminal_frame[name] for name in ("offset", "present_bytes", "expected_bytes")}}
+    else:
+        return None, None
+    return algorithm, {"method": method, "completeness": report.completeness, "inspector": integrity.INSPECTOR,
+                       "findings": sorted(report.codes), "range": dict(report.audio_range), **more}
+
+
+def only_the_last_frame(report) -> bool:
+    """Every byte is accounted for, all whole frames decode strictly, and the range ends exactly where the cut one begins."""
+    frame = report.terminal_frame
+    return bool(frame and frame["isolated"] and report.kind == "mpeg" and not report.strict["verified"] and report.range_decodes
+                and report.audio_range and report.audio_range["end"] == frame["offset"])

@@ -190,6 +190,10 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
     else:
         track, created = _register(filepath, witness, defaults)
 
+    if getattr(prepared, "unanalyzed", False):
+        media_publication.apply_unanalyzed(track, prepared)
+        return track, created
+
     cfg = AnalysisConfig.load()
     cfg_values = (
         cfg.analysis_sample_rate, cfg.analysis_window_seconds, cfg.waveform_points,

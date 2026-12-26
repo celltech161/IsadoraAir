@@ -958,7 +958,7 @@ def _waveform_trust_text(verdict):
                 "damaged or nonstandard stream), so Reanalyze Track cannot verify it. Locked cue points are "
                 "unaffected; Reset Cue Points stays unavailable.")
         if isinstance(identity, dict) and (
-                identity.get("algorithm") not in (audio_identity.ALGORITHM, audio_identity.RANGE_ALGORITHM)
+                identity.get("algorithm") not in (audio_identity.ALGORITHM, audio_identity.RANGE_ALGORITHM, audio_identity.CUT_ALGORITHM)
                 or waveform_cache.range_problem(payload)):
             return "Audio check not supported", "warn", (
                 "Shown for display, not verified: this waveform identifies its audio by a method this release does "
@@ -967,6 +967,10 @@ def _waveform_trust_text(verdict):
         return "Audio not verified", "warn", (
             "Shown for display, not verified: the file changed or moved since this waveform was made. Reanalyze "
             "Track to re-verify it (locked cue points are kept).")
+    if verdict.incomplete_end:
+        return ("Audio verified except the last frame" + ("" if verdict.markers_current else ", saved cue copy outdated"), "warn", (
+            "The final MP3 frame is incomplete. The preceding audio was verified and analyzed. The original file was not modified. "
+            "Whether the recording is complete is not known: audition it before accepting it."))
     if verdict.range_verified:
         complete = verdict.payload["verification"]["completeness"] == "complete"
         return ("Audio range verified" + ("" if verdict.markers_current else ", saved cue copy outdated"), "note", (
@@ -5679,6 +5683,48 @@ def api_track_remediation_audio(request, pk, operation):
     kind = Path(op.candidate).suffix.lstrip(".")
     return _ranged_audio(request, source, 0, os.fstat(source.fileno()).st_size,
                          _AUDIO_CONTENT_TYPES.get(kind, "application/octet-stream"))
+
+
+@require_http_methods(["GET"])
+def api_refused_deliveries(request):
+    """Recurring deliveries that were not published, and the files kept of them (docs/DELIVERY_ADMISSION.md)."""
+    denied = _require_track_manager(request)
+    if denied is not None:
+        return denied
+    from library.services import deliveries
+    return JsonResponse(deliveries.listing())
+
+
+@require_http_methods(["POST"])
+def api_refused_delivery_delete(request, pk):
+    denied = _require_track_manager(request)
+    if denied is not None:
+        return denied
+    from library.services import deliveries
+    deliveries.discard(pk, user=request.user)
+    return JsonResponse(deliveries.listing())
+
+
+@require_http_methods(["GET"])
+def api_refused_delivery_audio(request, pk, number):
+    """Listen to a kept refused file, or download it."""
+    denied = _require_track_manager(request)
+    if denied is not None:
+        return denied
+    from library.models import RecurringDelivery
+    from library.services import deliveries
+    record = get_object_or_404(RecurringDelivery, pk=pk, state=RecurringDelivery.State.REFUSED)
+    try:
+        path = deliveries.kept_file(record, number)
+        source = open(path, "rb") if path else None
+    except OSError:
+        source = None
+    if source is None:
+        return JsonResponse({"error": "This file is no longer kept."}, status=404)
+    kind = _AUDIO_CONTENT_TYPES.get(path.suffix.lstrip(".").lower(), "application/octet-stream")
+    if "download" in request.GET:
+        return FileResponse(source, as_attachment=True, filename=path.name, content_type=kind)
+    return _ranged_audio(request, source, 0, os.fstat(source.fileno()).st_size, kind)
 
 
 @require_http_methods(["GET"])

@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import os
 
-from library.services import audio_identity, media_integrity, waveform_cache
+from library.services import audio_identity, media_integrity, range_analysis, waveform_cache
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +77,7 @@ class Edit:
         try:
             if not self._is_the_edited(fd):
                 return "the file changed again"
-            if known["algorithm"] == audio_identity.RANGE_ALGORITHM:
+            if known["algorithm"] != audio_identity.ALGORITHM:
                 why = self._range(payload, known)
             else:
                 same = audio_identity.same_audio(known, audio_identity.compute_fd(fd, timeout=TIMEOUT_SECONDS))
@@ -98,14 +98,13 @@ class Edit:
     def _range(self, payload, known) -> str:
         """Audio that was only verified inside its file: the whole inspection again, since tags are what it is about."""
         report = media_integrity.inspect(self.after["path"], timeout=TIMEOUT_SECONDS, witness=self.after)
-        found = report.identity or {}
-        if report.status != media_integrity.INSPECTED or report.method != media_integrity.STRICT_RANGE:
+        found = report.range_identity or {}
+        algorithm, verification = range_analysis.evidence_of(report) if report.status == media_integrity.INSPECTED else (None, None)
+        if algorithm != known["algorithm"]:
             return "the audio range could not be verified again"
         if any(found.get(name) != known[name] for name in ("sha256", "sample_rate", "frames")):
             return "the audio is not the same"
-        payload["verification"] = {
-            "method": report.method, "completeness": report.completeness, "inspector": media_integrity.INSPECTOR,
-            "findings": sorted(report.codes), "range": dict(report.audio_range)}
+        payload["verification"] = verification
         return waveform_cache.range_problem(payload)
 
     @staticmethod

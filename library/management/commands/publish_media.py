@@ -2,7 +2,7 @@ import json
 
 from django.core.management.base import BaseCommand, CommandError
 
-from library.services import media_publication
+from library.services import deliveries, media_publication
 
 
 class Command(BaseCommand):
@@ -16,6 +16,16 @@ class Command(BaseCommand):
                             help="A finished local file and its path under LIBRARY_ROOT; repeat for each segment.")
         parser.add_argument("--program", default="",
                             help="The program being delivered, as reports and alerts should name it.")
+        parser.add_argument("--fetch-again", action="store_true",
+                            help="The caller can fetch the audio again: after an integrity finding of the first copy it is "
+                                 "asked to (code fetch_again), and the station's policy decides about the second.")
+        parser.add_argument("--delivery", default="", metavar="TOKEN",
+                            help="The earlier attempt this belongs to, as its answer named it.")
+        parser.add_argument("--check", action="store_true",
+                            help="Publish nothing: judge downloaded sources that the caller is going to edit or convert. The "
+                                 "answer's delivery token goes to the publication.")
+        parser.add_argument("--fetch-failed", default="", metavar="REASON",
+                            help="With --delivery: the fresh copy could not be fetched. Reports the refusal.")
         parser.add_argument("--recover", action="store_true",
                             help="Only finish interrupted publications (the analysis timer also does this).")
 
@@ -23,15 +33,34 @@ class Command(BaseCommand):
         if options["recover"]:
             self.stdout.write(json.dumps({"recovered": media_publication.recover_all()}))
             return
-        if not options["item"]:
-            raise CommandError("nothing to publish: give --item SOURCE DESTINATION")
-        paths, program = [destination for _source, destination in options["item"]], options["program"]
+        token, program = options["delivery"], options["program"]
+        paths = [destination for _source, destination in options["item"]]
+        admission = None
         try:
-            published = media_publication.publish(options["item"], program)
+            if options["fetch_failed"]:
+                failure, paths, program = deliveries.fetch_failed(token, options["fetch_failed"])
+                raise failure
+            if not options["item"]:
+                raise CommandError("nothing to publish: give --item SOURCE DESTINATION")
+            if options["check"]:
+                token = deliveries.check(options["item"], program, can_fetch=options["fetch_again"], token=token)
+                self.stdout.write(json.dumps({"checked": True, "delivery": token}))
+                return
+            admission = (deliveries.Admission(program, can_fetch=options["fetch_again"], token=token)
+                         if token or options["fetch_again"] else None)
+            published = media_publication.publish(options["item"], program, admission=admission)
         except media_publication.PublicationFailed as exc:
+            if not paths:
+                raise CommandError(str(exc)) from exc
+            if admission is not None:
+                admission.failed(exc)
             facts = media_publication.failure_facts(exc, paths, program)
-            facts["notification"] = media_publication.report_failure(exc, facts, paths)
+            # The first finding is not reported yet: the fresh copy decides.
+            if exc.code != deliveries.FETCH_AGAIN:
+                facts["notification"] = media_publication.report_failure(exc, facts, paths)
             self.stdout.write(json.dumps(facts))
             raise CommandError(f"{facts['segment']}: {facts['reason']}") from exc
         media_publication.report_success([media_publication.Path(item["path"]) for item in published], program)
+        if admission is not None:
+            admission.published()
         self.stdout.write(json.dumps({"published": True, "items": published}))

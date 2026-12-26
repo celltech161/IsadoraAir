@@ -52,7 +52,11 @@ ALGORITHM = "isadoraair-audio/v1:pcm_s32le:2ch:native-rate:sha256"
 #: The same digest, of the audio's own bytes in a file that the strict decoder refuses as a whole (range_analysis). It is
 #: not a strict identity: ``revision`` and ``same_audio`` refuse it, and so does every release before r0182.
 RANGE_ALGORITHM = "isadoraair-audio-range/v1:pcm_s32le:2ch:native-rate:sha256"
+#: Again the same digest, of the whole frames of an MP3 whose last frame is incomplete and which has no other defect. The
+#: original may have been longer. No release before r0187 knows it, so they only display such a waveform.
+CUT_ALGORITHM = "isadoraair-audio-range-incomplete-end/v1:pcm_s32le:2ch:native-rate:sha256"
 RANGE_PREFIX = "range:"
+CUT_PREFIX = RANGE_PREFIX + "cut:"             # with a digest it must fit MediaReview.audio_revision
 CHANNELS, SAMPLE_FORMAT, BYTES_PER_FRAME = 2, "s32le", 8
 CHUNK_BYTES = 1 << 20
 DEFAULT_TIMEOUT_SECONDS = 1800
@@ -130,8 +134,10 @@ def revision(identity) -> str | None:
 
 
 def measured_revision(identity) -> str | None:
-    """``revision``, or ``range:<digest>`` for a range identity. For cue-point calculations and approvals only; the two
-    forms never compare equal, even for the same sound."""
+    """``revision``, or ``range:<digest>`` for a range identity (``range:cut:<digest>`` if the last frame is
+    incomplete). For cue-point calculations and approvals only; the forms never compare equal, even for the same sound."""
+    if well_formed(identity) and identity["algorithm"] == CUT_ALGORITHM:
+        return CUT_PREFIX + identity["sha256"]
     if well_formed(identity) and identity["algorithm"] == RANGE_ALGORITHM:
         return RANGE_PREFIX + identity["sha256"]
     return revision(identity)

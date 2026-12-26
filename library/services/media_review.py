@@ -168,7 +168,8 @@ def findings(track, witness, *, flac=True, incidents=None, waveform=None) -> lis
             found.append(_entry("flac_mismatch", detail=" ".join(wrong)))
     if waveform is not None and (waveform.range_verified or _in_range(check, witness)):
         if not any(f["code"] in ("damaged", "last_frame", "unproven") and not f["outdated"] for f in found):
-            found.append(_entry("range"))
+            # An incomplete last frame stays a finding when all audio in front of it has been analyzed.
+            found.append(_entry("last_frame" if waveform.incomplete_end else "range"))
     return found
 
 
@@ -247,6 +248,9 @@ def condition(track, witness, *, found=None, waveform=None) -> dict:
     if plays and "playback_failed" in codes and (codes["playback_failed"]["at"] or "") < played.finished_at.isoformat():
         del codes["playback_failed"]                         # the same file has played to its end since
     for code, answer in _SAID.items():
+        if code == "last_frame" and code in codes and waveform.incomplete_end:
+            return said(NEEDS_REVIEW, "The final MP3 frame is incomplete. The preceding audio was verified and analyzed. The "
+                                      "original file was not modified.", "Audition the recording before accepting it.")
         if code in codes:
             return said(*answer)
     if any(f["open"] and f["outdated"] and not answered(f) for f in found):

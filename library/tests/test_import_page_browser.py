@@ -44,6 +44,36 @@ class ImportPageBrowserTests(ReviewBrowser):
         self.assertEqual(sorted(Track.objects.values_list("title", flat=True)), [f"song {n:03}" for n in range(count)])
         self.assertEqual(set(Track.objects.values_list("category", "ready2air")), {(self.category.pk, False)})
 
+    def exactly(self, count, requests):
+        self.upload(self.files(count))
+        self.finished(f"{count} of {count} files imported.")
+        self.assertEqual((len(self.requests), Track.objects.filter(category=self.category).count()), (requests, count))
+        self.assertEqual(sorted(Track.objects.values_list("title", flat=True)), [f"song {n:03}" for n in range(count)])
+
+    def test_99_files(self):
+        self.exactly(99, 4)
+
+    def test_100_files(self):
+        self.exactly(100, 4)
+
+    def test_101_files(self):
+        self.exactly(101, 5)
+
+    def test_one_and_several_complete_groups(self):
+        self.exactly(25, 1)
+        Track.objects.all().delete()
+        self.requests.clear()
+        self.exactly(75, 3)
+
+    def test_requests_follow_one_another(self):
+        self.page.evaluate("""() => { window.running = 0; window.most = 0; const send = XMLHttpRequest.prototype.send;
+            XMLHttpRequest.prototype.send = function (body) {
+                window.most = Math.max(window.most, ++window.running);
+                this.addEventListener('readystatechange', () => { if (this.readyState === 4) window.running--; });
+                return send.call(this, body); }; }""")
+        self.exactly(60, 3)
+        self.assertEqual(self.page.evaluate("window.most"), 1)
+
     def test_groups_by_size(self):
         sizes = self.page.evaluate("""() => { const f = mb => ({size: mb * 1048576});
             return [uploadGroups([f(150), f(60), f(500), f(1), f(199), f(1)]), uploadGroups([]), uploadGroups(Array(51).fill(f(1)))]

@@ -133,10 +133,15 @@ class CorpusTests(_Files, SimpleTestCase):
                 report = found.report
                 self.assertEqual((report.method, report.completeness, report.codes),
                                  (accepted.method, accepted.completeness, accepted.codes))
-                self.assertEqual(result is not None, accepted.method == integrity.STRICT_RANGE)
+                cut = range_analysis.only_the_last_frame(accepted)
+                self.assertEqual(cut, name in ("terminal-id3.mp3", "terminal-lyrics.mp3", "terminal-counted.mp3", "terminal-stub.mp3"))
+                self.assertEqual(result is not None, cut or accepted.method == integrity.STRICT_RANGE)
                 self.assertEqual(result is None, found.verification is None)
                 if result is None:
                     self.assertEqual(found.code, refused.code)
+                    continue
+                if cut:                                     # test_incomplete_last_frame
+                    self.assertEqual(result.identity["algorithm"], audio_identity.CUT_ALGORITHM)
                     continue
                 ranged += 1
                 self.assertEqual(result.identity["sha256"], accepted.identity["sha256"])
@@ -151,8 +156,8 @@ class CorpusTests(_Files, SimpleTestCase):
                               (self.folder / ("base.mp3" if path.suffix == ".mp3" else "clean.flac")).read_bytes())
         self.assertEqual(ranged, 18)
 
-    def test_an_incomplete_last_frame_and_unknown_bytes_are_refused(self):
-        for name in ("terminal-id3.mp3", "terminal-lyrics.mp3", "terminal-counted.mp3", "junk-tail.mp3", "junk-lead.mp3",
+    def test_other_damage_and_unknown_bytes_are_refused(self):
+        for name in ("terminal-and-hole.mp3", "terminal-and-junk.mp3", "junk-tail.mp3", "junk-lead.mp3",
                      "cut-lyrics.mp3", "joined.mp3"):
             with self.subTest(name):
                 result, found, _ = analyze(self.folder / name)
@@ -834,7 +839,7 @@ class StrictConsumerTests(_Station):
                 text = path.read_text(encoding="utf-8")
                 if "tests" not in path.parts and any(word in text for word in (
                         ".measurable", ".range_verified", "measured_revision", "measured_audio_revision", "RANGE_ALGORITHM",
-                        "range_fallback", "is_range_revision")):
+                        "range_fallback", "is_range_revision", ".incomplete_end", "CUT_ALGORITHM")):
                     users.add(str(path.relative_to(root)))
         self.assertEqual(users, {f"library/services/{name}.py" for name in (
             "analysis_jobs", "analysis_worker", "audio_identity", "cue_markers", "media_publication", "media_remediation", "media_review", "native_flac",

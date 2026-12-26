@@ -3637,10 +3637,23 @@ class MediaAdmissionConfig(models.Model):
         REPORT = "report", "Report only: warn, and allow it"
         REVIEW = "review", "Require review: accept the file in Media review first"
 
+    class Deliveries(models.TextChoices):
+        PLAYABLE = "playable", "Prefer playable fresh audio: publish minor findings, with a warning"
+        STRICT = "strict", "Require strict verification: refuse every finding, and keep the previous audio"
+
     approval = models.CharField(
         max_length=10, choices=Approval.choices, default=Approval.REPORT, verbose_name="Approving media with adverse findings",
         help_text="Applies when an operator switches Ready to Air on. Tracks that are already Ready to Air are never asked, "
                   "held or withdrawn. An unfinished analysis or a check without an answer only warns.")
+    deliveries = models.CharField(
+        max_length=10, choices=Deliveries.choices, default=Deliveries.PLAYABLE, null=True, verbose_name="Recurring deliveries",
+        help_text="Applies to recurring programs after a fresh copy had a finding, too. Damaged audio and audio that the on-air "
+                  "decoder refuses is never published. Tracks in the Library are not affected.")
+    keep_days = models.PositiveSmallIntegerField(
+        default=14, null=True, verbose_name="Keep refused deliveries (days)", help_text="0 keeps none.")
+    keep_megabytes = models.PositiveIntegerField(
+        default=2000, null=True, verbose_name="Keep refused deliveries (MB in all)",
+        help_text="The oldest are deleted first. A larger delivery is not kept.")
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -3657,6 +3670,61 @@ class MediaAdmissionConfig(models.Model):
     @classmethod
     def requires_review(cls) -> bool:
         return cls.objects.filter(pk=1, approval=cls.Approval.REVIEW).exists()
+
+    @classmethod
+    def load_or_default(cls):
+        """The saved settings, or the defaults. An empty value is one that an earlier release saved."""
+        config = cls.objects.filter(pk=1).first() or cls()
+        for name in ("deliveries", "keep_days", "keep_megabytes"):
+            if getattr(config, name) is None:
+                setattr(config, name, cls._meta.get_field(name).default)
+        return config
+
+    @classmethod
+    def current_deliveries(cls) -> str:
+        return cls.load_or_default().deliveries
+
+
+class RecurringDelivery(models.Model):
+    """One recurring delivery whose audio had an integrity finding (docs/DELIVERY_ADMISSION.md). A clean delivery leaves none.
+    Written only by ``library.services.deliveries``. It names files, not Tracks: nothing here can be scheduled or played."""
+
+    class State(models.TextChoices):
+        FETCHING = "fetching", "A fresh copy is being fetched"
+        CHECKED = "checked", "Checked, not published yet"
+        RECOVERED = "recovered", "Published: the fresh copy was clean"
+        ACCEPTED = "accepted", "Published with findings"
+        REFUSED = "refused", "Refused"
+
+    OPEN = ("fetching", "checked")
+
+    folder = models.CharField(max_length=32, unique=True)
+    program = models.CharField(max_length=300)
+    paths = ArrayField(models.CharField(max_length=1000))
+    state = models.CharField(max_length=10, choices=State.choices)
+    code = models.CharField(max_length=20, blank=True)
+    reason = models.CharField(max_length=1000, blank=True)
+    evidence = models.JSONField(default=dict, help_text="Findings of the first and the second attempt, by segment.")
+    second_outcome = models.CharField(max_length=10, blank=True, help_text="Of the fresh copy: clean, findings or failed.")
+    created_at = models.DateTimeField(db_index=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    superseded_at = models.DateTimeField(null=True, blank=True, help_text="When a later delivery was published.")
+    files = models.JSONField(default=list, blank=True)
+    kept_bytes = models.PositiveBigIntegerField(default=0)
+    keep_until = models.DateTimeField(null=True, blank=True)
+    not_kept = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        verbose_name_plural = "recurring deliveries"
+
+    def __str__(self):
+        return f"{self.program}: {self.get_state_display()}"
+
+    def first_text(self) -> str:
+        return " ".join(dict.fromkeys(entry["text"] for entry in self.evidence.get("1", [])))
+
+    def first_digest(self) -> str:
+        return self.files[0]["sha256"] if self.files else ""
 
 
 class MediaRemediation(models.Model):

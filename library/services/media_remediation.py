@@ -602,6 +602,10 @@ def _uploaded(op, track, live):
     return candidate, out
 
 
+#: How the same sound was named while it could only be verified inside its file.
+_RANGED = (audio_identity.RANGE_PREFIX, audio_identity.CUT_PREFIX)
+
+
 def _same_sound(a, b) -> bool:
     """Equal samples, whether the audio was identified in the whole file or only inside it."""
     return bool(a and b) and all(a[name] == b[name] for name in ("sha256", "sample_rate", "frames"))
@@ -706,7 +710,7 @@ class _Swap:
         row = {name: getattr(track, name) for name in (*cue_markers.PROTECTED_COLUMNS, "waveform_path")}
         keep = self.identical and bool(track.cue_marker_state or any(cue_markers.meaningful(name, row) for name in cue_markers.MARKERS))
         if self.identical:
-            cue_markers.rename_audio(track.pk, {audio_identity.RANGE_PREFIX + revision}, revision)
+            cue_markers.rename_audio(track.pk, {prefix + revision for prefix in _RANGED}, revision)
         settings = AnalysisConfig.load()
         analysis = analysis_jobs.analysis_values(settings, track.category)
         outcome = analyze_tracks.analyze_one_track(
@@ -718,7 +722,7 @@ class _Swap:
                 "analysis", f"its cue points or waveform could not be saved: {outcome.waveform_error or outcome.reason}", path=prepared.dest)
         if self.accepted is not None and self.identical:
             names = {"verified_source": outcome.source}
-            if self.accepted.audio_revision == audio_identity.RANGE_PREFIX + revision:
+            if self.accepted.audio_revision in {prefix + revision for prefix in _RANGED}:
                 names["audio_revision"] = revision
             MediaReview.objects.filter(pk=self.accepted.pk, current=True).update(**names)
         after = Track.objects.get(pk=track.pk)

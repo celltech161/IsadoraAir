@@ -115,6 +115,14 @@
     <span id="rvPage" class="rc-muted"></span>
     <button class="rc-btn" id="rvNext" type="button">Next &rsaquo;</button>
   </div>
+  <details class="rc-box" id="rdBox">
+    <summary>Refused deliveries <span id="rdCount" class="rc-muted"></span></summary>
+    <p>Recurring programs whose new audio was not published. The previous audio stayed in service. A refused file belongs to no
+       Track and cannot be scheduled or played on air.</p>
+    <p class="rc-muted" id="rdPolicy"></p>
+    <p class="rc-muted" id="rdStatus" role="status" aria-live="polite"></p>
+    <div id="rdList"></div>
+  </details>
 </section>
 
 <section id="filesSection" role="tabpanel" aria-labelledby="tabFiles">
@@ -1854,7 +1862,53 @@ function reviewCard(t) {
   card.append(head, mrEl('p', facts.join(' · '), 'rv-facts'), found, panel);
   return card;
 }
+const REFUSED_FRESH = {findings: 'A fresh copy had the problem, too.', failed: 'A fresh copy could not be fetched.', unknown: 'The fresh copy could not be checked.'};
+function showRefused(data) {
+  const rows = data.deliveries;
+  document.getElementById('rdCount').textContent = `(${rows.length})`;
+  document.getElementById('rdPolicy').textContent = `Policy: ${data.policy}. Files are kept ${data.keep_days} days, at most ` +
+    `${data.keep_megabytes.toLocaleString()} MB in all; ${mrSize(data.used_bytes)} are used.`;
+  document.getElementById('rdList').replaceChildren(...rows.map(d => {
+    const box = mrEl('div', null, 'mr-op mr-panel');
+    box.append(mrLine(d.program, d.segments.join(', ')), mrLine('Refused', d.at), mrLine('Reason', d.reason, 'mr-warn'));
+    if (REFUSED_FRESH[d.fresh_copy]) box.append(mrEl('p', REFUSED_FRESH[d.fresh_copy]));
+    if (d.superseded) box.append(mrEl('p', `A later delivery was published on ${d.superseded}.`, 'mr-ok'));
+    const details = mrEl('details'), list = mrEl('ul');
+    Object.entries(d.findings).forEach(([attempt, found]) => found.forEach(f => list.append(mrEl('li',
+      `${attempt === '1' ? 'First copy' : 'Fresh copy'}, ${f.segment}: ${f.text}` + (f.playback ? ` On-air decoder: ${f.playback}.` : '') +
+      (f.reason ? ` Decoder: ${f.reason}` : '')))));
+    details.append(mrEl('summary', 'Technical details'), list);
+    box.append(details);
+    d.files.forEach(f => {
+      const row = mrEl('div', null, 'mr-row'), audio = mrEl('audio'), link = mrEl('a', `Download (${mrSize(f.size)})`, 'mr-btn');
+      const address = `/api/deliveries/refused/${d.id}/${f.number}/audio/`;
+      audio.controls = true; audio.preload = 'none'; audio.src = address;
+      audio.setAttribute('aria-label', `Listen to the refused ${f.segment}`);
+      link.href = address + '?download=1';
+      row.append(audio, link);
+      box.append(row);
+    });
+    if (d.files.length) {
+      const row = mrEl('div', null, 'mr-row');
+      row.append(mrEl('span', `Kept until ${d.keep_until}.`, 'mr-muted'), mrButton('Delete the kept file', b => { b.disabled = true; loadRefused(d.id); }));
+      box.append(row);
+    } else box.append(mrEl('p', d.not_kept || 'The file is no longer kept.', 'mr-muted'));
+    return box;
+  }));
+}
+async function loadRefused(remove) {
+  const status = document.getElementById('rdStatus');
+  let resp = {ok: false}, data = {};
+  try {
+    resp = remove ? await fetch(`/api/deliveries/refused/${remove}/delete/`, {method: 'POST', headers: {'X-CSRFToken': getCookie('csrftoken')}})
+      : await fetch('/api/deliveries/refused/');
+    data = await resp.json();
+  } catch (e) { /* no answer */ }
+  if (resp.ok) showRefused(data);
+  status.textContent = resp.ok ? '' : data.error || 'The refused deliveries are unavailable right now. Reload the page to try again.';
+}
 async function loadReview() {
+  if (!review.loaded) loadRefused();
   const generation = ++review.generation, value = id => document.getElementById(id).value, status = document.getElementById('rvStatus');
   review.loaded = true;
   closeReview();

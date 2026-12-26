@@ -569,6 +569,7 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
         identity, identity_problem = prepared.identity, ""
         window_seconds = getattr(prepared, "window_seconds", None) or window_seconds
         tail, flac = getattr(prepared, "tail", None), getattr(prepared, "native_flac", None)
+        verification = getattr(prepared, "verification", None)
     elif d4p:
         began, result = time.monotonic(), None
         try:

@@ -45,10 +45,12 @@ import secrets
 import shutil
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 from django.conf import settings
 from django.db import DatabaseError, OperationalError, connections, router, transaction
+from django.utils import timezone
 
 from isadoraair import wx_alert_state
 from library.services import audio_identity, source_paths
@@ -108,6 +110,9 @@ class Prepared:
     prior_digest: str | None = None
     program: str = ""
     swap: object = None                  # an operator's repair or replacement (``swap_audio``), else a delivery
+    verification: dict | None = None     # of the audio range of a file refused as a whole (range_analysis)
+    unanalyzed: bool = False             # playable, but not verified: no waveform and no calculated cue points
+    finding: object = None               # library.services.deliveries.Finding
     promotion: object = None             # the waveform promotion, held until the transaction's outcome is known
     token: str = field(default_factory=lambda: secrets.token_hex(16))
 
@@ -372,7 +377,7 @@ def _track_at(path):
     return Track.objects.filter(filepath=str(path)).values_list("pk", flat=True).first()
 
 
-def _decode(staged: Path, dest: Path, parameters, backend) -> Prepared:
+def _decode(staged: Path, dest: Path, parameters, backend, admission=None) -> Prepared:
     """The strict decode.  Any sample rate, bit depth or codec the decoder supports is accepted unchanged;
     audio that does not decode completely and without error is refused, on both backends."""
     from library.management.commands import analyze_tracks
@@ -385,6 +390,8 @@ def _decode(staged: Path, dest: Path, parameters, backend) -> Prepared:
         try:
             result = stereo_analysis.analyze(staged, witness, rate, window, points)
         except stereo_analysis.AnalysisFailed as exc:
+            if admission is not None and not admission.strict:
+                return admission.after_refusal(exc, staged, dest, parameters, backend, witness, started_ns)
             raise PublicationFailed("validation", f"the audio did not decode cleanly: {exc}") from exc
         times, levels, left, right = result.times, result.envelope_db, result.samples_left, result.samples_right
         identity, window = result.identity, getattr(result, "window_seconds", window)      # absent before r0174
@@ -393,6 +400,8 @@ def _decode(staged: Path, dest: Path, parameters, backend) -> Prepared:
         try:
             identity = audio_identity.compute(staged)
         except audio_identity.IdentityUnavailable as exc:
+            if admission is not None and not admission.strict and exc.code in stereo_analysis.CONTENT_CODES:
+                return admission.after_refusal(exc, staged, dest, parameters, backend, witness, started_ns)
             raise PublicationFailed("validation", f"the audio did not decode cleanly: {exc}") from exc
         times, levels = analyze_tracks.compute_envelope(
             analyze_tracks.decode_audio_to_pcm(staged, rate) or b"", rate, window)
@@ -408,7 +417,7 @@ def _decode(staged: Path, dest: Path, parameters, backend) -> Prepared:
                     window_seconds=window, tail=tail, native_flac=native_flac)
 
 
-def _prepare(source, dest: Path, folder: Path, *, mtime_after_ns=None, swap=None) -> Prepared:
+def _prepare(source, dest: Path, folder: Path, *, mtime_after_ns=None, swap=None, admission=None) -> Prepared:
     from library.models import AnalysisConfig
     from library.services import analysis_backend
 
@@ -436,7 +445,7 @@ def _prepare(source, dest: Path, folder: Path, *, mtime_after_ns=None, swap=None
         config = AnalysisConfig.load()
         prepared = _decode(staged, dest, (config.analysis_sample_rate, config.analysis_window_seconds,
                                           config.waveform_points),
-                           analysis_backend.for_category_code(dest.relative_to(_root()).parts[0]))
+                           analysis_backend.for_category_code(dest.relative_to(_root()).parts[0]), admission)
     except PublicationFailed as exc:
         exc.path, exc.fingerprint = dest, fingerprint
         raise
@@ -495,7 +504,7 @@ def swap_audio(source, dest, swap, program=""):
     return publish([(source, dest)], program, swap=swap)
 
 
-def publish(items, program="", *, mtime_after_ns=None, swap=None):
+def publish(items, program="", *, mtime_after_ns=None, swap=None, admission=None):
     """Publish ``[(source, destination), ...]`` together: all of them, or none.
 
     Returns ``[{"path", "track_id", "created"}, ...]``; raises PublicationFailed.  Must not be called inside
@@ -504,6 +513,9 @@ def publish(items, program="", *, mtime_after_ns=None, swap=None):
     Canonical WxAlert uses a single-file handoff with ``mtime_after_ns`` set to the timestamp of
     its last authorized generation (or zero). Its result also contains the staged file's
     ``audio`` identity (size and mtime_ns), captured before commit under the publication fences.
+
+    ``admission`` (library.services.deliveries): the rules for audio that is not strictly verified. Without it there are
+    none: such audio is refused.
     """
     stage = "checking the request"
     try:
@@ -529,13 +541,15 @@ def publish(items, program="", *, mtime_after_ns=None, swap=None):
                                             path=dest, last_good="uncertain")
             stage = "validating the new audio"
             batch = [_prepare(source, dest, folder / str(number), mtime_after_ns=mtime_after_ns,
-                              swap=swap)
+                              swap=swap, admission=admission)
                      for number, (source, dest) in enumerate(items)]
             for prepared in batch:
                 prepared.program = program
+            if admission is not None and not admission.strict:
+                admission.decide(batch)
             stage = "publishing the validated audio"
             with _exclusive(destinations, "lock", PUBLICATION_LOCK_TIMEOUT_SECONDS), _owning(destinations):
-                results = _commit(batch)
+                results = _commit(batch, admission)
                 if mtime_after_ns is not None:
                     results[0]["audio"] = {field: batch[0].witness[field] for field in ("size", "mtime_ns")}
                 return results
@@ -592,7 +606,7 @@ def _keep_cache(prepared):
     return {"digest": prepared.prior_digest if trusted else None, "sha256": hashlib.sha256(data).hexdigest()}
 
 
-def _commit(batch):
+def _commit(batch, admission=None):
     from library.management.commands.sync_track_file import sync_track_file
     from library.models import MediaPublicationReceipt, Track
 
@@ -640,6 +654,8 @@ def _commit(batch):
                     defaults={"token": prepared.token, "track_id": track.pk, "timing": _timing(track.pk)},
                 )
                 results.append({"path": str(prepared.dest), "track_id": track.pk, "created": created})
+            if admission is not None:
+                admission.commit(results)
     except BaseException as exc:
         for prepared in batch:
             _release(prepared, committed=False)
@@ -738,6 +754,7 @@ def _journal(prepared, xid, kept):
         "prior_digest": prepared.prior_digest, "staged": prepared.witness, "cache": kept,
         "timing": _timing(prepared.prior_track_id), "publication": prepared.token,
         "program": prepared.program, "started": time.time(),
+        **({"unanalyzed": True} if prepared.unanalyzed else {}),
         **({} if prepared.swap is None else {
             "operation": prepared.swap.operation,
             "original": str(prepared.swap.original) if prepared.swap.original and prepared.prior is not None else ""})})
@@ -901,7 +918,7 @@ def _settle(name, journal, path, state, owner, receipt) -> str:
             raise _Damaged("the publishing receipt disagrees with Track timing or ownership")
         if not same(live, staged):
             raise _Damaged("the published file is missing")
-        _complete(owner)
+        _complete(owner, unanalyzed=journal.get("unanalyzed") is True)
         _keep_original(name, journal)
         return COMPLETED
     if state == "committed":
@@ -916,13 +933,50 @@ def _settle(name, journal, path, state, owner, receipt) -> str:
     return outcome
 
 
-def _complete(track_id):
-    """The committed waveform must still verify before recovery admits the file."""
+def apply_unanalyzed(track, prepared):
+    """New audio that plays but is not verified (``deliveries``): no waveform, and no cue point that was calculated for
+    other audio. It starts at its beginning and plays to its end."""
+    from library.models import Track
+    from library.services import cue_markers
+
+    duration = track.duration_seconds
+    outcome = cue_markers.apply_calculation(
+        track.pk, {"cue_in_seconds": 0.0, "next_start_seconds": None, cue_markers.CUE_OUT: None},
+        basis_revision=cue_markers.snapshot(track.pk)["cue_marker_revision"], media_replaced=True, duration=duration)
+    if not outcome.ok:
+        raise PublicationFailed("analysis", f"its cue points could not be reset: {outcome.error or outcome.conflict}", path=prepared.dest)
+    Track.objects.filter(pk=track.pk).update(waveform_path="", updated_at=timezone.now())
+    prepared.promotion = _NoWaveform(track.pk)
+
+
+class _NoWaveform:
+    """The waveform of the audio before goes once the publication is certain. Until then it is only no longer valid."""
+
+    def __init__(self, track_id):
+        self.track_id = track_id
+
+    def discard(self):
+        from library.management.commands.analyze_tracks import get_waveforms_dir
+        from library.services import waveform_cache
+        waveform_cache.remove(self.track_id, get_waveforms_dir())
+
+    def abandon(self):
+        pass
+
+
+def _complete(track_id, *, unanalyzed=False):
+    """The committed waveform must still verify before recovery admits the file, unless it was published without one."""
     from library.models import Track
     from library.services import waveform_cache
 
-    verdict = waveform_cache.validate(Track.objects.get(pk=track_id))
-    if not verdict.trusted:
+    track = Track.objects.get(pk=track_id)
+    if unanalyzed:
+        from library.management.commands.analyze_tracks import get_waveforms_dir
+        if not waveform_cache.validate(track).measurable:
+            waveform_cache.remove(track_id, get_waveforms_dir())
+        return
+    verdict = waveform_cache.validate(track)
+    if not verdict.measurable:               # verified as a file, or as the audio range inside one
         raise _Damaged(f"the committed waveform does not verify ({verdict.status})")
 
 
@@ -1120,15 +1174,36 @@ def failure_facts(failure: PublicationFailed, paths, program="") -> dict:
                   "does not, check the server")
     elif state == "uncertain":
         action = "Yes, if this does not recover within a few minutes"
-    elif failure.code == "validation":
+    elif failure.code in ("validation", "integrity", "playback", "strict_policy"):
         action = "Yes: check the source and deliver this episode again"
+    elif failure.code == "retrieval":
+        action = "Yes: check the source and the network, then run the delivery again"
     else:
         action = "Yes: run the delivery again; if it repeats, check the server"
     return {"program": _program(failed, program), "category": _category(failed),
             "segment": failed.name if failure.path else ", ".join(Path(path).name for path in paths),
             "segments": [Path(path).name for path in paths], "stage": failure.stage, "reason": _brief(failure),
             "published": failure.published, "last_good_state": state, "last_good": last_good,
-            "operator_action": action, "code": failure.code}
+            "operator_action": action, "code": failure.code, "in_service": _in_service(failed),
+            **{name: getattr(failure, name) for name in ("delivery", "items") if hasattr(failure, name)}}
+
+
+def _in_service(path: Path) -> str:
+    """Which audio stays, and since when if that is known: from the journal of the publication that brought exactly this
+    file. A file's own dates, its analysis and its tags say nothing about it."""
+    from library.models import Track
+
+    with contextlib.suppress(DatabaseError, OSError, ValueError, TypeError, KeyError):
+        track = Track.objects.filter(filepath=str(path)).values("pk", "title").first()
+        if track is None:
+            return ""
+        said, done = f"Track {track['pk']}, {_brief(track['title'])}", _read_json(_file(path, "done")) or {}
+        if done.get("path") == str(path) and audio_identity.same_content_witness(done["staged"], audio_identity.stat_source(path)):
+            hours = (time.time() - float(done["started"])) / 3600
+            when = timezone.localtime(datetime.fromtimestamp(done["started"], tz=UTC)).strftime("%Y-%m-%d %H:%M")
+            said += f"; delivered {when}, {f'{hours / 24:.0f} days' if hours >= 48 else f'{hours:.0f} hours'} ago"
+        return said
+    return ""
 
 
 def _published_line(published) -> str:
@@ -1147,6 +1222,8 @@ def report_failure(failure: PublicationFailed, facts: dict, paths) -> str:
              f"Failed while: {facts['stage']}", f"Reason: {facts['reason']}", _published_line(facts["published"])]
     if len(paths) > 1:
         lines.append(f"Segments of this delivery: {len(paths)}, published together or not at all")
+    if facts.get("in_service") and facts["last_good_state"] != "uncertain":
+        lines.append(f"Audio in service: {facts['in_service']}")
     return _alert(name, f"{failure.code}:{failure.fingerprint}", title, [
         *lines, f"Last-good audio kept: {facts['last_good']}", f"Action needed: {facts['operator_action']}"], facts,
         settled=failure.published is False and facts["last_good_state"] != "uncertain")
@@ -1239,5 +1316,5 @@ def _send(level, title, lines, detail) -> str:
     from monitoring.services.notify import send_operational_email
 
     _emit(level, title, detail)
-    prefix = "[IsadoraAir] CRITICAL: " if level == "critical" else "[IsadoraAir] "
+    prefix = {"critical": "[IsadoraAir] CRITICAL: ", "warning": "[IsadoraAir] WARNING: "}.get(level, "[IsadoraAir] ")
     return send_operational_email(prefix + title, "\n".join(lines))

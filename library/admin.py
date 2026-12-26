@@ -645,8 +645,9 @@ class MediaReviewAdmin(admin.ModelAdmin):
 
 @admin.register(MediaAdmissionConfig)
 class MediaAdmissionConfigAdmin(admin.ModelAdmin):
-    fields = ["approval"]
-    radio_fields = {"approval": admin.VERTICAL}
+    AUDITED = ("approval", "deliveries", "keep_days", "keep_megabytes")
+    fields = list(AUDITED)
+    radio_fields = {"approval": admin.VERTICAL, "deliveries": admin.VERTICAL}
 
     def has_add_permission(self, request):
         return not MediaAdmissionConfig.objects.exists() and super().has_add_permission(request)
@@ -655,13 +656,13 @@ class MediaAdmissionConfigAdmin(admin.ModelAdmin):
         return False
 
     def save_model(self, request, obj, form, change):
-        before = _persisted_singleton_config_snapshot(MediaAdmissionConfig, obj, ("approval",)) if change else None
+        before = _persisted_singleton_config_snapshot(MediaAdmissionConfig, obj, self.AUDITED) if change else None
         super().save_model(request, obj, form, change)
         _audit_library_singleton_config_change(
             request=request, action="update" if change else "create", before=before,
-            after=_current_singleton_config_snapshot(obj, ("approval",)), fields=("approval",),
+            after=_current_singleton_config_snapshot(obj, self.AUDITED), fields=self.AUDITED,
             title="Media admission policy updated", object_type="library.MediaAdmissionConfig",
-            object_name="Media Review and Admission", apply_modes={"approval": "next_approval"})
+            object_name="Media Review and Admission", apply_modes={"approval": "next_approval", **dict.fromkeys(self.AUDITED[1:], "next_delivery")})
 
 
 @admin.action(description="Delete the kept originals of the selected operations (only after their retention date)")
