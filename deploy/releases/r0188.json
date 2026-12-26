@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "release_id": "r0188",
+  "previous_release_id": "r0187",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Hidden Track Detection is about five times faster, with the same results. It names Tracks whose waveform is not verified, and corrects mono levels from before r0181. New Python package jiter 0.21.0, so the operator installs this release by hand: see docs/releases/r0188.md. No migration; restarts Gunicorn only. From r0187 only.",
+  "migrations_required": [],
+  "migration_compatibility": null,
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": true,
+  "requirements_sha256": "d13d50e211ff7ac86d317696fac0eccaeade094b6bf33c7b7dcf288dbee58c78",
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0187",
+  "protected_runtime": null
+}

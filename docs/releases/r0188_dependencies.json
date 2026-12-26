@@ -1,0 +1,41 @@
+{
+  "release_id": "r0188",
+  "baseline_commit": "cdb637ee72e18db41d4f35fde56170a9d6012d2e",
+  "accepted_engineering_commit": "45992d3d2c2cd0fe6511eeb69a141481a69c93c5",
+  "accepted_engineering_tree": "565af65aba769a605d3e461209ba450fc73a561c",
+  "requirements_sha256": "d13d50e211ff7ac86d317696fac0eccaeade094b6bf33c7b7dcf288dbee58c78",
+  "distribution": {
+    "project": "jiter",
+    "version": "0.21.0",
+    "filename": "jiter-0.21.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+    "sha256": "60c07388a4a4222a42d8b3dc9f003ef051436f546a7674ab85163c9e771cea9e",
+    "bytes": 462971,
+    "uploaded": "2026-12-17T20:07:39Z",
+    "python_tag": "cp314",
+    "abi_tag": "cp314",
+    "architecture": "x86_64",
+    "minimum_glibc": "2.17",
+    "license": "MIT",
+    "dependencies": [],
+    "publisher_record": "https://pypi.org/project/jiter/0.21.0/#files",
+    "url": "https://files.pythonhosted.org/packages/63/b2/00375e68615cbef1879f754fd659aa933e12c433e31718287017bea78692/jiter-0.21.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+  },
+  "provenance": {
+    "checked": "2026-12-26",
+    "sha256_agrees": [
+      "PyPI JSON API",
+      "PyPI simple index",
+      "PyPI publish attestation",
+      "downloaded file"
+    ],
+    "attested_publisher": {
+      "kind": "GitHub",
+      "repository": "pydantic/jiter",
+      "workflow": "ci.yml",
+      "environment": "release-python"
+    },
+    "attestation": "https://pypi.org/integrity/jiter/0.21.0/jiter-0.21.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl/provenance",
+    "attestation_signature": "read, not verified cryptographically",
+    "known_vulnerabilities": "none on PyPI or OSV"
+  }
+}
