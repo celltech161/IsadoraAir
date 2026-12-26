@@ -81,6 +81,17 @@
   .imp-result-icon { flex-shrink: 0; }
   .imp-result-name { font-weight: 600; }
   .imp-result-detail { color: var(--text-muted); font-size: 0.78rem; }
+  .imp-result-name, .imp-result-detail { overflow-wrap: anywhere; }
+  .imp-summary { font-weight: 600; margin-bottom: 0.6rem; }
+  .imp-again {
+    margin-left: 0.4rem;
+    background: var(--bg-dark);
+    color: var(--text-main);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    padding: 0.35rem 0.7rem;
+    cursor: pointer;
+  }
   .imp-uploading { color: var(--text-muted); font-size: 0.85rem; margin-top: 0.75rem; }
   .imp-progress {
     height: 8px; background: var(--bg-dark);
@@ -265,7 +276,7 @@
     <div><strong>Drag audio files here</strong>, or click to browse.</div>
     <div style="margin-top:0.35rem;">MP3, MP2, FLAC, WAV, M4A, ALAC, OGG, AIFF</div>
     <div style="margin-top:0.35rem;">WAV/AIF files are auto-converted to FLAC after upload.</div>
-    <div style="margin-top:0.35rem;">Max {{ max_batch_size_mb }}MB per batch</div>
+    <div style="margin-top:0.35rem;">Max {{ max_batch_size_mb }}MB per batch, any number of files</div>
     <div style="margin-top:0.6rem; font-size:0.75rem; color: var(--text-muted); border-top: 1px dashed var(--border-subtle); padding-top:0.5rem;">
       If drag-and-drop doesn't work: click the box above to browse instead. Snap-packaged Firefox on Ubuntu / Zorin / Mint / Pop!_OS silently blocks file drops from the file manager because of sandboxing, but the file picker always works.
     </div>
@@ -604,103 +615,158 @@ fileInput.addEventListener('change', () => {
 
 const MAX_BATCH_SIZE_MB = {{ max_batch_size_mb }};
 
+// A large selection is sent as several requests, one after another. Django answers more than 100 files in one request with a bare
+// HTTP 400 before any of our code runs, and one long request can exceed gunicorn's worker timeout. A single file larger than
+// the size limit is a group of its own.
+const GROUP_FILES = 25;
+const GROUP_BYTES = 200 * 1024 * 1024;
+
+function uploadGroups(files) {
+  const groups = [];
+  let bytes = 0;
+  for (const file of files) {
+    const last = groups[groups.length - 1];
+    if (last && last.length < GROUP_FILES && bytes + file.size <= GROUP_BYTES) {
+      last.push(file);
+      bytes += file.size;
+    } else {
+      groups.push([file]);
+      bytes = file.size;
+    }
+  }
+  return groups;
+}
+
+// One request. Resolves to {results}, or to {error, imported}: imported is false if the server certainly saved nothing of
+// this group, null if that is not known. XMLHttpRequest and not fetch(), which has no upload progress.
+function sendGroup(files, categoryId, onProgress, onSent) {
+  const formData = new FormData();
+  // Contributors have no category dropdown: the server uses their own category.
+  if (categoryId) formData.append('category_id', categoryId);
+  for (const file of files) formData.append('files', file);
+  return new Promise((resolve) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', "{% url 'library:api-library-upload' %}");
+    xhr.setRequestHeader('X-CSRFToken', getCookie('csrftoken'));
+    xhr.upload.addEventListener('progress', (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); });
+    xhr.upload.addEventListener('load', onSent);
+    xhr.onload = () => {
+      let data = null;
+      try { data = JSON.parse(xhr.responseText); } catch (parseErr) { /* a page of the web server or of Django */ }
+      if (data && data.results) return resolve({results: data.results});
+      if (data && data.error) return resolve({error: data.error.replace(/\.?$/, '.'), imported: false});
+      if (xhr.status >= 500) return resolve({error: `The server failed (HTTP ${xhr.status}).`, imported: null});
+      if (xhr.status < 400) return resolve({error: 'The server answered with another page. Reload this page and sign in again.', imported: false});
+      if (xhr.status === 413) return resolve({error: 'The web server refused the upload because it is too large (HTTP 413).', imported: false});
+      if (xhr.status === 403) return resolve({error: 'The server refused the upload (HTTP 403). Reload this page and sign in again.', imported: false});
+      resolve({error: `The server refused the upload (HTTP ${xhr.status}).`, imported: false});
+    };
+    xhr.onerror = () => resolve({error: 'The connection was lost.', imported: null});
+    xhr.onabort = () => resolve({error: 'The upload was stopped.', imported: null});
+    xhr.send(formData);
+  });
+}
+
+let uploadRunning = false;
+window.addEventListener('beforeunload', (e) => { if (uploadRunning) e.preventDefault(); });
+
 async function uploadFiles(fileList) {
-  const totalBytes = Array.from(fileList).reduce((sum, f) => sum + f.size, 0);
-  const totalMb = totalBytes / (1024 * 1024);
-  if (totalMb > MAX_BATCH_SIZE_MB) {
-    resultsEl.innerHTML = `<div class="imp-result-row error">Batch too large: ${totalMb.toFixed(1)}MB exceeds the ${MAX_BATCH_SIZE_MB}MB limit (Config &gt; Upload Configuration in admin).</div>`;
+  const files = Array.from(fileList);                 // a copy: the file input is emptied right after this call
+  if (uploadRunning) {
+    showNote('An upload is still running. Wait until it has finished, then add these files again.');
     return;
   }
-  const formData = new FormData();
-  // For Contributors the category dropdown isn't rendered (server
-  // auto-fills from the user's username-matched category). Guard so
-  // we don't blow up looking up a null element.
-  if (categorySelect) formData.append('category_id', categorySelect.value);
-  for (const file of fileList) formData.append('files', file);
+  const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
+  const totalMb = totalBytes / (1024 * 1024);
+  if (totalMb > MAX_BATCH_SIZE_MB) {
+    resultsEl.replaceChildren(resultRow(false, 'Batch too large',
+      `${totalMb.toFixed(1)}MB exceeds the ${MAX_BATCH_SIZE_MB}MB limit (Config > Upload Configuration in admin). Nothing was uploaded.`));
+    return;
+  }
 
   const progressText = document.getElementById('impProgressText');
   const progressFill = document.getElementById('impProgressFill');
+  const groups = uploadGroups(files), categoryId = categorySelect ? categorySelect.value : null;
+  const summary = document.createElement('div');
+  summary.className = 'imp-summary';
+  summary.setAttribute('role', 'status');
+  resultsEl.replaceChildren(summary);
   progressFill.style.width = '0%';
-  const fileWord = fileList.length === 1 ? 'file' : 'files';
-  progressText.textContent = `Uploading ${fileList.length} ${fileWord} (${totalMb.toFixed(1)}MB)...`;
   uploadingEl.style.display = 'block';
+  uploadRunning = true;
 
-  // XMLHttpRequest (not fetch) because fetch has no upload-progress
-  // event -- there's no reliable API to observe outbound byte count
-  // on a fetch() call. XHR's upload.onprogress covers the client ->
-  // server byte transfer; xhr.upload's own `load` event fires when
-  // the last body byte hits the wire, at which point we switch the
-  // UI into "server processing" mode (tag reads, disk writes, DB
-  // inserts) until xhr.onload delivers the actual JSON response.
+  let sentFiles = 0, sentBytes = 0, imported = 0, failed = 0, unsent = [];
   try {
-    const data = await new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', "{% url 'library:api-library-upload' %}");
-      xhr.setRequestHeader('X-CSRFToken', getCookie('csrftoken'));
-      xhr.upload.addEventListener('progress', (e) => {
-        if (!e.lengthComputable) return;
-        const pct = (e.loaded / e.total) * 100;
+    for (let n = 0; n < groups.length; n++) {
+      const group = groups[n], groupBytes = group.reduce((sum, f) => sum + f.size, 0);
+      const which = group.length === 1 ? `file ${sentFiles + 1}` : `files ${sentFiles + 1} to ${sentFiles + group.length}`;
+      const show = (share) => {
+        const loaded = sentBytes + share * groupBytes, pct = totalBytes ? (loaded / totalBytes) * 100 : 100;
         progressFill.style.width = pct.toFixed(1) + '%';
-        const loadedMb = e.loaded / (1024 * 1024);
-        const totalMbNum = e.total / (1024 * 1024);
-        progressText.textContent = `Uploading... ${loadedMb.toFixed(1)}MB of ${totalMbNum.toFixed(1)}MB (${pct.toFixed(0)}%)`;
-      });
-      xhr.upload.addEventListener('load', () => {
-        // Last byte of the request body has crossed the wire; server
-        // is now iterating the files (parse_tags + disk write + DB
-        // row per file). Waveform + cue analysis is deferred to the
-        // analyze_tracks systemd timer so the response comes back
-        // once the metadata pass is done -- not instant, but faster
-        // than a full audio decode.
-        progressFill.style.width = '100%';
-        progressText.textContent = 'Processing on server (tag reads + file writes)...';
-      });
-      xhr.onload = () => {
-        try {
-          resolve(JSON.parse(xhr.responseText));
-        } catch (parseErr) {
-          reject(new Error(`server returned HTTP ${xhr.status} with non-JSON body`));
-        }
+        progressText.textContent = `Uploading ${which} of ${files.length}... ${(loaded / 1048576).toFixed(1)}MB of ${totalMb.toFixed(1)}MB (${pct.toFixed(0)}%)`;
       };
-      xhr.onerror = () => reject(new Error('network error'));
-      xhr.onabort = () => reject(new Error('upload aborted'));
-      xhr.send(formData);
-    });
-
-    if (data.error && !data.results) {
-      resultsEl.innerHTML = `<div class="imp-result-row error">${data.error}</div>`;
-    } else {
-      renderResults(data.results || []);
+      show(0);
+      const answer = await sendGroup(group, categoryId, show, () => {
+        progressText.textContent = `Processing ${which} of ${files.length} on the server (tag reads + file writes)...`;
+      });
+      if (answer.results) {
+        for (const r of answer.results) {
+          if (r.ok) imported++; else failed++;
+          resultsEl.append(r.ok
+            ? resultRow(true, `${r.artist} \u2014 ${r.title}`, `saved as ${r.saved_as}` +
+                (r.analyzed ? '' : ' (waveform/cue analysis runs automatically in the background within a minute or two)'))
+            : resultRow(false, r.filename, r.error));
+        }
+      } else {
+        // The next group would most likely fail for the same reason, so stop here and say what became of every file.
+        const rest = groups.slice(n + 1).flat();
+        if (answer.imported === null) {
+          failed += group.length;
+          for (const f of group) {
+            resultsEl.append(resultRow(false, f.name, `${answer.error} This file may or may not have been imported: look in the Library before you upload it again.`));
+          }
+          unsent = rest;
+        } else {
+          for (const f of group) resultsEl.append(resultRow(false, f.name, `${answer.error} Not imported.`));
+          unsent = group.concat(rest);
+        }
+        for (const f of rest) resultsEl.append(resultRow(false, f.name, 'Not uploaded, because the upload stopped before this file.'));
+        break;
+      }
+      sentFiles += group.length;
+      sentBytes += groupBytes;
+      summary.textContent = `${imported} of ${files.length} imported so far.`;
     }
-  } catch (e) {
-    resultsEl.innerHTML = `<div class="imp-result-row error">Upload failed -- ${e.message || 'check your connection and try again.'}</div>`;
+  } finally {
+    uploadRunning = false;
+    uploadingEl.style.display = 'none';
   }
-  uploadingEl.style.display = 'none';
+  summary.textContent = `${imported} of ${files.length} file${files.length === 1 ? '' : 's'} imported.` +
+    (failed ? ` ${failed} need${failed === 1 ? 's' : ''} attention, see below.` : '');
+  if (unsent.length) {
+    const again = document.createElement('button');
+    again.type = 'button';
+    again.className = 'imp-again';
+    again.textContent = `Upload the ${unsent.length} file${unsent.length === 1 ? '' : 's'} that ${unsent.length === 1 ? 'was' : 'were'} not imported`;
+    again.addEventListener('click', () => uploadFiles(unsent));
+    summary.append(' ', again);
+  }
 }
 
-function renderResults(results) {
-  resultsEl.innerHTML = results.map(r => {
-    if (r.ok) {
-      return `
-        <div class="imp-result-row ok">
-          <span class="imp-result-icon">&#10003;</span>
-          <div>
-            <div class="imp-result-name">${r.artist} &mdash; ${r.title}</div>
-            <div class="imp-result-detail">saved as ${r.saved_as}${r.analyzed ? '' : ' (waveform/cue analysis runs automatically in the background within a minute or two)'}</div>
-          </div>
-        </div>
-      `;
-    }
-    return `
-      <div class="imp-result-row error">
-        <span class="imp-result-icon">&#10007;</span>
-        <div>
-          <div class="imp-result-name">${r.filename}</div>
-          <div class="imp-result-detail">${r.error}</div>
-        </div>
-      </div>
-    `;
-  }).join('');
+// Names and tags come from the files, so they are set as text, never as HTML.
+function resultRow(ok, name, detail) {
+  const make = (cls, text) => { const el = document.createElement('div'); el.className = cls; if (text) el.textContent = text; return el; };
+  const row = make('imp-result-row ' + (ok ? 'ok' : 'error')), body = make('');
+  body.append(make('imp-result-name', name), make('imp-result-detail', detail));
+  row.append(make('imp-result-icon', ok ? '\u2713' : '\u2717'), body);
+  return row;
+}
+
+function showNote(text) {
+  resultsEl.querySelector('.imp-note')?.remove();
+  const row = resultRow(false, text, '');
+  row.classList.add('imp-note');
+  resultsEl.prepend(row);
 }
 </script>
 {% endblock %}
