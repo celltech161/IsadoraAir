@@ -82,8 +82,10 @@ class ReportScale(_History):
         for total in (100, 350, 1000, 5000, 10000):
             history(total - made, self.category, self.artist, self.user)
             made = total
+            connection.queries_log.clear()              # it holds 9,000 and then counts nothing
             with CaptureQueriesContext(connection) as queries:
                 answer = self.client.get("/api/reports/uploads/")
+            page_queries = len(queries)             # read now: the next request empties the log it is read from
             page = clocked(lambda: self.client.get("/api/reports/uploads/"))
             options = clocked(lambda: self.client.get("/api/reports/uploads/", {"options": "1"}))
             filtered = clocked(lambda: self.client.get("/api/reports/uploads/", {"q": "Title 00", "condition": "damaged",
@@ -96,12 +98,14 @@ class ReportScale(_History):
             sum(map(len, self.client.get("/api/reports/uploads/export/full.csv").streaming_content))
             peak = tracemalloc.get_traced_memory()[1]
             tracemalloc.stop()
+            connection.queries_log.clear()
             with CaptureQueriesContext(connection) as idle:
                 self.assertEqual(upload_history.reconcile(), 0)
-            say("report", entries=total, page_queries=len(queries), page_bytes=len(answer.content), page_ms=page,
+            idle_queries = len(idle)
+            say("report", entries=total, page_queries=page_queries, page_bytes=len(answer.content), page_ms=page,
                 with_options_ms=options, filtered_sorted_ms=filtered, sort_title_ms=by_title, full_csv_ms=csv_ms["full"],
                 adds_csv_ms=csv_ms["adds"], full_csv_bytes=size["full"], full_csv_peak_python_mb=round(peak / 1e6, 1),
-                idle_reconcile_ms=clocked(upload_history.reconcile), idle_reconcile_queries=len(idle))
+                idle_reconcile_ms=clocked(upload_history.reconcile), idle_reconcile_queries=idle_queries)
         with connection.cursor() as cursor:
             cursor.execute("SELECT pg_total_relation_size('library_uploaditem'), pg_total_relation_size('library_uploadsession')")
             items, sessions = cursor.fetchone()
