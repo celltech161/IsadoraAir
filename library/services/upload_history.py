@@ -13,14 +13,15 @@ import uuid
 from dataclasses import asdict
 from datetime import timedelta
 
+from django.core.files.uploadedfile import UploadedFile
 from django.db import connection, transaction
 from django.db.models import Exists, F, OuterRef, Q
 from django.db.models.functions import Greatest
+from django.http.multipartparser import MultiPartParser
 from django.utils import timezone
 
 from library.models import (MediaPlaybackIncident, MediaRemediation, Track, UploadConfig, UploadItem, UploadSession)
-from library.services import (audio_identity, hidden_track_detection, integrity_checks, media_integrity, media_review,
-                              waveform_cache)
+from library.services import (audio_identity, hidden_track_detection, integrity_checks, media_integrity, media_review)
 
 log = logging.getLogger(__name__)
 R, A, C, H = UploadItem.Result, UploadItem.Analysis, UploadItem.Condition, UploadItem.Hidden
@@ -96,11 +97,22 @@ def activity(session) -> None:
     UploadSession.objects.filter(pk=session.pk).update(last_activity_at=timezone.now(), closed_at=None, note="")
 
 
+def _arrives_as(listed) -> set:
+    """The names under which the file a browser listed as ``listed`` can reach the server. A browser writes a quote or a
+    line break in a file name as %22, %0D or %0A, and Django keeps only what follows a slash or backslash, undoes HTML
+    character references, drops unprintable characters and shortens a very long name."""
+    names = {listed}
+    for sent in (listed, listed.replace("\r", "%0D").replace("\n", "%0A").replace('"', "%22")):
+        if safe := MultiPartParser.sanitize_file_name(None, sent):
+            names.add(UploadedFile(name=safe).name)
+    return names
+
+
 def lock_item(session, position, name) -> UploadItem:
     """Inside the caller's transaction, which then does the whole file: a repeat of the same request waits for it and
     then finds the answer."""
     item = UploadItem.objects.select_for_update().filter(session=session, position=position).first()
-    if item is None or item.original_filename != _cut(name, "original_filename"):
+    if item is None or _cut(name, "original_filename") not in _arrives_as(item.original_filename):
         raise Refused("The file does not match the list this upload was started with.", 409)
     return item
 
@@ -310,20 +322,6 @@ def qualify_safely(track_id, payload=None) -> None:
         UploadItem.objects.filter(track_id=track_id, result=R.IMPORTED).update(checked_at=timezone.now())
 
 
-def _waveform(track, payload):
-    """(verdict, loaded envelope or None). From ``payload`` if the caller has just written it; else the file, read once."""
-    loaded = hidden_track_detection.envelope_from_payload(payload) if payload is not None else None
-    if loaded is None or not loaded.ok:
-        loaded = hidden_track_detection.load_envelope(track.waveform_path)
-    elif (verdict := waveform_cache.validate_payload(track, payload)).measurable:
-        return verdict, loaded
-    else:                                # whatever is wrong with it, the file on disk decides
-        loaded = hidden_track_detection.load_envelope(track.waveform_path)
-    if not loaded.ok:
-        return waveform_cache.validate(track), None
-    return waveform_cache.validate_payload(track, loaded.payload), loaded
-
-
 def _screen(track) -> bool:
     """A file that ends early can decode without an error, so a verified import is not yet known to be whole. Its frame
     headers say so at the price of reading it once; nothing is decoded. A file they speak against gets the ordinary
@@ -335,20 +333,21 @@ def _screen(track) -> bool:
     return True
 
 
-def _hidden(item, witness, verdict, loaded, enabled):
+def _hidden(item, witness, envelope, enabled):
     """(state, record). Advisory: it names a quiet gap and where audio resumes, and changes nothing."""
+    loaded = envelope.loaded
     source = (loaded.payload.get("source") if loaded is not None else None)
-    if witness is None or not source or not audio_identity.same_witness(source, witness) or not verdict.displayable:
+    if witness is None or not source or not audio_identity.same_witness(source, witness) or not envelope.verdict.displayable:
         return H.UNAVAILABLE, {}
     settings = hidden_track_detection.DetectionSettings()
     record = {"version": hidden_track_detection.DETECTOR_VERSION, "settings": asdict(settings), "source": source,
-              "analysis": loaded.payload.get("analysis"), "verified": verdict.measurable}
+              "analysis": loaded.payload.get("analysis"), "verified": envelope.verified}
     if item.hidden_state in (H.NONE, H.FOUND) and all(item.hidden.get(name) == value for name, value in record.items()):
         return item.hidden_state, item.hidden            # the same audio, envelope and detector: the same answer
     if not enabled:
         return H.DISABLED, {}
     try:
-        candidates, corrected = hidden_track_detection.scan_envelope(loaded, verdict, settings)
+        candidates, corrected = hidden_track_detection.scan_envelope(loaded, envelope.verdict, settings)
     except Exception as exc:
         log.warning("upload history: hidden track detection failed for Track %s: %s", item.track_id, exc)
         return H.FAILED, record
@@ -386,12 +385,12 @@ def qualify(track_id, payload=None) -> None:
             and any(item.qualified_at is None for item in items) and _screen(track):
         track = media_review._load(track_id)
         job = getattr(track, "analysis_job", None)
-    verdict, loaded = _waveform(track, payload) if analysis != A.PENDING else (None, None)
-    if verdict is None:
+    envelope = hidden_track_detection.envelope_of(track, payload) if analysis != A.PENDING else None
+    if envelope is None:
         status, summary, codes = C.ANALYZING, "", []
     else:
-        found = media_review.findings(track, witness, waveform=verdict)
-        said = media_review.condition(track, witness, found=found, waveform=verdict)
+        found = media_review.findings(track, witness, waveform=envelope.verdict)
+        said = media_review.condition(track, witness, found=found, waveform=envelope.verdict)
         status, summary = said["status"], said["summary"]
         codes = _codes(found, witness, summary)
     enabled = UploadConfig.load().hidden_track_detection
@@ -400,7 +399,7 @@ def qualify(track_id, payload=None) -> None:
                   "analysis_outcome": _cut((job.result or {}).get("outcome") if job else "", "analysis_outcome"),
                   "checked_at": checked}
         if analysis != A.PENDING:
-            values["hidden_state"], values["hidden"] = _hidden(item, witness, verdict, loaded, enabled)
+            values["hidden_state"], values["hidden"] = _hidden(item, witness, envelope, enabled)
         elif item.hidden_state not in (H.NONE, H.FOUND):
             values["hidden_state"] = H.PENDING
         if item.qualified_at is None and status != C.ANALYZING:

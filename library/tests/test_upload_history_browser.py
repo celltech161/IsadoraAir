@@ -123,6 +123,17 @@ class UploadHistoryBrowserTests(ReviewBrowser):
         self.assertIn("Damaged", self.row(page, "Damaged one").locator("td.col-integrity").inner_text())
         self.shot(page, "desktop-review")
 
+        # Hold, and release again: the same panel, and the row follows.
+        self.row(page, "Damaged one").get_by_role("button", name="Less").click()
+        self.row(page, "Damaged two").get_by_role("button", name="Review").click()
+        detail.get_by_role("button", name="Hold: needs repair or replacement…").click()
+        detail.get_by_role("button", name="Hold", exact=True).click()
+        self.row(page, "Damaged two").get_by_text("On Hold").wait_for()
+        detail.get_by_role("button", name="Release hold…").click()
+        detail.get_by_role("button", name="Release", exact=True).click()
+        self.row(page, "Damaged two").get_by_text("On Hold").wait_for(state="detached")
+        self.assertFalse(MediaReview.objects.filter(current=True, decision="held").exists())
+
     def test_bulk_hold_and_delete_say_what_happened(self):
         page = self.open("/reports/uploads/")
         self.wait_rows(page, 8)
@@ -159,6 +170,18 @@ class UploadHistoryBrowserTests(ReviewBrowser):
         page.locator('form[data-confirm="hold"]').get_by_role("button", name="Hold 2 Tracks").click()
         page.get_by_text("2 held, 0 blocked, 0 failed.").wait_for()
         self.assertEqual(MediaReview.objects.filter(current=True, decision="held").count(), 2)
+
+    def test_file_names_a_browser_or_the_server_rewrites_still_match_their_entry(self):
+        UploadSession.objects.all().delete()
+        page = self.open("/library/import/")
+        page.select_option("#impCategory", str(self.category.pk))
+        sound = (self.folder / "Clean.wav").read_bytes()
+        names = ['12" Mix.wav', "Rock &amp; Roll.wav", "A\\B Side.wav", "Caf\u00e9 d'\u00c9t\u00e9.wav", "x" * 300 + ".wav"]
+        page.set_input_files("#impFileInput", [{"name": name, "mimeType": "audio/wav", "buffer": sound} for name in names])
+        page.wait_for_function("document.querySelector('.imp-summary')?.textContent.startsWith('5 of 5')")
+        session = UploadSession.objects.get()
+        self.assertEqual(list(session.items.order_by("position").values_list("original_filename", "result")),
+                         [(name, "imported") for name in names])
 
     def test_report_deletion_asks_first_and_keeps_the_media(self):
         page = self.open("/reports/uploads/")

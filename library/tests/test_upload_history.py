@@ -381,9 +381,7 @@ class QualificationTests(_History):
                 self.run_worker()
                 TrackAnalysisJob.objects.update(next_attempt_at=timezone.now())
         item = self.item(track)
-        self.assertEqual(item.analysis, "failed")
-        self.assertIn(item.condition, (C.UNKNOWN, C.ANALYZING))
-        self.assertNotEqual(item.condition, C.DAMAGED)
+        self.assertEqual((item.analysis, item.condition, item.original_condition), ("failed", C.UNKNOWN, C.UNKNOWN))
 
     def test_waiting_retrying_and_interrupted_analysis_is_analyzing(self):
         track = self.imported("wait.flac")
@@ -423,6 +421,25 @@ class QualificationTests(_History):
         with patch.object(hidden_track_detection, "scan_envelope", side_effect=AssertionError("scanned twice")):
             upload_history.reconcile()
         self.assertEqual(self.item(hidden).hidden, item.hidden)
+
+    def test_hidden_track_in_a_range_verified_file_and_in_mono(self):
+        from mutagen.id3 import ID3, TIT2
+        flac = self.dir / "range.flac"
+        _song_with_gap(flac)
+        tag = self.dir / "id3.tag"
+        id3 = ID3()
+        id3.add(TIT2(encoding=3, text="Wrapped"))
+        id3.save(str(tag))
+        wrapped = self.imported("wrapped.flac", tag.read_bytes() + flac.read_bytes() + fixtures.id3v1())
+        fixtures.ff("-i", flac, "-ac", 1, self.dir / "mono.flac")
+        mono = self.imported("mono.flac", (self.dir / "mono.flac").read_bytes())
+        self.run_worker()
+        self.assertTrue(waveform_cache.validate(Track.objects.get(pk=wrapped.pk)).range_verified)
+        for track in (wrapped, mono):
+            item = self.item(track)
+            self.assertEqual((item.hidden_state, item.hidden["verified"]), (H.FOUND, True), track.title)
+            self.assertAlmostEqual(item.hidden["spans"][0]["resumed_at"], 87, delta=1)
+        self.assertEqual(self.item(wrapped).condition, C.NEEDS_REVIEW)          # both facts, side by side
 
     def test_detection_switched_off(self):
         UploadConfig.load()
@@ -806,3 +823,30 @@ class ConcurrentUploadTests(TransactionTestCase):
             thread.join(60)
         self.assertEqual([all(r["ok"] for r in a["results"]) for a in answers], [True, True], answers)
         self.assertEqual((Track.objects.count(), UploadItem.objects.filter(result=R.IMPORTED).count()), (6, 6))
+
+    def test_different_operators_at_the_same_time(self):
+        other = User.objects.create_superuser("second", "second@example.invalid", "pw")
+        keys = {self.user: uuid.uuid4(), other: uuid.uuid4()}
+        for user, key in keys.items():
+            upload_history.register(user, [(f"{n}.mp3", 1) for n in range(6)], key=key)
+        answers = []
+
+        def send(user, key):
+            client = Client()
+            client.force_login(user)
+            try:
+                answers.append(client.post("/api/library/upload/", {
+                    "category_id": self.category.pk, "upload_session": str(key), "positions": list(range(6)),
+                    "files": [SimpleUploadedFile(f"{n}.mp3", f"{user.username} {n}".encode()) for n in range(6)]}).json())
+            finally:
+                connection.close()
+        threads = [threading.Thread(target=send, args=pair) for pair in keys.items()]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+        self.assertEqual([all(r["ok"] for r in a["results"]) for a in answers], [True, True], answers)
+        # Same names, neither overwrote the other: twelve files, each with its own content.
+        paths = list(Track.objects.values_list("filepath", flat=True))
+        self.assertEqual((len(paths), len({Path(path).read_bytes() for path in paths})), (12, 12))
+        self.assertEqual(sorted(UploadSession.objects.values_list("uploaded_by_name", flat=True)), ["op", "second"])

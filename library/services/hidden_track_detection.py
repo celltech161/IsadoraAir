@@ -64,7 +64,7 @@ import time as _time
 from dataclasses import dataclass, field
 from statistics import median
 from types import SimpleNamespace
-from typing import List, Optional
+from typing import List, NamedTuple, Optional
 
 import numpy as np
 
@@ -771,6 +771,29 @@ class DetectionSettings:
 #: Raised when the detector can answer differently for the same envelope and settings, so that a stored result says
 #: which detector gave it (library.services.upload_history).
 DETECTOR_VERSION = 1
+
+
+class TrackEnvelope(NamedTuple):
+    """One Track's envelope (None if there is none that can be read) and what its waveform says about its audio."""
+    verdict: object
+    loaded: object
+
+    @property
+    def verified(self) -> bool:
+        return self.verdict.measurable
+
+
+def envelope_of(track, payload=None) -> TrackEnvelope:
+    """From ``payload`` if the caller has just written it, so that nothing is read back; else the file, read once."""
+    loaded = envelope_from_payload(payload) if payload is not None else None
+    if loaded is not None and loaded.ok:
+        verdict = waveform_cache.validate_payload(track, payload)
+        if verdict.measurable:
+            return TrackEnvelope(verdict, loaded)
+    loaded = load_envelope(track.waveform_path)          # whatever is wrong with the payload, the file on disk decides
+    if not loaded.ok:
+        return TrackEnvelope(waveform_cache.validate(track), None)
+    return TrackEnvelope(waveform_cache.validate_payload(track, loaded.payload), loaded)
 
 
 def scan_envelope(load_result, verdict, settings):
