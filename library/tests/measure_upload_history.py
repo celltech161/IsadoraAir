@@ -91,6 +91,11 @@ class ReportScale(_History):
             filtered = clocked(lambda: self.client.get("/api/reports/uploads/", {"q": "Title 00", "condition": "damaged",
                                                                                  "sort": "title", "page": "2"}))
             by_title = clocked(lambda: self.client.get("/api/reports/uploads/", {"sort": "title"}))
+            last = clocked(lambda: self.client.get("/api/reports/uploads/", {"page": str((total + 49) // 50)}))
+            connection.queries_log.clear()
+            with CaptureQueriesContext(connection) as exported:
+                sum(map(len, self.client.get("/api/reports/uploads/export/full.csv").streaming_content))
+            csv_queries = len(exported)
             size = {}
             csv_ms = {kind: clocked(lambda: size.__setitem__(kind, sum(map(len, self.client.get(
                 f"/api/reports/uploads/export/{kind}.csv").streaming_content))), 3) for kind in ("full", "adds")}
@@ -103,7 +108,7 @@ class ReportScale(_History):
                 self.assertEqual(upload_history.reconcile(), 0)
             idle_queries = len(idle)
             say("report", entries=total, page_queries=page_queries, page_bytes=len(answer.content), page_ms=page,
-                with_options_ms=options, filtered_sorted_ms=filtered, sort_title_ms=by_title, full_csv_ms=csv_ms["full"],
+                with_options_ms=options, filtered_sorted_ms=filtered, sort_title_ms=by_title, last_page_ms=last, full_csv_ms=csv_ms["full"], full_csv_queries=csv_queries,
                 adds_csv_ms=csv_ms["adds"], full_csv_bytes=size["full"], full_csv_peak_python_mb=round(peak / 1e6, 1),
                 idle_reconcile_ms=clocked(upload_history.reconcile), idle_reconcile_queries=idle_queries)
         with connection.cursor() as cursor:
