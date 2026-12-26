@@ -84,6 +84,7 @@ sound. If the file is repaired, markers locked on the range are kept and shown a
 | Reset Cue Points; category Update Cue Points | the envelope is exactly that of the audio |
 | Cue-point edits and approvals | record `range:<digest>` |
 | `native_flac.current` | shows what the audio's own checksum says ([FLAC_VERIFICATION.md](FLAC_VERIFICATION.md)); decides nothing |
+| `hidden_track_detection` | the report does not mark its result as unverified ([HIDDEN_TRACK_DETECTION.md](HIDDEN_TRACK_DETECTION.md)); decides nothing |
 | Track Detail; `/api/waveform/` | separate wording; `trusted` stays false there |
 | Playout's Cue Out (`playout_end`) | see below |
 | `analysis_jobs.analyzed_since` | an answered request keeps the outcome `range_verified` |

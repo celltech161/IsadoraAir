@@ -842,6 +842,7 @@ class StrictConsumerTests(_Station):
                         "range_fallback", "is_range_revision", ".incomplete_end", "CUT_ALGORITHM")):
                     users.add(str(path.relative_to(root)))
         self.assertEqual(users, {f"library/services/{name}.py" for name in (
-            "analysis_jobs", "analysis_worker", "audio_identity", "cue_markers", "media_publication", "media_remediation", "media_review", "native_flac",
+            "analysis_jobs", "analysis_worker", "audio_identity", "cue_markers", "hidden_track_detection", "media_publication",
+            "media_remediation", "media_review", "native_flac",
             "playout_end", "range_analysis", "tag_edits", "waveform_cache")} | {
             "library/views.py", "library/management/commands/analyze_tracks.py"})

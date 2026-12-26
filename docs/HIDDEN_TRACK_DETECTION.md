@@ -44,3 +44,14 @@ threshold can still fall on its other side.
   `loads`. The analyzer writes the waveform files, and names that come from outside, such as a file name, are values there,
   never keys.
   Do not use orjson for uploads, requests or anything fetched, and check for a fixed version at each release.
+
+## What a scan costs
+
+At KOGR (SSD, 30,478 Tracks) the page took 158.5 s with r0187 and 30 s with this release. A hard disk that has to fetch every
+waveform file spends its time there instead, which this release does not change; looking up each audio file adds a little.
+
+This optional command measures 300 random Tracks. It only reads, and needs about half a minute:
+
+```bash
+cd /opt/isadoraair && PYTHONDONTWRITEBYTECODE=1 PGOPTIONS='-c default_transaction_read_only=on' nice -n 19 ionice -c3 ./venv/bin/python -B manage.py shell -v 0 -c "exec(open('docs/hidden_track_detection/station_benchmark.py').read(), globals())"
+```
