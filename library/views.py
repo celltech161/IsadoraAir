@@ -6184,14 +6184,9 @@ def api_hidden_track_scan(request):
                 Q(category__kind__code="music") | Q(additional_categories__kind__code="music")
             ).distinct()
 
-    # Cheap indexed COUNT -- lets the browser show "X of Y processed"
-    # progress without a separate round trip. Computed on every batch
-    # (not cached server-side, since nothing is persisted between
-    # requests -- see the module's "No persistence" contract); this is
-    # the one query in this view that isn't already bounded by the
-    # batch size, but a COUNT is orders of magnitude cheaper than
-    # actually reading the matching rows' waveform JSON.
-    total_eligible = qs.count()
+    # The COUNT for the browser's "X of Y processed". It takes longer than the
+    # batch's own query, so only the first batch asks; the browser keeps it.
+    total_eligible = qs.count() if cursor is None else None
 
     settings_obj = DetectionSettings(**form.settings_kwargs())
     results, summary, next_cursor, is_last_batch = scan_for_hidden_tracks_batch(

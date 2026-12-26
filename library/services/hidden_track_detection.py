@@ -53,12 +53,23 @@ different points in the library's history, a hypothetical irregular
 final window, etc).
 """
 import json
+import logging
 import math
+import os
+import stat
 import time as _time
 from dataclasses import dataclass, field
-from pathlib import Path
 from statistics import median
 from typing import List, Optional
+
+import numpy as np
+
+try:
+    import orjson
+except ImportError:  # the scan is then slower, with the same results
+    orjson = None
+
+log = logging.getLogger(__name__)
 
 
 # =====================================================================
@@ -185,15 +196,45 @@ class EnvelopeLoadResult:
     envelope_db: List[float] = field(default_factory=list)
     duration: Optional[float] = None
     skip_reason: Optional[str] = None
+    # The same two lists as float64 arrays, for can_contain_gap.
+    times_array: Optional[np.ndarray] = field(default=None, repr=False)
+    db_array: Optional[np.ndarray] = field(default=None, repr=False)
 
 
-def _all_finite_numbers(values):
-    for v in values:
-        if not isinstance(v, (int, float)) or isinstance(v, bool):
-            return False
-        if not math.isfinite(v):
-            return False
-    return True
+#: No waveform file is anywhere near this large (the limit of waveform_cache.read).
+MAX_WAVEFORM_BYTES = 64 * 1024 * 1024
+
+
+def _parse(raw):
+    """The parsed JSON. orjson takes a third of the time and gives the same floats, but refuses more: NaN, Infinity,
+    numbers beyond a double, lone surrogates. Whatever it refuses goes to the standard parser, whose verdict counts.
+
+    orjson is used for this alone: ``loads`` on the bytes of the station's own waveform files. Not for data from
+    outside, and never ``dumps`` (docs/HIDDEN_TRACK_DETECTION.md, "orjson")."""
+    if orjson is not None:
+        try:
+            return orjson.loads(raw)
+        except ValueError:
+            pass
+    return json.loads(raw.decode("utf-8"))
+
+
+def _finite_array(values):
+    """The list as float64, or None unless every value is a finite number (a boolean is not)."""
+    if not set(map(type, values)) <= {int, float}:
+        return None
+    try:
+        array = np.array(values, dtype=np.float64)
+    except OverflowError:  # an integer beyond a double
+        return None
+    return array if np.isfinite(array).all() else None
+
+
+def _positive(value):
+    try:
+        return isinstance(value, (int, float)) and math.isfinite(value) and value > 0
+    except OverflowError:
+        return False
 
 
 def load_envelope(waveform_path):
@@ -213,13 +254,19 @@ def load_envelope(waveform_path):
     if not waveform_path:
         return EnvelopeLoadResult(False, skip_reason=WaveformSkipReason.NO_PATH)
 
-    path = Path(waveform_path)
-    if not path.is_file():
+    try:
+        info = os.stat(waveform_path)
+    except (OSError, ValueError):
         return EnvelopeLoadResult(False, skip_reason=WaveformSkipReason.FILE_MISSING)
+    if not stat.S_ISREG(info.st_mode):
+        return EnvelopeLoadResult(False, skip_reason=WaveformSkipReason.FILE_MISSING)
+    if info.st_size > MAX_WAVEFORM_BYTES:
+        return EnvelopeLoadResult(False, skip_reason=WaveformSkipReason.INVALID_JSON)
 
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError):
+        with open(waveform_path, "rb") as handle:
+            payload = _parse(handle.read())
+    except (OSError, ValueError, RecursionError):
         return EnvelopeLoadResult(False, skip_reason=WaveformSkipReason.INVALID_JSON)
 
     if not isinstance(payload, dict):
@@ -233,11 +280,12 @@ def load_envelope(waveform_path):
         return EnvelopeLoadResult(False, skip_reason=WaveformSkipReason.MISSING_ENVELOPE)
     if len(times) != len(envelope_db):
         return EnvelopeLoadResult(False, skip_reason=WaveformSkipReason.LENGTH_MISMATCH)
-    if not _all_finite_numbers(times) or not _all_finite_numbers(envelope_db):
+    times_array, db_array = _finite_array(times), _finite_array(envelope_db)
+    if times_array is None or db_array is None:
         return EnvelopeLoadResult(False, skip_reason=WaveformSkipReason.NON_FINITE)
 
     duration = payload.get("analysis_duration")
-    if not isinstance(duration, (int, float)) or not math.isfinite(duration) or duration <= 0:
+    if not _positive(duration):
         duration = times[-1] if times else None
 
     # Need at least a couple of windows and a positive duration to say
@@ -246,7 +294,8 @@ def load_envelope(waveform_path):
     if len(times) < 2 or not duration or duration <= 0:
         return EnvelopeLoadResult(False, skip_reason=WaveformSkipReason.INSUFFICIENT_DATA)
 
-    return EnvelopeLoadResult(True, times=times, envelope_db=envelope_db, duration=float(duration))
+    return EnvelopeLoadResult(True, times=times, envelope_db=envelope_db, duration=float(duration),
+                              times_array=times_array, db_array=db_array)
 
 
 # =====================================================================
@@ -370,12 +419,45 @@ def _cumulative_active_seconds(times, envelope_db, resumed_audio_threshold_db):
     resumed-audio search loop's shared attempt budget exists to avoid
     (see MAX_RESUMED_SEARCH_ATTEMPTS_TOTAL). A prefix sum answers every
     gap's query in O(1) off of one shared O(n) precompute instead."""
-    n = len(times)
-    cumulative = [0.0] * (n + 1)
-    for i in range(n):
-        width = _trailing_width(times, i) if envelope_db[i] >= resumed_audio_threshold_db else 0.0
-        cumulative[i + 1] = cumulative[i] + width
-    return cumulative
+    if len(times) < 2:
+        return [0.0] * (len(times) + 1)
+    active = np.asarray(envelope_db, dtype=np.float64) >= resumed_audio_threshold_db
+    # np.cumsum adds from left to right, as a loop would: the same sums to the last bit.
+    return [0.0] + np.cumsum(np.where(active, _window_widths(np.asarray(times, dtype=np.float64)), 0.0)).tolist()
+
+
+def _window_widths(times):
+    """_trailing_width of every window (two or more)."""
+    widths = np.empty(len(times))
+    widths[:-1] = times[1:] - times[:-1]
+    widths[-1] = widths[-2]
+    return widths
+
+
+def can_contain_gap(times, envelope_db, *, silence_threshold_db, min_silence_seconds, min_position_seconds):
+    """False only if detect_hidden_track_candidates cannot find anything: no quiet span, joined over short excursions as
+    _find_quiet_spans does, is long enough and late enough. About 99.5 % of a music library ends here.
+
+    Takes two arrays of the same length (two or more windows). Looks at the runs, of which there are few, and uses the
+    detector's own arithmetic in the same order, so a span exactly at a threshold gets the same answer. It decides
+    nothing else: whatever passes gets the full detector."""
+    quiet = envelope_db <= silence_threshold_db
+    changes = np.flatnonzero(quiet[1:] != quiet[:-1]) + 1
+    starts = np.concatenate(([0], changes))
+    ends = np.concatenate((changes, [len(quiet)])) - 1
+    run_is_quiet = quiet[starts]
+    quiet_runs = np.flatnonzero(run_is_quiet)
+    if not len(quiet_runs):
+        return False
+    widths = _window_widths(times)
+    extents = (times[ends] - times[starts]) + widths[ends]
+    # Quiet runs with no long excursion between them are one span.
+    span_of_run = np.cumsum(~run_is_quiet & (extents > MAX_SINGLE_EXCURSION_SECONDS))[quiet_runs]
+    first = np.flatnonzero(np.concatenate(([True], span_of_run[1:] != span_of_run[:-1])))
+    last = np.concatenate((first[1:], [len(quiet_runs)])) - 1
+    begin, end = starts[quiet_runs[first]], ends[quiet_runs[last]]
+    long_enough = (times[end] - times[begin]) + widths[end] >= min_silence_seconds
+    return bool(np.any(long_enough & (times[begin] >= min_position_seconds)))
 
 
 def classify_strength(silence_duration, resumed_duration, gap_median_db, resumed_level_db):
@@ -648,6 +730,13 @@ def _process_track_rows(rows, settings):
         scanned += 1
 
         try:
+            if not can_contain_gap(
+                load_result.times_array, load_result.db_array,
+                silence_threshold_db=settings.silence_threshold_db,
+                min_silence_seconds=settings.min_silence_seconds,
+                min_position_seconds=settings.min_position_seconds,
+            ):
+                continue
             candidates = detect_hidden_track_candidates(
                 load_result.times, load_result.envelope_db,
                 silence_threshold_db=settings.silence_threshold_db,
@@ -663,7 +752,7 @@ def _process_track_rows(rows, settings):
             # abort the batch/scan. Logged operator-side only; never
             # surfaced to the browser (see the view).
             skipped_counts["detector_error"] = skipped_counts.get("detector_error", 0) + 1
-            print(f"  [hidden_track_detection] track {track_id}: {exc}")
+            log.warning("hidden track detection: Track %s: %s", track_id, exc)
             continue
 
         if not candidates:

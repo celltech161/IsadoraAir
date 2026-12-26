@@ -580,7 +580,7 @@ async function runHiddenTrackScan() {
         return;
       }
 
-      totalEligible = data.total_eligible;
+      if (data.total_eligible !== null) totalEligible = data.total_eligible;  // only the first batch counts
       allResults = allResults.concat(data.results);
       mergedSummary.tracks_considered += data.summary.tracks_considered;
       mergedSummary.waveforms_scanned += data.summary.waveforms_scanned;
