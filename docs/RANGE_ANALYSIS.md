@@ -9,7 +9,7 @@ APE tags behind an MP3, ID3 tags around a FLAC, malformed text or artwork. The b
 |---|---|
 | Does the whole file pass the strict decoder? | outcome `verified`; `Verdict.trusted` |
 | Does the audio's own part of the file pass it? | outcome `range_verified`; `Verdict.range_verified` |
-| Is any audio missing? | completeness: `complete`, or `no_loss_found` if the file does not state its original length |
+| Is any audio missing? | completeness: `complete`; `no_loss_found` if the file does not state its original length; `incomplete_or_damaged` if the last MP3 frame is cut |
 | May the Track air? | Ready to Air, as before. **Nothing here changes it** |
 
 ## How it works
@@ -19,16 +19,45 @@ APE tags behind an MP3, ID3 tags around a FLAC, malformed text or artwork. The b
    decodes exactly the audio's bytes, strictly, from the same open file. Probe, digest, waveform, envelope and the table for
    Cue Out all come from those bytes. The original file is never written.
 3. The inspector's rules decide. Every byte outside the audio must be accounted for, and nothing may suggest missing audio.
-   Unknown bytes, missing or damaged frames and **an incomplete last MP3 frame** are refused: the job fails, nothing is stored.
+   Unknown bytes and missing or damaged frames are refused: the job fails, nothing is stored. One defect has its own rule since r0187:
+   [an incomplete last MP3 frame](#an-incomplete-last-mp3-frame).
 4. The inspector's report is kept as the Track's integrity check, so the file is not decoded for it again.
 
 A failure of the host or a program (killed, no memory, time limit, file replaced meanwhile) says nothing about the file and keeps
 its retries. If only the waveform part of a decode failed, the strict decoder is asked by itself before anything is said about
 the audio; if it passes, the job says `waveform_failed`.
 
-**Only the background worker does this.** Weather, road reports, syndicated shows, OGRemote and Urgent PA, Active Messages,
-announcements, Aircheck, imports and `analyze_tracks --force` stay strict (R10-C). So do files with several audio streams, and the
+**Only the background worker and recurring deliveries do this**, the latter as [DELIVERY_ADMISSION.md](DELIVERY_ADMISSION.md) says. Weather, road
+reports, OGRemote and Urgent PA, Active Messages, announcements, Aircheck, imports and `analyze_tracks --force` stay strict. So do files with several audio streams, and the
 legacy backend.
+
+## An incomplete last MP3 frame
+
+A download or an old rip often ends inside its last frame (at most 26 ms at 44.1 kHz). If that is the **only** defect, the whole frames before it are
+analyzed and the finding stays. All of this must hold:
+
+- the inspector finds the incomplete frame, and it is the last one; only known tags may follow;
+- every byte before it belongs to a whole frame or a known tag; no gap, no unknown bytes, no missing frame by the encoder's count;
+- exactly those frames decode strictly, without a message;
+- the file is the same from the first look to the last.
+
+A refusal by the decoder alone is never enough. Everything else is refused as before.
+
+| | |
+|---|---|
+| Identity | own algorithm `isadoraair-audio-range-incomplete-end/v1:…`, revision `range:cut:<digest>`. r0186 and older only display the waveform |
+| Verification | method `strict_audio_range_incomplete_end`, completeness `incomplete_or_damaged`, and where the last frame starts |
+| Track Detail | waveform, cue points, Reset Cue Points; "Audio verified except the last frame". Integrity stays **Needs Review** until an operator decides |
+| The file | never changed, shortened or converted. Playout plays the original |
+| Jobs that failed before r0187 | stay as they are. **Reanalyze Track** makes the analysis; nothing is started by the installation |
+
+Some files with a cut last frame pass the strict decoder. They are analyzed strictly, as in every release; only a recurring delivery looks for
+the cut in them, too.
+
+**On air** (measured, `test_incomplete_last_frame.py`): GStreamer plays the same samples as from the intact file up to the last whole frame, starts at 0.0
+and ends by itself. It may turn the cut frame into one more frame of sound at the very end, as it always did. The reported duration differs by at most 0.06 s. FFmpeg leaves out the
+encoder's delay (25 ms at 44.1 kHz) where GStreamer plays it; that is so for every MP3 with a LAME header and applies to all markers alike. Cue Out is
+therefore used on air as for other range-verified audio.
 
 ## What is stored
 
@@ -61,7 +90,7 @@ sound. If the file is repaired, markers locked on the range are kept and shown a
 
 | Stays strict | Effect for a range-verified Track |
 |---|---|
-| Guarded publication, imports, road reports | refused as before |
+| Imports, weather, road reports, any publication without `--fetch-again` | refused as before |
 | Reconciliation, duplicates, relink, markers for equivalent media | no usable identity |
 | Scheduler, hour refill, Ready to Air | never looked at waveforms or trust |
 

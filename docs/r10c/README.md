@@ -143,6 +143,9 @@ Analysis and inspection run as today. Then:
 
 ## 8. Recurring deliveries
 
+**Built in r0187, and simpler:** [DELIVERY_ADMISSION.md](../DELIVERY_ADMISSION.md) says what applies; what follows is the earlier design. One setting replaced
+two, a second finding is preceded by a fresh download, there is no *publish anyway*, and age limits were deferred.
+
 The previous design stays, as **configurable** policy, except where it touched live audio.
 
 - Guarded publication refuses audio that fails strict validation and keeps the last good Track, as today.
@@ -246,7 +249,9 @@ r0184 is described in [MEDIA_REVIEW.md](../MEDIA_REVIEW.md).
 | **Bounded, resumable integrity census,** opt-in, results tied to the file witness (FLAC-J) | **after r0187**, as its own release: it adds checks to the store and list of r0184. Needs its own limits for WRJE's hard disk |
 | Waveform trust and evidence in the reconciliation scan (FLAC-J) | with FLAC-G, which is the action for it |
 | **FLAC checksum and length mismatches in the review list** (FLAC-J). r0184 shows them on the Track only | with that same scan step: it reads the existing waveform files, decodes nothing, and stores the answer for the list |
-| Refused deliveries kept and reviewable; critical alert for failed publication (FLAC-I/J, 2.7) | r0187 |
+| Refused deliveries kept and reviewable; critical alert for failed publication (FLAC-I/J, 2.7) | **r0187** ([DELIVERY_ADMISSION.md](../DELIVERY_ADMISSION.md)) |
+| End-to-end qualification (R10-D) | **r0187** ([DELIVERIES_AND_QUALIFICATION.md](DELIVERIES_AND_QUALIFICATION.md)) |
+| Age limits per category | deferred, Bucket 3 |
 | Protected *Quarantine* category (FLAC-I, R10-C text) | **replaced** by the separate hold record, as accepted |
 | Metadata synchronization and lifecycle policy (3.11) | not part of R10-C; for tags in Bulk Edit see [BULK_TAGS.md](BULK_TAGS.md) |
 

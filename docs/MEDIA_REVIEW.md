@@ -15,6 +15,7 @@ person's decision does, and only what this page describes.
 ## Where
 
 - **Library Reconciliation, Media review:** the list. It needs no scan.
+- **Refused deliveries,** in the same place: new audio of recurring programs that was not published ([DELIVERY_ADMISSION.md](DELIVERY_ADMISSION.md)).
 - **Track Detail:** the decisions stand beside the page's player, which plays for them (on a phone under *Review…*). The Integrity
   status under File Info names condition and decision; findings and history are folded away below it.
 
@@ -134,7 +135,7 @@ without a review only with the file it had then.
 *Require review* counts from the next approval on, without a restart. It only looks at the step from not ready to ready: no Track that is
 Ready to Air loses that, and none is held. With it on, a file that is missing, empty, without audio or refused by the on-air decoder cannot
 be approved at all, only replaced. An unfinished analysis, or a check without an answer, is a warning and no obstacle. Deliveries and
-automatic publication do not ask. What can be done about a bad file is in [MEDIA_REPAIR.md](MEDIA_REPAIR.md).
+automatic publication do not ask; recurring deliveries have their own setting on the same page ([DELIVERY_ADMISSION.md](DELIVERY_ADMISSION.md)). What can be done about a bad file is in [MEDIA_REPAIR.md](MEDIA_REPAIR.md).
 
 ## Technical
 

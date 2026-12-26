@@ -9,13 +9,15 @@ from django.test import override_settings
 from library.models import MediaReview, RecurringDelivery, Track
 from library.tests import media_integrity_fixtures as fixtures
 from library.tests.test_incomplete_last_frame import refused_cut
-from library.tests.test_media_review_browser import OVERFLOW
+from library.tests.test_media_review_browser import OVERFLOW, ReviewBrowser
 from library.tests.test_track_detail_browser import TrackDetailBrowserTests as _Detail
 
 MP3 = ("-c:a", "libmp3lame", "-b:a", "128k", "-id3v2_version", "0")
 
 
-class DeliveryBrowserTests(_Detail):
+class DeliveryBrowserTests(ReviewBrowser):
+    worker, detail, pill = _Detail.worker, _Detail.detail, _Detail.pill
+
     def mp3(self, name, keep=None):
         path = self.folder / name
         fixtures.ff("-f", "lavfi", "-i", "anoisesrc=r=44100:d=8:a=0.3:seed=3,tremolo=f=3:d=0.8", "-ac", 2, *MP3, path)
