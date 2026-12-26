@@ -232,7 +232,7 @@ def _finite_array(values):
     if not set(map(type, values)) <= {int, float}:
         return None
     try:
-        array = np.array(values, dtype=np.float64)
+        array = np.fromiter(values, np.float64, len(values))
     except OverflowError:  # an integer beyond a double
         return None
     return array if np.isfinite(array).all() else None
