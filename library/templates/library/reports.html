@@ -710,7 +710,7 @@ function hiddenTrackAttention(tracks) {
     <details id="htAttention" style="margin-top:1rem;">
       <summary>${tracks.length} track(s) not covered reliably</summary>
       <div class="rpt-hint">Reanalyze Track, on the Track's own page, makes a new waveform where the audio file is in order.</div>
-      <ul>${items}</ul>
+      <ul style="margin:0.5rem 0 0 1.2rem; padding:0; font-size:0.9rem;">${items}</ul>
       ${rest > 0 ? `<div class="rpt-hint">and ${rest} more</div>` : ''}
     </details>`;
 }
