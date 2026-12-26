@@ -39,6 +39,7 @@ from django.urls import reverse
 
 from authz.models import Capability, GroupRole, Role, RoleCapability
 from library.models import Artist, Category, CategoryKind, GroupAccess, Track
+from library.tests.engine_fixtures import fresh_engine
 
 User = get_user_model()
 
@@ -162,6 +163,7 @@ class LibraryUploadAuthorizationTests(TestCase):
 @override_settings(SECURE_SSL_REDIRECT=False)
 class TrackDetailAuthorizationTests(TestCase):
     def setUp(self):
+        fresh_engine(self)                # nothing is deleted without knowing what is on air
         self.category = make_category()
         self.contributor = User.objects.create_user("td_contrib_2_5e", "td_contrib@example.invalid", "pw")
         contrib_group, _ = Group.objects.get_or_create(name="Contributor")
