@@ -2,7 +2,7 @@ from django.urls import path
 
 from production.recorder.urls import recorder_urlpatterns
 
-from . import views
+from . import views, views_uploads
 
 app_name = 'library'
 
@@ -13,7 +13,16 @@ urlpatterns = [
     path('library/', views.library_page, name='library'),
     path('library/import/', views.library_import_page, name='library-import'),
     path('library/reconciliation/', views.library_reconciliation_page, name='library-reconciliation'),
+    path('reports/uploads/', views_uploads.upload_history_page, name='upload-history'),
+    path('api/reports/uploads/', views_uploads.api_upload_history, name='api-upload-history'),
+    path('api/reports/uploads/export/<str:kind>.csv', views_uploads.api_upload_history_export,
+         name='api-upload-history-export'),
+    path('api/reports/uploads/delete/', views_uploads.api_upload_history_delete, name='api-upload-history-delete'),
+    path('api/tracks/bulk-remediation/<str:step>/', views_uploads.api_bulk_remediation, name='api-bulk-remediation'),
     path('api/library/upload/', views.api_library_upload, name='api-library-upload'),
+    path('api/library/upload/session/', views.api_library_upload_session, name='api-library-upload-session'),
+    path('api/library/upload/session/<uuid:key>/stop/', views.api_library_upload_session_stop,
+         name='api-library-upload-session-stop'),
     path('api/cd/detect/', views.api_cd_detect, name='api-cd-detect'),
     path('api/cd/eject/', views.api_cd_eject, name='api-cd-eject'),
     path('api/cd/rip-start/', views.api_cd_rip_start, name='api-cd-rip-start'),

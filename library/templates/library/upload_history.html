@@ -1,0 +1,605 @@
+{% extends "base.html" %}
+{% block title %}Media Upload History{% endblock %}
+
+{% block extra_css %}
+<style>
+  .uh-tabs { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 1rem; border-bottom: 1px solid var(--border-subtle); }
+  .uh-tabs a { color: var(--text-muted); font-size: 0.88rem; font-weight: 600; padding: 0.6rem 0.9rem; text-decoration: none;
+    border-bottom: 2px solid transparent; }
+  .uh-tabs a:hover { color: var(--text-main); }
+  .uh-tabs a.active { color: var(--accent); border-bottom-color: var(--accent); }
+  .uh-panel { background: var(--panel-bg); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 0.8rem 1rem;
+    margin-bottom: 1rem; }
+  .uh-filters { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: end; }
+  .uh-filters label, .uh-more label { display: block; font-size: 0.72rem; color: var(--text-muted); margin-bottom: 0.15rem; }
+  .uh-input { background: var(--bg-dark); border: 1px solid var(--border-subtle); color: var(--text-main); padding: 0.4rem 0.55rem;
+    border-radius: 6px; font-size: 0.82rem; font-family: inherit; max-width: 100%; }
+  .uh-more { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 0.6rem; margin-top: 0.7rem; }
+  .uh-more .uh-input { width: 100%; }
+  .uh-more[hidden] { display: none; }
+  .uh-btn { background: var(--bg-dark); border: 1px solid var(--border-subtle); border-radius: 6px; color: var(--text-main);
+    padding: 0.38rem 0.75rem; font-size: 0.8rem; cursor: pointer; font-family: inherit; text-decoration: none; display: inline-block; }
+  .uh-btn:hover { border-color: var(--accent); }
+  .uh-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .uh-btn.primary { background: var(--accent); border-color: var(--accent); color: #000; font-weight: 600; }
+  .uh-btn.danger { color: var(--danger); }
+  .uh-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+  .uh-chip { display: flex; flex-direction: column; align-items: flex-start; min-width: 6.2rem; background: var(--bg-dark);
+    border: 1px solid var(--border-subtle); border-left-width: 4px; border-radius: 8px; padding: 0.35rem 0.6rem; cursor: pointer;
+    color: var(--text-main); font-family: inherit; text-align: left; }
+  .uh-chip b { font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+  .uh-chip span { font-size: 0.68rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.03em; }
+  .uh-chip[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .uh-chip.static { cursor: default; }
+  .c-excellent { border-left-color: #22c55e; } .c-review { border-left-color: #f59e0b; } .c-damaged { border-left-color: var(--danger); }
+  .c-unknown { border-left-color: #9ca3af; } .c-analyzing { border-left-color: #3b82f6; }
+  .uh-note { color: var(--text-muted); font-size: 0.74rem; margin-top: 0.45rem; }
+  .uh-badge { display: inline-block; border-radius: 4px; padding: 0.08rem 0.45rem; font-size: 0.72rem; font-weight: 700;
+    border: 1px solid currentColor; white-space: nowrap; }
+  .b-excellent { color: #22c55e; } .b-review, .b-needs_review { color: #f59e0b; } .b-damaged { color: var(--danger); }
+  .b-unknown { color: #9ca3af; } .b-analyzing { color: #60a5fa; } .b-neutral { color: var(--text-muted); }
+  .b-failed { color: var(--danger); border-style: dashed; }
+  summary.uh-head { cursor: pointer; font-weight: 600; font-size: 0.92rem; }
+  .uh-session { display: flex; flex-wrap: wrap; gap: 0.3rem 0.8rem; align-items: center; padding: 0.45rem 0;
+    border-bottom: 1px solid var(--border-subtle); font-size: 0.82rem; }
+  .uh-session .grow { flex: 1 1 18rem; min-width: 0; }
+  .uh-pager { display: flex; gap: 0.5rem; align-items: center; justify-content: flex-end; font-size: 0.8rem; margin-top: 0.6rem;
+    color: var(--text-muted); }
+  .uh-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; table-layout: fixed; }
+  .uh-table th, .uh-table td { text-align: left; padding: 0.4rem 0.45rem; border-bottom: 1px solid var(--border-subtle);
+    vertical-align: top; overflow-wrap: anywhere; }
+  .uh-table th { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.03em; color: var(--text-muted); }
+  .uh-table th button { background: none; border: none; color: inherit; font: inherit; text-transform: inherit; cursor: pointer;
+    padding: 0; text-align: left; }
+  .uh-table th button.on { color: var(--accent); }
+  .uh-detail td { background: var(--bg-dark); }
+  .uh-detail dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.15rem 0.8rem; margin-bottom: 0.6rem; }
+  .uh-detail dt { color: var(--text-muted); }
+  .uh-row { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; margin: 0.35rem 0; }
+  .uh-small { color: var(--text-muted); font-size: 0.72rem; }
+  .uh-sortselect { display: none; }
+  .uh-player { position: sticky; bottom: 0; z-index: 20; background: var(--bg-dark); border: 1px solid var(--accent);
+    border-radius: 10px 10px 0 0; padding: 0.5rem 0.8rem; display: none; }
+  .uh-player.on { display: block; }
+  .uh-player audio { flex: 1 1 16rem; min-width: 0; height: 2.2rem; }
+  .uh-error { color: var(--danger); font-size: 0.82rem; }
+
+  /* Narrower than a desktop, only what decides whether to listen; the rest is under Review, and sorting is in the list. */
+  @media (max-width: 1100px) {
+    .uh-table .col-uploaded, .uh-table .col-album, .uh-table .col-category, .uh-table .col-format,
+    .uh-table .col-duration { display: none; }
+    .uh-sortselect { display: block; margin-bottom: 0.5rem; }
+  }
+  @media (max-width: 760px) {
+    .uh-table, .uh-table tbody, .uh-table tr, .uh-table td { display: block; width: 100% !important; }
+    .uh-table thead { display: none; }
+    .uh-table tr.uh-file { display: grid; grid-template-columns: 1.8rem 1fr auto; grid-template-rows: auto auto auto 1fr;
+      column-gap: 0.5rem; padding: 0.45rem 0; border-bottom: 1px solid var(--border-subtle); }
+    .uh-table tr.uh-file td { border: none; padding: 0.05rem 0; width: auto !important; display: none; }
+    .uh-table tr.uh-file td.col-select { display: block; grid-column: 1; grid-row: 1 / span 4; }
+    .uh-table tr.uh-file td.col-artist { display: block; grid-column: 2; grid-row: 1; font-weight: 600; }
+    .uh-table tr.uh-file td.col-title { display: block; grid-column: 2; grid-row: 2; }
+    .uh-table tr.uh-file td.col-integrity { display: block; grid-column: 2; grid-row: 3; }
+    .uh-table tr.uh-file td.col-findings { display: block; grid-column: 2; grid-row: 4; }
+    .uh-table tr.uh-file td.col-actions { display: block; grid-column: 3; grid-row: 1 / span 4; }
+    .uh-table tr.uh-file td.col-actions .uh-btn { display: block; margin-bottom: 0.25rem; min-width: 4.4rem; text-align: center; }
+    .uh-tabs a { font-size: 0.76rem; padding: 0.4rem 0.45rem; }
+    .uh-chip { min-width: 0; flex: 1 1 28%; }
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="uh-tabs" role="navigation" aria-label="Reports">
+  <a href="{% url 'library:reports' %}#royalty">Royalty Reporting</a>
+  <a href="{% url 'library:reports' %}#hidden">Hidden Track Detection</a>
+  <a href="{% url 'library:reports' %}#listeners">Listener Stats</a>
+  <a href="{% url 'library:upload-history' %}" class="active" aria-current="page">Media Upload History</a>
+</div>
+
+<form class="uh-panel" id="uhFilters">
+  <div class="uh-filters">
+    <div><label for="fFrom">From</label><input class="uh-input" type="date" id="fFrom" name="date_from"></div>
+    <div><label for="fTo">To</label><input class="uh-input" type="date" id="fTo" name="date_to"></div>
+    <div><label for="fQ">Artist, title or album</label><input class="uh-input" type="search" id="fQ" name="q" autocomplete="off"></div>
+    <button type="button" class="uh-btn" id="uhMoreBtn" aria-expanded="false" aria-controls="uhMore">More filters</button>
+    <button type="button" class="uh-btn" id="uhClear">Clear</button>
+    <a class="uh-btn" id="uhCsvFull" download>Full report CSV</a>
+    <a class="uh-btn" id="uhCsvAdds" download title="Imported music that is Ready to Air, for music-add reporting">Music Adds CSV</a>
+  </div>
+  <div class="uh-more" id="uhMore" hidden>
+    <div><label for="fUploader">Uploaded by</label><select class="uh-input" id="fUploader" name="uploader"><option value="">Anyone</option></select></div>
+    <div><label for="fSource">Import method</label><select class="uh-input" id="fSource" name="source"><option value="">Any</option>
+      <option value="browser">Browser upload</option><option value="cd_rip">CD rip</option><option value="command">Command-line import</option></select></div>
+    <div><label for="fCategory">Category</label><select class="uh-input" id="fCategory" name="category"><option value="">Any</option></select></div>
+    <div><label for="fFormat">Format</label><select class="uh-input" id="fFormat" name="format"><option value="">Any</option></select></div>
+    <div><label for="fResult">Import result</label><select class="uh-input" id="fResult" name="result"><option value="">Any</option>
+      <option value="imported">Imported</option><option value="not_imported">Not imported</option><option value="rejected">Rejected</option>
+      <option value="failed">Failed</option><option value="not_received">Not uploaded</option><option value="pending">Waiting for the file</option></select></div>
+    <div><label for="fAnalysis">Analysis</label><select class="uh-input" id="fAnalysis" name="analysis"><option value="">Any</option>
+      <option value="pending">Pending</option><option value="complete">Complete</option><option value="failed">Failed</option></select></div>
+    <div><label for="fCondition">Integrity</label><select class="uh-input" id="fCondition" name="condition"><option value="">Any</option>
+      <option value="excellent">Excellent</option><option value="needs_review">Needs Review</option><option value="damaged">Damaged</option>
+      <option value="unknown">Unknown</option><option value="analyzing">Analyzing</option></select></div>
+    <div><label for="fFinding">Technical finding</label><select class="uh-input" id="fFinding" name="finding"><option value="">Any</option></select></div>
+    <div><label for="fDisposition">Disposition</label><select class="uh-input" id="fDisposition" name="disposition"><option value="">Any</option>
+      <option value="none">None</option><option value="held">On Hold</option><option value="accepted">Accepted as-is</option>
+      <option value="resolved">Resolved</option><option value="repaired">Repaired</option><option value="replaced">Replaced</option>
+      <option value="deleted">Track deleted</option></select></div>
+    <div><label for="fHidden">Hidden track</label><select class="uh-input" id="fHidden" name="hidden"><option value="">Any</option>
+      <option value="found">Found</option><option value="none">None found</option><option value="pending">Pending</option>
+      <option value="unavailable">Not available</option><option value="disabled">Detection off</option><option value="failed">Failed</option></select></div>
+    <div><label for="fReady">Ready to Air</label><select class="uh-input" id="fReady" name="ready"><option value="">Any</option>
+      <option value="yes">Yes</option><option value="no">No</option></select></div>
+    <div><label for="fDuplicate">Duplicates</label><select class="uh-input" id="fDuplicate" name="duplicate"><option value="">Any</option>
+      <option value="yes">Same content imported before</option></select></div>
+  </div>
+  <p class="uh-note" id="uhSessionNote" hidden></p>
+  <p class="uh-error" id="uhError" role="alert"></p>
+</form>
+
+<div class="uh-panel">
+  <div class="uh-chips" id="uhChips"></div>
+  <p class="uh-note">Excellent, Needs Review, Damaged, Unknown and Analyzing add up to Imported (less any Track deleted before it
+    was analyzed). Hidden track and Duplicate overlap them. Press a count to filter by it.</p>
+</div>
+
+<details class="uh-panel" id="uhSessionsBox" open>
+  <summary class="uh-head">Upload sessions <span class="uh-small" id="uhSessionCount"></span></summary>
+  <div id="uhSessions"></div>
+  <div class="uh-row">
+    <button type="button" class="uh-btn danger" id="uhDelete" disabled>Delete selected reports</button>
+    <span class="uh-small">Deletes report history only. Tracks, files, play records and decisions stay.</span>
+  </div>
+  <div class="uh-pager" id="uhSessionPager"></div>
+</details>
+
+<div class="uh-panel">
+  <div id="uhBulk"></div>
+  <div class="uh-sortselect"><label for="uhSort" class="uh-small">Sort by</label>
+    <select class="uh-input" id="uhSort">
+      <option value="-uploaded">Newest upload</option><option value="uploaded">Oldest upload</option><option value="artist">Artist</option>
+      <option value="title">Title</option><option value="album">Album</option><option value="format">Format</option>
+      <option value="condition">Integrity, worst first</option><option value="disposition">Disposition</option>
+    </select></div>
+  <table class="uh-table">
+    <thead><tr>
+      <th class="col-select" style="width:2.2rem"><input type="checkbox" id="uhAll" aria-label="Select all files on this page"></th>
+      <th class="col-uploaded" style="width:7.2rem"><button type="button" data-sort="uploaded">Uploaded</button></th>
+      <th class="col-artist"><button type="button" data-sort="artist">Artist</button></th>
+      <th class="col-title"><button type="button" data-sort="title">Title</button></th>
+      <th class="col-album"><button type="button" data-sort="album">Album</button></th>
+      <th class="col-category" style="width:6rem"><button type="button" data-sort="category">Category</button></th>
+      <th class="col-format" style="width:4.6rem"><button type="button" data-sort="format">Format</button></th>
+      <th class="col-duration" style="width:4.2rem"><button type="button" data-sort="duration">Length</button></th>
+      <th class="col-integrity" style="width:9.5rem"><button type="button" data-sort="condition">Integrity</button></th>
+      <th class="col-findings"><button type="button" data-sort="disposition">Findings and disposition</button></th>
+      <th class="col-ready" style="width:3.8rem"><button type="button" data-sort="ready">Ready</button></th>
+      <th class="col-actions" style="width:9.5rem">Audition</th>
+    </tr></thead>
+    <tbody id="uhRows"></tbody>
+  </table>
+  <p class="uh-small" id="uhEmpty" hidden></p>
+  <div class="uh-pager" id="uhPager"></div>
+</div>
+
+<section class="uh-player" id="uhPlayer" aria-label="Preview player">
+  <div class="uh-row"><strong id="uhPlayerName"></strong>
+    <button type="button" class="uh-btn" id="uhPlayerClose">Close player</button></div>
+  <div class="uh-row">
+    <audio id="uhAudio" controls preload="none"></audio>
+    <button type="button" class="uh-btn" id="uhStart">Start</button>
+    <button type="button" class="uh-btn" id="uhLast">Last 20 seconds</button>
+    <span id="uhHiddenJumps" class="uh-row"></span>
+  </div>
+  <p class="uh-error" id="uhPlayerNote" role="status"></p>
+</section>
+
+{% include "library/_media_review.html" %}
+{% if can_manage_tracks %}{% include "library/_bulk_remediation.html" %}{% endif %}
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(() => {
+  const API = "{% url 'library:api-upload-history' %}";
+  const form = document.getElementById('uhFilters');
+  const rowsEl = document.getElementById('uhRows');
+  const $ = (id) => document.getElementById(id);
+  const state = {sort: '-uploaded', page: 1, sessionPage: 1, session: '', data: null, open: new Map(), selected: new Map(),
+                 deleting: new Set(), generation: 0, timer: null, options: false};
+
+  const el = (tag, text, cls) => {
+    const node = document.createElement(tag);
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    if (cls) node.className = cls;
+    return node;
+  };
+  const button = (text, run, cls) => {
+    const b = el('button', text, 'uh-btn' + (cls ? ' ' + cls : ''));
+    b.type = 'button';
+    b.addEventListener('click', () => run(b));
+    return b;
+  };
+  const clock = (seconds) => {
+    if (seconds === null || seconds === undefined) return '';
+    const total = Math.round(seconds), m = Math.floor(total / 60);
+    return `${m}:${String(total - m * 60).padStart(2, '0')}`;
+  };
+  const when = (iso) => iso ? new Date(iso).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'}) : '';
+  const badge = (text, kind) => el('span', text, 'uh-badge b-' + kind);
+
+  // ------------------------------------------------------------ filters
+  function filters() {
+    const params = new URLSearchParams();
+    new FormData(form).forEach((value, name) => { if (value) params.set(name, value); });
+    if (state.session) params.set('session', state.session);
+    return params;
+  }
+  function setFilter(name, value) {
+    const field = form.elements[name];
+    field.value = field.value === value ? '' : value;
+    changed();
+  }
+  function changed() {
+    state.page = 1;
+    state.sessionPage = 1;
+    state.selected.clear();
+    state.open.forEach(entry => entry.panel && entry.panel.close());
+    state.open.clear();
+    load();
+  }
+  function exportLinks() {
+    const params = filters().toString();
+    $('uhCsvFull').href = "{% url 'library:api-upload-history-export' 'full' %}" + (params ? '?' + params : '');
+    $('uhCsvAdds').href = "{% url 'library:api-upload-history-export' 'adds' %}" + (params ? '?' + params : '');
+  }
+
+  // ------------------------------------------------------------ loading
+  async function load(quiet) {
+    const generation = ++state.generation;
+    clearTimeout(state.timer);
+    const params = filters();
+    params.set('sort', state.sort);
+    params.set('page', state.page);
+    params.set('session_page', state.sessionPage);
+    if (!state.options) params.set('options', '1');
+    exportLinks();
+    let response = null, data = {};
+    try {
+      response = await fetch(API + '?' + params, {headers: {Accept: 'application/json'}});
+      data = await response.json();
+    } catch (e) { /* said below */ }
+    if (generation !== state.generation) return;
+    if (!response || !response.ok) {
+      $('uhError').textContent = data.error || 'The report could not be read. Reload the page.';
+      return;
+    }
+    $('uhError').textContent = '';
+    state.data = data;
+    state.page = data.page;
+    state.sessionPage = data.sessions.page;
+    if (data.options) fillOptions(data.options);
+    showChips(data.summary);
+    showSessions(data.sessions);
+    // A refresh in the background never takes away what the operator is working in.
+    if (!(quiet && state.open.size)) showRows(data);
+    const moving = data.summary.analyzing || data.summary.uploading
+      || data.sessions.rows.some(s => s.state === 'uploading' || s.state === 'qualifying');
+    if (moving) state.timer = setTimeout(() => load(true), 10000);
+  }
+  function fillOptions(options) {
+    const add = (id, values) => {
+      const select = $(id), kept = select.value;
+      values.forEach(([value, label]) => { const o = el('option', label); o.value = value; select.append(o); });
+      select.value = kept;
+    };
+    add('fUploader', options.uploaders.map(v => [v, v]));
+    add('fCategory', options.categories.map(v => [v, v]));
+    add('fFormat', options.formats.map(v => [v, v.toUpperCase()]));
+    add('fFinding', options.findings.map(f => [f.code, f.label]));
+    state.options = true;
+  }
+
+  // ------------------------------------------------------------ counts and sessions
+  const CHIPS = [
+    ['Submitted', 'submitted', null, null, ''], ['Imported', 'imported', 'result', 'imported', ''],
+    ['Excellent', 'excellent', 'condition', 'excellent', 'c-excellent'], ['Needs Review', 'review', 'condition', 'needs_review', 'c-review'],
+    ['Damaged', 'damaged', 'condition', 'damaged', 'c-damaged'], ['Unknown', 'unknown', 'condition', 'unknown', 'c-unknown'],
+    ['Analyzing', 'analyzing', 'condition', 'analyzing', 'c-analyzing'], ['Not imported', 'not_imported', 'result', 'not_imported', 'c-damaged'],
+    ['Hidden track', 'hidden', 'hidden', 'found', ''], ['Duplicate', 'duplicates', 'duplicate', 'yes', ''],
+  ];
+  function showChips(summary) {
+    const chips = CHIPS.map(([label, key, name, value, cls]) => {
+      const chip = el(name ? 'button' : 'div', null, `uh-chip ${cls}${name ? '' : ' static'}`);
+      chip.dataset.chip = key;
+      chip.append(el('b', summary[key]), el('span', label));
+      if (name) {
+        chip.type = 'button';
+        chip.setAttribute('aria-pressed', String(form.elements[name].value === value));
+        chip.addEventListener('click', () => setFilter(name, value));
+      }
+      return chip;
+    });
+    if (summary.uploading) {
+      const chip = el('div', null, 'uh-chip static c-analyzing');
+      chip.append(el('b', summary.uploading), el('span', 'Waiting for the file'));
+      chips.push(chip);
+    }
+    $('uhChips').replaceChildren(...chips);
+  }
+  function showSessions(sessions) {
+    $('uhSessionCount').textContent = `(${sessions.total})`;
+    $('uhSessions').replaceChildren(...sessions.rows.map(session => {
+      const row = el('div', null, 'uh-session');
+      row.dataset.session = session.key;
+      const box = el('input');
+      box.type = 'checkbox';
+      box.disabled = !session.deletable;
+      box.checked = state.deleting.has(session.id);
+      box.title = session.deletable ? '' : 'Still being recorded';
+      box.setAttribute('aria-label', `Select the report of ${when(session.started_at)} for deletion`);
+      box.addEventListener('change', () => {
+        box.checked ? state.deleting.add(session.id) : state.deleting.delete(session.id);
+        $('uhDelete').disabled = !state.deleting.size;
+      });
+      const text = el('div', null, 'grow');
+      const head = el('div');
+      head.append(el('strong', when(session.started_at)), ` · ${session.uploader || 'no user'} · ${session.source_label}` +
+        (session.categories.length ? ` · ${session.categories.join(', ')}` : ''));
+      const counts = [`${session.selected} selected`, `${session.imported} imported`];
+      [['pending', 'waiting'], ['failed', 'failed'], ['rejected', 'rejected'], ['not_received', 'not uploaded'], ['duplicates', 'duplicate'],
+       ['analyzing', 'analyzing'], ['damaged', 'damaged'], ['review', 'need review'], ['hidden_found', 'with a hidden track'],
+       ['hidden_pending', 'awaiting hidden track detection']]
+        .forEach(([key, label]) => { if (session[key]) counts.push(`${session[key]} ${label}`); });
+      const detail = el('div', counts.join(' · '), 'uh-small');
+      if (session.completed_at) detail.append(` · upload finished ${when(session.completed_at)}`);
+      text.append(head, detail);
+      if (session.note) text.append(el('div', session.note, 'uh-small'));
+      const kind = {complete: 'excellent', qualifying: 'analyzing', uploading: 'analyzing', interrupted: 'damaged', incomplete: 'review'}[session.state];
+      row.append(box, text, badge(session.state_label, kind), button(state.session === session.key ? 'Show all' : 'Show files', () => {
+        state.session = state.session === session.key ? '' : session.key;
+        sessionNote();
+        changed();
+      }));
+      return row;
+    }));
+    if (!sessions.rows.length) $('uhSessions').replaceChildren(el('p', 'No upload is recorded for this period.', 'uh-small'));
+    $('uhDelete').disabled = !state.deleting.size;
+    pager($('uhSessionPager'), sessions, (n) => { state.sessionPage = n; load(); });
+  }
+  function sessionNote() {
+    $('uhSessionNote').hidden = !state.session;
+    $('uhSessionNote').textContent = state.session ? 'Showing the files of one upload session. Press “Show all” or “Clear” to leave it.' : '';
+  }
+  function pager(root, data, go) {
+    if (data.pages <= 1) { root.replaceChildren(); return; }
+    const back = button('Previous', () => go(data.page - 1)), next = button('Next', () => go(data.page + 1));
+    back.disabled = data.page <= 1;
+    next.disabled = data.page >= data.pages;
+    root.replaceChildren(el('span', `Page ${data.page} of ${data.pages} (${data.total})`), back, next);
+  }
+
+  // ------------------------------------------------------------ files
+  function integrity(row) {
+    const cell = el('td', null, 'col-integrity');
+    if (row.result !== 'imported') {
+      cell.append(badge(row.result_label, row.result === 'pending' ? 'analyzing' : 'failed'));
+      return cell;
+    }
+    if (row.condition) cell.append(badge(row.condition_label, row.condition));
+    else cell.append(badge('Not analyzed', 'neutral'));
+    return cell;
+  }
+  function findings(row) {
+    const cell = el('td', null, 'col-findings');
+    if (row.result !== 'imported') { cell.append(el('span', row.message)); return cell; }
+    const parts = [];
+    if (row.disposition_label) parts.push(badge(row.disposition_label + (row.disposition_stale ? ' (file since changed)' : ''),
+      {held: 'damaged', accepted: 'neutral', repaired: 'excellent', replaced: 'excellent'}[row.disposition] || 'neutral'));
+    if (row.hidden === 'found') parts.push(badge('Hidden track', 'review'));
+    if (row.duplicate_of) parts.push(badge('Duplicate', 'neutral'));
+    parts.forEach(p => cell.append(p, ' '));
+    if (row.summary) cell.append(el('span', row.summary));
+    return cell;
+  }
+  const closedLabel = (row) => row.track_id ? 'Review' : 'Details';
+  function render(row) {
+    const tr = el('tr', null, 'uh-file');
+    tr.dataset.item = row.id;
+    const select = el('td', null, 'col-select'), box = el('input');
+    box.type = 'checkbox';
+    box.disabled = !row.track_id;
+    box.checked = state.selected.has(row.id);
+    box.setAttribute('aria-label', `Select ${row.artist} ${row.title}`);
+    box.addEventListener('change', () => {
+      box.checked ? state.selected.set(row.id, row.track_id) : state.selected.delete(row.id);
+      selectionChanged();
+    });
+    select.append(box);
+    const cell = (cls, text) => el('td', text, cls);
+    const actions = cell('col-actions');
+    if (row.track_id) {
+      const play = button('Play', () => listen(row), 'primary');
+      play.setAttribute('aria-label', `Play ${row.artist} ${row.title}`);
+      actions.append(play, ' ');
+    }
+    const more = button(state.open.has(row.id) ? 'Less' : closedLabel(row), () => toggle(row, tr, more));
+    more.setAttribute('aria-expanded', String(state.open.has(row.id)));
+    actions.append(more);
+    tr.append(select, cell('col-uploaded', when(row.uploaded_at)), cell('col-artist', row.artist), cell('col-title', row.title),
+      cell('col-album', row.album), cell('col-category', row.category), cell('col-format', row.format.toUpperCase()),
+      cell('col-duration', clock(row.duration)), integrity(row), findings(row),
+      cell('col-ready', row.ready === null ? '' : row.ready ? 'Yes' : 'No'), actions);
+    return tr;
+  }
+  function detail(row) {
+    const tr = el('tr', null, 'uh-detail'), td = el('td');
+    td.colSpan = 12;
+    const list = el('dl');
+    const line = (term, text) => { if (text) list.append(el('dt', term), el('dd', text)); };
+    line('File', row.filename);
+    line('Uploaded', `${new Date(row.uploaded_at).toLocaleString()}${row.uploader ? ' by ' + row.uploader : ''}`);
+    line('Result', row.result_label + (row.message ? `: ${row.message}` : ''));
+    line('Details', [row.album, row.genre, row.year, row.category, row.format.toUpperCase(), clock(row.duration)].filter(Boolean).join(' · '));
+    if (row.result === 'imported') {
+      const original = row.original;
+      line('At import', original.condition_label ? [original.condition_label, original.summary].filter(Boolean).join(' — ') : 'Not yet analyzed');
+      line('Findings at import', original.findings.join(' '));
+      line('Hidden track at import', original.hidden);
+      line('Now', row.condition_label ? [row.condition_label, row.summary].filter(Boolean).join(' — ') : '');
+      line('All findings now', row.findings.map(f => f.label).join(' '));
+      line('Hidden track', row.hidden_label + (row.hidden_unverified ? ' (the waveform is not verified for this file)' : ''));
+      row.hidden_spans.forEach(span => line('Quiet gap', `from ${clock(span.gap_start)} for ${clock(span.gap_seconds)}; audio resumes at ${clock(span.resumed_at)}`));
+      line('Ready to Air', row.ready === null ? '' : row.ready ? 'Yes' : 'No');
+      if (row.duplicate_of) line('Duplicate', `The same file content as Track ${row.duplicate_of}.`);
+    }
+    td.append(list);
+    const entry = {row, tr, panel: null};
+    if (row.track_id) {
+      const links = el('div', null, 'uh-row'), link = el('a', 'Open Track Detail', 'uh-btn');
+      link.href = `/track/${row.track_id}/`;
+      links.append(link);
+      td.append(links);
+      const host = el('div');
+      td.append(host);
+      // Accept, hold, release, repair and replacement are Media Review's own panel, with its checks; the player is this page's.
+      entry.panel = new MediaReviewPanel(host, row.track_id, {showIntegrity: true, player: false, onDecision: () => load()});
+      entry.panel.refresh();
+    } else if (row.was_track_id) {
+      td.append(el('p', `Track ${row.was_track_id} has been deleted. This record of its import is kept.`, 'uh-small'));
+    }
+    tr.append(td);
+    return entry;
+  }
+  function toggle(row, tr, more) {
+    const open = state.open.get(row.id);
+    if (open) {
+      if (open.panel) open.panel.close();
+      open.tr.remove();
+      state.open.delete(row.id);
+    } else {
+      const entry = detail(row);
+      state.open.set(row.id, entry);
+      tr.after(entry.tr);
+    }
+    more.textContent = state.open.has(row.id) ? 'Less' : closedLabel(row);
+    more.setAttribute('aria-expanded', String(state.open.has(row.id)));
+  }
+  function showRows(data) {
+    const nodes = [];
+    data.rows.forEach(row => {
+      nodes.push(render(row));
+      if (state.open.has(row.id)) nodes.push(state.open.get(row.id).tr);
+    });
+    rowsEl.replaceChildren(...nodes);
+    $('uhEmpty').hidden = !!data.rows.length;
+    $('uhEmpty').textContent = 'No file matches these filters.';
+    document.querySelectorAll('[data-sort]').forEach(b => {
+      const on = state.sort.replace('-', '') === b.dataset.sort;
+      b.classList.toggle('on', on);
+      b.parentElement.setAttribute('aria-sort', on ? (state.sort.startsWith('-') ? 'descending' : 'ascending') : 'none');
+    });
+    $('uhSort').value = [...$('uhSort').options].some(o => o.value === state.sort) ? state.sort : '';
+    pager($('uhPager'), data, (n) => { state.page = n; load(); });
+    selectionChanged();
+  }
+  function selectionChanged() {
+    const boxes = [...rowsEl.querySelectorAll('.col-select input:not(:disabled)')];
+    $('uhAll').checked = !!boxes.length && boxes.every(b => b.checked);
+    document.dispatchEvent(new CustomEvent('uh-selection'));
+  }
+
+  // ------------------------------------------------------------ one preview player
+  const audio = $('uhAudio');
+  function seek(to) {
+    const go = () => { audio.currentTime = to(audio.duration); audio.play().catch(() => {}); };
+    if (audio.readyState >= 1) go();
+    else { audio.addEventListener('loadedmetadata', go, {once: true}); audio.preload = 'metadata'; audio.load(); }
+  }
+  function listen(row) {
+    $('uhPlayer').classList.add('on');
+    $('uhPlayerName').textContent = `${row.artist} — ${row.title}`;
+    $('uhPlayerNote').textContent = '';
+    const source = `/api/tracks/${row.track_id}/audio/`;
+    if (audio.getAttribute('src') !== source) { audio.pause(); audio.src = source; }
+    $('uhHiddenJumps').replaceChildren(...row.hidden_spans.map((span, i) =>
+      button(`Hidden part at ${clock(span.resumed_at)}`, () => seek(() => Math.max(0, span.resumed_at - 2)))));
+    audio.play().catch(() => {});
+  }
+  audio.addEventListener('error', () => {
+    if (audio.getAttribute('src')) $('uhPlayerNote').textContent = 'This browser could not play the file. Browsers do not play every format.';
+  });
+  $('uhStart').addEventListener('click', () => seek(() => 0));
+  $('uhLast').addEventListener('click', () => seek(length => Number.isFinite(length) ? Math.max(0, length - 20) : 0));
+  $('uhPlayerClose').addEventListener('click', () => {
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
+    $('uhPlayer').classList.remove('on');
+  });
+  // Only one thing plays in this page. It is the browser's own preview: nothing is sent to the decks.
+  document.addEventListener('play', (event) => {
+    document.querySelectorAll('audio').forEach(other => { if (other !== event.target) other.pause(); });
+  }, true);
+
+  // ------------------------------------------------------------ events
+  let typing = null;
+  form.addEventListener('submit', (event) => { event.preventDefault(); changed(); });
+  form.addEventListener('change', (event) => { if (event.target.id !== 'fQ') changed(); });
+  $('fQ').addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(changed, 350); });
+  $('uhMoreBtn').addEventListener('click', () => {
+    $('uhMore').hidden = !$('uhMore').hidden;
+    $('uhMoreBtn').setAttribute('aria-expanded', String(!$('uhMore').hidden));
+  });
+  $('uhClear').addEventListener('click', () => { form.reset(); state.session = ''; sessionNote(); changed(); });
+  document.querySelectorAll('[data-sort]').forEach(b => b.addEventListener('click', () => {
+    state.sort = state.sort === b.dataset.sort ? '-' + b.dataset.sort : b.dataset.sort;
+    state.page = 1;
+    state.open.clear();
+    load();
+  }));
+  $('uhSort').addEventListener('change', (event) => { state.sort = event.target.value; state.page = 1; state.open.clear(); load(); });
+  $('uhAll').addEventListener('change', () => {
+    rowsEl.querySelectorAll('.col-select input:not(:disabled)').forEach(box => {
+      if (box.checked !== $('uhAll').checked) box.click();
+    });
+  });
+  $('uhDelete').addEventListener('click', async () => {
+    const ids = [...state.deleting];
+    if (!window.confirm(`Delete the report history of ${ids.length} upload session${ids.length === 1 ? '' : 's'}?\n\n` +
+      'Tracks, audio files, waveforms, play records, holds and review decisions are not touched. This cannot be undone.')) return;
+    let response = null, data = {};
+    try {
+      response = await fetch("{% url 'library:api-upload-history-delete' %}", {method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-CSRFToken': mrCookie('csrftoken')}, body: JSON.stringify({sessions: ids})});
+      data = await response.json();
+    } catch (e) { /* said below */ }
+    state.deleting.clear();
+    state.session = '';
+    sessionNote();
+    await load();
+    if (!response || !response.ok) $('uhError').textContent = data.error || 'The reports could not be deleted.';
+    else if (data.refused.length) $('uhError').textContent = `${data.refused.length} session(s) are still being recorded and were not deleted.`;
+  });
+
+  {% if can_manage_tracks %}
+  const bulk = new BulkRemediation($('uhBulk'), {
+    ids: () => [...new Set(state.selected.values())],
+    filters: () => ({upload_filters: Object.fromEntries(filters())}),
+    done: () => { state.selected.clear(); state.open.clear(); load(); },
+  });
+  let chosen = '';
+  document.addEventListener('uh-selection', () => {
+    // A background refresh that changes nothing leaves a preview or an outcome on screen.
+    const now = JSON.stringify([[...state.selected.keys()], filters().toString()]);
+    if (now !== chosen) { chosen = now; bulk.changed(); }
+  });
+  {% endif %}
+
+  state.session = new URLSearchParams(location.search).get('session') || '';
+  sessionNote();
+  load();
+})();
+</script>
+{% endblock %}

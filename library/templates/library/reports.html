@@ -151,6 +151,7 @@
   <button type="button" class="rpt-tab active" id="tabBtnRoyalty" onclick="switchReportTab('royalty')">Royalty Reporting</button>
   <button type="button" class="rpt-tab" id="tabBtnHidden" onclick="switchReportTab('hidden')">Hidden Track Detection</button>
   <button type="button" class="rpt-tab" id="tabBtnListeners" onclick="switchReportTab('listeners')">Listener Stats</button>
+  <a class="rpt-tab" href="{% url 'library:upload-history' %}" style="text-decoration:none">Media Upload History</a>
 </div>
 
 <div id="tabPanelRoyalty" class="rpt-tab-panel active">
@@ -972,5 +973,8 @@ window.addEventListener('resize', () => {
     }
   }, 150);
 });
+
+// Media Upload History is its own page; its tab bar links back to a tab here.
+if (REPORT_TABS.includes(location.hash.slice(1))) switchReportTab(location.hash.slice(1));
 </script>
 {% endblock %}

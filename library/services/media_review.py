@@ -702,8 +702,15 @@ def changed_since_accepted(track_ids=None) -> tuple[set, bool]:
     return changed, True
 
 
-def listing(*, state=NEEDS_REVIEW, finding="", category=None, ready="", format="", q="", sort="next_air", page=1) -> dict:
-    """One page of media under review. A bounded number of queries whatever the size of the Library; no audio is read."""
+#: The findings for which ``condition`` says Damaged, as far as the database knows them: a FLAC holding less than it
+#: states is known only to its waveform file. A Track listed for one of them may since have played to its end, so whatever
+#: acts on "Damaged" asks ``describe`` for each Track (library.services.bulk_remediation).
+CONFIRMED_DAMAGE = ("missing", "damaged", "playback_failed", "decoder_refused")
+CONFIRMED = "confirmed_damaged"
+
+
+def _selection(state, category, ready, format, q):
+    """(rows of one review state with the filters other than the finding, sources, {state: Q}, accepted all compared)."""
     sources = _sources()
     adverse, (changed, complete) = _any(ADVERSE), changed_since_accepted()
     held, accepted, resolved = (Q(pk__in=_current(d)) for d in (D.HELD, D.ACCEPTED, D.RESOLVED))
@@ -712,9 +719,7 @@ def listing(*, state=NEEDS_REVIEW, finding="", category=None, ready="", format="
         D.ACCEPTED.value: accepted & ~Q(pk__in=changed), D.RESOLVED.value: resolved & ~adverse,
         "unchecked": sources["unchecked"] & ~adverse & ~held & ~accepted,
     }
-    base = Track.objects.all()
-    counts = {name: base.filter(where).count() for name, where in states.items()}
-    rows = base.filter(states[state])
+    rows = Track.objects.all().filter(states[state])
     if category:
         rows = rows.filter(category_id=category)
     if ready:
@@ -724,12 +729,35 @@ def listing(*, state=NEEDS_REVIEW, finding="", category=None, ready="", format="
     if q:
         text = Q(title__icontains=q) | Q(artist__name__icontains=q) | Q(filename__icontains=q)
         rows = rows.filter(text | Q(pk=int(q)) if q.isdecimal() and len(q) < 10 else text)
+    return rows, sources, states, complete
+
+
+def _by_finding(rows, sources, finding):
+    if finding == "not_inspected":
+        return rows.exclude(integrity_check__state="done")
+    if finding == CONFIRMED:
+        where = Q()
+        for code in CONFIRMED_DAMAGE:
+            where |= sources[code]
+        return rows.filter(where)
+    return rows.filter(sources[finding]) if finding else rows
+
+
+def matching(*, state=NEEDS_REVIEW, finding="", category=None, ready="", format="", q=""):
+    """Every Track that ``listing`` would list for these filters, on all its pages."""
+    rows, sources, _states, _complete = _selection(state, category, ready, format, q)
+    return _by_finding(rows, sources, finding)
+
+
+def listing(*, state=NEEDS_REVIEW, finding="", category=None, ready="", format="", q="", sort="next_air", page=1) -> dict:
+    """One page of media under review. A bounded number of queries whatever the size of the Library; no audio is read."""
+    rows, sources, states, complete = _selection(state, category, ready, format, q)
+    base = Track.objects.all()
+    counts = {name: base.filter(where).count() for name, where in states.items()}
     found = {code: rows.filter(sources[code]).count() for code in sources}
     found["not_inspected"] = rows.exclude(integrity_check__state="done").count()
-    if finding == "not_inspected":
-        rows = rows.exclude(integrity_check__state="done")
-    elif finding:
-        rows = rows.filter(sources[finding])
+    found[CONFIRMED] = _by_finding(rows, sources, CONFIRMED).count()
+    rows = _by_finding(rows, sources, finding)
     total = rows.count()
     pages = max(1, -(-total // PAGE_SIZE))
     page = min(max(1, page), pages)

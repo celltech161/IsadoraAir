@@ -61,7 +61,8 @@ LATER_MIGRATIONS = (("library", "0110_category_analysis_backend"), ("library", "
                     ("weather", "0012_weatherconfig_nws_alerts_enabled"),
                     ("weather", "0013_weatherconfig_forecast_music_bed"),
                     ("weather", "0014_weatherconfig_rbds_weather_radiotext"),
-                    ("rbds", "0017_alter_rbdsmessage_source_type"))
+                    ("rbds", "0017_alter_rbdsmessage_source_type"),
+                    ("library", "0119_upload_history"))
 LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)
 LATER_BASELINE_MIGRATIONS = (("weather", "0009_weatherconfig_alert_sound_trigger_events_and_more"),
                              ("rbds", "0016_rename_dynamic_ps_mode_4"))

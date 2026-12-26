@@ -276,6 +276,11 @@ def load_envelope(waveform_path):
     except (OSError, ValueError, RecursionError):
         return EnvelopeLoadResult(False, skip_reason=WaveformSkipReason.INVALID_JSON)
 
+    return envelope_from_payload(payload)
+
+
+def envelope_from_payload(payload):
+    """``load_envelope`` for a payload its caller already holds: the background analyzer, which has just written it."""
     if not isinstance(payload, dict):
         return EnvelopeLoadResult(False, skip_reason=WaveformSkipReason.INVALID_JSON)
 
@@ -763,6 +768,33 @@ class DetectionSettings:
         return self.required_active_ratio_percent / 100.0
 
 
+#: Raised when the detector can answer differently for the same envelope and settings, so that a stored result says
+#: which detector gave it (library.services.upload_history).
+DETECTOR_VERSION = 1
+
+
+def scan_envelope(load_result, verdict, settings):
+    """(candidates, mono corrected) for one loaded envelope: the mono correction its verdict calls for, the cheap test
+    and, only for what passes it, the detector. ``load_result`` is corrected in place."""
+    corrected = _correct_mono(load_result, verdict)
+    if not can_contain_gap(
+        load_result.times_array, load_result.db_array,
+        silence_threshold_db=settings.silence_threshold_db,
+        min_silence_seconds=settings.min_silence_seconds,
+        min_position_seconds=settings.min_position_seconds,
+    ):
+        return [], corrected
+    return detect_hidden_track_candidates(
+        load_result.times, load_result.envelope_db,
+        silence_threshold_db=settings.silence_threshold_db,
+        min_silence_seconds=settings.min_silence_seconds,
+        resumed_audio_threshold_db=settings.resumed_audio_threshold_db,
+        min_resumed_audio_seconds=settings.min_resumed_audio_seconds,
+        required_active_ratio=settings.required_active_ratio,
+        min_position_seconds=settings.min_position_seconds,
+    ), corrected
+
+
 # Bounded iteration chunk size -- .iterator(chunk_size=...) so a scan
 # across the whole library never materializes the full queryset (or
 # its waveform JSON) in memory at once. Independent of DB page size
@@ -819,23 +851,7 @@ def _process_track_rows(rows, settings):
 
         verdict = _verdict(track, load_result)
         try:
-            corrected = _correct_mono(load_result, verdict)
-            candidates = []
-            if can_contain_gap(
-                load_result.times_array, load_result.db_array,
-                silence_threshold_db=settings.silence_threshold_db,
-                min_silence_seconds=settings.min_silence_seconds,
-                min_position_seconds=settings.min_position_seconds,
-            ):
-                candidates = detect_hidden_track_candidates(
-                    load_result.times, load_result.envelope_db,
-                    silence_threshold_db=settings.silence_threshold_db,
-                    min_silence_seconds=settings.min_silence_seconds,
-                    resumed_audio_threshold_db=settings.resumed_audio_threshold_db,
-                    min_resumed_audio_seconds=settings.min_resumed_audio_seconds,
-                    required_active_ratio=settings.required_active_ratio,
-                    min_position_seconds=settings.min_position_seconds,
-                )
+            candidates, corrected = scan_envelope(load_result, verdict, settings)
         except Exception as exc:
             # Defense in depth against any per-track oddity the loader
             # itself didn't already categorize -- never let one track

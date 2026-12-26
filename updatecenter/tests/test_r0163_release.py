@@ -62,7 +62,8 @@ LATER_MIGRATIONS = (("library", "0109_mediapublicationreceipt"), ("library", "01
                     ("rbds", "0017_alter_rbdsmessage_source_type"))
 # Apps whose current leaf is a later release's migration are held at their state before it.
 LATER_BASELINE_MIGRATIONS = (("weather", "0009_weatherconfig_alert_sound_trigger_events_and_more"),
-                             ("rbds", "0016_rename_dynamic_ps_mode_4"))
+                             ("rbds", "0016_rename_dynamic_ps_mode_4"),
+                    ("library", "0119_upload_history"))
 LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)
 RESTARTS = ("isadoraair-gunicorn", "isadoraair-engine", "isadoraair-encoders")
 RECORDER = "isadoraair-manual-aircheck.service"

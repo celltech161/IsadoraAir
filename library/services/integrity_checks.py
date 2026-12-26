@@ -89,6 +89,13 @@ def request_after_failure(job) -> None:
     _ask(job.track_id, automatic=True, priority=OPERATOR if job.origin == job.Origin.OPERATOR else AUTOMATIC)
 
 
+def request_for_import(track_id) -> None:
+    """A newly imported file whose own structure says that audio may be missing, although it decodes (Media Upload
+    History): look at it once, like after a failure, behind all waiting analysis."""
+    with transaction.atomic():
+        _ask(track_id, priority=AUTOMATIC, automatic=True)
+
+
 def record(track_id, report, began) -> bool:
     """Keep the answer an analysis already has (range_analysis) as the Track's check, instead of asking for it again.
     ``began``: when that analysis started. An operator's request that waits or runs is left to be answered by its own

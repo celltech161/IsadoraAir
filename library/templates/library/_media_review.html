@@ -66,7 +66,8 @@ function mrCookie(name) {
 }
 
 // options: onData(data) after every answer, onDecision(data) after a recorded decision, showIntegrity (Track Detail shows it itself),
-// page (Track Detail: the page around the panel follows the checks and shows Ready to Air)
+// page (Track Detail: the page around the panel follows the checks and shows Ready to Air), player: false where the page has
+// its own preview player (Media Upload History)
 class MediaReviewPanel {
   constructor(root, trackId, options = {}) {
     this.root = root; this.id = trackId; this.options = options; this.generation = 0; this.timer = null; this.data = null;
@@ -164,6 +165,7 @@ class MediaReviewPanel {
   }
   showListen(before) {
     const d = this.data;
+    if (this.options.player === false) return;
     if (before && before.audio_revision === d.audio_revision) return;       // never interrupts the same file
     if (this.audio) this.audio.pause();
     this.audio = null;

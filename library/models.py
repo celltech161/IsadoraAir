@@ -1845,6 +1845,13 @@ class UploadConfig(models.Model):
                    "above that nginx value has no effect, since nginx "
                    "rejects the request before Django ever sees it.",
     )
+    hidden_track_detection = models.BooleanField(
+        default=True,
+        verbose_name="Detect hidden tracks in new imports",
+        help_text="After a newly imported Track has been analyzed, look in its analysis for a long quiet gap followed by "
+                  "more audio, and list it in Reports > Media Upload History. It is a note for the operator only: nothing "
+                  "is held, rejected or changed. Applies to Tracks analyzed after saving.",
+    )
 
     class Meta:
         verbose_name = "Upload Configuration"
@@ -3804,3 +3811,123 @@ class MediaRemediation(models.Model):
 
     def __str__(self):
         return f"{self.get_kind_display()} of Track {self.track_id}: {self.state}"
+
+
+class UploadSession(models.Model):
+    """One operator's import of new Library audio, however many requests it took (docs/MEDIA_UPLOAD_HISTORY.md). Written only
+    by ``library.services.upload_history``. A record for people: nothing schedules, plays, holds or approves by it, and
+    deleting it deletes no Track, file, play or decision."""
+
+    class Source(models.TextChoices):
+        BROWSER = "browser", "Browser upload"
+        CD_RIP = "cd_rip", "CD rip"
+        COMMAND = "command", "Command-line import"
+
+    key = models.UUIDField(unique=True, default=uuid.uuid4, editable=False,
+                           help_text="Names the session to the page that uploads into it.")
+    source = models.CharField(max_length=8, choices=Source.choices)
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    uploaded_by_name = models.CharField(max_length=150, blank=True)
+    created_at = models.DateTimeField()
+    last_activity_at = models.DateTimeField()
+    closed_at = models.DateTimeField(null=True, blank=True,
+                                     help_text="When every file was accounted for, or the upload was given up.")
+    note = models.CharField(max_length=500, blank=True, help_text="Why the upload stopped early.")
+    selected_count = models.PositiveIntegerField(default=0)
+    cd_rip_job_id = models.PositiveBigIntegerField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = "Media upload session"
+        indexes = [models.Index(fields=["-created_at"], name="upload_session_created"),
+                   models.Index(fields=["cd_rip_job_id"], name="upload_session_cd_job")]
+
+    def __str__(self):
+        return f"Upload {self.pk} by {self.uploaded_by_name or 'unknown'}"
+
+
+class UploadItem(models.Model):
+    """One submitted file of an ``UploadSession``: what was submitted, what came of the import, and compact summaries of what
+    is known about its Track, so that a report never reads audio or waveform files.
+
+    ``original_*`` is written once, when the first qualification is complete, and never rewritten. ``condition``, ``codes``
+    and ``hidden_*`` describe the Track's file as the background analyzer last saw it. Operator decisions, repairs, Ready
+    to Air and deletion are not copied: a report reads them from where they are kept.
+
+    The Track reference has no database constraint and no cascade: a deleted Track stays identifiable here."""
+
+    class Result(models.TextChoices):
+        PENDING = "pending", "Waiting for the file"
+        IMPORTED = "imported", "Imported"
+        REJECTED = "rejected", "Rejected"
+        FAILED = "failed", "Failed"
+        NOT_RECEIVED = "not_received", "Not uploaded"
+
+    class Analysis(models.TextChoices):
+        PENDING = "pending", "Pending"
+        COMPLETE = "complete", "Complete"
+        FAILED = "failed", "Failed"
+
+    class Condition(models.TextChoices):
+        EXCELLENT = "excellent", "Excellent"
+        NEEDS_REVIEW = "needs_review", "Needs Review"
+        DAMAGED = "damaged", "Damaged"
+        UNKNOWN = "unknown", "Unknown"
+        ANALYZING = "analyzing", "Analyzing"
+
+    class Hidden(models.TextChoices):
+        PENDING = "pending", "Pending"
+        NONE = "none", "None found"
+        FOUND = "found", "Hidden track found"
+        DISABLED = "disabled", "Detection switched off"
+        UNAVAILABLE = "unavailable", "Not available"
+        FAILED = "failed", "Detection failed"
+
+    session = models.ForeignKey(UploadSession, on_delete=models.CASCADE, related_name="items")
+    position = models.PositiveIntegerField()
+    created_at = models.DateTimeField()
+    original_filename = models.CharField(max_length=500)
+    size_bytes = models.PositiveBigIntegerField(null=True, blank=True)
+    sha256 = models.CharField(max_length=64, blank=True)
+    result = models.CharField(max_length=12, choices=Result.choices, default=Result.PENDING)
+    message = models.CharField(max_length=500, blank=True)
+    imported_at = models.DateTimeField(null=True, blank=True)
+
+    track = models.ForeignKey(Track, null=True, blank=True, on_delete=models.DO_NOTHING, db_constraint=False,
+                              related_name="upload_items")
+    # As imported.
+    title = models.CharField(max_length=255, blank=True)
+    artist_name = models.CharField(max_length=255, blank=True)
+    album_title = models.CharField(max_length=255, blank=True)
+    genre_name = models.CharField(max_length=255, blank=True)
+    year = models.PositiveIntegerField(null=True, blank=True)
+    category_code = models.CharField(max_length=100, blank=True)
+    format = models.CharField(max_length=20, blank=True)
+    duration_seconds = models.FloatField(null=True, blank=True)
+    duplicate_of = models.PositiveBigIntegerField(null=True, blank=True, help_text="A Track with the very same file content.")
+
+    # As the background analyzer last saw it.
+    analysis = models.CharField(max_length=8, choices=Analysis.choices, blank=True)
+    analysis_outcome = models.CharField(max_length=20, blank=True)
+    condition = models.CharField(max_length=12, choices=Condition.choices, blank=True)
+    codes = ArrayField(models.CharField(max_length=24), blank=True, default=list)
+    summary = models.CharField(max_length=300, blank=True)
+    checked_at = models.DateTimeField(null=True, blank=True)
+    hidden_state = models.CharField(max_length=12, choices=Hidden.choices, blank=True)
+    hidden = models.JSONField(default=dict, blank=True)
+
+    # As the first complete qualification found it.
+    qualified_at = models.DateTimeField(null=True, blank=True)
+    original_condition = models.CharField(max_length=12, choices=Condition.choices, blank=True)
+    original_codes = ArrayField(models.CharField(max_length=24), blank=True, default=list)
+    original_summary = models.CharField(max_length=300, blank=True)
+    original_hidden_state = models.CharField(max_length=12, choices=Hidden.choices, blank=True)
+
+    class Meta:
+        verbose_name = "Media upload file"
+        constraints = [models.UniqueConstraint(fields=["session", "position"], name="upload_item_one_per_position")]
+        indexes = [models.Index(fields=["-created_at", "-id"], name="upload_item_created"),
+                   models.Index(fields=["condition"], name="upload_item_condition"),
+                   models.Index(fields=["sha256"], name="upload_item_sha256")]
+
+    def __str__(self):
+        return f"{self.original_filename}: {self.result}"

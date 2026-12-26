@@ -17,7 +17,7 @@ from django.utils import timezone
 from library.models import Album, Artist, CDRipConfig, CDRipJob, Genre, Track
 
 
-from library.services import analysis_jobs
+from library.services import analysis_jobs, upload_history
 # Filesystem-unsafe on Linux or Windows. Everything else -- spaces,
 # apostrophes, parentheses, brackets, hyphens, ampersands -- passes
 # through so browsing the folder in a file manager reads naturally.
@@ -124,6 +124,7 @@ class Command(BaseCommand):
             job.error_message = f"{type(exc).__name__}: {exc}"
             job.finished_at = timezone.now()
             job.save(update_fields=["state", "error_message", "finished_at"])
+            upload_history.cd_rip_ended(job.pk, "The rip failed before this track was imported.")
             raise
 
     def _run(self, job):
@@ -332,6 +333,7 @@ class Command(BaseCommand):
                 # bucket the frontend surfaces.
                 ready2air=False,
             )
+            upload_history.cd_rip_track(job.pk, position, track)
             job.created_track_ids.append(track.id)
             if i < len(verdicts):
                 job.accurate_rip_matches.append(verdicts[i])
@@ -350,4 +352,5 @@ class Command(BaseCommand):
         job.status_message = f"Ripped {len(flacs)} tracks."
         job.finished_at = timezone.now()
         job.save(update_fields=["state", "status_message", "finished_at"])
+        upload_history.cd_rip_ended(job.pk)
         analysis_jobs.wake()

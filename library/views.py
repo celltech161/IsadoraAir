@@ -1,8 +1,10 @@
 import hashlib
 import json
+import logging
 import os
 import re
 import time as time_mod
+import uuid
 from datetime import date as date_type, time
 from itertools import islice
 from pathlib import Path
@@ -33,9 +35,9 @@ from isadoraair.engine_commands import EngineCommandError, enqueue_engine_comman
 from .models import (
     Artist, Album, Category, CategoryKind, Genre, Holiday, LogItem, Playlist,
     PlaylistItem, PlaylistLog, Rotation, RotationSlot, ScheduleBlock,
-    ScheduleProfile, ScheduleProfileState, Track, validate_category_storage_component,
+    ScheduleProfile, ScheduleProfileState, Track, UploadItem, validate_category_storage_component,
 )
-from .services import media_holds
+from .services import media_holds, upload_history
 from .services.log_builder import (
     LOCK_CONTENDED, _build_from_playlist, build_hour_log_for_admin, get_active_schedule_profile,
     preview_hour_log,
@@ -55,6 +57,8 @@ from .services.schedule_profiles import (
     create_profile, delete_profile, edit_profile, restore_profile,
     set_default_profile,
 )
+
+logger = logging.getLogger(__name__)
 
 # _read_engine_state (not the whole module) -- webrequests.services
 # already defines the one shared "is the running engine's state fresh
@@ -1818,8 +1822,9 @@ def library_reconciliation_page(request):
     from library.services import media_review
     return render(request, "library/reconciliation.html", {
         "finding_types": reconciliation.TYPES, "review_states": media_review.STATES, "review_sorts": media_review.SORTS,
-        "review_findings": [(code, f"{label}: {text}") for code, (label, text, _tone, _adverse) in
-                            media_review.FINDINGS.items() if code != "flac_mismatch"],
+        "review_findings": [(media_review.CONFIRMED, "Confirmed damaged (any of the damage findings)")]
+        + [(code, f"{label}: {text}") for code, (label, text, _tone, _adverse) in media_review.FINDINGS.items()
+           if code != "flac_mismatch"],
         "categories": Category.objects.order_by("code").values("id", "code", "name"),
         "formats": sorted(_AUDIO_CONTENT_TYPES)})
 
@@ -1835,7 +1840,7 @@ def api_media_review_list(request):
     get = request.GET.get
     state, finding, sort = get("state") or media_review.NEEDS_REVIEW, get("finding") or "", get("sort") or "next_air"
     category, page, ready = get("category") or "", get("page") or "1", get("ready") or ""
-    listed = {*media_review.FINDINGS, "not_inspected"} - {"flac_mismatch", "range"}
+    listed = {*media_review.FINDINGS, "not_inspected", media_review.CONFIRMED} - {"flac_mismatch", "range"}
     if state not in media_review.STATES or sort not in media_review.SORTS or finding and finding not in listed \
             or ready not in ("", "yes", "no") or not page.isdecimal() or len(page) > 9 \
             or category and (not category.isdecimal() or len(category) > 9):
@@ -5120,6 +5125,7 @@ def library_import_page(request):
     return render(request, "library/import.html", {
         "categories": categories,
         "max_batch_size_mb": upload_cfg.max_batch_size_mb,
+        "can_view_upload_history": _reports_permission_check(request) is None,
     })
 
 
@@ -5194,6 +5200,14 @@ def api_library_upload(request):
     if not uploaded_files:
         return JsonResponse({"error": "No files uploaded"}, status=400)
 
+    # Media Upload History (r0189): the page lists every selected file first and names each file of a batch by its
+    # place in that list. A request without that (an older open page, a script) is its own upload of just these files.
+    try:
+        session, positions = _upload_entries(request, uploaded_files)
+    except upload_history.Refused as exc:
+        return JsonResponse({"error": str(exc)}, status=exc.status)
+    upload_history.activity(session)
+
     # Checked before any file is written to disk -- all files in one
     # drag-and-drop/browse action count as a single batch, not per-track
     # (nginx's own client_max_body_size ceiling works the same way; this
@@ -5202,119 +5216,241 @@ def api_library_upload(request):
     max_batch_bytes = upload_cfg.max_batch_size_mb * 1024 * 1024
     total_bytes = sum(f.size for f in uploaded_files)
     if total_bytes > max_batch_bytes:
-        return JsonResponse({
-            "error": f"Batch too large: {total_bytes / (1024 * 1024):.1f}MB "
+        too_large = (f"Batch too large: {total_bytes / (1024 * 1024):.1f}MB "
                      f"exceeds the {upload_cfg.max_batch_size_mb}MB limit "
-                     f"(Config > Upload Configuration in admin).",
-        }, status=413)
+                     f"(Config > Upload Configuration in admin).")
+        upload_history.fail_unsent(session, positions, UploadItem.Result.FAILED, too_large)
+        upload_history.settle(session)
+        return JsonResponse({"error": too_large}, status=413)
 
     library_root = Path(getattr(django_settings, "LIBRARY_ROOT", "/srv/isadoraair/music"))
     dest_dir = library_root / category.code
     dest_dir.mkdir(parents=True, exist_ok=True)
 
     results = []
-    for uploaded in uploaded_files:
-        # get_valid_filename strips path separators and anything else
-        # unsafe for a filesystem name -- the client-supplied name is
-        # untrusted input, this is the only thing standing between it and
-        # a path-traversal attempt.
-        safe_name = get_valid_filename(uploaded.name)
-        ext = Path(safe_name).suffix.lower()
-        if ext not in SUPPORTED_EXT:
-            results.append({"filename": uploaded.name, "ok": False, "error": f"Unsupported file type: {ext or '(none)'}"})
-            continue
-
-        dest_path = _unique_destination(dest_dir, safe_name)
+    for position, uploaded in zip(positions, uploaded_files):
+        written = []
         try:
-            with open(dest_path, "wb") as f:
-                for chunk in uploaded.chunks():
-                    f.write(chunk)
-        except OSError as exc:
-            results.append({"filename": uploaded.name, "ok": False, "error": f"Failed to write file: {exc}"})
-            continue
+            # One transaction per file: the Track and its history entry exist together or not at all, and a repeated
+            # request waits for the first one and then finds its answer.
+            with transaction.atomic():
+                item = upload_history.lock_item(session, position, uploaded.name)
+                results.append(_import_upload(request, uploaded, item, category, dest_dir, written))
+        except upload_history.Refused as exc:
+            results.append({"filename": uploaded.name, "ok": False, "error": str(exc)})
+        except Exception as exc:                 # one file's fault neither ends the batch nor loses its record
+            logger.exception("Upload of %r failed", uploaded.name)
+            for path in written:
+                if not Track.objects.filter(filepath=str(path)).exists():
+                    path.unlink(missing_ok=True)
+            message = f"Import failed: {type(exc).__name__}"
+            upload_history.fail_unsent(session, [position], UploadItem.Result.FAILED, message)
+            results.append({"filename": uploaded.name, "ok": False, "error": message})
+    upload_history.settle(session)
 
-        tags, info = parse_tags(dest_path)
-
-        def clean(val):
-            return val.replace("\x00", "").strip() if val else val
-
-        # Fallback metadata comes from the ORIGINAL client filename
-        # (uploaded.name), not dest_path.stem -- dest_path went through
-        # get_valid_filename() for on-disk safety, which replaces
-        # spaces with underscores; using it as a metadata fallback
-        # would land literal underscores in the DB (e.g.
-        # "Pink_Floyd_-_Time" instead of "Pink Floyd" / "Time"). The
-        # saved file's actual name is unaffected either way -- this
-        # only changes what fills the title/artist fields when tags
-        # are missing.
-        title, artist_name = resolve_fallback_metadata(
-            Path(uploaded.name).stem, clean(tags.get("title")), clean(tags.get("artist")),
-        )
-        album_title = clean(tags.get("album")) or ""
-        album_artist_name = clean(tags.get("album_artist")) or ""
-        genre_name = clean(tags.get("genre")) or ""
-
-        artist_obj, _ = Artist.get_or_create_ci(artist_name)
-
-        album_obj = None
-        if album_title:
-            album_obj, _ = Album.objects.get_or_create(
-                title=album_title, album_artist=album_artist_name,
-                defaults={"year": tags.get("year")},
-            )
-
-        genre_obj = None
-        if genre_name:
-            genre_obj, _ = Genre.objects.get_or_create(name=genre_name)
-
-        track = Track.objects.create(
-            filepath=str(dest_path),
-            filename=dest_path.name,
-            format=ext.lstrip("."),
-            title=title,
-            artist=artist_obj,
-            album=album_obj,
-            genre=genre_obj,
-            year=tags.get("year"),
-            track_number=tags.get("track_number"),
-            disc_number=tags.get("disc_number"),
-            duration_seconds=info.get("duration_seconds"),
-            sample_rate=info.get("sample_rate"),
-            channels=info.get("channels"),
-            bit_depth=info.get("bit_depth"),
-            category=category,
-            uploaded_by=request.user if request.user.is_authenticated else None,
-        )
-
-        # Analysis (waveform + cue points, now a mono AND a stereo ffmpeg
-        # decode pass per track) deliberately does NOT run inline here
-        # anymore -- a big batch's cumulative analysis time was blowing
-        # past gunicorn's default 30s worker timeout, killing the upload
-        # request outright (files already written/tracks already created
-        # survive since there's no wrapping transaction, but the response
-        # never comes back and remaining files in the batch never get
-        # processed). A freshly-created Track naturally has
-        # next_start_seconds=None, which is exactly what the
-        # isadoraair-analyze.timer's periodic `analyze_tracks` run (no
-        # --force) already selects on -- no new flag or field needed; the
-        # wake below only makes that pass start now.
-        results.append({
-            "filename": uploaded.name,
-            "ok": True,
-            "track_id": track.id,
-            "title": track.title,
-            "artist": artist_obj.name,
-            "saved_as": dest_path.name,
-            "analyzed": False,
-        })
-
-    if any(result.get("ok") for result in results):
+    fresh = [result for result in results if not result.pop("repeated", False)]
+    if any(result.get("ok") for result in fresh):
         from library.services import analysis_jobs
         analysis_jobs.wake()
-    if is_contributor:
-        _notify_contributor_upload(request.user, category, results)
+    if is_contributor and fresh:
+        _notify_contributor_upload(request.user, category, fresh)
 
-    return JsonResponse({"results": results})
+    return JsonResponse({"results": results, "upload_session": str(session.key)})
+
+
+def _upload_entries(request, uploaded_files):
+    """(session, place of each file in its list)."""
+    key = request.POST.get("upload_session")
+    if not key:
+        session = upload_history.register(request.user, [(f.name, f.size) for f in uploaded_files])
+        return session, list(range(len(uploaded_files)))
+    session = upload_history.session_of(key, request.user)
+    try:
+        positions = [int(value) for value in request.POST.getlist("positions")]
+    except ValueError:
+        positions = []
+    if len(positions) != len(uploaded_files) or len(set(positions)) != len(positions) or any(p < 0 for p in positions):
+        raise upload_history.Refused("The files do not match the list this upload was started with.", 409)
+    return session, positions
+
+
+def _import_upload(request, uploaded, item, category, dest_dir, written):
+    """Import one file and record what came of it. ``written`` receives the file this creates, so that a failure after
+    it can take it away again. The result is what the upload page is told."""
+    from django.utils.text import get_valid_filename
+
+    from library.management.commands.import_songs import SUPPORTED_EXT, parse_tags
+
+    if item.result == UploadItem.Result.IMPORTED:            # this file was already taken from an earlier request
+        return {"filename": uploaded.name, "ok": True, "track_id": item.track_id, "title": item.title,
+                "artist": item.artist_name, "saved_as": "", "analyzed": False, "repeated": True}
+
+    def refused(result, message):
+        upload_history.not_imported(item, result, message)
+        return {"filename": uploaded.name, "ok": False, "error": message}
+
+    # get_valid_filename strips path separators and anything else
+    # unsafe for a filesystem name -- the client-supplied name is
+    # untrusted input, this is the only thing standing between it and
+    # a path-traversal attempt.
+    safe_name = get_valid_filename(uploaded.name)
+    ext = Path(safe_name).suffix.lower()
+    if ext not in SUPPORTED_EXT:
+        return refused(UploadItem.Result.REJECTED, f"Unsupported file type: {ext or '(none)'}")
+
+    digest, size = hashlib.sha256(), 0
+    try:
+        while True:
+            dest_path = _unique_destination(dest_dir, safe_name)
+            try:
+                f = open(dest_path, "xb")        # another upload of the same name may have taken it just now
+            except FileExistsError:
+                continue
+            written.append(dest_path)
+            with f:
+                for chunk in uploaded.chunks():
+                    digest.update(chunk)
+                    size += len(chunk)
+                    f.write(chunk)
+            break
+    except OSError as exc:
+        for path in written:
+            path.unlink(missing_ok=True)
+        return refused(UploadItem.Result.FAILED, f"Failed to write file: {exc}")
+
+    tags, info = parse_tags(dest_path)
+
+    def clean(val):
+        return val.replace("\x00", "").strip() if val else val
+
+    # Fallback metadata comes from the ORIGINAL client filename
+    # (uploaded.name), not dest_path.stem -- dest_path went through
+    # get_valid_filename() for on-disk safety, which replaces
+    # spaces with underscores; using it as a metadata fallback
+    # would land literal underscores in the DB (e.g.
+    # "Pink_Floyd_-_Time" instead of "Pink Floyd" / "Time"). The
+    # saved file's actual name is unaffected either way -- this
+    # only changes what fills the title/artist fields when tags
+    # are missing.
+    title, artist_name = resolve_fallback_metadata(
+        Path(uploaded.name).stem, clean(tags.get("title")), clean(tags.get("artist")),
+    )
+    album_title = clean(tags.get("album")) or ""
+    album_artist_name = clean(tags.get("album_artist")) or ""
+    genre_name = clean(tags.get("genre")) or ""
+
+    artist_obj, _ = Artist.get_or_create_ci(artist_name)
+
+    album_obj = None
+    if album_title:
+        album_obj, _ = Album.objects.get_or_create(
+            title=album_title, album_artist=album_artist_name,
+            defaults={"year": tags.get("year")},
+        )
+
+    genre_obj = None
+    if genre_name:
+        genre_obj, _ = Genre.objects.get_or_create(name=genre_name)
+
+    sha256 = digest.hexdigest()
+    duplicate_of = upload_history.existing_copy(sha256, item) or _same_as_namesake(dest_dir / safe_name, dest_path,
+                                                                                   sha256, size)
+    track = Track.objects.create(
+        filepath=str(dest_path),
+        filename=dest_path.name,
+        format=ext.lstrip("."),
+        title=title,
+        artist=artist_obj,
+        album=album_obj,
+        genre=genre_obj,
+        year=tags.get("year"),
+        track_number=tags.get("track_number"),
+        disc_number=tags.get("disc_number"),
+        duration_seconds=info.get("duration_seconds"),
+        sample_rate=info.get("sample_rate"),
+        channels=info.get("channels"),
+        bit_depth=info.get("bit_depth"),
+        category=category,
+        uploaded_by=request.user if request.user.is_authenticated else None,
+    )
+    upload_history.imported(item, track, sha256=sha256, size=size, duplicate_of=duplicate_of)
+
+    # Analysis (waveform + cue points, now a mono AND a stereo ffmpeg
+    # decode pass per track) deliberately does NOT run inline here
+    # anymore -- a big batch's cumulative analysis time was blowing
+    # past gunicorn's default 30s worker timeout, killing the upload
+    # request outright (files already written/tracks already created
+    # survive since there's no wrapping transaction, but the response
+    # never comes back and remaining files in the batch never get
+    # processed). A freshly-created Track naturally has
+    # next_start_seconds=None, which is exactly what the
+    # isadoraair-analyze.timer's periodic `analyze_tracks` run (no
+    # --force) already selects on -- no new flag or field needed; the
+    # wake below only makes that pass start now.
+    return {
+        "filename": uploaded.name,
+        "ok": True,
+        "track_id": track.id,
+        "title": track.title,
+        "artist": artist_obj.name,
+        "saved_as": dest_path.name,
+        "analyzed": False,
+    }
+
+
+def _same_as_namesake(namesake, saved, sha256, size):
+    """The Track of the file whose name this upload had to make way for, if the two hold the very same bytes. Reads
+    that one file, and only when the sizes agree."""
+    if namesake == saved:
+        return None
+    try:
+        if namesake.stat().st_size != size:
+            return None
+        with open(namesake, "rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() != sha256:
+                return None
+    except OSError:
+        return None
+    return Track.objects.filter(filepath=str(namesake)).values_list("pk", flat=True).first()
+
+
+@require_http_methods(["POST"])
+def api_library_upload_session(request):
+    """List every selected file before the first one is sent (r0189). Creates no Track and writes no file."""
+    result = authorize(request.user, "library.upload")
+    if not result:
+        return forbidden_response(result, user=request.user, capability_slug="library.upload")
+    try:
+        data = json.loads(request.body or b"{}")
+        files = [(str(entry["name"]), int(entry["size"]) if entry.get("size") is not None else None)
+                 for entry in data["files"]]
+        key = uuid.UUID(str(data["key"]))
+        if not files or any(size is not None and not 0 <= size < 2 ** 62 for _, size in files):
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        return JsonResponse({"error": "A list of files is required."}, status=400)
+    try:
+        session = upload_history.register(request.user, files, key=key)
+    except upload_history.Refused as exc:
+        return JsonResponse({"error": str(exc)}, status=exc.status)
+    return JsonResponse({"upload_session": str(session.key)})
+
+
+@require_http_methods(["POST"])
+def api_library_upload_session_stop(request, key):
+    """The page gave up: whatever has not arrived is recorded as not uploaded."""
+    result = authorize(request.user, "library.upload")
+    if not result:
+        return forbidden_response(result, user=request.user, capability_slug="library.upload")
+    try:
+        session = upload_history.session_of(key, request.user)
+        data = json.loads(request.body or b"{}")
+        reason = str(data.get("reason") or "")
+    except upload_history.Refused as exc:
+        return JsonResponse({"error": str(exc)}, status=exc.status)
+    except (ValueError, AttributeError):
+        return JsonResponse({"error": "Invalid request."}, status=400)
+    return JsonResponse({"not_uploaded": upload_history.give_up(session, reason)})
 
 
 def _notify_contributor_upload(user, category, results):
@@ -5448,6 +5584,7 @@ def api_cd_rip_start(request):
     )
     job.staging_dir = str(staging_root / f"job-{job.id}")
     job.save(update_fields=["staging_dir"])
+    upload_history.cd_rip_started(job, request.user)
 
     try:
         pid = spawn_rip_child(job.id)
@@ -5456,6 +5593,7 @@ def api_cd_rip_start(request):
         job.error_message = f"Failed to spawn rip child: {exc}"
         job.finished_at = timezone.now()
         job.save()
+        upload_history.cd_rip_ended(job.pk, "The rip could not be started.")
         return JsonResponse({"error": str(exc)}, status=500)
 
     return JsonResponse({"ok": True, "job_id": job.id, "pid": pid})
@@ -5513,6 +5651,7 @@ def api_cd_rip_cancel(request):
     job.status_message = "Cancelled by operator."
     job.finished_at = timezone.now()
     job.save(update_fields=["state", "status_message", "finished_at"])
+    upload_history.cd_rip_ended(job.pk, "Cancelled by operator.")
     return JsonResponse({"ok": True})
 
 

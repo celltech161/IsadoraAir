@@ -21,7 +21,7 @@ class ImportPageBrowserTests(ReviewBrowser):
         self.page = self.open("/library/import/")
         self.page.select_option("#impCategory", str(self.category.pk))
         self.requests = []
-        self.page.on("request", lambda r: self.requests.append(r) if r.method == "POST" and "/library/upload/" in r.url else None)
+        self.page.on("request", lambda r: self.requests.append(r) if r.method == "POST" and r.url.endswith("/api/library/upload/") else None)
 
     def files(self, count, start=0):
         return [{"name": f"song {n:03}.wav", "mimeType": "audio/wav", "buffer": self.sound} for n in range(start, start + count)]

@@ -7,9 +7,10 @@ import time
 from django.db import DatabaseError, ProgrammingError, connection
 from django.utils import timezone
 
-from library.models import AnalysisConfig, MediaRemediation, RecurringDelivery, Track, TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck
+from library.models import (AnalysisConfig, MediaRemediation, RecurringDelivery, Track, TrackAnalysisJob, TrackIntegrityCheck,
+                            TrackPlaybackCheck, UploadItem)
 from library.services import (analysis_jobs as jobs, audio_identity, cue_out, deliveries, integrity_checks, media_publication, media_remediation,
-                              playback_checks)
+                              playback_checks, upload_history)
 
 LOCK = (0x414E4C5A, 1)                                   # "ANLZ"; a PostgreSQL session advisory lock
 #: After this the worker hands over to a new process, which runs the code installed by then.
@@ -22,8 +23,8 @@ def run(*, stdout, limit=0) -> None:
     jobs.consume_wake()
     media_publication.recover_all()
     try:
-        ready = {m._meta.db_table for m in (TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck, MediaRemediation, RecurringDelivery)} <= set(
-            connection.introspection.table_names())
+        ready = {m._meta.db_table for m in (TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck, MediaRemediation, RecurringDelivery,
+                                            UploadItem)} <= set(connection.introspection.table_names())
     except DatabaseError:
         ready = False
     if not ready:
@@ -47,6 +48,7 @@ class _Worker:
         self.names = None                                # the shared artist names, loaded for the first Track
         self.analyzed = self.skipped = self.settled = 0
         self.failed = []
+        self.payload = None                              # the waveform the last job installed, if it did
 
     def drain(self):
         started = time.monotonic()
@@ -57,6 +59,7 @@ class _Worker:
         deliveries.tidy()
         jobs.intake()
         jobs.sweep()
+        self.qualify_uploads()
         self.stdout.write(f"Found {jobs.due().count()} tracks to analyze.")
         try:
             while True:
@@ -75,19 +78,29 @@ class _Worker:
                     break
                 # Only operators ask for these two, and they wait for the answer.
                 if media_remediation.run_next() or playback_checks.run_next():
+                    self.qualify_uploads()
                     continue
                 # An operator's check goes before background analysis; one after a failure waits for all of it.
                 if integrity_checks.run_next(jobs.due().order_by("priority").values_list("priority", flat=True).first()):
+                    self.qualify_uploads()
                     continue
                 job = jobs.claim()
                 if job is None:
                     break
                 self.one(job)
+                # Media Upload History: from the envelope just written, while it is still here.
+                payload, self.payload = self.payload, None
+                upload_history.qualify_safely(job.track_id, payload)
+            self.qualify_uploads()
         finally:
             if len(self.failed) > MAX_SINGLE_REPORTS:
                 jobs.report_many(self.failed[MAX_SINGLE_REPORTS:])
         self.stdout.write(f"\nDone. Analyzed: {self.analyzed}, skipped: {self.skipped}"
                           + (f", already up to date: {self.settled}" if self.settled else ""))
+
+    def qualify_uploads(self):
+        """What happened to other imported Tracks meanwhile: a check an operator asked for, a failure on air."""
+        upload_history.reconcile_safely()
 
     def report(self, job):
         self.failed.append(job)
@@ -140,6 +153,7 @@ class _Worker:
             return
         # Before the job is finished: a failure asks for a check only if there is no answer about this file yet.
         integrity_checks.record(track.pk, getattr(outcome, "integrity_report", None), began)
+        self.payload = getattr(getattr(outcome, "promotion", None), "payload", None)
         source = getattr(outcome, "source", None) or source
         config["backend"] = getattr(outcome, "backend", "") or config["backend"]
         after = Track.objects.filter(pk=track.pk).first()

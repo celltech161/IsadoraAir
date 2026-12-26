@@ -1,0 +1,194 @@
+{# Bulk Hold / Delete of damaged Tracks (docs/MEDIA_UPLOAD_HISTORY.md), shared by Media Review and Media Upload History. #}
+<style>
+  .br-bar { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-bottom: 0.5rem; font-size: 0.8rem; }
+  .br-btn { background: var(--bg-dark); border: 1px solid var(--border-subtle); border-radius: 6px; color: var(--text-main);
+    padding: 0.35rem 0.7rem; font-size: 0.78rem; cursor: pointer; font-family: inherit; }
+  .br-btn:hover { border-color: var(--accent); }
+  .br-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .br-btn.danger { color: var(--danger); }
+  .br-box { border: 1px solid var(--accent); border-radius: 8px; padding: 0.7rem 0.9rem; margin-bottom: 0.7rem; font-size: 0.82rem;
+    overflow-wrap: anywhere; }
+  .br-box ul { margin: 0.3rem 0 0.3rem 1.2rem; max-height: 14rem; overflow: auto; }
+  .br-box input[type=text], .br-box select { background: var(--bg-dark); border: 1px solid var(--border-subtle); border-radius: 6px;
+    color: var(--text-main); padding: 0.35rem 0.5rem; font-size: 0.8rem; max-width: 100%; }
+  .br-muted { color: var(--text-muted); }
+  .br-error { color: var(--danger); }
+</style>
+<script>
+// options: ids() the ticked Tracks, filters() -> {review_filters: ...} or {upload_filters: ...}, done() after an action.
+// Everything shown comes from the server and is only ever inserted with textContent.
+class BulkRemediation {
+  constructor(root, options) {
+    this.root = root; this.options = options; this.all = null; this.busy = false; this.stop = false;
+    this.bar = this.el('div', null, 'br-bar');
+    this.box = this.el('div');
+    root.replaceChildren(this.bar, this.box);
+    this.render();
+  }
+  el(tag, text, cls) {
+    const node = document.createElement(tag);
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    if (cls) node.className = cls;
+    return node;
+  }
+  button(text, run, cls) {
+    const b = this.el('button', text, 'br-btn' + (cls ? ' ' + cls : ''));
+    b.type = 'button';
+    b.addEventListener('click', () => run(b));
+    return b;
+  }
+  selected() { return this.all || this.options.ids(); }
+  // Call when the ticked boxes or the filters change: a selection of "all matching" is for the filters it was made with.
+  changed() {
+    if (this.busy) return;
+    this.all = null;
+    // A preview is for the selection it was made with; what was done stays until the operator closes it.
+    if (!this.box.querySelector('[data-outcome]')) this.box.replaceChildren();
+    this.render();
+  }
+  render() {
+    const count = this.selected().length;
+    const hold = this.button('Hold…', () => this.preview('hold')), remove = this.button('Delete…', () => this.preview('delete'), 'danger');
+    hold.disabled = remove.disabled = !count || this.busy;
+    const all = this.button('Select all matching the filters', () => this.selectAll());
+    all.disabled = this.busy;
+    this.bar.replaceChildren(this.el('strong', this.all ? `All ${count} matching Tracks selected` : `${count} selected`), all, hold, remove,
+      this.el('span', 'Only confirmed damaged Tracks can be held or deleted here.', 'br-muted'));
+    if (this.all) this.bar.append(this.button('Clear selection', () => { this.all = null; this.box.replaceChildren(); this.render(); }));
+  }
+  async post(step, body) {
+    const cookie = document.cookie.split(';').map(c => c.trim()).find(c => c.startsWith('csrftoken='));
+    try {
+      const response = await fetch(`/api/tracks/bulk-remediation/${step}/`, {method: 'POST', body: JSON.stringify(body),
+        headers: {'Content-Type': 'application/json', 'X-CSRFToken': cookie ? decodeURIComponent(cookie.slice(10)) : ''}});
+      const data = await response.json().catch(() => ({}));
+      return response.ok ? data : {error: data.error || `The server refused the request (HTTP ${response.status}).`};
+    } catch (e) {
+      return {error: 'No answer from the server.'};
+    }
+  }
+  say(text, cls) { this.box.replaceChildren(this.el('div', text, 'br-box ' + (cls || ''))); }
+  async selectAll() {
+    this.say('Selecting…');
+    const data = await this.post('select', {selection: this.options.filters()});
+    if (data.error) return this.say(data.error, 'br-error');
+    this.all = data.ids;
+    this.box.replaceChildren();
+    this.render();
+  }
+  async preview(action) {
+    const ids = this.selected().slice();
+    this.busy = true;
+    this.stop = false;
+    this.render();
+    const rows = [];
+    for (let i = 0; i < ids.length && !this.stop; i += 25) {
+      const panel = this.el('div', `Checking ${Math.min(i + 25, ids.length)} of ${ids.length} selected Tracks…`, 'br-box');
+      panel.append(' ', this.button('Stop', () => { this.stop = true; }));
+      this.box.replaceChildren(panel);
+      const data = await this.post('preview', {action, ids: ids.slice(i, i + 25)});
+      if (data.error) { this.busy = false; this.render(); return this.say(data.error, 'br-error'); }
+      rows.push(...data.tracks);
+    }
+    this.busy = false;
+    this.render();
+    if (this.stop) return this.box.replaceChildren();
+    this.confirm(action, ids.length, rows);
+  }
+  name(row) { return `#${row.track_id} ${[row.artist, row.title].filter(Boolean).join(' — ')}`; }
+  list(title, items, open) {
+    const details = this.el('details'), ul = this.el('ul');
+    details.open = open;
+    details.append(this.el('summary', title), ul);
+    items.forEach(text => ul.append(this.el('li', text)));
+    return details;
+  }
+  confirm(action, total, rows) {
+    const eligible = rows.filter(r => r.eligible), blocked = rows.filter(r => !r.eligible);
+    const box = this.el('form', null, 'br-box'), verb = action === 'delete' ? 'Delete' : 'Hold';
+    box.dataset.confirm = action;
+    box.append(this.el('p', `${total} selected: ${eligible.length} can be ${action === 'delete' ? 'deleted' : 'held'}, ${blocked.length} cannot.`));
+    if (blocked.length) box.append(this.list(`Left alone (${blocked.length})`, blocked.map(r => `${this.name(r)}: ${r.reasons.join('; ')}`), true));
+    if (!eligible.length) {
+      box.append(this.button('Close', () => this.box.replaceChildren()));
+      return this.box.replaceChildren(box);
+    }
+    box.append(this.list(`${verb} these (${eligible.length})`, eligible.map(r => `${this.name(r)}: ${r.summary}`), eligible.length <= 20));
+    let need = null, reason = null, typed = null;
+    const row = this.el('div', null, 'br-bar');
+    if (action === 'hold') {
+      box.append(this.el('p', 'A held Track is not loaded for air and its Ready to Air is switched off, until the hold is released.'));
+      need = this.el('select');
+      need.setAttribute('aria-label', 'The files need');
+      [['replace', 'Need replacement'], ['repair', 'Need repair']].forEach(([v, t]) => { const o = this.el('option', t); o.value = v; need.append(o); });
+      reason = this.el('input');
+      reason.type = 'text';
+      reason.maxLength = 500;
+      reason.placeholder = 'Reason (optional)';
+      row.append(need, reason);
+    } else {
+      box.append(this.el('p', `This permanently deletes ${eligible.length} Track record(s) and their audio and waveform files. ` +
+        'Play history and royalty records are kept. It cannot be undone.', 'br-error'));
+      const label = this.el('label', `Type ${eligible.length} to confirm: `);
+      typed = this.el('input');
+      typed.type = 'text';
+      typed.inputMode = 'numeric';
+      typed.size = 6;
+      typed.dataset.count = '';
+      label.append(typed);
+      row.append(label);
+    }
+    const go = this.el('button', `${verb} ${eligible.length} Track${eligible.length === 1 ? '' : 's'}`,
+      'br-btn' + (action === 'delete' ? ' danger' : ''));
+    go.type = 'submit';
+    go.disabled = action === 'delete';
+    if (typed) typed.addEventListener('input', () => { go.disabled = typed.value.trim() !== String(eligible.length); });
+    row.append(go, this.button('Cancel', () => this.box.replaceChildren()));
+    box.append(row);
+    box.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (go.disabled) return;
+      this.apply(action, eligible, {need: need ? need.value : 'replace', reason: reason ? reason.value.trim() : ''});
+    });
+    this.box.replaceChildren(box);
+  }
+  async apply(action, eligible, extra) {
+    this.busy = true;
+    this.stop = false;
+    this.render();
+    const results = [];
+    let error = '';
+    for (let i = 0; i < eligible.length && !this.stop; i += 10) {
+      const group = eligible.slice(i, i + 10);
+      const panel = this.el('div', `${results.length} of ${eligible.length} done…`, 'br-box');
+      panel.setAttribute('role', 'status');
+      panel.append(' ', this.button('Stop after this group', (b) => { this.stop = true; b.disabled = true; }));
+      this.box.replaceChildren(panel);
+      const data = await this.post('apply', {action, tokens: group.map(r => r.token), count: group.length, ...extra});
+      if (data.error) { error = data.error; break; }
+      results.push(...data.results);
+    }
+    this.busy = false;
+    this.all = null;
+    this.report(action, eligible, results, error);
+    if (this.options.done) this.options.done();
+    this.render();
+  }
+  report(action, eligible, results, error) {
+    const by = (outcome) => results.filter(r => r.outcome === outcome);
+    const names = new Map(eligible.map(r => [r.track_id, this.name(r)]));
+    const box = this.el('div', null, 'br-box');
+    box.dataset.outcome = action;
+    const done = by('done'), blocked = by('blocked'), failed = by('failed'), left = eligible.length - results.length;
+    box.append(this.el('p', `${done.length} ${action === 'delete' ? 'deleted' : 'held'}, ${blocked.length} blocked, ${failed.length} failed` +
+      (left ? `, ${left} not attempted` : '') + '.'));
+    if (error) box.append(this.el('p', `${error} Preview again to see what was done: the last group may have been acted on.`, 'br-error'));
+    const lines = (rows) => rows.map(r => `${names.get(r.track_id)}: ${r.message}`);
+    if (blocked.length) box.append(this.list('Blocked', lines(blocked), true));
+    if (failed.length) box.append(this.list('Failed', lines(failed), true));
+    if (done.length) box.append(this.list('Done', lines(done), false));
+    box.append(this.button('Close', () => this.box.replaceChildren()));
+    this.box.replaceChildren(box);
+  }
+}
+</script>

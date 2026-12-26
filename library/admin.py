@@ -1463,6 +1463,11 @@ class UploadConfigAdmin(admin.ModelAdmin):
                             "hard ceiling (client_max_body_size) -- see "
                             "/etc/nginx/sites-available/isadoraair.",
         }),
+        ("Media Upload History", {
+            "fields": ["hidden_track_detection"],
+            "description": "Upload history and import qualification are shown "
+                            "under Reports > Media Upload History.",
+        }),
     ]
 
     def has_add_permission(self, request):

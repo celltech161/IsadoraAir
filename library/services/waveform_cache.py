@@ -508,6 +508,7 @@ class Promotion:
     previous: Path | None = None
     lock_fd: int | None = None
     installed_witness: tuple | None = None
+    payload: dict | None = field(default=None, repr=False)
 
     def _verify_owner(self):
         if self.lock_fd is None:
@@ -669,11 +670,13 @@ def promote(track_id, payload: dict, wave_dir, *, expected_source=None, keep_pre
         # A primary key may be reused after a deliberate import/restore.  Its
         # visible live row is the authority to clear an older deletion fence.
         _clear_deleted_marker(track_id)
-        data = json.dumps({**payload, **snapshot}, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        written = {**payload, **snapshot}
+        data = json.dumps(written, ensure_ascii=False, allow_nan=False).encode("utf-8")
         promotion = _replace(
             track_id, final, data, keep_previous=keep_previous,
             lock_fd=lock_fd if keep_previous else None,
         )
+        promotion.payload = written        # what the file now holds, for a caller that would otherwise read it back
         if keep_previous:
             lock_fd = None                 # the Promotion owns the transaction-scoped lease
         return promotion

@@ -249,6 +249,7 @@ def parse_tags(path):
 
 class Command(BaseCommand):
     help = "Scan a directory tree for audio files and import them into the library."
+    history = None                        # Media Upload History of this run; not for --dry-run
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -301,6 +302,10 @@ class Command(BaseCommand):
         total = 0
 
         self.stdout.write(f"Scanning: {root}\n")
+        if not dry_run:
+            # Imported here: other ingest tools import parse_tags from this module.
+            from library.services import upload_history
+            self.history = upload_history.CommandImport()
 
         for dirpath, dirnames, filenames in os.walk(root):
             # Deliveries still being validated, never Library files (library.services.media_publication).
@@ -345,6 +350,8 @@ class Command(BaseCommand):
                         f"updated={updated} skipped={skipped}"
                     )
 
+        if self.history:
+            self.history.finish()
         if not dry_run and inserted:
             from library.services import analysis_jobs
             analysis_jobs.wake()
@@ -369,6 +376,8 @@ class Command(BaseCommand):
                 f"  [WARN] Skipping {filepath}: {problem}"
                 + ("; the existing Track is left unchanged" if existing else "")
             )
+            if self.history and not existing:
+                self.history.rejected(filepath, problem)
             return False, "skipped"
 
         def clean(val):
@@ -431,6 +440,8 @@ class Command(BaseCommand):
                     f"kind) first, or run `check_categories` to see all "
                     f"folders missing a matching category."
                 )
+                if self.history and not Track.objects.filter(filepath=str(filepath)).exists():
+                    self.history.rejected(filepath, f"No Category exists for folder '{category_name}'.")
                 return False, "skipped"
 
         defaults = {
@@ -470,4 +481,6 @@ class Command(BaseCommand):
                 defaults=defaults,
             )
 
+        if created and self.history:
+            self.history.imported(filepath, _obj)
         return True, "inserted" if created else "updated"

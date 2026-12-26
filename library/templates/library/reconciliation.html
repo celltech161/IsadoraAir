@@ -109,6 +109,7 @@
     <input type="text" id="rvSearch" placeholder="Track ID, title, artist or file name" aria-label="Search media review">
   </div>
   <p id="rvStatus" class="rc-muted" role="status" aria-live="polite"></p>
+  <div id="rvBulk"></div>
   <div id="rvList"></div>
   <div class="rc-pager">
     <button class="rc-btn" id="rvPrev" type="button">&lsaquo; Prev</button>
@@ -1790,10 +1791,12 @@ refreshRun();
 loadFindings();
 </script>
 {% include "library/_media_review.html" %}
+{% include "library/_bulk_remediation.html" %}
 <script>
 // ---- Media review: lists what the database knows; the panel (shared with Track Detail) shows and decides about one Track.
 const REVIEW_STATES = [{% for code, text in review_states.items %}['{{ code|escapejs }}', '{{ text|escapejs }}'], {% endfor %}];
-const review = {state: 'needs_review', page: 1, pages: 1, generation: 0, panel: null, opened: null, debounce: null, loaded: false};
+const review = {state: 'needs_review', page: 1, pages: 1, generation: 0, panel: null, opened: null, debounce: null, loaded: false,
+  picked: new Set(), filtered: ''};
 
 function showTab(name) {
   const files = name !== 'review';
@@ -1844,12 +1847,18 @@ function reviewCard(t) {
   link.href = `/track/${encodeURIComponent(t.id)}/`;
   const state = mrEl('span', REVIEW_STATES.find(s => s[0] === review.state)[1], 'rc-badge t-uncertain'), ready = mrEl('span', t.ready2air ? 'Ready to Air' : 'Not ready', 'rc-badge');
   state.dataset.state = ready.dataset.ready = '';
+  const pick = mrEl('input');
+  pick.type = 'checkbox';
+  pick.className = 'rv-pick';
+  pick.checked = review.picked.has(t.id);
+  pick.setAttribute('aria-label', `Select Track ${t.id}`);
+  pick.addEventListener('change', () => { pick.checked ? review.picked.add(t.id) : review.picked.delete(t.id); reviewBulk.changed(); });
   open.type = 'button';
   open.dataset.open = '';
   open.setAttribute('aria-expanded', 'false');
   open.setAttribute('aria-label', `Review Track ${t.id}`);
   open.addEventListener('click', () => openReview(card));
-  head.append(state, ready, link, mrEl('span', `${t.title}${t.artist ? ' — ' + t.artist : ''}`), open);
+  head.append(pick, state, ready, link, mrEl('span', `${t.title}${t.artist ? ' — ' + t.artist : ''}`), open);
   const facts = [t.category || 'no category', t.format, t.duration_seconds === null ? null : `${Math.floor(Math.round(t.duration_seconds) / 60)}:${String(Math.round(t.duration_seconds) % 60).padStart(2, '0')}`,
     t.next_air ? `next on air ${mrWhen(t.next_air)}` : 'in no upcoming hour', `played ${t.play_count}×`,
     t.last_played_at ? `last ${mrWhen(t.last_played_at)}` : null, t.inspected ? null : 'no integrity check yet'].filter(Boolean);
@@ -1914,6 +1923,9 @@ async function loadReview() {
   status.textContent = 'Loading…';
   const query = new URLSearchParams({state: review.state, page: review.page, finding: value('rvFinding'), category: value('rvCategory'),
     ready: value('rvReady'), format: value('rvFormat'), sort: value('rvSort'), q: value('rvSearch').trim()});
+  // Ticks are kept from page to page, but not across other filters.
+  const filtered = JSON.stringify(reviewFilters());
+  if (filtered !== review.filtered) { review.filtered = filtered; review.picked.clear(); reviewBulk.changed(); }
   let resp = {ok: false}, data = {};
   try {
     resp = await fetch('/api/tracks/media-review/?' + query);
@@ -1938,6 +1950,16 @@ async function loadReview() {
   document.getElementById('rvPrev').disabled = data.page <= 1;
   document.getElementById('rvNext').disabled = data.page >= data.pages;
 }
+function reviewFilters() {
+  const value = id => document.getElementById(id).value;
+  return {state: review.state, finding: value('rvFinding'), category: value('rvCategory'), ready: value('rvReady'),
+    format: value('rvFormat'), q: value('rvSearch').trim()};
+}
+const reviewBulk = new BulkRemediation(document.getElementById('rvBulk'), {
+  ids: () => [...review.picked],
+  filters: () => ({review_filters: reviewFilters()}),
+  done: () => { review.picked.clear(); loadReview(); },
+});
 ['rvFinding', 'rvCategory', 'rvReady', 'rvFormat', 'rvSort'].forEach(id => document.getElementById(id).addEventListener('change', () => { review.page = 1; loadReview(); }));
 document.getElementById('rvSearch').addEventListener('input', () => {
   clearTimeout(review.debounce);

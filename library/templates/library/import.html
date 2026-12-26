@@ -83,6 +83,7 @@
   .imp-result-detail { color: var(--text-muted); font-size: 0.78rem; }
   .imp-result-name, .imp-result-detail { overflow-wrap: anywhere; }
   .imp-summary { font-weight: 600; margin-bottom: 0.6rem; }
+  .imp-history { margin-left: 0.4rem; color: var(--accent); }
   .imp-again {
     margin-left: 0.4rem;
     background: var(--bg-dark);
@@ -566,7 +567,7 @@ function ripAnother() {
 
 
 // ============================================================
-// FILE UPLOAD PANEL (existing, unchanged)
+// FILE UPLOAD PANEL
 // ============================================================
 const dropzone = document.getElementById('impDropzone');
 const fileInput = document.getElementById('impFileInput');
@@ -639,11 +640,17 @@ function uploadGroups(files) {
 
 // One request. Resolves to {results}, or to {error, imported}: imported is false if the server certainly saved nothing of
 // this group, null if that is not known. XMLHttpRequest and not fetch(), which has no upload progress.
-function sendGroup(files, categoryId, onProgress, onSent) {
+function sendGroup(files, categoryId, record, onProgress, onSent) {
   const formData = new FormData();
   // Contributors have no category dropdown: the server uses their own category.
   if (categoryId) formData.append('category_id', categoryId);
   for (const file of files) formData.append('files', file);
+  // Each file's place in the list sent before the first group, so that Media Upload History has one entry per file
+  // however many requests it takes, and a request that is repeated imports nothing twice.
+  if (record) {
+    formData.append('upload_session', record.key);
+    for (const file of files) formData.append('positions', record.positions.get(file));
+  }
   return new Promise((resolve) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', "{% url 'library:api-library-upload' %}");
@@ -667,10 +674,39 @@ function sendGroup(files, categoryId, onProgress, onSent) {
   });
 }
 
+// A version 4 UUID. crypto.randomUUID() exists only on HTTPS; a station is often reached over plain HTTP.
+function newUploadKey() {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const hex = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function postJson(url, body) {
+  return fetch(url, {
+    method: 'POST',
+    headers: {'X-CSRFToken': getCookie('csrftoken'), 'Content-Type': 'application/json'},
+    body: JSON.stringify(body),
+  });
+}
+
+// Lists every selected file for Media Upload History before any is sent. If that fails, the upload still happens; the
+// server then keeps a separate history entry for each request.
+async function listUpload(files) {
+  const key = newUploadKey();
+  try {
+    const response = await postJson("{% url 'library:api-library-upload-session' %}",
+      {key, files: files.map((f) => ({name: f.name, size: f.size}))});
+    if (response.ok) return {key, positions: new Map(files.map((f, i) => [f, i]))};
+  } catch (e) { /* the upload itself reports a lost connection */ }
+  return null;
+}
+
 let uploadRunning = false;
 window.addEventListener('beforeunload', (e) => { if (uploadRunning) e.preventDefault(); });
 
-async function uploadFiles(fileList) {
+async function uploadFiles(fileList, listed) {
   const files = Array.from(fileList);                 // a copy: the file input is emptied right after this call
   if (uploadRunning) {
     showNote('An upload is still running. Wait until it has finished, then add these files again.');
@@ -695,8 +731,10 @@ async function uploadFiles(fileList) {
   uploadingEl.style.display = 'block';
   uploadRunning = true;
 
-  let sentFiles = 0, sentBytes = 0, imported = 0, failed = 0, unsent = [];
+  let sentFiles = 0, sentBytes = 0, imported = 0, failed = 0, unsent = [], record = listed || null;
   try {
+    // "Upload the N files that were not imported" continues the same entry in the history.
+    if (!record) record = await listUpload(files);
     for (let n = 0; n < groups.length; n++) {
       const group = groups[n], groupBytes = group.reduce((sum, f) => sum + f.size, 0);
       const which = group.length === 1 ? `file ${sentFiles + 1}` : `files ${sentFiles + 1} to ${sentFiles + group.length}`;
@@ -706,7 +744,7 @@ async function uploadFiles(fileList) {
         progressText.textContent = `Uploading ${which} of ${files.length}... ${(loaded / 1048576).toFixed(1)}MB of ${totalMb.toFixed(1)}MB (${pct.toFixed(0)}%)`;
       };
       show(0);
-      const answer = await sendGroup(group, categoryId, show, () => {
+      const answer = await sendGroup(group, categoryId, record, show, () => {
         progressText.textContent = `Processing ${which} of ${files.length} on the server (tag reads + file writes)...`;
       });
       if (answer.results) {
@@ -731,6 +769,10 @@ async function uploadFiles(fileList) {
           unsent = group.concat(rest);
         }
         for (const f of rest) resultsEl.append(resultRow(false, f.name, 'Not uploaded, because the upload stopped before this file.'));
+        if (record) {
+          postJson("{% url 'library:api-library-upload-session' %}" + record.key + '/stop/', {reason: answer.error})
+            .catch(() => { /* without a connection the history shows the upload as interrupted later */ });
+        }
         break;
       }
       sentFiles += group.length;
@@ -748,9 +790,18 @@ async function uploadFiles(fileList) {
     again.type = 'button';
     again.className = 'imp-again';
     again.textContent = `Upload the ${unsent.length} file${unsent.length === 1 ? '' : 's'} that ${unsent.length === 1 ? 'was' : 'were'} not imported`;
-    again.addEventListener('click', () => uploadFiles(unsent));
+    again.addEventListener('click', () => uploadFiles(unsent, record));
     summary.append(' ', again);
   }
+  {% if can_view_upload_history %}
+  if (record && imported) {
+    const link = document.createElement('a');
+    link.href = "{% url 'library:upload-history' %}?session=" + record.key;
+    link.textContent = 'Check this upload in Media Upload History';
+    link.className = 'imp-history';
+    summary.append(' ', link);
+  }
+  {% endif %}
 }
 
 // Names and tags come from the files, so they are set as text, never as HTML.
