@@ -265,7 +265,11 @@ def page(filters, sort, number) -> dict:
     pages = max(1, -(-total // PAGE_SIZE))
     number = min(max(1, number), pages)
     start = (number - 1) * PAGE_SIZE
-    items = list(order(rows, sort).select_related("session", "track")[start:start + PAGE_SIZE])
+    # Which entries first, then everything about those: else every column and lookup is worked out for every row that is
+    # only skipped, which costs seconds on a late page of a long history.
+    ids = list(order(rows, sort).values_list("pk", flat=True)[start:start + PAGE_SIZE])
+    found = {item.pk: item for item in rows.filter(pk__in=ids).select_related("session", "track")}
+    items = [found[pk] for pk in ids if pk in found]
     changed = _accepted_changed(items)
     return {"rows": [serialize(item, changed) for item in items], "total": total, "page": number, "pages": pages,
             "sort": sort}
