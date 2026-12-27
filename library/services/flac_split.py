@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import subprocess
 import tempfile
+import threading
 import time
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
@@ -51,20 +52,30 @@ def supported(info) -> str:
 
 
 class _Process:
-    """An ffmpeg whose messages are kept: any message is a failure, as in every strict decode here."""
+    """An ffmpeg whose messages are kept: any message is a failure, as in every strict decode here.
+
+    A read from it or a write to it that waits cannot look at the clock, so it is stopped at the deadline whatever it is
+    doing, as the identity decoder is (``audio_identity``): the wait then ends at once."""
 
     def __init__(self, args, deadline, **pipes):
-        self.deadline, self.log = deadline, tempfile.TemporaryFile()
+        self.deadline, self.log, self.expired = deadline, tempfile.TemporaryFile(), threading.Event()
         try:
             self.process = subprocess.Popen(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", *args],
                                             stderr=self.log, **pipes)
         except OSError as exc:
             self.log.close()
             raise Unusable(f"ffmpeg could not be started ({exc.strerror}).") from exc
+        self.watchdog = threading.Timer(max(deadline - time.monotonic(), 0), self._expire)
+        self.watchdog.daemon = True
+        self.watchdog.start()
+
+    def _expire(self) -> None:
+        self.expired.set()
+        self.process.kill()
 
     def left(self) -> float:
         remaining = self.deadline - time.monotonic()
-        if remaining <= 0:
+        if remaining <= 0 or self.expired.is_set():
             raise Unusable("Splitting took too long and was stopped.")
         return remaining
 
@@ -73,12 +84,14 @@ class _Process:
             code = self.process.wait(timeout=self.left())
         except subprocess.TimeoutExpired as exc:
             raise Unusable("Splitting took too long and was stopped.") from exc
+        self.left()                                      # stopped at the deadline: that, not its exit code, is the reason
         self.log.seek(0)
         said = self.log.read(2000).decode("utf-8", "replace").strip()
         if code or said:
             raise Unusable(f"{what}: {said.splitlines()[0][:200] if said else f'ffmpeg ended with {code}'}")
 
     def close(self) -> None:
+        self.watchdog.cancel()
         if self.process.poll() is None:
             self.process.kill()
             self.process.wait()
@@ -119,7 +132,7 @@ def _decoded(path, info, deadline) -> tuple[int, str]:
     return size // (width * info["channels"]), digest.hexdigest()
 
 
-def split(source, end_a: int, start_b: int, target_a, target_b, *, timeout=TIMEOUT_SECONDS) -> dict:
+def split(source, end_a: int, start_b: int, target_a, target_b, *, timeout=None) -> dict:
     """Write samples ``[0, end_a)`` of ``source`` to ``target_a`` and ``[start_b, end)`` to ``target_b``, both new files.
 
     Refuses a source that does not decode completely, or whose audio disagrees with the length or checksum it states, and
@@ -138,7 +151,7 @@ def split(source, end_a: int, start_b: int, target_a, target_b, *, timeout=TIMEO
     whole, hashes, sums = hashlib.md5(usedforsecurity=False), [hashlib.sha256(), hashlib.sha256()], \
         [hashlib.md5(usedforsecurity=False), hashlib.md5(usedforsecurity=False)]
     written, position = [0, 0], 0
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + (TIMEOUT_SECONDS if timeout is None else timeout)
     processes = []
     try:
         decoder = _decoder(source, fmt, deadline)

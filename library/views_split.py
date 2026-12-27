@@ -45,7 +45,7 @@ def api_track_split(request, pk):
             else:
                 get_object_or_404(MediaRemediation, pk=operation, track_id=pk, kind=MediaRemediation.Kind.SPLIT)
                 if action == "approve":
-                    media_remediation.approve(pk, operation, user=request.user, token=body.get("token"))
+                    media_remediation.approve(pk, operation, user=request.user, token=body.get("token"), split=body)
                 else:
                     media_remediation.cancel(pk, operation, user=request.user)
         except media_remediation.Refused as exc:

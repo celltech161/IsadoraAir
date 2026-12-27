@@ -57,11 +57,17 @@ A choice is refused when a reference could not stay with that part:
 
 | What uses the Track | First part keeps | Second part keeps | Neither |
 |---|---|---|---|
-| Playlist, fixed rotation slot, upcoming log item | yes | yes | no |
+| Playlist or fixed rotation slot | yes | yes | no |
+| Log item of this hour, a later one or the log on air | yes | yes | no |
+| A place in the engine's queue | yes | yes | no |
 | Intro VoiceTrack | yes | no | no |
 | Outro VoiceTrack | no | yes | no |
 | Listener request not yet aired | yes | no | no |
 | Sound effects cart playing this file | no | no | no |
+
+A log item counts while it can still air: a log of the current or a later hour and the log on air, whether or not its
+planned time has passed. *Neither* is refused if such a log names the Track at all, the same rule that keeps a Track from
+being deleted.
 
 Audio that another part of the system writes (spoken messages, weather and other generated audio) cannot be split.
 
@@ -93,18 +99,31 @@ is kept. Their history remains.
 Nothing changes, and the parts stay prepared, while:
 
 * the Track is loaded on a deck or may be on air, or the engine's state cannot be read;
-* the file, the Track's details or cue points, its review, or what uses it changed since the parts were made;
+* the file, the Track's details or cue points, or its review changed since the parts were made;
+* something new uses the Track (see below);
 * another repair, replacement or split of the file is in progress;
 * there is not enough free space (four times the size of the file, plus 1 GB, is asked for when the parts are made).
 
-A Track waiting in the engine's queue is not refused: as with a replacement, the engine reads the Track again when it loads
-it, and it is not loaded while its file is being changed.
+**What uses the Track** is noted when you ask for the parts. If something is added before you apply (a playlist, rotation
+slot, log item, listener request, VoiceTrack, cart or hold, or if one of the lasting ones is removed), the page says what,
+and applying needs your confirmation that you have seen it. A change after that, up to the publication itself, stops it and
+asks again. Plays, play counts and log items that have played since do not count.
+
+**The recording** must be exactly the one the parts were cut from, whichever part keeps the Track. If only the file's change
+time differs, the whole file is read and compared with its SHA-256 before the split goes on.
+
+A part that keeps the Track is not refused for a Track waiting in the engine's queue: as with a replacement, the engine reads
+the Track again when it loads it, and it is not loaded while its file is being changed.
 
 ## If it is interrupted
 
 Both files are published in one database transaction, with the same journals as a delivery or replacement. After a failure or
 a power cut, the next analyzer run leaves either the original as it was, or the whole split. An interrupted preparation is
-started once more, then reported as failed.
+started once more, then reported as failed. Cutting is stopped after 30 minutes.
+
+The Media Upload History entry and the integrity and playback checks follow the publication. If they fail or the server stops
+first, the split stays complete, the page says they are still to be recorded, and each later analyzer run tries again until
+they are. The split is never repeated for them.
 
 ## The recording
 
@@ -129,6 +148,5 @@ again afterwards.
 * FLAC only. MP3, MP2, AAC, WAV and AIFF recordings are not split (convert a WAV or AIFF by reanalyzing it first).
 * Two parts, one operation. No fades, no editing of the audio.
 * Audition stops at a boundary with the browser's timing (within a few hundredths of a second); the cut itself is exact.
-* The integrity check requested after applying is lost if the server stops in the instant after the commit; click the
-  Track's status to ask again.
+* What follows a split waits for the next analyzer run: a path trigger or, at the latest, its timer.
 * The web admin and maintenance commands do not know about splits.

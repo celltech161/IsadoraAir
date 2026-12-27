@@ -525,17 +525,22 @@ def _log_url(date, hour) -> str:
     return f"/logs/?date={date.isoformat()}&hour={hour}&return=reconciliation"
 
 
-def _upcoming_logs(track_id, now, engine):
-    """Logs of the current or a later hour (and the engine's active log) that schedule this Track."""
-    from library.models import LogItem
-
+def _schedule_window(now, engine) -> Q:
+    """The log entries that can still be on the air: a log of the current or a later hour, and the engine's active log."""
     today, hour = _local_hour(now)
     window = Q(playlist_log__date__gt=today) | Q(playlist_log__date=today, playlist_log__hour__gte=hour)
     active_log = (engine or {}).get("log_id")
     if isinstance(active_log, int) and not isinstance(active_log, bool):
         window |= Q(playlist_log_id=active_log)
+    return window
+
+
+def _upcoming_logs(track_id, now, engine):
+    """Logs of the current or a later hour (and the engine's active log) that schedule this Track."""
+    from library.models import LogItem
+
     rows = {}
-    for log_id, date, log_hour, status in (LogItem.objects.filter(track_id=track_id).filter(window)
+    for log_id, date, log_hour, status in (LogItem.objects.filter(track_id=track_id).filter(_schedule_window(now, engine))
                                            .values_list("playlist_log_id", "playlist_log__date",
                                                         "playlist_log__hour", "playlist_log__status")):
         entry = rows.setdefault(log_id, {"date": date.isoformat(), "hour": log_hour, "status": status,

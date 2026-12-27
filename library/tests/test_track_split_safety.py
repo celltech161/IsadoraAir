@@ -200,7 +200,8 @@ class RefusalTests(_Safety, TransactionTestCase):
         base = track_split.dependencies(track)
         self.assertEqual(track_split.dependency_blockers("new", base), [])
         for name, keeps in (("intro_voicetrack", {"a"}), ("outro_voicetrack", {"b"}), ("requests", {"a"}), ("cart", set()),
-                            ("playlists", {"a", "b"}), ("rotations", {"a", "b"}), ("upcoming", {"a", "b"})):
+                            ("playlists", {"a", "b"}), ("rotations", {"a", "b"}), ("upcoming", {"a", "b"}),
+                            ("scheduled_hours", {"a", "b"}), ("queued", {"a", "b"})):
             found = {**base, name: 1}
             with self.subTest(name):
                 self.assertEqual({k for k in track_split.KEEP if not track_split.dependency_blockers(k, found)}, keeps)
@@ -364,7 +365,7 @@ class FailureTests(_Safety, TransactionTestCase):
                 ("the database fails on the second part", lambda: patch.object(
                     track_split, "_analyze", side_effect=second(real_analyze, DatabaseError("lost")))),
                 ("the database fails at the end", lambda: patch.object(
-                    track_split, "_record_history", side_effect=DatabaseError("lost")))):
+                    track_split._Split, "_finish", side_effect=DatabaseError("lost")))):
             with self.subTest(name):
                 calls.clear()
                 with patched():

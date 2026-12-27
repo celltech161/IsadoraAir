@@ -304,7 +304,7 @@ def _token(op, review, witness) -> str:
                           f"{media_review.revision_token(witness)}".encode()).hexdigest()[:32]
 
 
-def approve(track_id, operation_id, *, user, token) -> None:
+def approve(track_id, operation_id, *, user, token, split=None) -> None:
     from library.services import media_review
     with transaction.atomic():
         track = Track.objects.select_for_update(of=("self",)).filter(pk=track_id).first()
@@ -326,12 +326,12 @@ def approve(track_id, operation_id, *, user, token) -> None:
         busy = loaded(track)
         if busy:
             raise Refused(f"Not applied: {busy}. Nothing was changed; try again when the Track is not in use.")
+        report = op.report
         if op.kind == K.SPLIT:
             from library.services import track_split
-            if changed := track_split.changed_since_staged(track, op):
-                raise Refused(changed)
+            report = track_split.approval(track, op, split)
         MediaRemediation.objects.filter(pk=op.pk).update(
-            state=S.APPROVED, detail="", live=witness, original_path=track.filepath, approved_at=timezone.now(),
+            report=report, state=S.APPROVED, detail="", live=witness, original_path=track.filepath, approved_at=timezone.now(),
             approved_by=user, approved_by_name=user.get_username()[:150], review_id=review.pk if review else None)
         _audit(op, "approved", user)
     _wake()
@@ -410,6 +410,8 @@ def recover() -> None:
     stopped.update(state=S.FAILED, finished_at=timezone.now(), detail="The preparation was interrupted each time.")
     _settle_interrupted()
     _sweep()
+    from library.services import track_split
+    track_split.follow_through_pending()
 
 
 def _settle_interrupted() -> None:

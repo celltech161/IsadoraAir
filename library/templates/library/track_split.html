@@ -385,7 +385,8 @@
     const d = state.dependencies, list = [];
     if (d.playlists.length) list.push('playlists ' + d.playlists.join(', '));
     if (d.rotations.length) list.push('fixed rotation slots ' + d.rotations.join(', '));
-    if (d.upcoming) list.push(`${d.upcoming} upcoming log item(s), the first ${new Date(d.upcoming_first).toLocaleString()}`);
+    if (d.upcoming) list.push(`${d.upcoming} log item(s) not yet played, the first ${new Date(d.upcoming_first).toLocaleString()}`);
+    if (d.queued) list.push('a place in the engine\'s queue');
     if (d.intro_voicetrack) list.push('an intro VoiceTrack');
     if (d.outro_voicetrack) list.push('an outro VoiceTrack');
     if (d.requests) list.push(`${d.requests} listener request(s) not yet aired`);
@@ -430,7 +431,7 @@
     button.disabled = true;
     try {
       show(await call({action: 'stage', revision: state.revision, fingerprint: state.fingerprint, end_a: endA, start_b: startB,
-        keep: keep(), portions: {a: portion('a'), b: portion('b')},
+        keep: keep(), portions: {a: portion('a'), b: portion('b')}, references: state.references,
         confirm_markers: $('tsConfirmMarkers').checked ? state.marker_names : []}));
       $('tsStatus').scrollIntoView({block: 'start'});
     } catch (error) { fail(error.message); }
@@ -492,11 +493,23 @@
       ? `Applying adds two new Tracks. Track ${TRACK} keeps the whole recording and its history, is no longer Ready to Air and is put on hold.`
       : `Applying puts the ${own(op.keep)} part in place of Track ${TRACK}'s file and adds the ${own(op.keep === 'a' ? 'b' : 'a')} part as a new Track. The whole recording is kept privately for at least 90 days.`;
     box.append(el('p', `${summary} Left out of both: ${clock(op.start_b - op.end_a)} from ${clock(op.end_a)}.`, 'ts-summary'));
+    box.append(el('p', uses(), 'ts-muted'));
     if (op.detail) box.append(el('p', op.detail, 'ts-warn'));
+    const blocked = state.blockers[op.keep];
+    if (blocked.length) box.append(el('p', blocked.join(' '), 'ts-error'));
+    const seen = el('input');
+    seen.type = 'checkbox';
+    seen.id = 'tsConfirmUses';
+    if (op.changes.length) {
+      const label = el('label', null, 'ts-warn');
+      label.append(seen, ` Since you prepared this split, what uses the Track changed (${op.changes.join('; ')}). I have seen it.`);
+      box.append(label);
+    }
     const row = el('div', null, 'ts-row'), confirm = el('div', null, 'ts-row');
     confirm.hidden = true;
     confirm.append(el('strong', 'Apply this split now?'),
-      button('Yes, apply', 'primary', b => act({action: 'approve', operation: op.id, token: op.token}, b)),
+      button('Yes, apply', 'primary', b => act({action: 'approve', operation: op.id, token: op.token,
+        references: state.operation.references, confirm_references: seen.checked}, b)),
       button('Not yet', '', () => { confirm.hidden = true; row.hidden = false; }));
     row.append(button('Apply Split…', 'primary', () => { confirm.hidden = false; row.hidden = true; }),
       button('Cancel this split', '', b => act({action: 'cancel', operation: op.id}, b)));
@@ -508,7 +521,7 @@
     const op = data.operation, moving = op && ['pending', 'preparing', 'approved', 'applying'].includes(op.state);
     const editing = !data.cannot && (!op || ['failed', 'cancelled', 'completed'].includes(op.state));
     const staging = op && ['pending', 'preparing', 'ready', 'approved', 'applying'].includes(op.state);
-    const next = JSON.stringify([op && [op.id, op.state, op.detail], data.cannot, data.revision]);
+    const next = JSON.stringify([op && [op.id, op.state, op.detail, op.changes], data.cannot, data.revision]);
     const changed = next !== shown;
     shown = next;
     if (changed) {
@@ -524,6 +537,7 @@
       else if (op && op.state === 'failed') box.append(el('p', 'The split was not made: ' + op.detail, 'ts-error'));
       else if (op && op.state === 'completed') {
         box.append(el('h2', 'Split applied'));
+        if (op.detail) box.append(el('p', op.detail, 'ts-warn'));
         const row = el('div', null, 'ts-row');
         for (const [part, id] of Object.entries(op.result.tracks).sort()) row.append(link(`Open ${part === 'a' ? 'first' : 'second'} part: Track ${id}`, `/track/${id}/`));
         box.append(row);

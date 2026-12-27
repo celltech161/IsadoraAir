@@ -158,6 +158,40 @@ class TrackSplitChromiumTests(RestoresOverContentTypes, ReviewBrowser):
         self.assertIn(f"Track {second.pk}", page.inner_text("#reviewDesk") + page.content())
         self.assertEqual(self.errors, [])
 
+    def test_a_use_added_after_the_preparation_is_shown_and_confirmed(self):
+        page = self.open(f"/track/{self.track.pk}/split/")
+        self.editor(page)
+        page.fill("#ts-a-title", "First Song")
+        page.fill("#ts-b-title", "Hidden Song")
+        page.click("#tsStage")
+        page.get_by_text("Preparing a candidate").wait_for()
+        self.worker()
+        page.get_by_text("Check both parts, then apply").wait_for()
+        self.assertEqual(page.locator("#tsConfirmUses").count(), 0)
+        playlist = Playlist.objects.create(name="Evening")
+        PlaylistItem.objects.create(playlist=playlist, track=self.track, position=0)
+
+        # The page is older than the playlist: it is refused, then shows what is new and asks.
+        page.get_by_role("button", name="Apply Split…").click()
+        page.get_by_role("button", name="Yes, apply").click()
+        page.wait_for_function("document.getElementById('tsMessage').innerText.includes('since the page showed it')")
+        page.locator("#tsConfirmUses").wait_for()
+        self.assertIn("1 new: playlist entry", page.inner_text("#tsStatus"))
+        self.assertIn("playlists Evening", page.inner_text("#tsStatus"))
+        page.get_by_role("button", name="Apply Split…").click()
+        page.get_by_role("button", name="Yes, apply").click()
+        page.wait_for_function("document.getElementById('tsMessage').innerText.includes('Confirm that you have seen it')")
+        self.assertEqual(MediaRemediation.objects.get().state, "ready")
+        self.pictures(page, "8-uses-changed")
+
+        page.locator("#tsConfirmUses").check()
+        page.get_by_role("button", name="Apply Split…").click()
+        page.get_by_role("button", name="Yes, apply").click()
+        page.get_by_text("Waiting to be applied").first.wait_for()
+        self.worker()
+        page.get_by_text("Split applied").wait_for()
+        self.assertEqual(self.errors, [])
+
     def test_the_other_ways_in_and_a_choice_that_is_blocked(self):
         playlist = Playlist.objects.create(name="Evening")
         PlaylistItem.objects.create(playlist=playlist, track=self.track, position=0)

@@ -15,14 +15,18 @@ import logging
 import math
 import re
 import shutil
+import uuid
 from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 
-from django.db import transaction
+from django.core import signing
+from django.db import connection, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from library.models import (Album, AnalysisConfig, Artist, Category, FXCart, Genre, LogItem, MediaRemediation, MediaReview,
-                            PlayEvent, Track, UploadConfig, UploadItem, UploadSession, VoiceTrack)
+                            PlayEvent, PlaylistItem, RotationSlot, Track, UploadItem, UploadSession, VoiceTrack)
 from library.services import (audio_identity, cue_markers, cue_out, flac_split, hidden_track_detection, media_publication
                               as publication, media_remediation, media_review, waveform_cache)
 
@@ -85,19 +89,76 @@ def held(track_id) -> bool:
 
 
 def dependencies(track) -> dict:
-    """Everything that names this Track. None of it is rewritten by a split; it stays with whichever part keeps the Track."""
-    from library.services.library_duplicate_resolution import _references
+    """Everything that names this Track. None of it is rewritten by a split; it stays with whichever part keeps the Track.
+    ``references`` names each use, so that a new one can be told from plays and counts."""
+    from library.services import library_duplicate_resolution as schedule
     from webrequests.models import SongRequest
-    references = _references(track.pk)
-    upcoming = LogItem.objects.filter(track_id=track.pk, played_at__isnull=True, scheduled_time__gte=timezone.now())
-    first = upcoming.order_by("scheduled_time").values_list("scheduled_time", flat=True).first()
-    positions = set(VoiceTrack.objects.filter(track_id=track.pk).values_list("position", flat=True))
-    return {"playlists": references["playlists"], "rotations": references["rotations"],
-            "upcoming": upcoming.count(), "upcoming_first": first.isoformat() if first else None,
-            "intro_voicetrack": "intro" in positions, "outro_voicetrack": "outro" in positions,
-            "requests": SongRequest.objects.filter(track_id=track.pk, status__in=SongRequest.ACTIVE_STATUSES).count(),
-            "plays": PlayEvent.objects.filter(track_id=track.pk).count(),
-            "cart": bool(FXCart.objects.filter(filepath=track.filepath).exists()), "held": held(track.pk)}
+    engine, _problem = schedule._engine_state()
+    now = timezone.now()
+    named = schedule._references(track.pk)
+    # What has not played and still can, overdue or not: the same logs that keep a Track from being deleted.
+    waiting = list(LogItem.objects.filter(schedule._schedule_window(now, engine) | Q(scheduled_time__gte=now),
+                                          track_id=track.pk, played_at__isnull=True)
+                   .order_by("scheduled_time").values_list("pk", "scheduled_time"))
+    queued = any(entry.get("track_id") == track.pk for entry in (engine or {}).get("queue") or [])
+    voicetracks = list(VoiceTrack.objects.filter(track_id=track.pk).values_list("pk", "position"))
+    requests = list(SongRequest.objects.filter(track_id=track.pk, status__in=SongRequest.ACTIVE_STATUSES)
+                    .values_list("pk", flat=True))
+    carts = list(FXCart.objects.filter(filepath=track.filepath).values_list("pk", flat=True))
+    on_hold = held(track.pk)
+
+    def ids(model):
+        return list(model.objects.filter(track_id=track.pk).values_list("pk", flat=True))
+    return {"playlists": named["playlists"], "rotations": named["rotations"],
+            "upcoming": len(waiting), "upcoming_first": waiting[0][1].isoformat() if waiting else None,
+            # A log of this hour, a later one or on air names it, played or not: a Track is not retired from under it.
+            "scheduled_hours": len(schedule._upcoming_logs(track.pk, now, engine)), "queued": queued,
+            "intro_voicetrack": any(position == "intro" for _pk, position in voicetracks),
+            "outro_voicetrack": any(position == "outro" for _pk, position in voicetracks),
+            "requests": len(requests), "plays": PlayEvent.objects.filter(track_id=track.pk).count(),
+            "cart": bool(carts), "held": on_hold,
+            "references": {"playlists": ids(PlaylistItem), "rotations": ids(RotationSlot), "log": [pk for pk, _ in waiting],
+                           # A queued Track with a log entry is that entry on its way to a deck, not another use.
+                           "queue": [track.pk] if queued and not waiting else [], "requests": requests,
+                           "voicetracks": [pk for pk, _position in voicetracks], "cart": carts,
+                           "held": [track.pk] if on_hold else []}}
+
+
+#: The uses of a Track, as an operator is told of them.
+USES = {"playlists": "playlist entry", "rotations": "fixed rotation slot", "log": "log entry", "queue": "place in the engine's queue",
+        "requests": "listener request", "voicetracks": "VoiceTrack", "cart": "sound effects cart", "held": "operator hold"}
+#: These leave by being played: only a new one is news. The others are news when they go, too.
+PLAYED_AWAY = ("log", "queue", "requests")
+SEEN_SALT, SEEN_SECONDS = "library.track-split.uses", 24 * 3600
+
+
+def new_uses(before, now) -> list:
+    """What changed in the uses of a Track since ``before``, in words; empty if nothing that matters did."""
+    said = []
+    for name, label in USES.items():
+        was, is_now = set(before.get(name, ())), set(now.get(name, ()))
+        if count := len(is_now - was):
+            said.append(f"{count} new: {label}")
+        if name not in PLAYED_AWAY and (count := len(was - is_now)):
+            said.append(f"{count} removed: {label}")
+    return said
+
+
+def seen_token(references) -> str:
+    """What a page showed an operator, signed so that it can come back with the decision."""
+    return signing.dumps(references, salt=SEEN_SALT, compress=True)
+
+
+def _seen(token) -> dict | None:
+    try:
+        return signing.loads(str(token), salt=SEEN_SALT, max_age=SEEN_SECONDS)
+    except signing.BadSignature:
+        return None
+
+
+def _agreed(plan) -> dict:
+    """The uses the operator last agreed to: at the approval, else when the parts were asked for."""
+    return plan.get("confirmed") or plan["references"]
 
 
 def dependency_blockers(keep, found) -> list:
@@ -114,9 +175,12 @@ def dependency_blockers(keep, found) -> list:
     if found["requests"] and keep != "a":
         reasons.append("A listener request for it has not aired yet. Keep the Track with the first part, or wait.")
     if keep == "new":
-        for name, text in (("playlists", "It is in a playlist"), ("rotations", "It is in a fixed rotation slot"),
-                           ("upcoming", "It is scheduled in a log")):
-            if found[name]:
+        for used, text in ((found["playlists"], "It is in a playlist"),
+                           (found["rotations"], "It is in a fixed rotation slot"),
+                           (found["upcoming"] or found["scheduled_hours"],
+                            "It is scheduled in a log of this hour, a later one or the one on air"),
+                           (found["queued"], "It is in the engine's upcoming queue")):
+            if used:
                 reasons.append(f"{text}. Retiring the Track would leave that empty: keep the Track with one of the parts.")
     return reasons
 
@@ -233,6 +297,9 @@ def check_plan(track, data) -> dict:
     found = dependencies(track)
     if blocked := dependency_blockers(keep, found):
         raise Refused(" ".join(blocked))
+    seen = _seen(data.get("references"))
+    if seen is None or new_uses(seen, found["references"]):
+        raise Refused("What uses this Track changed since this page was opened. Reload the page and choose again.")
     from library.services import analysis_backend
     for part, portion in portions.items():
         category = Category.objects.filter(pk=portion["category_id"]).first()
@@ -258,7 +325,8 @@ def check_plan(track, data) -> dict:
                       + ", ".join(cue_markers.LABELS[name] for name in missing) + ".")
     return {"keep": keep, "end_a": end_a, "start_b": start_b, "sample_rate": info["sample_rate"],
             "total_samples": info["total_samples"], "portions": portions, "source": witness,
-            "fingerprint": data["fingerprint"], "markers": needed, "before": portion_of(track)}
+            "fingerprint": data["fingerprint"], "markers": needed, "before": portion_of(track),
+            "references": found["references"]}
 
 
 def request(track_id, user, data) -> MediaRemediation:
@@ -363,15 +431,30 @@ def candidate_of(op, part) -> Path:
 
 # ------------------------------------------------------------------ applying
 
-def changed_since_staged(track, op) -> str:
+def same_recording(path, made_from, sha256) -> bool:
+    """Whether ``path`` holds exactly the recording the parts were made from. A change time that differs can be a
+    publication that failed and put the file back, or other audio written into it with its size and modification time
+    kept: only the bytes can say, and the file must stay as it is while they are read."""
+    witness = audio_identity.stat_source(path)
+    if audio_identity.same_witness(made_from, witness):
+        return True
+    if not audio_identity.same_content_witness(made_from, witness):
+        return False
+    try:
+        digest = publication._digest(path)
+    except OSError:
+        return False
+    return digest == sha256 and audio_identity.same_witness(witness, audio_identity.stat_source(path))
+
+
+def changed_since_staged(track, op, found=None) -> str:
     """Why the staged parts may no longer be published for ``track``, or an empty string."""
     plan = op.report["split"]
-    # Content, not the full witness: a publication that fails and restores the file changes only its ctime.
-    if not audio_identity.same_content_witness(plan["source"], audio_identity.stat_source(track.filepath)):
+    if not same_recording(track.filepath, plan["source"], op.report["source_sha256"]):
         return "The Track's file changed since the parts were made. Cancel this split and start again."
     if fingerprint(track) != plan["fingerprint"]:
         return "The Track's details or cue points changed since the parts were made. Cancel this split and start again."
-    found = dependencies(track)
+    found = found or dependencies(track)
     if blocked := dependency_blockers(plan["keep"], found):
         return " ".join(blocked)
     if found["held"] and any(plan["portions"][part]["ready2air"] for part in PARTS if part != plan["keep"]):
@@ -380,6 +463,24 @@ def changed_since_staged(track, op) -> str:
     if keep in PARTS and plan["portions"][keep]["ready2air"] and not track.ready2air:
         return media_review.approval_refusal(track.pk) or ""
     return ""
+
+
+def approval(track, op, data) -> dict:
+    """The report to record with an operator's approval of the staged parts, or Refused. ``data``: what the page showed
+    of the Track's uses (``references``) and, if they changed since the parts were asked for, ``confirm_references``."""
+    if data is None:
+        raise Refused("A split is applied from its Split Track page.")
+    found = dependencies(track)
+    if changed := changed_since_staged(track, op, found):
+        raise Refused(changed)
+    plan = op.report["split"]
+    seen = _seen(data.get("references"))
+    if seen is None or new_uses(seen, found["references"]):
+        raise Refused("What uses this Track changed since the page showed it. Nothing was applied. Look again and decide.")
+    if (news := new_uses(_agreed(plan), found["references"])) and data.get("confirm_references") is not True:
+        raise Refused(f"What uses this Track changed since you prepared the split ({'; '.join(news)}). Nothing was applied. "
+                      "Confirm that you have seen it, then apply again.")
+    return {**op.report, "split": {**plan, "confirmed": found["references"]}}
 
 
 def _new_path(portion, taken=()) -> Path:
@@ -436,11 +537,11 @@ class _Split:
         if keep == "new":
             self._retire()
         attention = sorted(self.plan["markers"])
-        _record_history(op, keep, self.made, self.parts)
         MediaRemediation.objects.filter(pk=op.pk).update(
             state=S.COMPLETED, finished_at=now, detail="",
+            # ``followed``: the report entry and the checks, which are made after this is committed (``follow_through``).
             result={"keep": keep, "tracks": tracks, "cleared_markers": attention, "markers_before": self.plan["markers"],
-                    "before": self.plan["before"]},
+                    "before": self.plan["before"], "followed": False},
             **self.kept_original)
         media_remediation._audit(op, "completed", op.approved_by, keep=keep, tracks=tracks,
                                  original_kept=bool(self.kept_original), cleared_cue_points=attention)
@@ -491,8 +592,11 @@ class _Part:
             refuse(f"the audio is managed by another part of the system now ({reason})")
         if busy := media_remediation.loaded(track):
             refuse(busy)
-        if changed := changed_since_staged(track, op):
+        found = dependencies(track)
+        if changed := changed_since_staged(track, op, found):
             refuse(changed)
+        if news := new_uses(_agreed(op.report["split"]), found["references"]):
+            refuse(f"what uses the Track changed since you approved it ({'; '.join(news)})")
         if self.kept:
             if prepared.prior_track_id != track.pk or str(prepared.dest) != track.filepath:
                 refuse("the Track's file is not where it was")
@@ -572,25 +676,6 @@ def _analyze(track, prepared, *, media_replaced) -> None:
                                    result=_Worker.result(after, outcome, outcome.markers, ""))
 
 
-def _record_history(op, keep, made, parts) -> None:
-    """One session in Media Upload History for the two parts. A report for people: its failure never undoes a split."""
-    from library.services import upload_history
-    try:
-        with transaction.atomic():
-            session = upload_history.register(
-                op.approved_by, [(Path(made[part].filepath).name, parts[part]["size"]) for part in PARTS],
-                source=UploadSession.Source.SPLIT)
-            session.note = f"Split of Track {op.track_id}, {op.track_label}. The recording is kept."[:500]
-            session.save(update_fields=["note"])
-            for position, part in enumerate(PARTS):
-                item = session.items.get(position=position)
-                upload_history.imported(item, made[part], size=parts[part]["size"])
-                UploadItem.objects.filter(pk=item.pk).update(split_role="kept" if keep == part else "new")
-            upload_history.settle(session)
-    except Exception:  # noqa: BLE001
-        log.exception("split %s was not recorded in Media Upload History", op.pk)
-
-
 def apply(op) -> None:
     track = Track.objects.select_related("artist").filter(pk=op.track_id).first()
     plan = op.report["split"]
@@ -623,24 +708,94 @@ def apply(op) -> None:
             (media_remediation._private("originals") / op.folder).rmdir()   # empty unless the recording is kept
         except OSError:
             pass
-    done = MediaRemediation.objects.filter(pk=op.pk, state=S.COMPLETED).first()
-    if done is not None:
+    if MediaRemediation.objects.filter(pk=op.pk, state=S.COMPLETED).exists():
         media_remediation._discard_folder(op)
-        _verify(done)
+        follow_through(op.pk)
 
 
-def _verify(op) -> None:
-    """The integrity and playback checks of the new files, as for any file an operator asks about."""
-    for part, track_id in op.result["tracks"].items():
+# ------------------------------------------------------------------ after the publication (and again, until it is done)
+
+UNFOLLOWED = "The split is complete. Its Upload History entry or its checks are not recorded yet; the analyzer tries again."
+
+
+def _locked(pk) -> MediaRemediation:
+    return MediaRemediation.objects.select_for_update(of=("self",)).get(pk=pk)
+
+
+def _noted(op, **values) -> None:
+    MediaRemediation.objects.filter(pk=op.pk).update(result={**op.result, **values})
+
+
+def _record_history(pk) -> None:
+    """One session in Media Upload History for the two parts, recorded once, together with the note that it was."""
+    from library.services import upload_history
+    with transaction.atomic():
+        op = _locked(pk)
+        if op.result.get("session"):
+            return
+        keep, sizes, when = op.result["keep"], [op.report["parts"][part]["size"] for part in PARTS], op.finished_at
+        tracks = Track.objects.select_related("artist", "album", "genre", "category").in_bulk(op.result["tracks"].values())
+        made = [tracks.get(op.result["tracks"][part]) for part in PARTS]
+        session = upload_history.register(
+            op.approved_by, [(Path(track.filepath).name if track else "deleted Track", size)
+                             for track, size in zip(made, sizes)], source=UploadSession.Source.SPLIT, key=uuid.UUID(op.folder))
+        for position, (part, track) in enumerate(zip(PARTS, made)):
+            item = session.items.get(position=position)
+            if track is None:
+                upload_history.not_imported(item, UploadItem.Result.FAILED, "The Track was deleted after the split.")
+                continue
+            upload_history.imported(item, track, size=sizes[position])
+            UploadItem.objects.filter(pk=item.pk).update(split_role="kept" if keep == part else "new", imported_at=when)
+        upload_history.settle(session)
+        session.items.update(created_at=when)
+        UploadSession.objects.filter(pk=session.pk).update(
+            created_at=when, note=f"Split of Track {op.track_id}, {op.track_label}. The recording is kept."[:500])
+        _noted(op, session=session.pk)
+
+
+def _request_check(part, pk) -> None:
+    """The integrity and playback check of one part's file, as for any file an operator asks about; asked for once."""
+    with transaction.atomic():
+        op = _locked(pk)
+        asked = op.result.get("checks") or []
+        if part in asked:
+            return
         try:
-            media_review.verify(track_id, op.approved_by)
-        except Exception:  # noqa: BLE001 -- the split is complete; the operator can click the status
-            log.exception("no verification requested for Track %s after split %s", track_id, op.pk)
+            media_review.verify(op.result["tracks"][part], op.approved_by)
+        except media_review.Refused as exc:                # the Track or its file is gone: nothing is left to check
+            log.warning("split %s: no check of Track %s: %s", pk, op.result["tracks"][part], exc)
+        _noted(op, checks=[*asked, part])
+
+
+def follow_through(pk) -> None:
+    """What a completed split still owes. Each step is committed with the note of it, so one that failed or was
+    interrupted is made later, once; the split itself is complete and is never repeated."""
+    failed = False
+    for name, step in (("the report entry", _record_history),
+                       *((f"the check of part {part}", partial(_request_check, part)) for part in PARTS)):
+        try:
+            step(pk)
+        except Exception:  # noqa: BLE001
+            if not connection.is_usable():
+                raise                                    # the worker's lock went with the connection
+            log.exception("split %s: %s is still to be done", pk, name)
+            failed = True
+    with transaction.atomic():
+        op = _locked(pk)
+        MediaRemediation.objects.filter(pk=pk).update(detail=UNFOLLOWED if failed else "",
+                                                      result={**op.result, "followed": not failed})
+
+
+def follow_through_pending() -> None:
+    """Only for the holder of the analysis worker's lock."""
+    for pk in MediaRemediation.objects.filter(kind=K.SPLIT, state=S.COMPLETED, result__followed=False).values_list(
+            "pk", flat=True):
+        follow_through(pk)
 
 
 # ------------------------------------------------------------------ what an operator sees
 
-def describe(op, witness, review) -> dict:
+def describe(op, witness, review, found=None) -> dict:
     plan = op.report.get("split", {})
     parts = op.report.get("parts", {})
     return {
@@ -651,6 +806,8 @@ def describe(op, witness, review) -> dict:
         "parts": {name: {key: part[key] for key in ("duration", "cue_in", "next_start", "cue_out", "hidden", "flac",
                                                     "playback", "size")} for name, part in parts.items()},
         "token": media_remediation._token(op, review, witness) if op.state == S.READY else "",
+        "references": seen_token(found["references"]) if found and op.state == S.READY else "",
+        "changes": new_uses(_agreed(plan), found["references"]) if found and op.state == S.READY else [],
         "can_cancel": op.state in (S.PENDING, S.PREPARING, S.READY, S.APPROVED),
         "result": op.result,
         "original_kept": bool(op.original_name) and op.original_deleted_at is None,
@@ -665,9 +822,10 @@ def page_state(track) -> dict:
     busy = latest is not None and latest.state in MediaRemediation.OPEN
     reason = "" if busy else why_not(track)
     found = dependencies(track)
-    state = {"cannot": reason, "operation": describe(latest, witness, review) if latest else None,
+    state = {"cannot": reason, "operation": describe(latest, witness, review, found) if latest else None,
              "revision": media_review.revision_token(witness) if witness else "", "fingerprint": fingerprint(track),
-             "duration": track.duration_seconds, "current": portion_of(track), "dependencies": found,
+             "duration": track.duration_seconds, "current": portion_of(track), "references": seen_token(found["references"]),
+             "dependencies": {name: value for name, value in found.items() if name != "references"},
              "blockers": {keep: dependency_blockers(keep, found) for keep in KEEP},
              "markers": {cue_markers.LABELS[name]: value for name, value in markers_to_confirm(track).items()},
              "marker_names": sorted(markers_to_confirm(track)), "suggestion": {"spans": [], "note": ""}}

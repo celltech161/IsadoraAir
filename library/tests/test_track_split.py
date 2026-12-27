@@ -143,7 +143,7 @@ class _Split(_Remediation):
             first["ready2air"] = False
         return {"action": "stage", "revision": state["revision"], "fingerprint": state["fingerprint"], "end_a": end_a,
                 "start_b": start_b, "keep": keep, "portions": {"a": first, "b": second},
-                "confirm_markers": state["marker_names"], **changes}
+                "confirm_markers": state["marker_names"], "references": state.get("references"), **changes}
 
     def send(self, track, body, client=None):
         return (client or self.client).post(f"/api/tracks/{track.pk}/split/", data=json.dumps(body),
@@ -158,7 +158,8 @@ class _Split(_Remediation):
         return op
 
     def apply(self, track, op, **changes):
-        return self.send(track, {"action": "approve", "operation": op["id"], "token": op["token"], **changes})
+        return self.send(track, {"action": "approve", "operation": op["id"], "token": op["token"],
+                                 "references": op.get("references"), **changes})
 
     def split(self, track, **kw):
         op = self.staged(track, **kw)
