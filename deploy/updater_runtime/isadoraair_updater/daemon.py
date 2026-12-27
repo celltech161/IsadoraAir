@@ -12,6 +12,7 @@ import threading
 import uuid
 
 from . import BOOTSTRAP_PROTOCOL_VERSION, PROTOCOL_VERSION, RUNTIME_VERSION, SUPPORTED_WIRE_PROTOCOLS
+from .analyzer import BACKUP, IDLE
 from .approvals import ApprovalError, ApprovalStore
 from .config import StationConfig
 from .executor import Executor
@@ -23,7 +24,7 @@ from .security import assert_root_protected_parents
 
 
 #: What this runtime can do beyond the oldest one a page may meet. The page offers nothing that is not listed.
-ABILITIES = ("analyzer_hold", "cancel_update", "recheck_analyzer_hold", "timings")
+ABILITIES = ("analyzer_hold", "cancel_update", "recheck_analyzer_hold", "timings", "start_backup")
 
 
 class DaemonError(RuntimeError):
@@ -198,6 +199,8 @@ class UpdaterDaemon:
             code, detail = "SUCCEEDED", "maintenance action completed"
             if action == "RECHECK_ANALYZER_HOLD":
                 code, detail = self._recheck_held_work()
+            elif action == "START_BACKUP":
+                code, detail = self._start_backup()
             self.store.update_maintenance(operation_id, state="succeeded", result_code=code, result_detail=detail)
         except Exception as exc:
             # Persist a fixed, sanitized classification. Never reflect command
@@ -225,6 +228,31 @@ class UpdaterDaemon:
             outcome = self.executor.settle_held_work()
         return f"ANALYZER_{outcome['phase'].upper()}", outcome["detail"]
 
+    def _start_backup(self) -> tuple[str, str]:
+        """Start the backup service unless an update is running or background work is held. An update is accepted under
+        the same lock, so one of the two is always first; and a held service would not start in any case."""
+        with self._start_lock:
+            if any(state.get("state") in {"accepted", "running"} for state in self.store.list_states()):
+                return "UPDATE_ACTIVE", "an update is running"
+            if self.executor.lifecycle.status()["phase"] not in {"none", "resumed", "attention"}:
+                return "BACKUP_HELD", "backups are held until the last update is resolved"
+            state = self.executor.systemd.unit_state(BACKUP.service)
+            if state["LoadState"] != "loaded":
+                return "BACKUP_UNAVAILABLE", "the backup service is not installed"
+            if state["ActiveState"] not in IDLE or self.executor.lifecycle.file_lock_held(BACKUP):
+                return "BACKUP_ALREADY_RUNNING", "a backup is already running"
+            self.executor.systemd.start_backup()
+        return "BACKUP_STARTED", "the backup was started"
+
+    def _backup_state(self) -> str:
+        try:
+            state = self.executor.systemd.unit_state(BACKUP.service)
+            if state["LoadState"] != "loaded":
+                return "unavailable"
+            return "idle" if state["ActiveState"] in IDLE and not self.executor.lifecycle.file_lock_held(BACKUP) else "running"
+        except Exception:                                # noqa: BLE001 -- for the page only
+            return "unknown"
+
     def _settle_left_over_hold(self) -> None:
         """At start, without a job to resume: decide about a hold that an interrupted updater left. Unknown is asked again
         for about a minute, because PostgreSQL may still be starting; after that it stays held until an operator asks."""
@@ -239,6 +267,10 @@ class UpdaterDaemon:
                 if code != "ANALYZER_HELD" or "could not be read" not in detail:
                     return
 
+        try:
+            self.executor.lifecycle.make_locks()
+        except OSError:
+            pass                                         # made again before anything is held
         if self.executor.lifecycle.status()["phase"] not in {"none", "resumed"}:
             threading.Thread(target=work, daemon=True, name="held-work").start()
 
@@ -324,6 +356,7 @@ class UpdaterDaemon:
         if request.action == "PING":
             newer = {} if request.protocol_version == 3 else {
                 "abilities": list(ABILITIES), "analyzer": self.executor.lifecycle.status(),
+                "backup": self._backup_state(),
             }
             return {
                 **newer,
@@ -388,7 +421,7 @@ class UpdaterDaemon:
         if request.action == "STORE_ALSA_STATE":
             result = self._start_maintenance(request.action)
             return {"ok": True, "accepted": True, "maintenance": result}
-        if request.action == "RECHECK_ANALYZER_HOLD":
+        if request.action in {"RECHECK_ANALYZER_HOLD", "START_BACKUP"}:
             return {"ok": True, "accepted": True, "maintenance": self._start_maintenance(request.action)}
         if request.action == "CANCEL_UPDATE":
             _state, created = self.store.cancel(request.job_id)

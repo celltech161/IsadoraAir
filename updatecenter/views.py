@@ -1,4 +1,5 @@
 """Managed Update Center UI and durable protected-backend reconciliation."""
+import logging
 from pathlib import Path
 
 from django.contrib import messages
@@ -25,6 +26,8 @@ from . import presentation
 from .models import MigrationPlanApproval, UpdateJob, UpdateJobState
 from .schema_health import SchemaHealthStatus
 
+
+logger = logging.getLogger(__name__)
 
 CHECKOUT_ROOT = Path(__file__).resolve().parent.parent
 RELEASES_DIRNAME = release_chain.RELEASES_DIRNAME_DEFAULT
@@ -73,6 +76,7 @@ def _backend_readiness(client: UpdaterClient | None = None) -> dict:
         # Absent from an older updater, which then is offered nothing new.
         "abilities": tuple(item for item in ping.get("abilities") or () if isinstance(item, str)),
         "analyzer": ping.get("analyzer"),
+        "backup": ping.get("backup"),
     })
     result["ready"] = all(result[key] for key in (
         "reachable", "protocol_compatible", "protected_runtime_valid",
@@ -184,6 +188,7 @@ def _build_context(request):
     return {
         "job_view": presentation.describe(shown_job, facts, readiness.get("analyzer")) if shown_job is not None else None,
         "analyzer_notice": presentation.held_notice(readiness, active_job),
+        "backup": presentation.backup_status(readiness, active_job),
         "recovery_payload_notice": presentation.recovery_payload_notice(),
         "engine_restart": engine_restart,
         "checkout": checkout,
@@ -348,6 +353,35 @@ def recheck_analyzer_hold(request):
         messages.info(request, "The check is running. Reload this page in a moment.")
     else:
         messages.warning(request, f"The check changed nothing: {record.get('result_detail') or code}")
+    return redirect("updatecenter:dashboard")
+
+
+BACKUP_ANSWERS = {
+    "BACKUP_STARTED": (messages.success, "The backup was started. This page shows its result when it has ended."),
+    "BACKUP_ALREADY_RUNNING": (messages.info, "A backup is already running. Nothing was started."),
+    "UPDATE_ACTIVE": (messages.warning, "An update is running, so no backup was started."),
+    "BACKUP_HELD": (messages.warning, "Backups are held until the last update is resolved. Nothing was started."),
+    "BACKUP_UNAVAILABLE": (messages.error, "This station has no backup service."),
+}
+
+
+@require_http_methods(["POST"])
+def start_backup(request):
+    denied = _permission_check(request)
+    if denied:
+        return denied
+    if not request.user.is_superuser:
+        return HttpResponseForbidden("Only a superuser may start a backup.")
+    try:
+        record = UpdaterClient().start_backup()
+    except BackendError as exc:
+        messages.error(request, f"The backup could not be started: {str(exc)[:300]}")
+        logger.warning("backup requested by %s: refused (%s)", request.user.get_username(), type(exc).__name__)
+        return redirect("updatecenter:dashboard")
+    code = record.get("result_code") or record["state"]
+    logger.info("backup requested by %s: %s (operation %s)", request.user.get_username(), code, record.get("operation_id"))
+    show, text = BACKUP_ANSWERS.get(code, (messages.info, "The request was accepted. Reload this page in a moment."))
+    show(request, text)
     return redirect("updatecenter:dashboard")
 
 

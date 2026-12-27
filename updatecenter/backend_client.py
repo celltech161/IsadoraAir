@@ -121,6 +121,9 @@ class UpdaterClient:
     def recheck_analyzer_hold(self) -> dict:
         return self._maintenance_request({"protocol_version": PROTOCOL_VERSION, "action": "RECHECK_ANALYZER_HOLD"})
 
+    def start_backup(self) -> dict:
+        return self._maintenance_request({"protocol_version": PROTOCOL_VERSION, "action": "START_BACKUP"})
+
     def _maintenance_request(self, payload: dict) -> dict:
         response = self._request(payload)
         record = response.get("maintenance")

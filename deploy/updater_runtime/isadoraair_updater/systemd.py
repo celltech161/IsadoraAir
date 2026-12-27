@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import stat
 
-from .analyzer import HELD_WORK
+from .analyzer import BACKUP, HELD_WORK
 from .config import StationConfig
 from .process import CommandRunner
 from .release import (
@@ -87,6 +87,10 @@ class SystemdManager:
         if not any(unit in work.starters for work in HELD_WORK):
             raise SystemdError("cannot start a unit outside the held work")
         self._systemctl(["start", unit], timeout=120)
+
+    def start_backup(self) -> None:
+        """The station's own backup service, once. Its timer and schedule are not touched."""
+        self._systemctl(["start", "--no-block", BACKUP.service], timeout=30)
 
     def daemon_reload(self) -> None:
         self._systemctl(["daemon-reload"], timeout=120)

@@ -61,10 +61,9 @@ class HoldTests(_Station, SimpleTestCase):
     def test_order_record_then_hold_then_stop(self):
         seen = []
         stop = self.units.stop_held_unit
-        self.units.stop_held_unit = lambda unit: (seen.append((self.life.record()["phase"], self.hold_file.exists())), stop(unit))
+        self.units.stop_held_unit = lambda unit: unit == TIMER and seen.append((self.life.record()["phase"], self.hold_file.exists())) or stop(unit)
         self.hold()
-        self.assertEqual(seen, [("holding", True)] * (len(seen)))
-        self.assertGreaterEqual(len(seen), 2)
+        self.assertEqual(seen, [("holding", True)])
         self.assertNotIn(f"stop {SERVICE}", self.units.asked)                 # the work itself is never stopped
 
     def test_drop_ins_only_on_installed_units_and_reload_only_when_needed(self):
@@ -151,7 +150,7 @@ class ComingBackTests(_Station, SimpleTestCase):
         self.assertEqual(outcome["phase"], "resumed")
         self.assertIn(f"{PATH} was already stopped before this update", outcome["detail"])
         self.assertIn(f"{TIMER} was switched off during the update", outcome["detail"])
-        self.assertFalse([asked for asked in self.units.asked if asked.startswith("start")])
+        self.assertFalse([asked for asked in self.units.asked if asked.startswith("start isadoraair-analyze")])
 
     def test_a_unit_that_does_not_start_needs_attention_and_is_tried_again(self):
         self.hold()
@@ -246,7 +245,8 @@ class InterruptionTests(_Station, SimpleTestCase):
                         self.assertNotEqual(record["phase"], "resumed")       # never forgotten while stopped
                     # The machine reboots: held units do not start, the others do.
                     if self.hold_file.exists():
-                        self.units.states[PATH]["ActiveState"] = self.units.states[TIMER]["ActiveState"] = "inactive"
+                        for unit in (PATH, TIMER, "isadoraair-backup.timer"):
+                            self.units.states[unit]["ActiveState"] = "inactive"
                     again = self.started_again()
                     again.settle(facts)
                     if record and record.get("migrating") and facts()[0] == OLD:
@@ -255,6 +255,8 @@ class InterruptionTests(_Station, SimpleTestCase):
                         again.settle(self.facts(NEW), verified=NEW)
                     self.assertFalse(self.hold_file.exists())
                     self.assertEqual((self.active(PATH), self.active(TIMER)), ("active", "active"))
+                    self.assertEqual(self.active("isadoraair-backup.timer"), "active")
+                    self.assertFalse(list((self.root / "state").glob("*.hold")))
                 if not killed:
                     break
             self.assertGreater(at, 20)
@@ -280,7 +282,7 @@ class _Job(SimpleTestCase):
         self.job, self.plan = str(uuid.uuid4()), trusted_plan()
         self.store.accept(self.job, "r0003", self.plan.fingerprint)
         self.executor = Executor(self.config, self.store, CommandRunner())
-        self.units = idle_analyzer(self.executor)
+        self.units = self.executor.systemd = idle_analyzer(self.executor)
         self.now = 1000.0
         self.executor._clock = self.executor._wall_clock = lambda: self.now
         self.executor._sleep = self.sleep
@@ -315,7 +317,7 @@ class WaitingTests(_Job):
 
     def test_a_manual_worker_is_waited_for(self):
         answers = iter([True, True, False])
-        self.executor._work_lock_held = lambda work: next(answers)
+        self.executor._work_lock_held = lambda work: work is HELD_WORK[0] and next(answers)
         self.wait()
         self.assertEqual(self.now, 1004.0)
 

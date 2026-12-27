@@ -462,7 +462,9 @@ class Executor:
     # ---- background work held during an update (analyzer.py)
 
     def _work_lock_held(self, work) -> bool:
-        """An analyzer begun by hand. Only looked at; the updater never takes the lock."""
+        """Work begun by hand, seen by its lock. Only looked at; the updater never keeps one."""
+        if work.lock_name:
+            return self.lifecycle.file_lock_held(work)
         low, high = WORKER_LOCK
         return self._psql_lines(
             "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 2 "
@@ -549,6 +551,7 @@ class Executor:
             wait["waited"] = max(wait["waited"] + now - before, self._wall_clock() - wait["began"])
             before = now
             quiet = work is None and not unreadable
+            wait["work"] = work.name if work else ""
             wait["reason"] = "" if quiet else work.waiting_text if work else "the database does not answer yet"
             over = wait["waited"] >= wait["limit"]
             if quiet or over or saved is None or wait["reason"] != saved[0] or wait["waited"] - saved[1] >= 10:
@@ -592,7 +595,7 @@ class Executor:
         try:
             outcome = self.lifecycle.settle(self._installed_facts, verified=verified)
         except Exception as exc:                         # noqa: BLE001 -- see above; the hold stays
-            outcome = {"phase": "attention", "detail": f"The analyzer could not be brought back ({type(exc).__name__})."}
+            outcome = {"phase": "attention", "detail": f"Background work could not be brought back ({type(exc).__name__})."}
         if job_id is not None and outcome["phase"] != "none":
             try:
                 self.store.update(job_id, analyzer=outcome)

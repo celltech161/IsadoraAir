@@ -391,6 +391,25 @@
   </section>
   {% endif %}
 
+  {% if backup %}
+  <section class="uc-panel" id="uc-backup">
+    <h2>Backup</h2>
+    <div class="uc-row"><span class="k">Now</span><span class="v">{{ backup.state }}</span></div>
+    <div class="uc-row"><span class="k">Last successful backup</span><span class="v">{% if backup.success %}{{ backup.success.when|date:"Y-m-d H:i" }} · {{ backup.success.archive_bytes|filesizeformat }}{% else %}None recorded{% endif %}</span></div>
+    <div class="uc-row"><span class="k">Offsite copy</span><span class="v">{% if backup.success %}Uploaded — {{ backup.success.remote_filename }}{% else %}None recorded{% endif %}</span></div>
+    <div class="uc-row"><span class="k">Archive verified independently</span><span class="v">{% if not backup.check %}Not yet{% else %}{{ backup.check.when|date:"Y-m-d H:i" }}{% if backup.checked_is_latest %} (the latest backup){% else %} (an earlier backup: {{ backup.check.remote_filename }}){% endif %}{% endif %}{% if backup.check_attempt.outcome == "failed" %} — <span class="uc-danger">the last check failed ({{ backup.check_attempt.when|date:"Y-m-d H:i" }})</span>{% endif %}</span></div>
+    {% if backup.attempt %}<div class="uc-row"><span class="k">Last attempt</span><span class="v {% if backup.attempt.outcome == 'failed' or backup.attempt.outcome == 'interrupted' %}uc-danger{% endif %}">{{ backup.attempt.when|date:"Y-m-d H:i" }} · {{ backup.attempt.outcome }}{% if backup.attempt.outcome != "success" %} at {{ backup.attempt.stage }}{% endif %}</span></div>{% endif %}
+    {% if backup.problem %}<p class="uc-alert">{{ backup.problem }}</p>{% endif %}
+    {% if request.user.is_superuser %}
+    <form class="uc-actions" method="post" action="{% url 'updatecenter:start-backup' %}">
+      {% csrf_token %}
+      <button class="uc-btn" type="submit"{% if not backup.can_start %} disabled{% endif %}>Run Backup Now</button>
+      <span class="uc-note">The nightly schedule is not changed.</span>
+    </form>
+    {% endif %}
+  </section>
+  {% endif %}
+
   <details class="uc-details">
     <summary>Technical details</summary>
     <div class="uc-details-body">

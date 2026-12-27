@@ -230,6 +230,10 @@ class HeldUnits:
     def daemon_reload(self):
         self.asked.append("daemon-reload")
 
+    def start_backup(self):
+        self.asked.append("start-backup")
+        self.states["isadoraair-backup.service"]["ActiveState"] = "activating"
+
 
 def idle_analyzer(executor):
     """For tests about something else: an analyzer that is installed, idle, and held in the test's own folders."""

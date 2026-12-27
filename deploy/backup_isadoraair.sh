@@ -392,6 +392,31 @@ if ! command -v flock >/dev/null 2>&1; then
   exit 1
 fi
 
+# r0191: never while an update changes the application or the database. The
+# protected updater makes the lock file (root-owned; reading it is enough to
+# lock it), writes the hold, and then looks whether the lock is taken. This
+# script takes the lock first and looks at the hold afterwards, so in whichever
+# order the two meet, one of them sees the other. FD 8 stays open to the end.
+# Without the folder there is no protected updater on this host.
+UPDATER_STATE="${UPDATER_STATE:-/var/lib/isadoraair-updater}"
+if [ -d "$UPDATER_STATE" ]; then
+  if [ ! -x "$UPDATER_STATE" ]; then
+    echo "Error: cannot see whether an update is running ($UPDATER_STATE); backup not started." >&2
+    exit 75
+  fi
+  if [ -e "$UPDATER_STATE/backup.lock" ]; then
+    exec 8<"$UPDATER_STATE/backup.lock"
+    if ! flock --exclusive --wait 10 8; then
+      echo "Another backup is running; nothing was started." >&2
+      exit 75
+    fi
+  fi
+  if [ -e "$UPDATER_STATE/backup.hold" ] || [ -L "$UPDATER_STATE/backup.hold" ]; then
+    echo "An update holds backups; nothing was started. The scheduled backup follows after the update." >&2
+    exit 75
+  fi
+fi
+
 ENV_FILE="$PROJECT_DIR/.env"
 if [ ! -f "$ENV_FILE" ]; then
   echo "Error: $ENV_FILE not found -- can't read DB credentials." >&2

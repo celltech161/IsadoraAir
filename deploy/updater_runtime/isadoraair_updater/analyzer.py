@@ -11,6 +11,7 @@ Unit names, drop-in and hold are compiled in. Nothing here comes from a request,
 from __future__ import annotations
 
 import dataclasses
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -42,6 +43,11 @@ class Work:
     starters: tuple[str, ...]
     waiting_text: str
     busy: str
+    #: Work begun by hand takes this file's lock (made here, readable for the application). Empty: PostgreSQL's lock.
+    lock_name: str = ""
+    #: A timer that fires while its service is held would count its turn as done. Stopped before the hold exists, it
+    #: catches up once instead (Persistent=true). Work that has begun by then is waited for like any other.
+    stop_first: bool = False
 
     @property
     def units(self) -> tuple[str, ...]:
@@ -51,7 +57,9 @@ class Work:
 ANALYZER = Work("analyzer", HOLD.name, "isadoraair-analyze.service",
                 ("isadoraair-analyze.path", "isadoraair-analyze.timer"),
                 "the background analyzer is finishing its current operation", "ANALYZER_BUSY")
-HELD_WORK = (ANALYZER,)
+BACKUP = Work("backup", "backup.hold", "isadoraair-backup.service", ("isadoraair-backup.timer",),
+              "a backup is running", "BACKUP_BUSY", lock_name="backup.lock", stop_first=True)
+HELD_WORK = (ANALYZER, BACKUP)
 
 
 class LifecycleError(RuntimeError):
@@ -162,6 +170,7 @@ class Lifecycle:
         """Steps 1 to 3. Repeatable; what was found before the first hold stays recorded."""
         with self.lock:
             self._install_drop_ins()
+            self.make_locks()
             record = self.record()
             if record is None or record["phase"] == "resumed":
                 record = {"schema_version": 1, "found": {}, "installed": installed, "migrating": None}
@@ -171,11 +180,37 @@ class Lifecycle:
                         record["found"][unit] = self.systemd.unit_state(unit)
             self._save(record, "holding", job_id=job_id, target=target, detail="")
             for work in self.work:
+                if work.stop_first:
+                    self._stop_starters(work)
+            for work in self.work:
                 write_durably(self.hold_path(work), job_id + "\n", 0o644)
             for work in self.work:
-                for unit in work.starters:
-                    if self.systemd.unit_state(unit)["ActiveState"] not in IDLE:
-                        self.systemd.stop_held_unit(unit)
+                self._stop_starters(work)
+
+    def _stop_starters(self, work: Work) -> None:
+        for unit in work.starters:
+            if self.systemd.unit_state(unit)["ActiveState"] not in IDLE:
+                self.systemd.stop_held_unit(unit)
+
+    def make_locks(self) -> None:
+        """The files that work begun by hand locks. Read permission is enough to lock, so the application owns nothing."""
+        for work in self.work:
+            path = self.state_root / work.lock_name
+            if work.lock_name and not path.exists():
+                write_durably(path, "", 0o644)
+
+    def file_lock_held(self, work: Work) -> bool:
+        try:
+            fd = os.open(self.state_root / work.lock_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except FileNotFoundError:
+            return False
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)            # closing releases it
+        except BlockingIOError:
+            return True
+        finally:
+            os.close(fd)
+        return False
 
     def busy(self, lock_held) -> Work | None:
         """Step 4, one look: the work that has not ended yet. ``lock_held(work)`` answers for work begun by hand."""

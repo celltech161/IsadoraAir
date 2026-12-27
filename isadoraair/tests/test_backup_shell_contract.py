@@ -13,11 +13,13 @@ at a disposable temp tree with a REAL small git repo (so git-state
 detection is exercised against real git, not a mock). Nothing here
 ever touches production secrets, a real network, or a real PostgreSQL
 server -- see fakebin/pg_dump and fakebin/pg_restore below."""
+import fcntl
 import json
 import os
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -192,6 +194,7 @@ class BackupShellContractTests(SimpleTestCase):
             "HOME": str(self.home),
             "PROJECT_DIR": str(self.project_dir),
             "FAKE_REMOTE_DIR": str(self.remote_dir),
+            "UPDATER_STATE": str(self.tmpdir / "updater"),       # never this host's own
         }
         env.update(overrides)
         return env
@@ -209,6 +212,57 @@ class BackupShellContractTests(SimpleTestCase):
         if not path.is_file():
             return None
         return json.loads(path.read_text(encoding="utf-8"))
+
+    # -- r0191: never while an update holds backups ----------------
+
+    def _refused(self, words, **env):
+        result = self._run_backup(**env)
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertIn(words, result.stderr)
+        self.assertEqual(list(self.remote_dir.iterdir()), [])
+        self.assertIsNone(self._read_receipt("last-attempt.json"))          # not a failed backup
+
+    def test_held_locked_and_unreadable(self):
+        updater = self.tmpdir / "updater"
+        updater.mkdir()
+        hold, lock = updater / "backup.hold", updater / "backup.lock"
+        lock.write_text("")
+        lock.chmod(0o444)                                                    # reading is enough to lock
+        hold.write_text("job")
+        self._refused("An update holds backups")
+        self._refused("An update holds backups", DRY_RUN="1")
+        hold.unlink()
+        hold.symlink_to("nowhere")
+        self._refused("An update holds backups")
+        hold.unlink()
+        with open(lock, "rb") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            self._refused("Another backup is running")
+        updater.chmod(0o600)
+        self.addCleanup(updater.chmod, 0o700)
+        self._refused("cannot see whether an update is running")
+        updater.chmod(0o700)
+        self.assertEqual(self._run_backup().returncode, 0)
+
+    def test_the_lock_is_kept_to_the_end_and_seen_by_the_updater(self):
+        sys.path.insert(0, str(SCRIPT_PATH.parent / "updater_runtime"))
+        self.addCleanup(sys.path.remove, str(SCRIPT_PATH.parent / "updater_runtime"))
+        from isadoraair_updater.analyzer import BACKUP, Lifecycle
+        updater = self.tmpdir / "updater"
+        updater.mkdir()
+        life = Lifecycle(updater, updater, None)
+        self.assertFalse(life.file_lock_held(BACKUP))
+        life.make_locks()
+        self.assertFalse(life.file_lock_held(BACKUP))
+        gate = self.tmpdir / "gate"
+        os.mkfifo(gate)
+        _write_executable(self.fakebin / "pg_dump", f"#!/bin/bash\ncat {gate} >/dev/null\nexit 1\n")
+        running = subprocess.Popen(["bash", str(SCRIPT_PATH)], cwd=self.project_dir, env=self._env(),
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with open(gate, "wb"):                                               # opens once pg_dump runs
+            self.assertTrue(life.file_lock_held(BACKUP))
+        running.wait(30)
+        self.assertFalse(life.file_lock_held(BACKUP))
 
     # -- successful run --------------------------------------------
 

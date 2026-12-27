@@ -8,10 +8,15 @@ import hashlib
 import json
 from pathlib import Path
 
+from django.utils.dateparse import parse_datetime
+
+from isadoraair import backup_assurance
+
 from .models import UpdateJobState
 
 NEEDS_ATTENTION = "Needs Attention"
-STOPPED_STATUS = {"CANCELLED_BEFORE_CHANGES": "Cancelled before changes", "ANALYZER_BUSY": "Analyzer Busy"}
+STOPPED_STATUS = {"CANCELLED_BEFORE_CHANGES": "Cancelled before changes", "ANALYZER_BUSY": "Analyzer Busy",
+                  "BACKUP_BUSY": "Backup Busy"}
 PHASE_TEXT = {
     "before_changes": "It stopped before anything was changed.",
     "during_changes": "It stopped while the release was being applied.",
@@ -47,10 +52,10 @@ def describe(job, root_job=None, analyzer_now=None) -> dict:
         unresolved = analyzer.get("phase") in UNRESOLVED or (not root and job.progress_detail.startswith(NEEDS_ATTENTION))
         now = _dict(analyzer_now).get("phase")
         if unresolved and now in {"none", "resumed"}:
-            detail = "The background analyzer needed attention after this update and has been restored since."
+            detail = "Background work needed attention after this update and has been restored since."
         elif unresolved:
             status, tone = NEEDS_ATTENTION, "warning"
-            detail = ("The release is installed. The background analyzer was not fully restored. " + str(analyzer.get("detail") or "")).strip()
+            detail = ("The release is installed. Background work was not fully restored. " + str(analyzer.get("detail") or "")).strip()
         elif analyzer.get("detail"):
             detail = str(analyzer["detail"])
     elif job.state in UpdateJobState.TERMINAL:
@@ -71,7 +76,7 @@ def describe(job, root_job=None, analyzer_now=None) -> dict:
         elif step == "analyzer_quiet":
             status = "Analyzer quiesced"
         elif "waiting_for_analyzer" in reached:
-            status = "Waiting for analyzer"
+            status = "Waiting for backup" if wait.get("work") == "backup" else "Waiting for analyzer"
             waited, limit = int(wait.get("waited") or 0), int(wait.get("limit") or 0)
             if wait.get("reason"):
                 detail = (f"Waiting because {wait['reason']}. {waited // 60} min {waited % 60:02d} s of at most "
@@ -98,7 +103,8 @@ def held_notice(readiness: dict, active_job) -> dict | None:
         "detail": str(analyzer.get("detail") or "An update was interrupted, and what it left is still being checked.")[:500],
         "consequence": ("New audio may not be analyzed until this is resolved." if attention else
                         "New audio is not analyzed while the hold is in place. It is released only when the installed "
-                        "release and the database are known to agree."),
+                        "release and the database are known to agree."
+                        + (" Backups wait as well." if "start_backup" in readiness.get("abilities", ()) else "")),
         "can_recheck": "recheck_analyzer_hold" in readiness.get("abilities", ()),
     }
 
@@ -116,3 +122,29 @@ def recovery_payload_notice(manifest: Path = RECOVERY_MANIFEST, descriptor: Path
     if (payload, held) == (expected, hashlib.sha256(raw).hexdigest()):
         return None
     return {"payload_generation": payload, "installed_generation": expected}
+
+
+def backup_status(readiness: dict, active_job) -> dict | None:
+    """Three separate facts: the last backup that arrived at its destination, the last attempt, and the last time an
+    archive was fetched back and checked. The first never stands for the last."""
+    state = readiness.get("backup")
+    if "start_backup" not in readiness.get("abilities", ()) or state == "unavailable":
+        return None
+    result = {"state": {"running": "Running", "idle": "Idle"}.get(state, "Unknown"), "problem": "",
+              "can_start": state == "idle" and active_job is None
+              and _dict(readiness.get("analyzer")).get("phase") in {"none", "resumed", "attention"}}
+    for name, read in (("attempt", backup_assurance.read_last_attempt), ("success", backup_assurance.read_last_success),
+                       ("check", backup_assurance.read_roundtrip_last_success),
+                       ("check_attempt", backup_assurance.read_roundtrip_last_attempt)):
+        try:
+            record = read()
+        except (backup_assurance.AssuranceError, OSError):
+            record, result["problem"] = None, "A backup record cannot be read."
+        if record is not None:
+            record = {**record, "when": parse_datetime(record.get("completed_at") or record.get("started_at") or "")}
+        result[name] = record
+    success, check = result["success"], result["check"]
+    result["checked_is_latest"] = bool(success and check and check["remote_filename"] == success["remote_filename"])
+    if state == "idle" and result["attempt"] and result["attempt"]["outcome"] == "running":
+        result["attempt"]["outcome"] = "interrupted"
+    return result
