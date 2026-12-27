@@ -324,6 +324,7 @@ def prepare(op) -> None:
         for leftover in folder.iterdir():                    # of an interrupted attempt
             shutil.rmtree(leftover) if leftover.is_dir() else leftover.unlink()
         files = {part: folder / f"{part}.flac" for part in PARTS}
+        source_sha256 = publication._digest(track.filepath)
         cut = flac_split.split(track.filepath, plan["end_a"], plan["start_b"], files["a"], files["b"])
         config, parts = AnalysisConfig.load(), {}
         for part, proof in zip(PARTS, cut["parts"]):
@@ -345,7 +346,7 @@ def prepare(op) -> None:
     except OSError as exc:
         media_remediation._finish_failed(op, f"The parts could not be written: {exc.strerror or type(exc).__name__}.", op.report)
         return
-    report = {**op.report, "parts": parts, "source_checksum": cut["source_checksum"], "bits": cut["bits"],
+    report = {**op.report, "parts": parts, "source_sha256": source_sha256, "source_checksum": cut["source_checksum"], "bits": cut["bits"],
               "channels": cut["channels"]}
     if not MediaRemediation.objects.filter(pk=op.pk, state=S.PREPARING).update(
             state=S.READY, candidate="a.flac", candidate_size=sum(part["size"] for part in parts.values()),
@@ -362,7 +363,8 @@ def candidate_of(op, part) -> Path:
 def changed_since_staged(track, op) -> str:
     """Why the staged parts may no longer be published for ``track``, or an empty string."""
     plan = op.report["split"]
-    if not audio_identity.same_witness(plan["source"], audio_identity.stat_source(track.filepath)):
+    # Content, not the full witness: a publication that fails and restores the file changes only its ctime.
+    if not audio_identity.same_content_witness(plan["source"], audio_identity.stat_source(track.filepath)):
         return "The Track's file changed since the parts were made. Cancel this split and start again."
     if fingerprint(track) != plan["fingerprint"]:
         return "The Track's details or cue points changed since the parts were made. Cancel this split and start again."
@@ -489,6 +491,8 @@ class _Part:
         if self.kept:
             if prepared.prior_track_id != track.pk or str(prepared.dest) != track.filepath:
                 refuse("the Track's file is not where it was")
+            if prepared.prior_digest != op.report["source_sha256"]:
+                refuse("the Track's file is not the recording that was split")
         elif prepared.prior is not None or prepared.prior_track_id is not None:
             refuse("a file with the new part's name appeared")
         if not audio_identity.same_audio(split.parts[self.name]["identity"], prepared.identity):
