@@ -15,13 +15,14 @@ from urllib.parse import urlsplit
 from . import HANDOFF_WIRE_PROTOCOL
 from .analyzer import WAIT_LIMIT_SECONDS, WORKER_LOCK, Lifecycle, LifecycleError
 from .approvals import ApprovalError, ApprovalStore, approval_identity
+from .chain import SinglePassRepository
 from .checkpoint import CheckpointError, create_checkpoint, verify_checkpoint
 from .config import StationConfig
 from .jobs import MILESTONE_WAITING, Cancelled, JobError, JobStore
 from .process import CommandRunner, ProcessResult
 from .migration_authorization import central_authorization_covers, load_plan_authorizations
 from .release import (
-    GIT, ReleaseError, TrustedPlan, TrustedRepository, derive_plan, load_chain, manual_blockers,
+    GIT, ReleaseError, TrustedPlan, derive_plan, load_chain, manual_blockers,
     resolve_known_managed_units,
 )
 from .runtime_handoff import (
@@ -371,7 +372,7 @@ class Executor:
         self.runtime_identity = runtime_identity
         self.approval_store = approval_store or ApprovalStore(config.approvals_root, store)
         self.runner = runner
-        self.repository = TrustedRepository(config.trusted_repository, config.trusted_repository_url, config.trusted_branch, runner)
+        self.repository = SinglePassRepository(config.trusted_repository, config.trusted_repository_url, config.trusted_branch, runner)
         # D4-P: this worker's OWN independently-loaded active signed
         # policy (from its own slot -- see daemon.py/updaterd.py's own
         # loading, never from application/database/env-var sources) --
