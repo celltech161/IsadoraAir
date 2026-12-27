@@ -83,3 +83,13 @@ without staging, activation, or handoff. Same/higher non-matches fail closed.
 Genuine forward candidates are signature/inventory/bundle verified while still
 under `.staging`, before the prior-LKG slot is replaced. Wire protocols remain
 3 and 4; manifest protocol remains 5.
+
+Generation 17/runtime 14 holds background work while a release is applied:
+`analyzer.py` places a hold on the analyzer's and the backup's units, waits for
+work that is already running, and releases the hold only when the installed code
+and the database are known to belong together. Nothing is held before the
+supervisor names this generation as the active one. `chain.py` reads the release
+chain in one pass and compares every manifest with its Git object; whatever it
+cannot settle is decided by `release.py`, which is unchanged. New closed actions
+exist in wire v4 only and are listed by `PING`. Both protocols stay. Operation:
+`docs/UPDATE_CENTER.md`, "What an update does with the analyzer and the backup".

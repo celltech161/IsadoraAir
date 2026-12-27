@@ -79,7 +79,7 @@ class RestartContractTests(SimpleTestCase):
         self.assertEqual(set(CORE_SERVICES) - {SERVICE}, set(R0115_RESTART_ORDER))
 
     def test_runtime_13_is_the_restart_authority_boundary_and_nothing_else_moved(self):
-        self.assertEqual(isadoraair_updater.RUNTIME_VERSION, 13)
+        self.assertGreaterEqual(isadoraair_updater.RUNTIME_VERSION, 13)
         self.assertEqual(isadoraair_updater.MANIFEST_PROTOCOL_VERSION, 5)
         self.assertEqual(isadoraair_updater.BOOTSTRAP_PROTOCOL_VERSION, 1)
         source = (RUNTIME_ROOT / "isadoraair_updater" / "__init__.py").read_text()

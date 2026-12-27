@@ -29,6 +29,7 @@ from protected_bootstrap.policy import parse_policy_dict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 R0152 = "2100a461333bfc12b14d983c1aff0ec5df9b813e"
+R0190 = "2044851560c2162b1b04db18affba3e5bf5fe58b"
 POLICY = "deploy/updater_runtime/protected-policy.json"
 SERVICES = ("isadoraair-aircheck-buffer.service", "isadoraair-aircheck-recovery.service")
 TIMERS = ("isadoraair-aircheck-buffer.timer", "isadoraair-aircheck-recovery.timer")
@@ -124,8 +125,10 @@ class InertUnitContentTests(SimpleTestCase):
 
 
 class SignedPolicyStillAuthorizesThemTests(SimpleTestCase):
-    def test_policy_and_protected_runtime_are_unchanged_since_r0152(self):
-        self.assertEqual(git("diff", "--name-only", R0152, "--", "deploy/updater_runtime").decode().split(), [])
+    def test_policy_is_unchanged_since_r0152_and_the_protected_runtime_was_until_r0190(self):
+        # Generation 17 changes the runtime's code, not its policy, which is what authorizes these units.
+        self.assertEqual(git("diff", "--name-only", R0152, R0190, "--", "deploy/updater_runtime").decode().split(), [])
+        self.assertEqual(git("diff", "--name-only", R0152, "--", POLICY).decode().split(), [])
         policy = parse_policy_dict(json.loads((PROJECT_ROOT / POLICY).read_bytes()), label="candidate")
         for unit in SERVICES:
             self.assertIs(resolve_unit_policy(unit, signed_policy=policy), UnitActivationPolicy.INSTALL_ONLY)

@@ -118,7 +118,18 @@ HANDOFF_WIRE_PROTOCOL = SUPPORTED_WIRE_PROTOCOLS[0]
 # release delivering runtime 13 must not itself declare that restart (the r0112
 # precedent). No release-manifest schema, daemon wire protocol, bootstrap
 # protocol, or managed-unit activation semantics changed.
-RUNTIME_VERSION = 13
+#
+# 13 -> 14 (generation 17): background work (the analyzer, the backup) is held
+# while a release is applied (analyzer.py); the release chain is read in one
+# pass (chain.py); durations, failure phase and output of successful steps are
+# reported; an update can be cancelled before it changes anything; the backup
+# service can be started. Manifest protocol and wire protocols are unchanged:
+# the new actions exist in wire v4 only and PING lists them ("abilities"), so a
+# page never offers what the running worker cannot do. The parser of
+# the signed policy accepts unit names that end in .path. The policy of
+# generation 17 names none, because a runtime-13 worker, which has to accept it,
+# refuses the name; release manifests cannot name one either.
+RUNTIME_VERSION = 14
 
 # The release-MANIFEST execution-semantics protocol (see release.py's
 # manual_blockers(), compared against each release's declared

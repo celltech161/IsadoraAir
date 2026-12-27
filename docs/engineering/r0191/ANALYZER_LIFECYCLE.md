@@ -1,5 +1,8 @@
 # Holding the analyzer during an update
 
+> The accepted design. What was built differently is in [IMPLEMENTATION.md](IMPLEMENTATION.md#deviations-from-the-investigation): the backup is held by the same means, and an interrupted wait
+> continues with the time it has left instead of a new period.
+
 ## What has to be held
 
 `isadoraair-analyze.service` runs `manage.py analyze_tracks`: analysis, integrity and playback checks, repairs and replacements, splits, Upload History

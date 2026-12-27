@@ -77,8 +77,8 @@ class TrustedReleaseTests(SimpleTestCase):
              "isadoraair-rbds"),
         )
 
-    def test_runtime_13_keeps_all_protocols_unchanged(self):
-        self.assertEqual(RUNTIME_VERSION, 13)
+    def test_runtime_14_keeps_all_protocols_unchanged(self):
+        self.assertEqual(RUNTIME_VERSION, 14)
         self.assertEqual(MANIFEST_PROTOCOL_VERSION, 5)
         self.assertEqual(PROTOCOL_VERSION, 4)
         self.assertEqual(SUPPORTED_WIRE_PROTOCOLS, (3, 4))

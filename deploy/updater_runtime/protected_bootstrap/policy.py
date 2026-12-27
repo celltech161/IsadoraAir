@@ -47,7 +47,7 @@ ALLOWED_POLICIES = frozenset({"ENABLE_NOW", "INSTALL_ONLY"})
 # manifest-declared unit names -- restated here independently rather
 # than imported, for the same "no cross-package dependency into the
 # Django app" reason as everywhere else in this package.
-UNIT_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*\.(service|timer)$")
+UNIT_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*\.(service|timer|path)$")
 
 MAX_ENTRIES = 128
 
@@ -119,9 +119,9 @@ def parse_policy_dict(data: dict, *, label: str = "<protected-policy>") -> Prote
             raise PolicyError(f"{item_label}: missing field(s) {sorted(missing_keys)!r}")
 
         unit = raw["unit"]
-        if not isinstance(unit, str) or not UNIT_NAME_RE.match(unit):
+        if not isinstance(unit, str) or not UNIT_NAME_RE.fullmatch(unit):
             raise PolicyError(
-                f"{item_label}: unit must be an exact '<name>.service'/'<name>.timer' "
+                f"{item_label}: unit must be an exact '<name>.service'/'<name>.timer'/'<name>.path' "
                 "basename with no path separator or wildcard"
             )
         if unit in seen_units:

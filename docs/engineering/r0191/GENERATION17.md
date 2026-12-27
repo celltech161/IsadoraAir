@@ -4,12 +4,15 @@
 
 | File | Change |
 |---|---|
-| `isadoraair_updater/analyzer.py` (new) | record, hold, wait, decision, restore; three compiled unit names and one compiled drop-in |
+| `isadoraair_updater/analyzer.py` (new) | record, hold, decision, restore; five compiled unit names (analyzer and backup) and one compiled drop-in |
 | `isadoraair_updater/chain.py` (new) | the single-pass reader |
-| `executor.py` | calls to both; step durations; bounded output |
+| `executor.py` | chooses the reader; confirms generation 17 with the supervisor, holds, waits, settles; bounded output |
+| `systemd.py` | reading a unit's state; stopping and starting the compiled units; starting the backup service |
 | `daemon.py`, `protocol.py` | `CANCEL_UPDATE`, `RECHECK_ANALYZER_HOLD`, `START_BACKUP`; a list of abilities in `PING`; a check for a left-over hold at start |
-| `jobs.py` | two more job fields; older files stay readable |
-| `release.py`, `protected_bootstrap/policy.py` | unit names may end in `.path`; the reader is chosen here |
+| `jobs.py` | wait, cancellation, step durations, failure phase, output within its limits; older files stay readable |
+| `protected_bootstrap/policy.py` | a policy may name a unit ending in `.path`, and names are matched whole |
+| `release.py` | **unchanged**, byte for byte |
+| `updaterd.py` | tells the executor which generation it was started as |
 | `__init__.py` | runtime version 14 |
 | `protected-policy.json` | **unchanged** |
 
@@ -33,11 +36,12 @@ begins. So nothing new acts before the runtime is verified and active, and the s
 
 | Case | Behaviour |
 |---|---|
-| Handoff interrupted before acceptance | back to generation 16; nothing was changed; start again |
+| Handoff interrupted before the activation is requested | generation 16 comes back, resumes the same job by itself and hands over again |
+| Interrupted between the request and the acceptance (seconds), or the new runtime does not start | generation 16 stays active and nothing was changed, but **it leaves its job "running" for ever**; see "If the handoff itself is interrupted". Generation 17 ends such a job by itself |
 | Interrupted after acceptance | generation 17 stays and resumes the job |
 | Bad signature, altered file, wrong generation | refused before activation |
 | Unknown or newer runtime on the station | existing rule: refused, needs an operator |
-| Station several releases behind | one plan; the latest runtime in the range is activated first and then applies all of them, with the analyzer held |
+| Station several releases behind | one plan; the latest runtime in the range is activated first and then applies all of them, with the analyzer and the backup held |
 | Restore from an archive | the captured runtime is restored; no hold exists; the drop-ins appear with the next update |
 
 r0191's own verification still takes about 29 s, since the old worker does it. The gain begins with the next release.
@@ -102,8 +106,11 @@ blocker and the announced fingerprint.
 
 ## Installation and acceptance (each station separately)
 
-Before: installed release and commit, clean checkout, generation 16 active and no activation under way, a successful backup of today, enough space, no upload or CD rip, no `--force` analysis.
-Record the analyzer's three units. **Do not stop them:** if they are stopped, the update restores them as stopped.
+Before: installed release and commit, clean checkout, generation 16 active and no activation under way, enough space, no upload or CD rip. **The preceding backup has succeeded and was verified.**
+Record the state of the analyzer's three units and of the backup timer. **Do not stop them:** if they are stopped, the update leaves them stopped.
+
+**During this one update nobody runs `manage.py analyze_tracks`, with or without `--force`, or `backup_isadoraair.sh` by hand.** The application that is still
+installed is r0190's; it does not know the hold. Runs through systemd are covered.
 
 | # | Check | Accept when |
 |---|---|---|
@@ -113,10 +120,37 @@ Record the analyzer's three units. **Do not stop them:** if they are stopped, th
 | 4 | Analyzer | watcher and timer active, `20-fallback.conf` still listed, no hold file, waiting work done once |
 | 5 | Units found stopped | stay stopped (on the test machine, not on a station) |
 | 6 | **Refresh the recovery payload** (`docs/RUNTIME_BACKUP_PAYLOAD.md`) | plan, apply, activate; then a backup and its verification succeed |
-| 7 | Backup Now, if included | *uploaded*, later *verified*; the nightly time is unchanged |
+| 7 | *Run Backup Now*, after step 6 | *uploaded*, later *verified*; the nightly time is unchanged; the page's notice about the payload is gone |
 | 8 | Next ordinary release | no SSH before or after; validation takes about a second |
 
-**Step 6 cannot be left out:** every new generation makes the stored payload stale, and nightly backups fail until it is refreshed. This is the one manual step that remains, and
-only for releases with a new runtime.
+**Generation 17 is not fully accepted on a station before steps 6 and 7 are done.** Step 6 cannot be left out: every new generation makes the stored payload stale, and nightly backups fail until it is refreshed. This is the one manual step that remains, and
+only for releases with a new runtime. Automating it belongs on the roadmap as its own item; the payload's validation must not be weakened for it.
 
-If the job stops: updates go forward only. If the page says that the analyzer is held, leave it so until a following job succeeds. Do not delete the hold by hand.
+### If the handoff itself is interrupted
+
+Generation 16 has a gap that no new release can close, because it is generation 16 that runs at that moment. If its supervisor is stopped, or the machine loses power, after it has requested the
+activation and before generation 17 has accepted it, it comes back, recognizes that the job is no longer its own, and does nothing more. The page then shows the job as running, without progress, and no
+other update can start. Nothing has been changed. Only if the job has made no progress for ten minutes **and** generation 16 is still the active one, end it with these three commands. They
+use generation 16's own code, end only a job in exactly this state, and change nothing else. Then start the update again.
+
+```bash
+sudo systemctl stop updater-bootstrapd
+```
+
+```bash
+sudo /usr/bin/python3 -I -B -c 'import json, sys; from pathlib import Path; b = Path("/var/lib/isadoraair-updater-bootstrap"); sys.path.insert(0, str(b / "slots" / json.loads((b / "runtime-state.json").read_text())["active_slot"])); from isadoraair_updater.config import load_config; from isadoraair_updater.jobs import JobStore; c = load_config(Path("/etc/isadoraair/station.json"), enforce_protection=True); s = JobStore(c.jobs_root, c.logs_root); jobs = [j["job_id"] for j in s.list_states() if j["state"] == "running" and "runtime_activation_requested" in j["milestones"] and "runtime_activation_accepted" not in j["milestones"]]; [s.fail(j, "HANDOFF_INTERRUPTED", "the change of the updater runtime was interrupted before it was accepted; nothing was changed", manual=False) for j in jobs]; print("ended:", jobs)'
+```
+
+```bash
+sudo systemctl start updater-bootstrapd
+```
+
+They were tried on the real generation 16 in the virtual machine (IMPLEMENTATION.md).
+
+### If the job stops
+
+Updates go forward only. If the page says that the analyzer is held, leave it so until a following job succeeds. Do not delete the hold by hand.
+
+One case has no following job: **power was lost just after the new source was installed.** Git does not force its files onto the disk, so some can be missing or empty afterwards. The job then ends
+with `LIVE_CHECKOUT_DIRTY`, everything stays held, and the release already counts as installed. Look at `git status` in the application folder; if it lists only files of that release, restore them as the application user with
+`git reset --hard HEAD`, restart Gunicorn, and press *Recheck*. The hold is released only if the check then finds release and database in agreement.

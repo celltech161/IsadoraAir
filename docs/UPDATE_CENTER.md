@@ -2067,6 +2067,73 @@ verification before treating the station's recovery assurance as
 restored. r0105 (generation 10 -> 11) was the first release where this
 step was omitted.
 
+### What an update does with the analyzer and the backup (generation 17)
+
+From protected runtime generation 17 on, **do not stop the analyzer's watcher and timer before an update.** The update holds them itself, together with the
+analyzer service and the nightly backup, and brings back what was running. A unit that is already stopped when the update begins stays stopped afterwards.
+
+**The hold.** Two files in `/var/lib/isadoraair-updater`, `analyzer.hold` and `backup.hold`, and in five units a drop-in `05-update-hold.conf` with one condition: the unit
+does not start while the file exists. The five are `isadoraair-analyze.service`, `.path` and `.timer`, `isadoraair-backup.service` and `.timer`; their names are compiled in. Unit files and other
+drop-ins are not touched. `held-work.json` beside them records what was found before the first hold. **Never delete these files by hand.**
+
+**Waiting.** An analysis or a backup that is already running is never stopped. The update waits for it, for at most 75 minutes, and the page shows the reason, the time and the limit. The
+limit belongs to the job: its beginning and the time used are stored, so a restarted updater or a reboot continues the same wait, and time during which the updater was down counts. When it
+is used up, the job ends as `ANALYZER_BUSY` or `BACKUP_BUSY`. That is not a failed update: nothing was changed, the units are back, and nothing starts again by itself.
+
+**Cancel** is offered while the update waits. The cancellation and the beginning of the changes are decided under one lock: a cancellation that was accepted
+prevents every change, and once changes have begun it is refused.
+
+**Afterwards** the hold is released only when the installed code and the database are known to belong together:
+
+| Page | Meaning | What to do |
+|---|---|---|
+| Succeeded | installed; background work is back | nothing |
+| Needs Attention | installed, but a unit did not start again | look at that unit, start it, then *Recheck* |
+| Analyzer Held | code and database may not belong together, or could not be read | resolve the update first; the next successful one releases the hold |
+| Cancelled before changes, Analyzer Busy, Backup Busy | nothing was changed | start it again when convenient |
+
+*Recheck* repeats the same decision. It cannot override it. Neither a restart of the updater nor a reboot releases a hold without that decision.
+
+**Power lost just after the new source was installed.** Git does not force its files onto the disk, so some may be missing or empty after the restart. The job then ends with `LIVE_CHECKOUT_DIRTY`, everything stays held, and
+no newer release may exist to resolve it. Look at `git status` in the application folder. If it lists only files of that release, run `git reset --hard HEAD` there as the application user, restart Gunicorn and press *Recheck*.
+
+**The new runtime was interrupted before it took over.** The job ends as `RUNTIME_HANDOFF_ABANDONED`; nothing was changed; start it again. (Generation 16 leaves such a job "running"; see `docs/engineering/r0191/GENERATION17.md`.)
+
+**By hand.** `manage.py analyze_tracks`, with or without `--force`, takes the analyzer's lock before it does anything, recovery of interrupted publications included, and refuses to begin
+under a hold. A running analyzer looks for the hold between two operations and hands over. `deploy/backup_isadoraair.sh` ends with status 75 when an update holds backups or another backup runs.
+
+#### Backups and updates exclude each other
+
+- An update that finds a backup running, from the timer, the page or by hand, waits for it as above.
+- During an update no backup starts. If the nightly time passes meanwhile, systemd runs **one** backup after the hold is released (`Persistent=true` in the timer). A station that has
+  switched `Persistent` off loses that night's backup.
+- *Run Backup Now* starts the existing backup service and nothing else. It is refused during an update and while another backup runs. The nightly time does not change.
+- The page shows three different facts: the last backup that reached its destination, the last attempt, and the last archive that was fetched back and verified. An upload is not a verification.
+
+`isadoraair-backup-verify` only reads the remote archive and is not held.
+
+#### After an updater generation changes
+
+A new generation makes the stored disaster-recovery payload stale, and **the next backup fails on purpose** until it is refreshed. The page shows a notice while
+the payload names another generation. On each station, in this order:
+
+1. before the update, check that the last backup succeeded and was verified;
+2. install the release;
+3. check that the new generation is active;
+4. prepare the payload with the existing builder (`docs/RUNTIME_BACKUP_PAYLOAD.md`);
+5. validate and activate it;
+6. run a backup, and see it succeed;
+7. verify the resulting archive.
+
+The release is not fully accepted on that station before step 7. See also "Post-install obligation: protected-runtime generation changes" above.
+
+#### The update that brings generation 17
+
+It is started by generation 16 and by the application of the release before. The new runtime takes over before anything is changed, so the hold already protects this update.
+**The older application does not know the hold.** Its analyzer, started by hand, takes no notice of it, and with `--force` it does not even take the lock by which it could be seen.
+Its backup script, started by hand, is not seen either. So during this one update nobody may run `manage.py analyze_tracks`, with or without `--force`, or `backup_isadoraair.sh` directly. Runs
+through systemd are covered.
+
 ### Remaining limitations
 
 - The classifier itself is unchanged and deliberately conservative -- a

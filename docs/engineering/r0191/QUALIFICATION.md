@@ -74,5 +74,28 @@ passes only in every kind named.
 | P6 | phone and desktop | usable | B |
 | P7 | page newer than the runtime, and older | offers only what `PING` lists; ignores what it does not know | M B |
 
-**Before any station:** U3, A13 and A14 in a virtual machine that was restored from an r0190 archive, with the published runtime and a throwaway trust root.
-**Still open after that:** a real power cut. A machine that is switched off hard by its host tests more than a model and less than that; the report must name which was done.
+### Outcome for the candidate
+
+"V" below is the virtual machine described in [IMPLEMENTATION.md](IMPLEMENTATION.md); "P" the guarded runner with real PostgreSQL. A case is **done** when every kind the matrix names was carried out.
+
+| Cases | Outcome |
+|---|---|
+| A1, A2, A7, A9, A10, A11, A12, A14, A15 | done. A9: "failed" in M and V, missing units in M only |
+| A3, A8 | done; in V the queue was empty, so "runs once with the new code" rests on M and P |
+| A4, A5, A6 | **M and P only.** In V a pause stood for the work; no long file was replaced or split there |
+| A13 | M at every step; V at the three handoff phases, right after activation, while waiting, during the migration and after the source was advanced |
+| A16, A17 | done |
+| U1, U3, U5, U7, U8, U12, U13, U14 | done; U5 in M only |
+| U2 | V over two and three releases. **Not from r0152**; that plan was derived and compared (M) |
+| U4 | done for the phases that can be met by a kill from outside; the shorter ones in M |
+| U6 | V: wrong signature; altered file and `.path` in the policy in M |
+| U9 | done (Gunicorn does not come back) |
+| U10 | done, with the stricter rule of the authorization: a backup by timer waits until the update is over. In V the backup itself ended with an error, as there is no remote to upload to |
+| U11 | **fresh installation only in part, and no restore from an archive in V.** In P, 14 tests of the existing restore and backup modules fail in this environment, the same 14 as on the baseline |
+| P2, P5, P6 | done; in B against a stand-in for the updater's socket |
+| P3 | reload in B; **not with a real restart of Gunicorn under an open page** |
+| P1, P4, P7 | **M only**: rights, two requests at once, older and newer runtimes |
+
+**Before any station**, the investigation asked for U3, A13 and A14 in a virtual machine restored from an r0190 archive, with the published runtime and a throwaway trust root. They were done with the published
+runtime and a throwaway key, but in a machine **installed** from r0190, not restored from an archive.
+**Still open:** that restore, long real media work in the virtual machine, a complete successful backup there, and a real power cut. The simulated ones reset the kernel without writing anything out; the virtual disk itself was never cut off.

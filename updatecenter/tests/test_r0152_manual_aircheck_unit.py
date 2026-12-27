@@ -32,6 +32,7 @@ from .test_phase_b_systemd_daemon import FakeSystemRunner, plan
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 R0151 = "44a23fd5d1d78e6b11ed8a9047ee7508885f9833"
+R0190 = "2044851560c2162b1b04db18affba3e5bf5fe58b"
 UNIT = "isadoraair-manual-aircheck.service"
 SERVICE = UNIT.removesuffix(".service")
 POLICY = "deploy/updater_runtime/protected-policy.json"
@@ -70,8 +71,9 @@ class GenerationSixteenPolicyTests(SimpleTestCase):
         self.assertNotIn(SERVICE, CORE_SERVICES)
         self.assertNotIn(SERVICE, RESTART_ORDER)
 
-    def test_no_protected_runtime_python_changed_since_r0151(self):
-        changed = git("diff", "--name-only", R0151, "--", "deploy/updater_runtime").decode().split()
+    def test_generation_16_changed_no_protected_runtime_python(self):
+        # Generation 16 is what r0152 published and every release up to r0190 kept.
+        changed = git("diff", "--name-only", R0151, R0190, "--", "deploy/updater_runtime").decode().split()
         self.assertLessEqual(set(changed), {POLICY, "deploy/updater_runtime/protected-runtime-descriptor.json"})
         self.assertIn(POLICY, changed)
 
