@@ -265,7 +265,7 @@ def serialize(item, changed=(), same_now=()) -> dict:
         "date": (item.imported_at or item.created_at).isoformat(),
         "filename": item.original_filename, "result": item.result,
         # A part of a split was not uploaded: the label says what it is.
-        "result_label": SPLIT_LABELS.get(item.split_role) or RESULT_LABELS[item.result], "split_role": item.split_role,
+        "result_label": SPLIT_LABELS.get(item.split_role or "") or RESULT_LABELS[item.result], "split_role": item.split_role or "",
         "message": item.message, "track_id": item.track_id if track else None, "was_track_id": item.track_id,
         "title": item.cur_title, "artist": item.cur_artist, "album": item.cur_album, "category": item.cur_category,
         "genre": item.cur_genre, "year": track.year if track else item.year, "format": item.format,

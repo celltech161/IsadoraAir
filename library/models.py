@@ -3895,7 +3895,8 @@ class UploadItem(models.Model):
     message = models.CharField(max_length=500, blank=True)
     imported_at = models.DateTimeField(null=True, blank=True)
     # A part of a Track split (track_split): "kept" is the Track that had the recording, "new" one that the split made.
-    split_role = models.CharField(max_length=4, blank=True, default="", db_default="")
+    # Nullable, not defaulted: a process that does not know the column must still be able to add a row.
+    split_role = models.CharField(max_length=4, blank=True, null=True)
 
     track = models.ForeignKey(Track, null=True, blank=True, on_delete=models.DO_NOTHING, db_constraint=False,
                               related_name="upload_items")

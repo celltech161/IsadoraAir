@@ -13,7 +13,7 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name='uploaditem',
             name='split_role',
-            field=models.CharField(blank=True, db_default='', default='', max_length=4),
+            field=models.CharField(blank=True, max_length=4, null=True),
         ),
         migrations.AlterField(
             model_name='mediaremediation',
