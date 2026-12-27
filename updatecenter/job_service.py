@@ -12,6 +12,7 @@ from .backend_client import (
 )
 from .models import UpdateJob, UpdateJobState
 from .planner import Plan, SafetyStatus
+from .presentation import NEEDS_ATTENTION, UNRESOLVED
 
 
 class JobSubmissionError(RuntimeError):
@@ -164,6 +165,7 @@ def _reconcile_response(job: UpdateJob, response: dict, *, backend: UpdaterClien
     if isinstance(trusted_plan, dict):
         if trusted_plan.get("target_commit") not in {None, job.target_commit} or trusted_plan.get("fingerprint") not in {None, job.plan_fingerprint}:
             raise JobSubmissionError("protected backend independently derived facts that differ from the audit mirror")
+    job.root_facts = root_job                            # for the page only; never stored
     job.state = mapping[root_state]
     job.current_step = str(root_job.get("current_step", ""))[:64]
     job.progress_detail = f"Protected backend: {job.current_step}"[:500]
@@ -173,6 +175,10 @@ def _reconcile_response(job: UpdateJob, response: dict, *, backend: UpdaterClien
     job.migration_plan_review = review if isinstance(review, dict) else None
     recovery = root_job.get("migration_recovery")
     job.migration_recovery = recovery if isinstance(recovery, dict) else None
+    analyzer = root_job.get("analyzer")
+    if job.state == UpdateJobState.SUCCEEDED and isinstance(analyzer, dict) and analyzer.get("phase") in UNRESOLVED:
+        # So that the page also says it when the updater cannot be asked.
+        job.progress_detail = f"{NEEDS_ATTENTION}: {analyzer.get('detail', '')}"[:500]
     terminal = job.state in UpdateJobState.TERMINAL
     job.requires_manual_intervention = job.state == UpdateJobState.MANUAL_INTERVENTION_REQUIRED
     if terminal:

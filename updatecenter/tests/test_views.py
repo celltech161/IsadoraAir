@@ -160,8 +160,8 @@ class NoExecutionEndpointTests(TestCase):
         from updatecenter.urls import urlpatterns
         names = sorted(p.name for p in urlpatterns)
         self.assertEqual(names, [
-            "approve-migration-plan", "check-for-updates", "dashboard",
-            "job-status", "migration-plan-review", "start-update",
+            "approve-migration-plan", "cancel-update", "check-for-updates", "dashboard",
+            "job-status", "migration-plan-review", "recheck-analyzer-hold", "start-update",
         ])
 
 

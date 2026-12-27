@@ -19,8 +19,9 @@ from isadoraair.maintenance_lock import (
 from library.services import engine_restart_safety
 
 from . import manifest as manifest_mod, planner, release_chain
-from .backend_client import BackendError, PROTOCOL_VERSION, UpdaterClient
+from .backend_client import BackendError, BackendRejectedError, PROTOCOL_VERSION, UpdaterClient
 from .job_service import JobSubmissionError, create_job, reconcile_job, submit_job
+from . import presentation
 from .models import MigrationPlanApproval, UpdateJob, UpdateJobState
 from .schema_health import SchemaHealthStatus
 
@@ -53,6 +54,8 @@ def _backend_readiness(client: UpdaterClient | None = None) -> dict:
         "trusted_repository_ready": False,
         "execution_armed": False,
         "ready": False,
+        "abilities": (),
+        "analyzer": None,
         "detail": "Protected updater is unavailable.",
     }
     try:
@@ -67,6 +70,9 @@ def _backend_readiness(client: UpdaterClient | None = None) -> dict:
         "config_valid": ping.get("config_valid") is True,
         "trusted_repository_ready": ping.get("trusted_repository_ready") is True,
         "execution_armed": ping.get("update_execution_enabled") is True,
+        # Absent from an older updater, which then is offered nothing new.
+        "abilities": tuple(item for item in ping.get("abilities") or () if isinstance(item, str)),
+        "analyzer": ping.get("analyzer"),
     })
     result["ready"] = all(result[key] for key in (
         "reachable", "protocol_compatible", "protected_runtime_valid",
@@ -130,6 +136,17 @@ def _refresh_job(job: UpdateJob, client: UpdaterClient | None = None) -> tuple[U
     return job, None
 
 
+def _root_facts(job: UpdateJob) -> dict | None:
+    """The updater's own record of a job: from the reconciliation just made, else asked for. None: not available."""
+    facts = getattr(job, "root_facts", None)
+    if facts is None:
+        try:
+            facts = UpdaterClient().get_job_status(job.id).get("job")
+        except BackendError:
+            return None
+    return facts if isinstance(facts, dict) and facts.get("job_id") == str(job.id) else None
+
+
 def _operator_service_restart_labels(plan) -> tuple[str, ...]:
     """Translate planner identities for the primary operator summary only."""
     if plan is None:
@@ -163,7 +180,11 @@ def _build_context(request):
     engine_restart = None
     if plan is not None and engine_restart_safety.plan_restarts_engine(plan):
         engine_restart = engine_restart_safety.assess_engine_restart()
+    facts = _root_facts(shown_job) if shown_job is not None and "timings" in readiness.get("abilities", ()) else None
     return {
+        "job_view": presentation.describe(shown_job, facts, readiness.get("analyzer")) if shown_job is not None else None,
+        "analyzer_notice": presentation.held_notice(readiness, active_job),
+        "recovery_payload_notice": presentation.recovery_payload_notice(),
         "engine_restart": engine_restart,
         "checkout": checkout,
         "plan": plan,
@@ -289,6 +310,47 @@ def start_update(request):
     return redirect("updatecenter:dashboard")
 
 
+@require_http_methods(["POST"])
+def cancel_update(request, job_id):
+    denied = _permission_check(request)
+    if denied:
+        return denied
+    if not request.user.is_superuser:
+        return HttpResponseForbidden("Only a superuser may cancel an update.")
+    job = get_object_or_404(UpdateJob, pk=job_id)
+    try:
+        UpdaterClient().cancel_update(job.id)
+    except BackendRejectedError as exc:
+        messages.error(request, f"The update was not cancelled: {str(exc)[:300]}.")
+    except BackendError:
+        messages.warning(request, "The updater did not answer. The update may or may not have been cancelled; its state is shown below.")
+    else:
+        messages.success(request, "The update was cancelled before anything was changed.")
+    return redirect("updatecenter:dashboard")
+
+
+@require_http_methods(["POST"])
+def recheck_analyzer_hold(request):
+    denied = _permission_check(request)
+    if denied:
+        return denied
+    if not request.user.is_superuser:
+        return HttpResponseForbidden("Only a superuser may recheck held background work.")
+    try:
+        record = UpdaterClient().recheck_analyzer_hold()
+    except BackendError as exc:
+        messages.error(request, f"The check could not be made: {str(exc)[:300]}")
+        return redirect("updatecenter:dashboard")
+    code = record.get("result_code")
+    if code in {"ANALYZER_RESUMED", "ANALYZER_NONE"}:
+        messages.success(request, "The background analyzer is no longer held.")
+    elif record["state"] in {"accepted", "running"}:
+        messages.info(request, "The check is running. Reload this page in a moment.")
+    else:
+        messages.warning(request, f"The check changed nothing: {record.get('result_detail') or code}")
+    return redirect("updatecenter:dashboard")
+
+
 @require_http_methods(["GET"])
 def job_status(request, job_id):
     denied = _permission_check(request)
@@ -307,7 +369,12 @@ def job_status(request, job_id):
             log_tail = UpdaterClient().get_job_log(job.id, max_bytes=32768)
         except BackendError as exc:
             reconciliation_error = reconciliation_error or str(exc)[:500]
+    shown = presentation.describe(job, getattr(job, "root_facts", None))
     return JsonResponse({
+        "status": shown["status"],
+        "status_detail": shown["detail"],
+        "cancellable": shown["cancellable"] and request.user.is_superuser,
+        "timings": shown["timings"],
         "job_id": str(job.id),
         "state": job.state,
         "current_step": job.current_step,

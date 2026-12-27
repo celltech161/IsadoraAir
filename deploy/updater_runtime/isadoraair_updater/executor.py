@@ -9,6 +9,7 @@ import re
 import shutil
 import stat
 import time
+import urllib.parse
 import uuid
 from urllib.parse import urlsplit
 
@@ -109,6 +110,54 @@ def _redact(text: str, secrets: dict[str, str]) -> str:
         if value:
             sanitized = sanitized.replace(value, "[REDACTED]")
     return " ".join(sanitized.split())[:4000]
+
+
+_SECRET_NAME = re.compile(r"SECRET|PASS|TOKEN|KEY|CREDENTIAL|AUTH|DSN|PRIVATE", re.IGNORECASE)
+_URL_USER = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,31}://)[^\s/@]+@")
+_ASSIGNED = re.compile(r"""(?i)((?:secret|passw(?:or)?d|token|api[_-]?key|credential)[a-z0-9_-]{0,32}["']?\s*[=:]\s*["']?)[^\s"',;]+""")
+_BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9+/=._~-]{8,}")
+
+
+def _secret_values(path: Path) -> tuple[str, ...]:
+    """Every value of the application's environment whose name sounds secret, longest first. Read with the same limits as
+    the settings; what cannot be read yields an error, and the caller then keeps no output at all."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("not a regular file")
+        raw = os.read(fd, 1024 * 1024 + 1)
+    finally:
+        os.close(fd)
+    found = set()
+    for line in raw.decode("utf-8").splitlines():
+        key, separator, value = line.strip().partition("=")
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        if separator and not key.startswith("#") and _SECRET_NAME.search(key) and len(value) >= 4:
+            found |= {value, urllib.parse.quote(value, safe=""), urllib.parse.quote_plus(value), json.dumps(value)[1:-1]}
+    return tuple(sorted(found, key=len, reverse=True))
+
+
+def _redact_output(text: str, secrets: tuple[str, ...]) -> str:
+    for value in secrets:
+        text = text.replace(value, "[REDACTED]")
+    text = _URL_USER.sub(r"\1[REDACTED]@", text)
+    text = _BEARER.sub(r"\1 [REDACTED]", text)
+    return _ASSIGNED.sub(r"\1[REDACTED]", text)
+
+
+_COPIED = re.compile(r"(?:Copying|Linking|Deleting|Skipping|Pretending to \w+|Post-processed|Unhashed) ")
+_TROUBLE = re.compile(r"(?i)warn|error|repair|restored|widened|could not|did not|not changed|another file|problem|not bound")
+
+
+def _summarize_static(text: str) -> str:
+    """What an operator can use of collectstatic: its result and whatever is unusual, not one line for each file."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    unusual = [line for line in lines if _TROUBLE.search(line) and not _COPIED.match(line)]
+    result = [line for line in lines if re.match(r"\d+ static files? ", line)]
+    shown = [*result[-1:], *(f"{len(unusual)} notice(s):" for _ in unusual[:1]), *(line[:300] for line in unusual[:10])]
+    return " | ".join(shown)
 
 
 def _decode(result: ProcessResult, settings: dict[str, str]) -> str:
@@ -580,6 +629,16 @@ class Executor:
         })
         return environment, settings
 
+    def _note_output(self, job_id: str, step: str, result: ProcessResult, *, summarize=None, stdout: bool = True) -> None:
+        """A bounded, redacted trace of a step that succeeded. It never decides anything and never fails a job."""
+        try:
+            secrets = _secret_values(self.config.application_environment_file)
+            text = ((result.stdout + b"\n" if stdout else b"") + result.stderr).decode("utf-8", "replace")
+            text = _redact_output(text, secrets)                                  # before anything is cut
+            self.store.note_output(job_id, step, " ".join((summarize(text) if summarize else text).split()))
+        except Exception:                                # noqa: BLE001 -- diagnostics only
+            pass
+
     def _run_app(self, source: Path, arguments: list[str], *, timeout: float) -> tuple[ProcessResult, dict[str, str]]:
         environment, settings = self._app_env(source)
         result = self.runner.run_as_user(
@@ -828,6 +887,7 @@ class Executor:
                 or isinstance(row["id"], bool) or not isinstance(row["id"], int)
                 or not isinstance(row["applied"], str) or not _APPLIED_UTC_RE.fullmatch(row["applied"])):
             raise ExecutionError("MIGRATION_GUARD_INVALID", "guarded apply result is invalid", manual=True)
+        self._note_output(job_id, migration, result, stdout=False)          # its standard output is the result itself
         return row
 
     def _observe_migration_records_when_ready(self, refs) -> dict[str, dict]:
@@ -2030,6 +2090,7 @@ class Executor:
                 result, settings = self._run_app(self.config.application_root, ["collectstatic", "--noinput", "--skip-checks"], timeout=600)
                 if not result.ok:
                     raise ExecutionError("COLLECTSTATIC_FAILED", _decode(result, settings), manual=True)
+                self._note_output(job_id, "collectstatic", result, summarize=_summarize_static)
             self.store.milestone(job_id, "static_collected")
 
             if "systemd_reconciled" not in milestones:

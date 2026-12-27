@@ -115,6 +115,12 @@ class UpdaterClient:
             "action": "STORE_ALSA_STATE",
         })
 
+    def cancel_update(self, job_id: uuid.UUID) -> dict:
+        return self._request({"protocol_version": PROTOCOL_VERSION, "action": "CANCEL_UPDATE", "job_id": str(job_id)})
+
+    def recheck_analyzer_hold(self) -> dict:
+        return self._maintenance_request({"protocol_version": PROTOCOL_VERSION, "action": "RECHECK_ANALYZER_HOLD"})
+
     def _maintenance_request(self, payload: dict) -> dict:
         response = self._request(payload)
         record = response.get("maintenance")

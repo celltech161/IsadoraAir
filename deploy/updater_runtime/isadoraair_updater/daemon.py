@@ -23,7 +23,7 @@ from .security import assert_root_protected_parents
 
 
 #: What this runtime can do beyond the oldest one a page may meet. The page offers nothing that is not listed.
-ABILITIES = ("analyzer_hold", "cancel_update", "recheck_analyzer_hold")
+ABILITIES = ("analyzer_hold", "cancel_update", "recheck_analyzer_hold", "timings")
 
 
 class DaemonError(RuntimeError):
@@ -416,6 +416,8 @@ class UpdaterDaemon:
                     "analyzer": state.get("analyzer"),
                     "cancel_requested": bool(state.get("cancel_requested")),
                     "cancellable": self.store.cancellable(state),
+                    "timings": self.store.timings(state),
+                    "failure_phase": self.store.failure_phase(state),
                 },
             }
         if request.action == "GET_JOB_LOG":

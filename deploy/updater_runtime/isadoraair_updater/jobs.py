@@ -34,6 +34,10 @@ class Cancelled(RuntimeError):
 #: The first point of a job at which the station changes. Cancelling ends here; see begin_changes().
 MILESTONE_WAITING = "waiting_for_analyzer"
 MILESTONE_CHANGES_STARTED = "changes_started"
+MAX_TIMED_MILESTONES = 100
+#: Output of successful steps kept in a job's log, on top of what the log always held.
+OUTPUT_BYTES_PER_STEP = 4096
+OUTPUT_BYTES_PER_JOB = 32768
 
 
 def _canonical_job_id(value: str) -> str:
@@ -215,6 +219,9 @@ class JobStore:
             "cancel_requested": False,
             # How the held work came back, and what an operator must still look at after a successful release.
             "analyzer": None,
+            # When each milestone was first reached, and how much output of successful steps the log holds already.
+            "milestone_times": {},
+            "output_bytes": 0,
         }
         self._atomic_write(path, state)
         self.append_log(job_id, "job accepted")
@@ -252,12 +259,56 @@ class JobStore:
             state = self.load(job_id)
             if name not in state["milestones"]:
                 state["milestones"].append(name)
+                times = state.setdefault("milestone_times", {})      # a job accepted by an older updater has none
+                if len(times) < MAX_TIMED_MILESTONES:
+                    times[name] = _now()
             state["state"] = "running"
             state["current_step"] = name
             state["updated_at"] = _now()
             self._atomic_write(self._state_path(job_id), state)
         self.append_log(job_id, f"milestone: {name}")
         return state
+
+    def timings(self, state: dict) -> list[dict]:
+        """Seconds from one milestone to the next. A milestone without a time, from an older updater, is left out."""
+        result, before = [], state.get("created_at")
+        for name, reached in (state.get("milestone_times") or {}).items():
+            try:
+                seconds = (dt.datetime.fromisoformat(reached) - dt.datetime.fromisoformat(before)).total_seconds()
+            except (TypeError, ValueError):
+                continue
+            result.append({"step": name, "seconds": round(max(0.0, seconds), 1)})       # a clock set back is not a duration
+            before = reached
+        return result
+
+    @staticmethod
+    def failure_phase(state: dict) -> str:
+        """Where a failed job stood, seen from the station: nothing changed, being changed, or changed and being checked.
+        An addition to the classification, which stays what it was."""
+        if state["state"] not in {"failed", "manual_intervention_required"}:
+            return ""
+        reached = set(state["milestones"])
+        if "services_restarted" in reached:
+            return "after_changes"
+        return "during_changes" if {"migration_started", "database_verified"} & reached else "before_changes"
+
+    def note_output(self, job_id: str, step: str, text: str) -> None:
+        """Output of a step that succeeded, already redacted. Both limits count bytes as written to the log."""
+        if not text:
+            return
+        with self._write_lock:
+            state = self.load(job_id)
+            used = int(state.get("output_bytes") or 0)
+            line = f"output of {step}: {text}".encode("ascii", "backslashreplace")
+            line = line[:min(OUTPUT_BYTES_PER_STEP - 128, OUTPUT_BYTES_PER_JOB - used - 128)] if used < OUTPUT_BYTES_PER_JOB - 256 else b""
+            if not line:
+                return
+            # Quotes and backslashes take two bytes in the log's JSON.
+            while len(json.dumps(line.decode("ascii"))) > min(OUTPUT_BYTES_PER_STEP, OUTPUT_BYTES_PER_JOB - used) - 64:
+                line = line[:-64]
+            state["output_bytes"] = used + len(json.dumps(line.decode("ascii"))) + 64
+            self._atomic_write(self._state_path(job_id), state)
+        self.append_log(job_id, line.decode("ascii"))
 
     def cancellable(self, state: dict) -> bool:
         milestones = state["milestones"]

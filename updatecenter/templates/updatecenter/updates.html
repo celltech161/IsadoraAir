@@ -41,6 +41,7 @@
   .uc-warning { color: #d8a860; }
   .uc-note { color: var(--text-muted); font-size: 0.82rem; margin: 0.35rem 0 0; }
   .uc-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.75rem; margin-top: 0.7rem; }
+  .uc-actions[hidden] { display: none; }
   .uc-link { color: var(--accent); font-size: 0.86rem; text-decoration: none; }
   .uc-link:hover { text-decoration: underline; }
   .uc-row { display: flex; justify-content: space-between; gap: 1rem; padding: 0.18rem 0; font-size: 0.88rem; }
@@ -88,6 +89,10 @@
     </form>
   </header>
 
+  {% for item in messages %}
+  <p class="uc-panel {% if item.level_tag == 'error' %}uc-danger{% elif item.level_tag == 'warning' %}uc-warning{% endif %}" role="status">{{ item }}</p>
+  {% endfor %}
+
   <section class="uc-hero {% if plan_error %}attention{% elif plan.safety_status == 'up_to_date' and backend_readiness.ready and plan.schema_health_status == 'schema_current' %}good{% elif plan.safety_status == 'ready_to_plan' %}update{% else %}attention{% endif %}">
     {% if plan_error %}
       <div class="uc-hero-title">Attention required</div>
@@ -133,6 +138,29 @@
   <section class="uc-panel">
     <h2 class="uc-danger">Update service needs attention</h2>
     <p class="uc-alert">{{ backend_readiness.detail }}</p>
+  </section>
+  {% endif %}
+
+  {% if analyzer_notice %}
+  <section class="uc-panel" id="uc-analyzer">
+    <h2 class="uc-warning">{{ analyzer_notice.title }}</h2>
+    <p class="uc-alert">{{ analyzer_notice.detail }}</p>
+    <p class="uc-note">{{ analyzer_notice.consequence }}</p>
+    {% if analyzer_notice.can_recheck and request.user.is_superuser %}
+    <form class="uc-actions" method="post" action="{% url 'updatecenter:recheck-analyzer-hold' %}">
+      {% csrf_token %}
+      <button class="uc-btn" type="submit">Recheck</button>
+    </form>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  {% if recovery_payload_notice %}
+  <section class="uc-panel" id="uc-recovery-payload">
+    <h2 class="uc-warning">Recovery payload needs a refresh</h2>
+    <p class="uc-alert">The disaster-recovery payload holds updater generation {{ recovery_payload_notice.payload_generation }};
+      this release has generation {{ recovery_payload_notice.installed_generation }}. Backups are refused until it is refreshed.</p>
+    <p class="uc-note">See “After an updater generation changes” in docs/UPDATE_CENTER.md.</p>
   </section>
   {% endif %}
 
@@ -258,9 +286,16 @@
   <section class="uc-panel" id="uc-job" data-status-url="{% url 'updatecenter:job-status' shown_job.id %}">
     <h2>Update in progress — {{ shown_job.target_release_id }}</h2>
     <div class="uc-row"><span class="k">Job</span><span class="v" id="uc-job-id">{{ shown_job.id }}</span></div>
-    <div class="uc-row"><span class="k">State</span><span class="v" id="uc-job-state">{{ shown_job.state }}</span></div>
+    <div class="uc-row"><span class="k">State</span><span class="v" id="uc-job-state">{{ job_view.status }}</span></div>
     <div class="uc-row"><span class="k">Current step</span><span class="v" id="uc-job-step">{{ shown_job.current_step }}</span></div>
-    <p class="uc-note" id="uc-job-detail">{{ shown_job.progress_detail }}</p>
+    <p class="uc-note" id="uc-job-detail">{{ job_view.detail|default:shown_job.progress_detail }}</p>
+    {% if request.user.is_superuser %}
+    <form class="uc-actions" id="uc-job-cancel" method="post" action="{% url 'updatecenter:cancel-update' shown_job.id %}"{% if not job_view.cancellable %} hidden{% endif %}
+          onsubmit="return window.confirm('Cancel this update? Nothing has been changed yet.');">
+      {% csrf_token %}
+      <button class="uc-btn" type="submit">Cancel update</button>
+    </form>
+    {% endif %}
     <p class="uc-note" id="uc-job-backend">{% if reconciliation_error %}Backend temporarily unavailable: {{ reconciliation_error }}{% endif %}</p>
     <pre class="uc-console" id="uc-job-log">{{ shown_job.completed_log_snapshot }}</pre>
   </section>
@@ -275,9 +310,11 @@
         const response = await fetch(panel.dataset.statusUrl, {headers: {'Accept': 'application/json'}});
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
-        write('uc-job-state', data.state);
+        write('uc-job-state', data.status);
+        const cancel = document.getElementById('uc-job-cancel');
+        if (cancel) cancel.hidden = !data.cancellable;
         write('uc-job-step', data.current_step);
-        write('uc-job-detail', data.failure_detail || data.progress_detail);
+        write('uc-job-detail', data.failure_detail || data.status_detail || data.progress_detail);
         write('uc-job-backend', data.backend_temporarily_unavailable ? `Backend temporarily unavailable: ${data.backend_detail}` : '');
         write('uc-job-log', data.log_tail);
         delay = 2000;
@@ -308,8 +345,9 @@
   <section class="uc-panel">
     <h2>Last update</h2>
     <div class="uc-row"><span class="k">Release</span><span class="v">{{ shown_job.installed_release_id }} → {{ shown_job.target_release_id }}</span></div>
-    <div class="uc-row"><span class="k">Result</span><span class="v {% if shown_job.state == 'succeeded' %}uc-good{% else %}uc-danger{% endif %}">{{ shown_job.get_state_display }}</span></div>
+    <div class="uc-row"><span class="k">Result</span><span class="v {% if job_view.tone == 'good' %}uc-good{% elif job_view.tone == 'warning' %}uc-warning{% else %}uc-danger{% endif %}">{{ job_view.status }}</span></div>
     <div class="uc-row"><span class="k">Completed</span><span class="v">{{ shown_job.finished_at|default:shown_job.created_at|date:"Y-m-d H:i" }}</span></div>
+    {% if job_view.detail %}<p class="uc-note">{{ job_view.detail }}</p>{% endif %}
     {% if shown_job.state != "succeeded" %}
     <p class="uc-alert">{{ shown_job.failure_detail|default:shown_job.progress_detail|default:"The update did not complete successfully. Review its details." }}</p>
     {% endif %}
@@ -343,6 +381,10 @@
       <div class="uc-details-body">
         <div class="uc-row"><span class="k">Job</span><span class="v">{{ shown_job.id }}</span></div>
         <div class="uc-row"><span class="k">Final step</span><span class="v">{{ shown_job.current_step|default:"—" }}</span></div>
+        {% if job_view.timings %}
+        <h3>Duration of each step</h3>
+        {% for item in job_view.timings %}<div class="uc-row"><span class="k">{{ item.step }}</span><span class="v">{{ item.seconds }} s</span></div>{% endfor %}
+        {% endif %}
         <pre class="uc-console">{{ shown_job.completed_log_snapshot }}</pre>
       </div>
     </details>
