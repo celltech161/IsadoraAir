@@ -542,8 +542,9 @@ def publish(items, program="", *, mtime_after_ns=None, swap=None, admission=None
                     raise PublicationFailed("recovery", "an earlier interrupted delivery could not be recovered",
                                             path=dest, last_good="uncertain")
             stage = "validating the new audio"
+            # A split publishes two files with different registrations: its ``swap`` hands out one for each destination.
             batch = [_prepare(source, dest, folder / str(number), mtime_after_ns=mtime_after_ns,
-                              swap=swap, admission=admission)
+                              swap=swap.part(dest) if hasattr(swap, "part") else swap, admission=admission)
                      for number, (source, dest) in enumerate(items)]
             for prepared in batch:
                 prepared.program = program

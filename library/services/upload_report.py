@@ -432,7 +432,8 @@ def adds_rows(filters):
     or ``any``."""
     wanted = dict(filters)
     ready = wanted.pop("ready", "yes")
-    rows = filtered(wanted).filter(_music(), result=R.IMPORTED, track__filepath__isnull=False)
+    # A split's kept Track is not new music: only the Track the split made counts.
+    rows = filtered(wanted).filter(_music(), result=R.IMPORTED, track__filepath__isnull=False).exclude(split_role="kept")
     if ready in ("yes", "no"):
         rows = rows.filter(ready=ready == "yes")
     return order(rows, "artist")

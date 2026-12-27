@@ -2,7 +2,7 @@ from django.urls import path
 
 from production.recorder.urls import recorder_urlpatterns
 
-from . import views, views_uploads
+from . import views, views_uploads, views_split
 
 app_name = 'library'
 
@@ -104,6 +104,10 @@ urlpatterns = [
     path('api/tracks/<int:pk>/blocked-slots/toggle-row/', views.api_track_blocked_slot_toggle_row, name='api-track-blocked-slot-toggle-row'),
     path('api/tracks/<int:pk>/blocked-slots/toggle-column/', views.api_track_blocked_slot_toggle_column, name='api-track-blocked-slot-toggle-column'),
     path('track/<int:pk>/', views.track_detail_page, name='track-detail'),
+    path('track/<int:pk>/split/', views_split.track_split_page, name='track-split'),
+    path('api/tracks/<int:pk>/split/', views_split.api_track_split, name='api-track-split'),
+    path('api/tracks/<int:pk>/split/<int:operation>/<str:part>/audio/', views_split.api_track_split_audio,
+         name='api-track-split-audio'),
     path('logs/', views.logs_page, name='logs'),
     path('api/log/build/', views.api_log_build, name='api-log-build'),
     path('api/log/preview/', views.api_log_preview, name='api-log-preview'),

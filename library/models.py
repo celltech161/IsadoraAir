@@ -3755,6 +3755,7 @@ class MediaRemediation(models.Model):
     class Kind(models.TextChoices):
         REPAIR = "repair", "Repair"
         REPLACE = "replace", "Replacement"
+        SPLIT = "split", "Split"
 
     class State(models.TextChoices):
         PENDING = "pending", "Preparing a candidate"
@@ -3823,6 +3824,7 @@ class UploadSession(models.Model):
         BROWSER = "browser", "Browser upload"
         CD_RIP = "cd_rip", "CD rip"
         COMMAND = "command", "Command-line import"
+        SPLIT = "split", "Track split"
 
     key = models.UUIDField(unique=True, default=uuid.uuid4, editable=False,
                            help_text="Names the session to the page that uploads into it.")
@@ -3892,6 +3894,8 @@ class UploadItem(models.Model):
     result = models.CharField(max_length=12, choices=Result.choices, default=Result.PENDING)
     message = models.CharField(max_length=500, blank=True)
     imported_at = models.DateTimeField(null=True, blank=True)
+    # A part of a Track split (track_split): "kept" is the Track that had the recording, "new" one that the split made.
+    split_role = models.CharField(max_length=4, blank=True, default="", db_default="")
 
     track = models.ForeignKey(Track, null=True, blank=True, on_delete=models.DO_NOTHING, db_constraint=False,
                               related_name="upload_items")

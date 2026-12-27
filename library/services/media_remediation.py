@@ -326,6 +326,10 @@ def approve(track_id, operation_id, *, user, token) -> None:
         busy = loaded(track)
         if busy:
             raise Refused(f"Not applied: {busy}. Nothing was changed; try again when the Track is not in use.")
+        if op.kind == K.SPLIT:
+            from library.services import track_split
+            if changed := track_split.changed_since_staged(track, op):
+                raise Refused(changed)
         MediaRemediation.objects.filter(pk=op.pk).update(
             state=S.APPROVED, detail="", live=witness, original_path=track.filepath, approved_at=timezone.now(),
             approved_by=user, approved_by_name=user.get_username()[:150], review_id=review.pk if review else None)
@@ -416,9 +420,15 @@ def _settle_interrupted() -> None:
         return
     publication.recover_all(prune=False)
     for op in rows:
-        if publication._operation(publication.key(op.original_path)) is None:
+        if not _journaled(op):
             MediaRemediation.objects.filter(pk=op.pk, state=S.APPLYING).update(
                 state=S.READY, detail="Applying it was interrupted. The Track's file is unchanged; apply it again.")
+
+
+def _journaled(op) -> bool:
+    """Whether a journal of one of this operation's files is still unsettled. A split publishes two."""
+    paths = [op.original_path, *op.report.get("split", {}).get("destinations", {}).values()]
+    return any(publication._operation(publication.key(path)) is not None for path in paths)
 
 
 def _sweep() -> None:
@@ -456,13 +466,17 @@ def run_next() -> bool:
             op.state, op.attempts = S.PREPARING, op.attempts + 1
         op.save(update_fields=["state", "attempts"])
     try:
-        (_apply if op.state == S.APPLYING else _prepare)(op)
+        if op.kind == K.SPLIT:
+            from library.services import track_split
+            (track_split.apply if op.state == S.APPLYING else track_split.prepare)(op)
+        else:
+            (_apply if op.state == S.APPLYING else _prepare)(op)
     except Exception as exc:  # noqa: BLE001 -- one file's fault never ends the queue
         if not connection.is_usable():
             raise                                        # the worker's lock went with it; the next run recovers
         log.exception("repair or replacement %s failed", op.pk)
         if op.state == S.PREPARING:
-            _finish_failed(op, f"It could not be prepared ({type(exc).__name__}).", {})
+            _finish_failed(op, f"It could not be prepared ({type(exc).__name__}).", op.report if op.kind == K.SPLIT else {})
         else:
             _wait_again(op, f"It could not be applied ({type(exc).__name__}). The Track's file is unchanged.")
     return True
@@ -479,7 +493,7 @@ def _finish_failed(op, detail, report) -> None:
 def _wait_again(op, detail) -> None:
     """Back to the operator. Not if the outcome is still open: ``_settle_interrupted`` decides then."""
     from library.services.analysis_jobs import operator_text
-    if publication._operation(publication.key(op.original_path)) is None:
+    if not _journaled(op):
         MediaRemediation.objects.filter(pk=op.pk, state=S.APPLYING).update(state=S.READY, detail=operator_text(detail)[:500])
 
 
@@ -802,7 +816,7 @@ def _shown(op, review, witness, refreshing=False) -> dict:
         "detail": op.detail, "report": {name: op.report[name] for name in _SHOWN if name in op.report},
         "proof": _PROOF if op.kind == K.REPAIR and op.report.get("identity") else "",
         "token": _token(op, review, witness) if op.state == S.READY else "",
-        "audio": f"/api/tracks/{op.track_id}/remediation/{op.pk}/audio/" if op.state == S.READY else "",
+        "audio": f"/api/tracks/{op.track_id}/remediation/{op.pk}/audio/" if op.state == S.READY and op.kind != K.SPLIT else "",
         "can_cancel": op.state in (S.PENDING, S.PREPARING, S.READY, S.APPROVED), "approved_by": op.approved_by_name,
         "finished_at": op.finished_at.isoformat() if op.finished_at else None, "result": op.result,
     }
@@ -819,6 +833,8 @@ def describe(track, witness, review, *, refreshing=False) -> dict:
         "operation": _shown(last, review, witness, refreshing) if last else None, "busy": busy,
         "can_repair": bool(offer), "repair_text": _OFFER.get(offer, ""), "can_replace": not reason and not busy, "cannot": reason,
         "extension": Path(track.filepath).suffix.lower(), "max_mb": UploadConfig.load().max_batch_size_mb,
+        # The editor itself says what else a split needs (a verified waveform, nothing that stands in the way).
+        "can_split": not reason and not busy and track.format == "flac",
         "originals": [{"operation": op.pk, "at": op.finished_at.isoformat(), "size": op.original_size,
                        "retain_until": op.retain_until.isoformat(), "missing": not original_present(op)} for op in kept],
     }

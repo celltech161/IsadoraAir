@@ -228,6 +228,7 @@ class MediaReviewPanel {
     if (d.can_release) add('Release hold…', () => this.open('release'));
     if (d.remediation.can_repair) add('Prepare repair', () => this.operate({action: 'repair'}));
     if (d.remediation.can_replace) add('Replace file…', () => this.openReplace());
+    if (d.remediation.can_split) add('Split Track…', () => { location.href = `/track/${d.track_id}/split/`; });
     return buttons;
   }
   showActions() {
@@ -332,10 +333,13 @@ class MediaReviewPanel {
     if (op.detail) box.append(mrEl('p', op.detail, op.state === 'failed' ? 'mr-error' : 'mr-warn'));
     if (MR_MOVING.includes(op.state)) box.append(mrEl('p', op.state === 'applying' ? 'The new file is being put in place. You can leave this page.'
       : op.state === 'approved' ? 'The background analyzer puts the new file in place next. You can leave this page.' : 'The background analyzer is working on a private copy. The Track is unchanged. You can leave this page.', 'mr-muted'));
-    if (op.state === 'ready' || op.state === 'failed') this.describeCandidate(op, box);
-    if (op.state === 'completed') this.describeResult(op, box);
+    const split = op.kind === 'split';            // its parts, and the decision to apply them, are on the Split page
+    if (!split && (op.state === 'ready' || op.state === 'failed')) this.describeCandidate(op, box);
+    if (!split && op.state === 'completed') this.describeResult(op, box);
+    if (split && op.state === 'completed') this.describeSplit(op, box);
     const row = mrEl('div', null, 'mr-row');
-    if (op.state === 'ready') {
+    if (split && op.state === 'ready') row.append(mrButton('Listen and apply…', () => { location.href = `/track/${this.data.track_id}/split/`; }));
+    if (!split && op.state === 'ready') {
       row.append(mrButton(op.kind === 'repair' ? 'Apply repair' : 'Replace the Track\'s file', b => {
         b.disabled = true;
         this.operate({action: 'approve', operation: op.id, token: op.token});
@@ -395,6 +399,16 @@ class MediaReviewPanel {
       else { audio.addEventListener('loadedmetadata', go, {once: true}); audio.preload = 'metadata'; audio.load(); }
     }));
     box.append(row);
+  }
+  describeSplit(op, box) {
+    box.append(mrEl('p', `Applied by ${op.approved_by}, ${mrWhen(op.finished_at)}.`, 'mr-muted'));
+    const line = mrEl('p', 'Split into ');
+    Object.values(op.result.tracks).forEach((id, i) => {
+      const link = mrEl('a', 'Track ' + id);
+      link.href = `/track/${id}/`;
+      line.append(i ? ' and ' : '', link);
+    });
+    box.append(line);
   }
   describeResult(op, box) {
     const r = op.result, names = keys => keys.map(k => MR_CUE_LABELS[k] || k).join(', ');
