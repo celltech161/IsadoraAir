@@ -409,12 +409,14 @@
     const parts = [];
     if (row.disposition_label) parts.push(badge(row.disposition_label + (row.disposition_stale ? ' (file since changed)' : ''),
       {held: 'damaged', accepted: 'neutral', repaired: 'excellent', replaced: 'excellent'}[row.disposition] || 'neutral'));
+    if (row.split_role) parts.push(badge(row.result_label, 'neutral'));
     if (row.hidden === 'found') parts.push(badge('Hidden track', 'review'));
     if (row.duplicate_state) parts.push(badge(row.duplicate_state === 'current' ? 'Duplicate' : 'Matched at import', 'neutral'));
     parts.forEach(p => cell.append(p, ' '));
     if (row.summary) cell.append(el('span', row.summary));
     return cell;
   }
+  const canSplit = {{ can_manage_tracks|yesno:"true,false" }};
   const closedLabel = (row) => row.track_id ? 'Review' : 'Details';
   function render(row) {
     const tr = el('tr', null, 'uh-file');
@@ -473,6 +475,11 @@
       const links = el('div', null, 'uh-row'), link = el('a', 'Open Track Detail', 'uh-btn');
       link.href = `/track/${row.track_id}/`;
       links.append(link);
+      if (canSplit && row.format === 'flac' && (row.hidden === 'found' || row.hidden_spans.length)) {
+        const split = el('a', 'Split Track…', 'uh-btn');
+        split.href = `/track/${row.track_id}/split/`;
+        links.append(split);
+      }
       td.append(links);
       const host = el('div');
       td.append(host);

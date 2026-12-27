@@ -6276,6 +6276,11 @@ def api_hidden_track_scan(request):
 
     for r in results + summary["attention"]:
         r["track_url"] = reverse("library:track-detail", args=[r["track_id"]])
+    if authorize(request.user, "library.manage_tracks"):        # only a FLAC can be split
+        flac = set(Track.objects.filter(pk__in=[r["track_id"] for r in results], format="flac").values_list("pk", flat=True))
+        for r in results:
+            if r["track_id"] in flac:
+                r["split_url"] = reverse("library:track-split", args=[r["track_id"]])
 
     return JsonResponse({
         "ok": True,

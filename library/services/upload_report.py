@@ -249,6 +249,9 @@ def _finding(code) -> str:
     return f"{entry[0]}: {entry[1]}" if entry else code
 
 
+SPLIT_LABELS = {"kept": "Split: part that kept the Track", "new": "Split: new Track"}
+
+
 def serialize(item, changed=(), same_now=()) -> dict:
     track = item.track if item.track_id else None
     imported = item.result == R.IMPORTED
@@ -260,7 +263,9 @@ def serialize(item, changed=(), same_now=()) -> dict:
         "id": item.pk, "session": str(item.session.key), "uploader": item.session.uploaded_by_name,
         "listed_at": item.created_at.isoformat(), "imported_at": item.imported_at.isoformat() if item.imported_at else None,
         "date": (item.imported_at or item.created_at).isoformat(),
-        "filename": item.original_filename, "result": item.result, "result_label": RESULT_LABELS[item.result],
+        "filename": item.original_filename, "result": item.result,
+        # A part of a split was not uploaded: the label says what it is.
+        "result_label": SPLIT_LABELS.get(item.split_role) or RESULT_LABELS[item.result], "split_role": item.split_role,
         "message": item.message, "track_id": item.track_id if track else None, "was_track_id": item.track_id,
         "title": item.cur_title, "artist": item.cur_artist, "album": item.cur_album, "category": item.cur_category,
         "genre": item.cur_genre, "year": track.year if track else item.year, "format": item.format,

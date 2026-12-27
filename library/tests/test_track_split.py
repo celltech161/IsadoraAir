@@ -208,6 +208,8 @@ class SplitTests(_Split, TransactionTestCase):
             self.assertAlmostEqual(part.next_start_seconds, seconds, delta=0.3)
             self.assertLess(part.cue_in_seconds, 0.2)
             self.assertEqual(TrackAnalysisJob.objects.get(track=part).state, "completed")
+            flac = json.loads(Path(part.waveform_path).read_text())["native_flac"]
+            self.assertEqual((flac["checksum"], flac["samples"]), ("verified", "matches"))
             self.assertFalse(track_split.suggestion(part)["spans"], "no hidden track is left in either part")
             tags = FLAC(part.filepath)
             self.assertEqual((tags["title"], tags["artist"], tags["copyright"]), ([part.title], [part.artist.name], ["(c) 1999"]))

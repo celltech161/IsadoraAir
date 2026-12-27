@@ -662,7 +662,8 @@ function renderHiddenTrackResults(data) {
       <tr>
         <td><span class="rpt-strength ${r.strength}">${r.strength}</span>${r.verified ? '' :
           ` <span class="rpt-strength unverified" title="${escapeAttr(r.unverified_reason)}">unverified</span>`}</td>
-        <td><a href="${r.track_url}">${escapeHtml(r.artist || 'Unknown Artist')} — ${escapeHtml(r.title || '(untitled)')}</a></td>
+        <td><a href="${r.track_url}">${escapeHtml(r.artist || 'Unknown Artist')} — ${escapeHtml(r.title || '(untitled)')}</a>${r.split_url
+          ? ` <a class="rpt-hint" href="${r.split_url}">Split…</a>` : ''}</td>
         <td>${escapeHtml(r.album || '—')}</td>
         <td class="num">${fmtTime(r.duration_seconds)}</td>
         <td class="num">${fmtTime(r.silence_start)}</td>

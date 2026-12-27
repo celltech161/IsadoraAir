@@ -1,0 +1,564 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}Split Track: {{ track.title }}{% endblock %}
+
+{% block extra_css %}
+<style>
+  .ts-panel { background: var(--panel-bg); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 0.8rem 1rem;
+    margin-bottom: 1rem; }
+  .ts-panel h2 { font-size: 0.95rem; margin: 0 0 0.5rem; }
+  .ts-muted { color: var(--text-muted); font-size: 0.8rem; }
+  .ts-error { color: var(--danger); font-size: 0.85rem; }
+  .ts-warn { color: #f59e0b; font-size: 0.83rem; }
+  .ts-ok { color: #22c55e; }
+  .ts-row { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; margin: 0.45rem 0; }
+  .ts-btn { background: var(--bg-dark); border: 1px solid var(--border-subtle); border-radius: 6px; color: var(--text-main);
+    padding: 0.38rem 0.75rem; font-size: 0.8rem; cursor: pointer; font-family: inherit; text-decoration: none; display: inline-block; }
+  .ts-btn:hover { border-color: var(--accent); }
+  .ts-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .ts-btn.primary { background: var(--accent); border-color: var(--accent); color: #000; font-weight: 600; }
+  .ts-input { background: var(--bg-dark); border: 1px solid var(--border-subtle); color: var(--text-main); padding: 0.4rem 0.55rem;
+    border-radius: 6px; font-size: 0.82rem; font-family: inherit; max-width: 100%; }
+  .ts-time { width: 8rem; font-variant-numeric: tabular-nums; }
+  #tsCanvas { display: block; width: 100%; height: 170px; background: var(--bg-dark); border-radius: 8px; cursor: pointer;
+    touch-action: none; }
+  .ts-bounds { display: grid; grid-template-columns: 1fr 1fr; gap: 0.8rem; }
+  .ts-bound label { display: block; font-size: 0.75rem; font-weight: 700; margin-bottom: 0.2rem; }
+  .ts-bound.a label { color: #60a5fa; } .ts-bound.b label { color: #f472b6; }
+  #tsAudio { width: 100%; height: 2.2rem; }
+  .ts-parts { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+  .ts-parts .ts-panel { margin-bottom: 0; min-width: 0; }
+  .ts-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.45rem 0.6rem; }
+  .ts-fields label { display: block; font-size: 0.72rem; color: var(--text-muted); margin-bottom: 0.1rem; }
+  .ts-fields .ts-input { width: 100%; box-sizing: border-box; }
+  .ts-fields .wide { grid-column: 1 / -1; }
+  .ts-check { display: flex; gap: 0.4rem; align-items: center; font-size: 0.83rem; }
+  .ts-keep label { display: flex; gap: 0.5rem; align-items: flex-start; font-size: 0.85rem; margin: 0.35rem 0; }
+  .ts-result { display: grid; grid-template-columns: max-content 1fr; gap: 0.15rem 0.8rem; font-size: 0.82rem; margin: 0.4rem 0; }
+  .ts-result dt { color: var(--text-muted); }
+  .ts-summary { font-size: 0.85rem; margin: 0.8rem 0 0.4rem; }
+  .ts-result dd { margin: 0; overflow-wrap: anywhere; }
+  @media (max-width: 860px) { .ts-parts { grid-template-columns: 1fr; } }
+  @media (max-width: 560px) { .ts-bounds { grid-template-columns: 1fr; } .ts-fields { grid-template-columns: 1fr; }
+    #tsCanvas { height: 130px; } .ts-btn { padding: 0.5rem 0.75rem; } }
+  [hidden] { display: none !important; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="ts-row">
+  <a class="ts-btn" href="{% url 'library:track-detail' track.pk %}">&larr; Track Detail</a>
+  <strong>Split Track {{ track.pk }}</strong>
+  <span class="ts-muted">{{ track.artist.name }} &ndash; {{ track.title }}</span>
+</div>
+<div id="tsMessage" class="ts-panel ts-error" role="alert" hidden></div>
+<div id="tsStatus" class="ts-panel" aria-live="polite" hidden></div>
+
+<div class="ts-panel" id="tsPlayerPanel" hidden>
+  <div id="tsEditor">
+    <canvas id="tsCanvas" aria-label="Waveform. Click to move the playback position; drag a boundary line to move it."></canvas>
+    <div class="ts-row">
+      <button type="button" class="ts-btn" data-zoom="in" aria-label="Zoom in">Zoom +</button>
+      <button type="button" class="ts-btn" data-zoom="out" aria-label="Zoom out">Zoom &minus;</button>
+      <button type="button" class="ts-btn" data-zoom="fit">Whole recording</button>
+      <button type="button" class="ts-btn" data-zoom="a">At End A</button>
+      <button type="button" class="ts-btn" data-zoom="b">At Start B</button>
+      <span class="ts-muted" id="tsPosition"></span>
+    </div>
+  </div>
+  <audio id="tsAudio" controls preload="metadata"></audio>
+  <div id="tsAudition" class="ts-row">
+    <button type="button" class="ts-btn" data-play="a">Play first part</button>
+    <button type="button" class="ts-btn" data-play="a-end">Last 5 s of first</button>
+    <button type="button" class="ts-btn" data-play="b">Play second part</button>
+    <button type="button" class="ts-btn" data-play="b-start">First 5 s of second</button>
+  </div>
+</div>
+
+<form id="tsForm" autocomplete="off" hidden>
+  <div class="ts-panel">
+    <h2>Boundaries</h2>
+    <p class="ts-muted" id="tsSuggestion"></p>
+    <div class="ts-row" id="tsSpans"></div>
+    <div class="ts-bounds">
+      <div class="ts-bound a">
+        <label for="tsEndA">End A: the first part ends</label>
+        <div class="ts-row">
+          <input class="ts-input ts-time" id="tsEndA" inputmode="decimal">
+          <button type="button" class="ts-btn" data-nudge="a:-0.1">&minus;0.1</button>
+          <button type="button" class="ts-btn" data-nudge="a:0.1">+0.1</button>
+          <button type="button" class="ts-btn" data-here="a">Set to playback position</button>
+        </div>
+      </div>
+      <div class="ts-bound b">
+        <label for="tsStartB">Start B: the second part starts</label>
+        <div class="ts-row">
+          <input class="ts-input ts-time" id="tsStartB" inputmode="decimal">
+          <button type="button" class="ts-btn" data-nudge="b:-0.1">&minus;0.1</button>
+          <button type="button" class="ts-btn" data-nudge="b:0.1">+0.1</button>
+          <button type="button" class="ts-btn" data-here="b">Set to playback position</button>
+        </div>
+      </div>
+    </div>
+    <div class="ts-row">
+      <button type="button" class="ts-btn" id="tsContiguous">No gap: start B at End A</button>
+      <span class="ts-muted" id="tsDiscard"></span>
+    </div>
+    <p class="ts-muted">Times are minutes:seconds. Each is cut at the nearest sample. Nothing is faded, normalized or changed in level.</p>
+  </div>
+
+  <div class="ts-panel ts-keep">
+    <h2>Which part keeps Track {{ track.pk }}?</h2>
+    <label><input type="radio" name="keep" value="a" checked><span>The first part. The second becomes a new Track.</span></label>
+    <label><input type="radio" name="keep" value="b"><span>The second part. The first becomes a new Track.</span></label>
+    <label><input type="radio" name="keep" value="new"><span>Neither: two new Tracks. This Track keeps the whole recording and its
+      history, is switched off from Ready to Air and is put on hold.</span></label>
+    <div id="tsUses" class="ts-muted"></div>
+    <div id="tsBlocked" class="ts-error"></div>
+    <label id="tsMarkers" hidden><input type="checkbox" id="tsConfirmMarkers"><span></span></label>
+  </div>
+
+  <div class="ts-parts">
+    <fieldset class="ts-panel" data-part="a"><legend>First part (A)</legend><p class="ts-muted" data-role></p><div class="ts-fields"></div></fieldset>
+    <fieldset class="ts-panel" data-part="b"><legend>Second part (B)</legend><p class="ts-muted" data-role></p><div class="ts-fields"></div></fieldset>
+  </div>
+
+  <div class="ts-row" style="margin-top:1rem">
+    <button type="submit" class="ts-btn primary" id="tsStage">Make the two parts</button>
+    <a class="ts-btn" href="{% url 'library:track-detail' track.pk %}">Cancel</a>
+    <span class="ts-muted">Nothing in the Library changes until you apply the split.</span>
+  </div>
+</form>
+
+{{ categories|json_script:"tsCategories" }}
+<script src="{% static 'production/iportal/audio_core.js' %}"></script>
+<script>
+(() => {
+  const TRACK = {{ track.pk }};
+  const API = `/api/tracks/${TRACK}/split/`;
+  const CATEGORIES = JSON.parse(document.getElementById('tsCategories').textContent);
+  const FIELDS = [['title', 'Title', 'text', true], ['artist', 'Artist', 'text', true], ['album', 'Album', 'text'],
+    ['album_artist', 'Album artist', 'text'], ['track_number', 'Track number', 'number'], ['disc_number', 'Disc number', 'number'],
+    ['genre', 'Genre', 'text'], ['year', 'Year', 'number'], ['composer', 'Composer', 'text'], ['publisher', 'Publisher', 'text'],
+    ['record_label', 'Record label', 'text'], ['comments', 'Comments', 'text', true]];
+  const $ = id => document.getElementById(id);
+  const View = window.IPortalAudio;
+  const audio = $('tsAudio'), canvas = $('tsCanvas'), form = $('tsForm');
+  const own = p => ({a: 'first', b: 'second'}[p]);
+  let state = null, waveform = null, view = null, total = 0, endA = 0, startB = 0, stopAt = null, dragging = null;
+  let formLoaded = false, timer = null, shown = '';
+
+  const el = (tag, text, cls) => {
+    const node = document.createElement(tag);
+    if (text != null) node.textContent = text;
+    if (cls) node.className = cls;
+    return node;
+  };
+  const cookie = name => (document.cookie.split('; ').find(c => c.startsWith(name + '=')) || '').split('=')[1] || '';
+  const clock = s => {
+    if (s == null || !isFinite(s)) return '';
+    const ms = Math.round(s * 1000), m = Math.floor(ms / 60000);
+    return `${m}:${((ms % 60000) / 1000).toFixed(3).padStart(6, '0')}`;
+  };
+  const seconds = text => {
+    const match = /^\s*(?:(\d+):)?(\d+(?:\.\d*)?|\.\d+)\s*$/.exec(text);
+    return match ? (Number(match[1] || 0) * 60 + Number(match[2])) : NaN;
+  };
+  const round = s => Math.round(s * 1000) / 1000;
+
+  function fail(text) {
+    $('tsMessage').textContent = text || '';
+    $('tsMessage').hidden = !text;
+    if (text) $('tsMessage').scrollIntoView({block: 'nearest'});
+  }
+
+  async function call(body) {
+    const options = body ? {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRFToken': cookie('csrftoken')},
+                            body: JSON.stringify(body)} : {};
+    const response = await fetch(API, options);
+    let data = {};
+    try { data = await response.json(); } catch (error) { /* not JSON: the message below */ }
+    if (!response.ok) throw new Error(data.error || `The server answered ${response.status}.`);
+    return data;
+  }
+
+  // ---------------------------------------------------------------- waveform
+  function draw() {
+    if (!view || $('tsEditor').hidden) return;
+    const box = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    if (!box.width) return;
+    canvas.width = box.width * dpr;
+    canvas.height = box.height * dpr;
+    const g = canvas.getContext('2d'), w = box.width, h = box.height, mid = h / 2, span = view.end - view.start;
+    g.scale(dpr, dpr);
+    const x = t => (t - view.start) / span * w;
+    if (waveform) {
+      const n = waveform.left.length, per = waveform.duration / n;
+      for (let pixel = 0; pixel < w; pixel++) {
+        const t = view.start + pixel / w * span;
+        let i = Math.floor(t / per), last = Math.max(i + 1, Math.floor((t + span / w) / per)), l = 0, r = 0;
+        for (; i < last && i < n; i++) { l = Math.max(l, waveform.left[i]); r = Math.max(r, waveform.right[i]); }
+        g.fillStyle = '#60a5fa';
+        g.fillRect(pixel, mid - l / 255 * mid, 1, l / 255 * mid);
+        g.fillStyle = '#a78bfa';
+        g.fillRect(pixel, mid, 1, r / 255 * mid);
+      }
+    }
+    g.fillStyle = 'rgba(0, 0, 0, 0.55)';                    // what is left out
+    g.fillRect(x(endA), 0, Math.max(0, x(startB) - x(endA)), h);
+    for (const [t, color, label, at] of [[endA, '#60a5fa', 'A', 12], [startB, '#f472b6', 'B', h - 6]]) {
+      g.fillStyle = color;
+      g.fillRect(x(t) - 1, 0, 2, h);
+      g.font = 'bold 12px sans-serif';
+      const left = Math.max(1, Math.min(w - 15, x(t) + (label === 'A' ? -16 : 3)));
+      g.fillStyle = '#0b1020';
+      g.fillRect(left, at - 12, 14, 16);
+      g.fillStyle = color;
+      g.fillText(label, left + 3, at);
+    }
+    g.fillStyle = '#fff';
+    g.fillRect(x(audio.currentTime) - 0.5, 0, 1, h);
+  }
+
+  function setBoundary(which, value, zoom) {
+    if (!isFinite(value)) return;
+    fail('');
+    value = Math.max(0, Math.min(total, round(value)));
+    if (which === 'a') endA = value; else startB = value;
+    showBoundaries();
+    if (zoom) focus(value);
+  }
+  function showBoundaries() {
+    if (document.activeElement !== $('tsEndA')) $('tsEndA').value = clock(endA);
+    if (document.activeElement !== $('tsStartB')) $('tsStartB').value = clock(startB);
+    const gap = startB - endA;
+    $('tsDiscard').textContent = gap < 0 ? 'The first part must end before the second starts.'
+      : `First part ${clock(endA)}, second part ${clock(total - startB)}. ${gap ? 'Left out: ' + clock(gap) + '.' : 'Nothing is left out.'}`;
+    $('tsDiscard').className = gap < 0 ? 'ts-error' : 'ts-muted';
+    draw();
+  }
+  function focus(t) {
+    view = View.clampView(t - 5, 10, total);
+    draw();
+  }
+
+  const timeAt = event => {
+    const box = canvas.getBoundingClientRect();
+    return view.start + Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)) * (view.end - view.start);
+  };
+  canvas.addEventListener('pointerdown', event => {
+    if (!view) return;
+    const t = timeAt(event), reach = (view.end - view.start) * 14 / canvas.getBoundingClientRect().width;
+    const near = [['a', Math.abs(t - endA)], ['b', Math.abs(t - startB)]].sort((p, q) => p[1] - q[1])[0];
+    dragging = near[1] <= reach && !form.hidden ? near[0] : null;
+    if (dragging && endA === startB) dragging = t < endA ? 'a' : 'b';
+    canvas.setPointerCapture(event.pointerId);
+    if (!dragging) { stopAt = null; audio.currentTime = t; draw(); }
+  });
+  canvas.addEventListener('pointermove', event => { if (dragging) setBoundary(dragging, timeAt(event)); });
+  canvas.addEventListener('pointerup', () => { dragging = null; });
+  canvas.addEventListener('pointercancel', () => { dragging = null; });
+  canvas.addEventListener('wheel', event => {
+    if (!view) return;
+    event.preventDefault();
+    view = event.shiftKey ? View.panView(view, total, (view.end - view.start) * Math.sign(event.deltaY) / 10)
+                          : View.zoomView(view, total, event.deltaY < 0 ? 0.8 : 1.25, timeAt(event));
+    draw();
+  }, {passive: false});
+  window.addEventListener('resize', draw);
+
+  document.querySelectorAll('[data-zoom]').forEach(button => button.addEventListener('click', () => {
+    const what = button.dataset.zoom;
+    if (what === 'a' || what === 'b') return focus(what === 'a' ? endA : startB);
+    const playing = audio.currentTime >= view.start && audio.currentTime <= view.end ? audio.currentTime : (view.start + view.end) / 2;
+    view = what === 'fit' ? View.clampView(0, total, total) : View.zoomView(view, total, what === 'in' ? 0.5 : 2, playing);
+    draw();
+  }));
+  document.querySelectorAll('[data-nudge]').forEach(button => button.addEventListener('click', () => {
+    const [which, step] = button.dataset.nudge.split(':');
+    setBoundary(which, (which === 'a' ? endA : startB) + Number(step));
+  }));
+  document.querySelectorAll('[data-here]').forEach(button =>
+    button.addEventListener('click', () => setBoundary(button.dataset.here, audio.currentTime)));
+  for (const [id, which] of [['tsEndA', 'a'], ['tsStartB', 'b']]) {
+    $(id).addEventListener('change', () => {
+      const value = seconds($(id).value);
+      if (!isFinite(value) || value > total) fail('Give a time inside the recording, as minutes:seconds.');
+      else { fail(''); setBoundary(which, value); }
+      $(id).value = clock(which === 'a' ? endA : startB);
+    });
+    $(id).addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); $(id).blur(); } });
+  }
+  $('tsContiguous').addEventListener('click', () => setBoundary('b', endA));
+
+  // ---------------------------------------------------------------- the one player
+  function play(from, to) {
+    stopAt = to;
+    const go = () => { audio.currentTime = Math.max(0, from); audio.play().catch(() => {}); };
+    if (audio.readyState >= 1) go();
+    else { audio.addEventListener('loadedmetadata', go, {once: true}); audio.load(); }
+  }
+  function follow() {
+    if (audio.paused) return;
+    if (stopAt != null && audio.currentTime >= stopAt) { audio.pause(); audio.currentTime = stopAt; stopAt = null; }
+    $('tsPosition').textContent = clock(audio.currentTime);
+    draw();
+    requestAnimationFrame(follow);
+  }
+  audio.addEventListener('play', () => requestAnimationFrame(follow));
+  audio.addEventListener('seeked', () => { $('tsPosition').textContent = clock(audio.currentTime); draw(); });
+  document.querySelectorAll('[data-play]').forEach(button => button.addEventListener('click', () => {
+    source(`/api/tracks/${TRACK}/audio/?revision=${encodeURIComponent(state.revision)}`);
+    const [from, to] = {'a': [0, endA], 'a-end': [endA - 5, endA], 'b': [startB, total], 'b-start': [startB, startB + 5]}[button.dataset.play];
+    play(from, to);
+  }));
+  function source(url) {
+    if (audio.dataset.url !== url) { audio.pause(); audio.dataset.url = url; audio.src = url; stopAt = null; }
+  }
+  audio.addEventListener('error', () => {
+    if (audio.dataset.url) fail('The audio could not be played. If the file changed, reload the page.');
+  });
+
+  // ---------------------------------------------------------------- the form
+  function buildPart(part, values) {
+    const box = form.querySelector(`[data-part="${part}"] .ts-fields`);
+    box.replaceChildren();
+    for (const [name, label, type, wide] of FIELDS) {
+      const wrap = el('div', null, wide ? 'wide' : ''), input = el('input', null, 'ts-input'), id = `ts-${part}-${name}`;
+      input.id = id; input.name = name; input.type = type; input.value = values[name] ?? '';
+      if (type === 'number') { input.min = 1; input.inputMode = 'numeric'; }
+      const tag = el('label', label);
+      tag.htmlFor = id;
+      wrap.append(tag, input);
+      box.append(wrap);
+    }
+    const wrap = el('div'), select = el('select', null, 'ts-input'), tag = el('label', 'Category');
+    select.name = 'category_id'; select.id = `ts-${part}-category`; tag.htmlFor = select.id;
+    CATEGORIES.forEach(c => select.append(new Option(`${c.name} (${c.code})`, c.id)));
+    select.value = values.category_id;
+    wrap.append(tag, select);
+    const ready = el('label', null, 'ts-check'), check = el('input');
+    check.type = 'checkbox'; check.name = 'ready2air'; check.checked = !!values.ready2air;
+    ready.append(check, 'Ready to Air');
+    box.append(wrap, ready);
+  }
+
+  function portion(part) {
+    const box = form.querySelector(`[data-part="${part}"]`), out = {};
+    for (const [name, , type] of FIELDS) {
+      const value = box.querySelector(`[name="${name}"]`).value.trim();
+      out[name] = type === 'number' ? (value === '' ? null : Number(value)) : value;
+    }
+    out.category_id = Number(box.querySelector('[name="category_id"]').value);
+    out.ready2air = box.querySelector('[name="ready2air"]').checked;
+    return out;
+  }
+
+  const keep = () => form.querySelector('[name="keep"]:checked').value;
+
+  /* The part that keeps the Track shows its Ready to Air state and category as they are; a new part starts not Ready. */
+  function assign() {
+    const chosen = keep(), now = state.current, held = state.dependencies.held;
+    for (const part of ['a', 'b']) {
+      const box = form.querySelector(`[data-part="${part}"]`);
+      const ready = box.querySelector('[name="ready2air"]'), category = box.querySelector('[name="category_id"]');
+      const kept = chosen === part;
+      category.disabled = kept;
+      if (kept) { category.value = now.category_id; ready.checked = now.ready2air; }
+      else if (box.dataset.was === 'kept') ready.checked = false;
+      ready.disabled = !kept && held;
+      if (ready.disabled) ready.checked = false;
+      box.dataset.was = kept ? 'kept' : 'new';
+      box.querySelector('[data-role]').textContent = kept
+        ? `Keeps Track ${TRACK}: ${now.ready2air ? 'Ready to Air' : 'not Ready to Air'}${held ? ', on hold (the hold stays)' : ''}.`
+        : `A new Track.${held ? ' The recording is on hold, so it cannot be Ready to Air yet.' : ' Not Ready to Air until you say so.'}`;
+    }
+    const blocked = state.blockers[chosen];
+    $('tsBlocked').textContent = blocked.join(' ');
+    $('tsStage').disabled = blocked.length > 0;
+    const need = chosen !== 'new' && state.marker_names.length > 0;
+    $('tsMarkers').hidden = !need;
+  }
+
+  function uses() {
+    const d = state.dependencies, list = [];
+    if (d.playlists.length) list.push('playlists ' + d.playlists.join(', '));
+    if (d.rotations.length) list.push('fixed rotation slots ' + d.rotations.join(', '));
+    if (d.upcoming) list.push(`${d.upcoming} upcoming log item(s), the first ${new Date(d.upcoming_first).toLocaleString()}`);
+    if (d.intro_voicetrack) list.push('an intro VoiceTrack');
+    if (d.outro_voicetrack) list.push('an outro VoiceTrack');
+    if (d.requests) list.push(`${d.requests} listener request(s) not yet aired`);
+    if (d.plays) list.push(`${d.plays} play record(s)`);
+    if (d.cart) list.push('a sound effects cart');
+    if (d.held) list.push('an operator hold');
+    return list.length ? `Stays with Track ${TRACK}, whichever part keeps it: ${list.join('; ')}. Nothing is rewritten.`
+      + (d.upcoming ? ' Logs already built keep their planned timing, so a shorter Track leaves that hour short.' : '')
+      : 'Nothing else refers to this Track.';
+  }
+
+  function fill() {
+    const before = state.operation && ['failed', 'cancelled'].includes(state.operation.state) ? state.operation : null;
+    const spans = state.suggestion.spans;
+    $('tsSuggestion').textContent = [spans.length ? 'A quiet gap was detected; the boundaries start there. Check them by ear.' : '',
+      state.suggestion.note].filter(Boolean).join(' ');
+    $('tsSpans').replaceChildren(...spans.map(span => {
+      const button = el('button', `Use gap ${clock(span.end_a)} – ${clock(span.start_b)}`, 'ts-btn');
+      button.type = 'button';
+      button.addEventListener('click', () => { setBoundary('a', span.end_a); setBoundary('b', span.start_b); });
+      return button;
+    }));
+    endA = before && before.end_a != null ? before.end_a : spans.length ? spans[0].end_a : round(total / 2);
+    startB = before && before.start_b != null ? before.start_b : spans.length ? spans[0].start_b : endA;
+    const portions = before && before.portions;
+    if (before && before.keep) form.querySelector(`[name="keep"][value="${before.keep}"]`).checked = true;
+    for (const part of ['a', 'b']) buildPart(part, portions ? portions[part] : {...state.current, ready2air: false});
+    const markers = Object.entries(state.markers);
+    $('tsMarkers').querySelector('span').textContent = markers.length
+      ? `Clear or recalculate these cue points, which mark places in the whole recording: ${markers.map(([name, at]) => `${name} ${clock(at)}`).join(', ')}. Their history is kept.` : '';
+    $('tsUses').textContent = uses();
+    assign();
+    showBoundaries();
+    formLoaded = true;
+  }
+  form.querySelectorAll('[name="keep"]').forEach(radio => radio.addEventListener('change', assign));
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    fail('');
+    const button = $('tsStage');
+    button.disabled = true;
+    try {
+      show(await call({action: 'stage', revision: state.revision, fingerprint: state.fingerprint, end_a: endA, start_b: startB,
+        keep: keep(), portions: {a: portion('a'), b: portion('b')},
+        confirm_markers: $('tsConfirmMarkers').checked ? state.marker_names : []}));
+      $('tsStatus').scrollIntoView({block: 'start'});
+    } catch (error) { fail(error.message); }
+    button.disabled = state.blockers[keep()].length > 0;
+  });
+
+  // ---------------------------------------------------------------- staged, applied, failed
+  async function act(body, button) {
+    button.disabled = true;
+    fail('');
+    try { show(await call(body)); }
+    catch (error) {
+      fail(error.message);
+      button.disabled = false;
+      shown = '';                                          // draw the status again, with its buttons as before
+      try { show(await call()); } catch (again) { /* the message stays */ }
+    }
+  }
+
+  const button = (text, cls, run) => {
+    const node = el('button', text, 'ts-btn ' + (cls || ''));
+    node.type = 'button';
+    node.addEventListener('click', () => run(node));
+    return node;
+  };
+  const link = (text, href) => {
+    const node = el('a', text, 'ts-btn');
+    node.href = href;
+    return node;
+  };
+
+  function staged(op, box) {
+    box.append(el('h2', 'Check both parts, then apply'));
+    const grid = el('div', null, 'ts-parts');
+    for (const part of ['a', 'b']) {
+      const made = op.parts[part], wanted = op.portions[part], card = el('div', null, 'ts-panel');
+      card.append(el('h2', `${part.toUpperCase()}: ${wanted.artist} – ${wanted.title}`));
+      card.append(el('p', op.keep === part ? `Keeps Track ${TRACK}.` : 'A new Track.', 'ts-muted'));
+      const list = el('dl', null, 'ts-result');
+      const line = (label, text, cls) => list.append(el('dt', label), el('dd', text, cls));
+      line('Length', clock(made.duration));
+      line('Cue In', clock(made.cue_in) || 'none');
+      line('Next Start', clock(made.next_start) || 'none');
+      line('Cue Out', made.cue_out == null ? 'none' : clock(made.cue_out));
+      line('Hidden track', made.hidden.length ? `quiet from ${clock(made.hidden[0].gap_start)}, audio again ${clock(made.hidden[0].resumed_at)}` : 'none found');
+      const whole = made.flac.checksum === 'verified' && made.flac.samples === 'matches';
+      line('FLAC check', whole ? 'checksum and length agree' : `checksum ${made.flac.checksum}, length ${made.flac.samples}`,
+        whole ? 'ts-ok' : 'ts-warn');
+      line('On-air decoder', made.playback === 'played' ? 'played it to its end' : 'not verified', made.playback === 'played' ? 'ts-ok' : 'ts-warn');
+      line('Ready to Air', wanted.ready2air ? 'yes' : 'no');
+      const listen = el('div', null, 'ts-row');
+      listen.append(button('Listen to this part', '', () => { source(`${API}${op.id}/${part}/audio/`); play(0, null); }),
+                    button('Listen to its last 5 s', '', () => { source(`${API}${op.id}/${part}/audio/`); play(made.duration - 5, null); }));
+      card.append(list, listen);
+      grid.append(card);
+    }
+    box.append(grid);
+    const summary = op.keep === 'new'
+      ? `Applying adds two new Tracks. Track ${TRACK} keeps the whole recording and its history, is no longer Ready to Air and is put on hold.`
+      : `Applying puts the ${own(op.keep)} part in place of Track ${TRACK}'s file and adds the ${own(op.keep === 'a' ? 'b' : 'a')} part as a new Track. The whole recording is kept privately for at least 90 days.`;
+    box.append(el('p', `${summary} Left out of both: ${clock(op.start_b - op.end_a)} from ${clock(op.end_a)}.`, 'ts-summary'));
+    if (op.detail) box.append(el('p', op.detail, 'ts-warn'));
+    const row = el('div', null, 'ts-row'), confirm = el('div', null, 'ts-row');
+    confirm.hidden = true;
+    confirm.append(el('strong', 'Apply this split now?'),
+      button('Yes, apply', 'primary', b => act({action: 'approve', operation: op.id, token: op.token}, b)),
+      button('Not yet', '', () => { confirm.hidden = true; row.hidden = false; }));
+    row.append(button('Apply Split…', 'primary', () => { confirm.hidden = false; row.hidden = true; }),
+      button('Cancel this split', '', b => act({action: 'cancel', operation: op.id}, b)));
+    box.append(row, confirm);
+  }
+
+  function show(data) {
+    state = data;
+    const op = data.operation, moving = op && ['pending', 'preparing', 'approved', 'applying'].includes(op.state);
+    const editing = !data.cannot && (!op || ['failed', 'cancelled', 'completed'].includes(op.state));
+    const staging = op && ['pending', 'preparing', 'ready', 'approved', 'applying'].includes(op.state);
+    const next = JSON.stringify([op && [op.id, op.state, op.detail], data.cannot, data.revision]);
+    const changed = next !== shown;
+    shown = next;
+    if (changed) {
+      const box = $('tsStatus');
+      box.replaceChildren();
+      if (data.cannot) box.append(el('p', data.cannot, 'ts-error'));
+      if (moving) {
+        box.append(el('h2', op.stage), el('p', ['pending', 'preparing'].includes(op.state)
+          ? 'The background analyzer is making and analyzing both parts. The Track is unchanged. You can leave this page.'
+          : 'The background analyzer puts the parts in place. The Track is not loaded for air while it does.', 'ts-muted'));
+        if (['pending', 'preparing', 'approved'].includes(op.state)) box.append(button('Cancel this split', '', b => act({action: 'cancel', operation: op.id}, b)));
+      } else if (op && op.state === 'ready') staged(op, box);
+      else if (op && op.state === 'failed') box.append(el('p', 'The split was not made: ' + op.detail, 'ts-error'));
+      else if (op && op.state === 'completed') {
+        box.append(el('h2', 'Split applied'));
+        const row = el('div', null, 'ts-row');
+        for (const [part, id] of Object.entries(op.result.tracks).sort()) row.append(link(`Open ${part === 'a' ? 'first' : 'second'} part: Track ${id}`, `/track/${id}/`));
+        box.append(row);
+        if (op.original_kept) box.append(el('p', 'The whole recording is under Kept originals on Track Detail. Putting it back restores this Track only; the other Track stays.', 'ts-muted'));
+      }
+      box.hidden = !box.childElementCount;
+    }
+    $('tsPlayerPanel').hidden = !(data.revision && (editing || (op && op.state === 'ready')));
+    $('tsEditor').hidden = !editing;
+    $('tsAudition').hidden = !editing;
+    form.hidden = !editing;
+    if (staging) formLoaded = false;
+    if (editing && !formLoaded) begin();
+    clearTimeout(timer);
+    if (moving) timer = setTimeout(refresh, 3000);
+  }
+
+  async function refresh() {
+    try { show(await call()); }
+    catch (error) { fail(error.message); timer = setTimeout(refresh, 8000); }
+  }
+
+  async function begin() {
+    total = state.duration;
+    view = View.clampView(0, total, total);
+    source(`/api/tracks/${TRACK}/audio/?revision=${encodeURIComponent(state.revision)}`);
+    fill();
+    try {
+      const data = await (await fetch(`/api/waveform/${TRACK}/`)).json();
+      waveform = data.samples_left && data.samples_left.length
+        ? {left: data.samples_left, right: data.samples_right, duration: data.analysis_duration || total} : null;
+    } catch (error) { waveform = null; }
+    draw();
+  }
+
+  refresh();
+})();
+</script>
+{% endblock %}

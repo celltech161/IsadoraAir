@@ -309,7 +309,7 @@ def _analyzed(candidate, portion, config) -> dict:
             "next_start": analyze_tracks.detect_next_start(times, levels, length, next_db),
             "cue_out": calculated.get(cue_markers.CUE_OUT),
             "hidden": [{"gap_start": round(c.silence_start, 2), "resumed_at": round(c.resumed_start, 2)} for c in spans[:3]],
-            "flac": {name: flac.get(name) for name in ("checksum", "sample_count")}}
+            "flac": {name: flac.get(name) for name in ("checksum", "samples")}}
 
 
 def prepare(op) -> None:
