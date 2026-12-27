@@ -63,7 +63,7 @@ def why_not(track) -> str:
     if audio_identity.stat_source(track.filepath) is None:
         return "The audio file is missing."
     verdict = waveform_cache.validate(track)
-    if not verdict.trusted or verdict.range_verified:
+    if not verdict.trusted:
         return "The file has no verified waveform of its whole audio. Reanalyze the Track, or repair or replace the file first."
     try:
         info = flac_split.streaminfo(track.filepath)
