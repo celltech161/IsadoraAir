@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from library.models import AnalysisConfig, Track
@@ -847,15 +847,26 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
-        media_publication.recover_all()
-        force = options["force"]
+        # Not above: services that an update does not restart load this file beside older library modules.
+        from library.services import analysis_worker, analyzer_admission
         limit = options["limit"]
-        if not force:
+        if not options["force"]:
             # The background worker: durable jobs, one Track at a time (docs/ANALYSIS_JOBS.md).
-            from library.services import analysis_worker
             analysis_worker.run(stdout=self.stdout, limit=limit)
             return
+        try:
+            with analyzer_admission.admitted():
+                try:
+                    self.analyze_everything(limit, analyzer_admission.held)
+                finally:
+                    # Requests that arrived meanwhile were refused the lock, and their wake file is gone.
+                    analysis_worker.jobs._touch()
+        except analyzer_admission.NotAdmitted as exc:
+            raise CommandError(str(exc)) from exc
 
+    def analyze_everything(self, limit, held):
+        force = True
+        media_publication.recover_all()
         cfg = AnalysisConfig.load()
         cfg_values = (
             cfg.analysis_sample_rate, cfg.analysis_window_seconds, cfg.waveform_points,
@@ -890,6 +901,9 @@ class Command(BaseCommand):
         skipped = 0
 
         for full_row in tracks:
+            if held():
+                raise CommandError(f"An update holds the analyzer. Stopped after {analyzed + skipped} of {total} tracks; "
+                                   "run this again when the update is done.")
             # A delivery interrupted during a long batch does not wait for the batch to end.
             media_publication.recover_all(prune=False)
             # Split the row: analyze_one_track takes the original 7-tuple

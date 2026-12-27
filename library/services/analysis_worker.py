@@ -9,10 +9,10 @@ from django.utils import timezone
 
 from library.models import (AnalysisConfig, MediaRemediation, RecurringDelivery, Track, TrackAnalysisJob, TrackIntegrityCheck,
                             TrackPlaybackCheck, UploadItem)
-from library.services import (analysis_jobs as jobs, audio_identity, cue_out, deliveries, integrity_checks, media_publication, media_remediation,
+from library.services import (analysis_jobs as jobs, analyzer_admission, audio_identity, cue_out, deliveries, integrity_checks, media_publication, media_remediation,
                               playback_checks, upload_history)
 
-LOCK = (0x414E4C5A, 1)                                   # "ANLZ"; a PostgreSQL session advisory lock
+LOCK = analyzer_admission.LOCK
 #: After this the worker hands over to a new process, which runs the code installed by then.
 MAX_RUN_SECONDS = 600
 #: Final failures reported one by one in a single run; the rest are one summary.
@@ -20,26 +20,27 @@ MAX_SINGLE_REPORTS = 10
 
 
 def run(*, stdout, limit=0) -> None:
-    jobs.consume_wake()
-    media_publication.recover_all()
-    try:
-        ready = {m._meta.db_table for m in (TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck, MediaRemediation, RecurringDelivery,
-                                            UploadItem)} <= set(connection.introspection.table_names())
-    except DatabaseError:
-        ready = False
-    if not ready:
-        stdout.write("Analysis jobs are not available yet (an update is being installed).")
+    if analyzer_admission.held():
+        stdout.write(analyzer_admission.HELD)            # the wake file stays: it starts the first run afterwards
         return
-    with connection.cursor() as cursor:
-        cursor.execute("SELECT pg_try_advisory_lock(%s, %s)", LOCK)
-        if not cursor.fetchone()[0]:
-            stdout.write("Another analysis worker is running.")
-            return
+    # Before the lock: a wake file left behind by a worker that is refused would start it again without end.
+    woken = jobs.consume_wake()
     try:
-        _Worker(stdout, limit).drain()
-    finally:
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT pg_advisory_unlock(%s, %s)", LOCK)
+        with analyzer_admission.admitted():
+            media_publication.recover_all()
+            try:
+                ready = {m._meta.db_table for m in (TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck, MediaRemediation,
+                                                    RecurringDelivery, UploadItem)} <= set(connection.introspection.table_names())
+            except DatabaseError:
+                ready = False
+            if not ready:
+                stdout.write("Analysis jobs are not available yet (an update is being installed).")
+                return
+            _Worker(stdout, limit).drain()
+    except analyzer_admission.NotAdmitted as exc:
+        if woken and isinstance(exc, analyzer_admission.Held):
+            jobs._touch()
+        stdout.write(str(exc))
 
 
 class _Worker:
@@ -63,6 +64,12 @@ class _Worker:
         self.stdout.write(f"Found {jobs.due().count()} tracks to analyze.")
         try:
             while True:
+                # An update waits: only what is under way is finished. Requests stay in the database, and the wake
+                # file starts the worker again when the hold is gone.
+                if analyzer_admission.held():
+                    jobs._touch()
+                    self.stdout.write("An update holds the analyzer; the rest waits until it is done.")
+                    break
                 # The wake file goes first: a request that arrives after this look leaves a new one, which
                 # starts the next worker.
                 woken = jobs.consume_wake()

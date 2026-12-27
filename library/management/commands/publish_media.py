@@ -2,7 +2,7 @@ import json
 
 from django.core.management.base import BaseCommand, CommandError
 
-from library.services import deliveries, media_publication
+from library.services import analyzer_admission, deliveries, media_publication
 
 
 class Command(BaseCommand):
@@ -31,7 +31,11 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         if options["recover"]:
-            self.stdout.write(json.dumps({"recovered": media_publication.recover_all()}))
+            try:
+                with analyzer_admission.admitted():
+                    self.stdout.write(json.dumps({"recovered": media_publication.recover_all()}))
+            except analyzer_admission.NotAdmitted as exc:
+                raise CommandError(str(exc)) from exc
             return
         token, program = options["delivery"], options["program"]
         paths = [destination for _source, destination in options["item"]]

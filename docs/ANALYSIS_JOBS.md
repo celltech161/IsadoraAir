@@ -33,6 +33,12 @@ A Track with no job, no waveform and no Next Start has never been analyzed.
 `manage.py analyze_tracks` still works by hand: it runs the queue (`--limit N` for at most N jobs). `--force` analyzes the
 whole library directly, as before, without jobs.
 
+**During an update** the protected updater holds the analyzer: it writes `/var/lib/isadoraair-updater/analyzer.hold`, and
+the watcher, the timer and the service do not start while that file exists. Every way in, `--force` and
+`publish_media --recover` included, takes the same worker lock, and only then finishes interrupted publications. A worker
+at work ends after the operation under way. Requests stay in the database and continue after the update. Never delete the
+file by hand: it stays when an update ended with code and database possibly apart (docs/UPDATE_CENTER.md).
+
 ## Which backend
 
 The category's own **Analysis backend**, or else **Track analysis backend** in Django Admin > Analysis Configuration: D4-P,
