@@ -30,8 +30,24 @@ an entry, including one that was refused or never arrived.
 | Complete | finished |
 
 Sending the same selection again within the same session (the **Upload the N files** button after a failure) does not import
-a file twice. Choosing the same files again later is a new session and imports them again, as before; the report marks them
-as **duplicates** of the Track that already has that content.
+a file twice. Choosing the same files again later is a new session and imports them again, as before, and the report says
+what else had that content:
+
+| Shown | Meaning |
+|---|---|
+| Duplicate | this file and the named Track's file hold the same content **now**: both are still the files that were compared |
+| Matched at import | an earlier import of the named Track had this content, but they are not known to be the same now: a file was replaced, repaired, converted or deleted since, or the match could not be confirmed when this one came in |
+
+Nothing is read to show this; it compares the identity of each file (place on disk, size, modification time) with the one
+recorded. So a copy that is later converted, such as a WAV that the analyzer turns into FLAC, reads *Matched at import*, and
+so does a file that was moved to other storage. A replacement is not compared with the old content of the Track it replaced.
+
+## Dates
+
+A file is **dated when it was imported**. A file that was not imported (rejected, failed, never received or still awaited) is
+dated when the upload that named it was listed, and is marked *(listed)*. The table, the From and To filters, sorting and the
+counts all use that one date, and the Music Adds CSV's *Date added* is the import. An upload that is interrupted and finished
+the next day has files on both days, and its session is listed under each. A session's heading gives when it was started.
 
 ## Qualification
 
@@ -78,6 +94,14 @@ How it relates to the other checks:
 
 It is not proof of completeness: a WAV cut short, a file cut and then re-encoded, or an end lost before the file was made
 cannot be seen.
+
+### If a result cannot be written into the report
+
+Writing the result is separate from the analysis, and a fault in it never stops or changes analysis. The analyzer tries
+again after 1, 5, 15 and 60 minutes; meanwhile the file stays *Analyzing* (a file that already had a result keeps showing it).
+After the fifth failure the file reads **Unknown**, with *Result not recorded in this report*: look at the Track in Track
+Detail for its condition. The session counts as finished and its report can be deleted. Analyzing the Track again, or
+anything else that happens to it, starts a new round of tries.
 
 The findings and condition at first qualification are kept as **original**. What happens later (a repair, a replacement, a
 decision, a deletion) changes what is shown as current and never rewrites the original. A deleted Track stays listed, without
@@ -170,12 +194,16 @@ Django Admin and the server's maintenance commands are unchanged and do not appl
 
 | Button | Contents |
 |---|---|
-| Full report CSV | one row per submitted file matching the filters: session, times, artist, title, album, genre, year, category, format, duration, import and analysis result, condition, findings, hidden result, disposition, Ready to Air, Track ID |
-| Music Adds CSV | artist, title, album, genre, year, category, upload date; imported music that is Ready to Air now (the Ready to Air filter can change that) |
+| Full report CSV | one row per submitted file matching the filters: session, when listed and when imported, artist, title, album, genre, year, category, format, duration, import and analysis result, condition, findings, hidden result, disposition, Ready to Air, Track ID |
+| Music Adds CSV | artist, title, album, genre, year, category, date imported; imported music that is Ready to Air now (the Ready to Air filter can change that) |
 
 UTF-8 with a byte order mark; cells that a spreadsheet would run as a formula are quoted. No server paths.
 
 ## Keeping and removing history
+
+Viewing and exporting are for staff, like every report. Deleting also requires `library.manage_tracks`; under the current
+rules ([AUTHORIZATION.md](AUTHORIZATION.md)) every staff account has it, and a track manager who is not staff cannot open
+Reports at all.
 
 Entries stay until a user with `library.manage_tracks` deletes their session. Deleting a session removes the report only: no
 Track, file, waveform, play record, decision, hold or analysis job. A session that is still arriving or being analyzed cannot
@@ -193,3 +221,42 @@ The two tables are part of the ordinary database backup. A row holds no audio; a
 - *Excellent* means what it means on Track Detail: the file passed the strict decoder and nothing adverse is known, not that
   the recording was complete when the file was made.
 - A file damaged after its last check is not noticed until something checks it again. Nothing rechecks the Library.
+
+## Installing
+
+This release changes the analysis worker, and a worker that is running keeps the older code. So the analyzer is held still
+for the installation. The engine is **not** restarted; Update Center restarts Gunicorn only.
+
+1. Before starting the Update Center job, stop the watcher and the timer:
+
+   ```bash
+   sudo systemctl stop isadoraair-analyze.path isadoraair-analyze.timer
+   ```
+
+2. Confirm that the service itself is inactive:
+
+   ```bash
+   systemctl is-active isadoraair-analyze.service
+   ```
+
+   It must print `inactive`. `activating` means a run is in progress: wait and ask again (a run hands over after at most ten
+   minutes, plus the file it is on). Do not stop the service. If it prints `failed`, no run is in progress; read
+   `journalctl -u isadoraair-analyze.service -n 50`, then `sudo systemctl reset-failed isadoraair-analyze.service` and ask
+   again. **Do not start the job until it prints `inactive`.**
+
+3. Install with Update Center.
+
+4. After a successful installation, start the watcher and the timer again and check them:
+
+   ```bash
+   sudo systemctl start isadoraair-analyze.path isadoraair-analyze.timer
+   ```
+
+   ```bash
+   systemctl is-active isadoraair-analyze.path isadoraair-analyze.timer
+   ```
+
+   Both print `active`. Imports and requests made meanwhile are analyzed now.
+
+If the job fails or is stopped, start them again as soon as Update Center shows a working release: nothing is analyzed while
+they are stopped. A station without `isadoraair-analyze.path` stops and starts the timer alone.

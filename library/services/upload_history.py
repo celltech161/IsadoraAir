@@ -20,7 +20,8 @@ from django.db.models.functions import Greatest
 from django.http.multipartparser import MultiPartParser
 from django.utils import timezone
 
-from library.models import (MediaPlaybackIncident, MediaRemediation, Track, UploadConfig, UploadItem, UploadSession)
+from library.models import (MediaPlaybackIncident, MediaRemediation, Track, TrackAnalysisJob, UploadConfig, UploadItem,
+                            UploadSession)
 from library.services import (audio_identity, hidden_track_detection, integrity_checks, media_integrity, media_review)
 
 log = logging.getLogger(__name__)
@@ -36,6 +37,15 @@ PASS_LIMIT = 500
 SPANS = 3
 #: The longest a new file's frame headers are read for.
 SCREEN_SECONDS = 120
+#: Tries at writing one Track's result into the report, and the wait after each one that fails.
+QUALIFY_ATTEMPTS = 5
+RETRY_AFTER = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=15), timedelta(minutes=60))
+#: The finding of a file whose result never could be written.
+NOT_RECORDED = "not_recorded"
+NOT_RECORDED_SUMMARY = ("The result could not be recorded in this report. See the Track's current condition in Track "
+                        "Detail; analyzing it again there also retries this report.")
+#: Earlier imports of the same content looked through for one whose file still holds it.
+SAME_CONTENT_LOOKS = 20
 
 
 class Refused(Exception):
@@ -117,11 +127,12 @@ def lock_item(session, position, name) -> UploadItem:
     return item
 
 
-def imported(item, track, *, sha256="", size=None, duplicate_of=None) -> None:
+def imported(item, track, *, sha256="", size=None, duplicate_of=None, duplicate_source=None) -> None:
     now = timezone.now()
     item.result, item.message, item.imported_at = R.IMPORTED, "", now
     item.track_id = track.pk
-    item.sha256, item.duplicate_of = sha256, duplicate_of
+    item.sha256, item.duplicate_of, item.duplicate_source = sha256, duplicate_of, duplicate_source
+    item.imported_source = audio_identity.stat_source(track.filepath)
     if size is not None:
         item.size_bytes = size
     item.title = _cut(track.title, "title")
@@ -169,14 +180,23 @@ def give_up(session, reason) -> int:
 
 
 def existing_copy(sha256, exclude_item=None):
-    """The Track of an earlier import with exactly this content, if it is still there."""
+    """``(track_id, witness)`` of an earlier import with exactly this content whose Track is still there, or two Nones.
+    The witness is of that Track's file when it is still the very file that was imported then, so that it holds the content
+    now. Without one the match is only a matter of record: the file was replaced, repaired or converted since. Nothing is
+    read."""
     if not sha256:
-        return None
-    rows = UploadItem.objects.filter(sha256=sha256, result=R.IMPORTED).filter(
-        Exists(Track.objects.filter(pk=OuterRef("track_id"))))
+        return None, None
+    rows = UploadItem.objects.filter(sha256=sha256, result=R.IMPORTED, track__filepath__isnull=False)
     if exclude_item is not None:
         rows = rows.exclude(pk=exclude_item.pk)
-    return rows.order_by("pk").values_list("track_id", flat=True).first()
+    of_record = None
+    for track_id, imported_as, path in rows.order_by("pk").values_list(
+            "track_id", "imported_source", "track__filepath")[:SAME_CONTENT_LOOKS]:
+        of_record = of_record or track_id
+        witness = audio_identity.stat_source(path)
+        if audio_identity.same_content_witness(imported_as, witness):
+            return track_id, witness
+    return of_record, None
 
 
 # --------------------------------------------------------------- CD rips and the import command
@@ -281,12 +301,15 @@ _CHANGES = [f"track__{row}__{stamp}" for row, stamps in (
 def stale():
     """Imported files whose Track has had something happen to it since they were last looked at. Database only."""
     since = OuterRef("checked_at")
+    happened = (Q(checked_at__isnull=True) | Q(changed__gt=F("checked_at"))
+                | Exists(MediaPlaybackIncident.objects.filter(track_id=OuterRef("track_id"), detected_at__gt=since))
+                | Exists(MediaRemediation.objects.filter(track_id=OuterRef("track_id"), finished_at__gt=since)))
+    # A try that failed waits for its time, whatever has happened meanwhile.
+    due = Q(retry_at__lte=timezone.now()) | (Q(retry_at__isnull=True) & happened)
     return (UploadItem.objects.filter(result=R.IMPORTED)
             .filter(Exists(Track.objects.filter(pk=OuterRef("track_id"))))
             .annotate(changed=Greatest(*_CHANGES))
-            .filter(Q(checked_at__isnull=True) | Q(changed__gt=F("checked_at"))
-                    | Exists(MediaPlaybackIncident.objects.filter(track_id=OuterRef("track_id"), detected_at__gt=since))
-                    | Exists(MediaRemediation.objects.filter(track_id=OuterRef("track_id"), finished_at__gt=since))))
+            .filter(due))
 
 
 def reconcile(limit=PASS_LIMIT) -> int:
@@ -318,8 +341,30 @@ def qualify_safely(track_id, payload=None) -> None:
         if not connection.is_usable():
             raise                                        # the worker's lock went with the connection
         log.warning("upload history: Track %s not qualified: %s: %s", track_id, type(exc).__name__, exc)
-        # Not tried again until something else happens to the Track.
-        UploadItem.objects.filter(track_id=track_id, result=R.IMPORTED).update(checked_at=timezone.now())
+        try:
+            _put_off(track_id)
+        except Exception as again:                       # a report's bookkeeping never stops analysis
+            if not connection.is_usable():
+                raise
+            log.warning("upload history: Track %s: failure not noted: %s: %s", track_id, type(again).__name__, again)
+
+
+def _put_off(track_id) -> None:
+    """A qualification that failed is tried again later. After ``QUALIFY_ATTEMPTS`` it is recorded as not made, so that
+    no report says Analyzing for ever; whatever next happens to the Track starts a new round. Only report rows are
+    written: analysis, checks and decisions stay as they are."""
+    now = timezone.now()
+    state = TrackAnalysisJob.objects.filter(track_id=track_id).values_list("state", flat=True).first()
+    for item in UploadItem.objects.filter(track_id=track_id, result=R.IMPORTED):
+        attempts = 1 if item.qualify_attempts >= QUALIFY_ATTEMPTS else item.qualify_attempts + 1
+        values = {"qualify_attempts": attempts, "checked_at": now, "retry_at": None}
+        if attempts < QUALIFY_ATTEMPTS:
+            values["retry_at"] = now + RETRY_AFTER[attempts - 1]
+        else:
+            values.update(condition=C.UNKNOWN, summary=NOT_RECORDED_SUMMARY, codes=[NOT_RECORDED],
+                          hidden_state=H.UNAVAILABLE, hidden={},
+                          analysis={"completed": A.COMPLETE, "failed": A.FAILED}.get(state, item.analysis))
+        UploadItem.objects.filter(pk=item.pk, result=R.IMPORTED).update(**values)
 
 
 def _screen(track) -> bool:
@@ -399,7 +444,7 @@ def qualify(track_id, payload=None) -> None:
     for item in items:
         values = {"analysis": analysis, "condition": status, "summary": _cut(summary, "summary"), "codes": codes,
                   "analysis_outcome": _cut((job.result or {}).get("outcome") if job else "", "analysis_outcome"),
-                  "checked_at": checked}
+                  "checked_at": checked, "qualify_attempts": 0, "retry_at": None}
         if analysis != A.PENDING:
             values["hidden_state"], values["hidden"] = _hidden(item, witness, envelope, enabled)
         elif item.hidden_state not in (H.NONE, H.FOUND):

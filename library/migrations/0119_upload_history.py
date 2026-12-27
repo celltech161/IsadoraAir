@@ -7,6 +7,7 @@ import uuid
 
 import django.contrib.postgres.fields
 import django.db.models.deletion
+import django.db.models.functions.comparison
 from django.conf import settings
 from django.db import migrations, models
 
@@ -96,13 +97,21 @@ class Migration(migrations.Migration):
                 ("format", _text(20)),
                 ("duration_seconds", models.FloatField(blank=True, null=True)),
                 ("duplicate_of", models.PositiveBigIntegerField(
-                    blank=True, null=True, help_text="A Track with the very same file content.")),
+                    blank=True, null=True,
+                    help_text="A Track that this very file content had been imported as when this file came in.")),
+                ("imported_source", models.JSONField(blank=True, null=True, help_text="This file as it was imported.")),
+                ("duplicate_source", models.JSONField(
+                    blank=True, null=True,
+                    help_text="The other Track's file, when it was confirmed to hold the same content.")),
                 ("analysis", _text(8, choices=ANALYSIS)),
                 ("analysis_outcome", _text(20)),
                 ("condition", _text(12, choices=CONDITIONS)),
                 ("codes", _codes()),
                 ("summary", _text(300)),
                 ("checked_at", models.DateTimeField(blank=True, null=True)),
+                ("qualify_attempts", models.PositiveSmallIntegerField(
+                    default=0, help_text="Failed tries at writing the result here.")),
+                ("retry_at", models.DateTimeField(blank=True, null=True, help_text="When a failed try is made again.")),
                 ("hidden_state", _text(12, choices=HIDDEN)),
                 ("hidden", models.JSONField(blank=True, default=dict)),
                 ("qualified_at", models.DateTimeField(blank=True, null=True)),
@@ -118,7 +127,8 @@ class Migration(migrations.Migration):
             ],
             options={
                 "verbose_name": "Media upload file",
-                "indexes": [models.Index(fields=["-created_at", "-id"], name="upload_item_created"),
+                "indexes": [models.Index(django.db.models.functions.comparison.Coalesce("imported_at", "created_at"),
+                                         models.F("id"), name="upload_item_dated"),
                             models.Index(fields=["condition"], name="upload_item_condition"),
                             models.Index(fields=["sha256"], name="upload_item_sha256")],
                 "constraints": [models.UniqueConstraint(

@@ -29,8 +29,12 @@ FILTERS = ("date_from", "date_to", "session", "uploader", "q", "category", "form
            "result", "analysis", "condition", "finding", "disposition", "hidden", "ready", "duplicate")
 CHIPS = ("result", "analysis", "condition", "finding", "disposition", "hidden", "ready", "duplicate")
 
+#: The one date of a file, for showing, filtering and sorting: when it was imported; for a file that was not, when the
+#: upload that named it was listed.
+DATED = Coalesce("imported_at", "created_at")
+
 SORTS = {
-    "uploaded": ("created_at", "id"), "artist": ("sort_artist", "sort_title", "id"),
+    "uploaded": ("dated", "id"), "artist": ("sort_artist", "sort_title", "id"),
     "title": ("sort_title", "sort_artist", "id"), "album": ("sort_album", "sort_artist", "sort_title", "id"),
     "format": ("format", "sort_artist", "id"), "duration": ("duration_seconds", "id"),
     "category": ("cur_category", "sort_artist", "id"), "condition": ("severity", "sort_artist", "id"),
@@ -89,6 +93,7 @@ def annotated():
     repair = MediaRemediation.objects.filter(track_id=OuterRef("track_id"), state="completed",
                                              finished_at__gt=OuterRef("imported_at")).order_by("-finished_at")
     rows = UploadItem.objects.annotate(
+        dated=DATED,
         cur_title=Case(When(there, then=F("track__title")), When(result=R.IMPORTED, then=F("title")),
                        default=F("original_filename"), output_field=CharField()),
         cur_artist=current("track__artist__name", "artist_name"),
@@ -120,7 +125,7 @@ def annotated():
 def filtered(filters, *, skip=()):
     rows = annotated()
     wanted = {name: value for name, value in filters.items() if name not in skip}
-    rows = date_range(rows, wanted, "created_at")
+    rows = date_range(rows, wanted, "dated")
     if "session" in wanted:
         rows = rows.filter(session__key=_key(wanted["session"]))
     if "uploader" in wanted:
@@ -207,7 +212,35 @@ def _accepted_changed(items) -> set:
     return changed
 
 
+def _same_now(items) -> set:
+    """Of one page: the entries whose file, and the file it was found the same as, are both still the ones that were
+    compared, so that they are the same now. A file status each; nothing is read."""
+    claimed = [item for item in items if item.duplicate_source and item.track_id and item.track]
+    paths = dict(Track.objects.filter(pk__in={item.duplicate_of for item in claimed}).values_list("pk", "filepath"))
+
+    def unchanged(witness, path):
+        return audio_identity.same_content_witness(witness, audio_identity.stat_source(path))
+    return {item.pk for item in claimed
+            if item.duplicate_of in paths and unchanged(item.duplicate_source, paths[item.duplicate_of])
+            and unchanged(item.imported_source, item.track.filepath)}
+
+
+def _duplicate(item, same_now) -> dict:
+    """What may be said about content imported twice."""
+    if not item.duplicate_of:
+        state, note = "", ""
+    elif item.pk in same_now:
+        state, note = "current", f"The same file content as Track {item.duplicate_of}."
+    else:
+        state, note = "matched", (f"This file matched an earlier import of Track {item.duplicate_of}. They are not known "
+                                  "to be the same now: a file was replaced, repaired, converted or deleted since, or the "
+                                  "match could not be confirmed.")
+    return {"duplicate_of": item.duplicate_of, "duplicate_state": state, "duplicate_note": note}
+
+
 def _finding(code) -> str:
+    if code == upload_history.NOT_RECORDED:
+        return "Result not recorded in this report"
     if code == "empty":
         return "Empty file"
     if code == "flac_short":
@@ -216,7 +249,7 @@ def _finding(code) -> str:
     return f"{entry[0]}: {entry[1]}" if entry else code
 
 
-def serialize(item, changed=()) -> dict:
+def serialize(item, changed=(), same_now=()) -> dict:
     track = item.track if item.track_id else None
     imported = item.result == R.IMPORTED
     condition = "" if not imported else item.condition if item.condition and item.condition != C.ANALYZING else C.ANALYZING
@@ -225,7 +258,8 @@ def serialize(item, changed=()) -> dict:
     spans = (item.hidden or {}).get("spans") or []
     return {
         "id": item.pk, "session": str(item.session.key), "uploader": item.session.uploaded_by_name,
-        "uploaded_at": item.created_at.isoformat(), "imported_at": item.imported_at.isoformat() if item.imported_at else None,
+        "listed_at": item.created_at.isoformat(), "imported_at": item.imported_at.isoformat() if item.imported_at else None,
+        "date": (item.imported_at or item.created_at).isoformat(),
         "filename": item.original_filename, "result": item.result, "result_label": RESULT_LABELS[item.result],
         "message": item.message, "track_id": item.track_id if track else None, "was_track_id": item.track_id,
         "title": item.cur_title, "artist": item.cur_artist, "album": item.cur_album, "category": item.cur_category,
@@ -243,7 +277,7 @@ def serialize(item, changed=()) -> dict:
         "hidden": item.hidden_state, "hidden_label": HIDDEN_LABELS.get(item.hidden_state, ""),
         "hidden_spans": spans if track else [],
         "hidden_unverified": item.hidden_state == H.FOUND and not (item.hidden or {}).get("verified"),
-        "duplicate_of": item.duplicate_of,
+        **_duplicate(item, same_now),
     }
 
 
@@ -270,14 +304,20 @@ def page(filters, sort, number) -> dict:
     ids = list(order(rows, sort).values_list("pk", flat=True)[start:start + PAGE_SIZE])
     found = {item.pk: item for item in rows.filter(pk__in=ids).select_related("session", "track")}
     items = [found[pk] for pk in ids if pk in found]
-    changed = _accepted_changed(items)
-    return {"rows": [serialize(item, changed) for item in items], "total": total, "page": number, "pages": pages,
+    changed, same_now = _accepted_changed(items), _same_now(items)
+    return {"rows": [serialize(item, changed, same_now) for item in items], "total": total, "page": number, "pages": pages,
             "sort": sort}
 
 
 def sessions(filters, number) -> dict:
-    """The sessions of the date range and uploader, newest first, each with its progress."""
-    rows = date_range(UploadSession.objects.all(), filters, "created_at")
+    """The sessions of the date range and uploader, newest first, each with its progress. A session belongs to every day
+    one of its files is dated."""
+    rows = UploadSession.objects.all()
+    if "date_from" in filters or "date_to" in filters:
+        files = UploadItem.objects.filter(session=OuterRef("pk"))
+        unfiled = date_range(UploadSession.objects.filter(~Exists(files)), filters, "created_at")
+        rows = rows.filter(Exists(date_range(files.annotate(dated=DATED), filters, "dated"))
+                           | Q(pk__in=unfiled.values("pk")))
     if "uploader" in filters:
         rows = rows.filter(uploaded_by_name=filters["uploader"])
     if "source" in filters:
@@ -339,13 +379,14 @@ def options() -> dict:
                            .values_list("category_code", flat=True).distinct()),
         "formats": list(UploadItem.objects.exclude(format="").order_by("format")
                         .values_list("format", flat=True).distinct()),
-        "findings": [{"code": code, "label": _finding(code)} for code in (*media_review.FINDINGS, "empty", "flac_short")],
+        "findings": [{"code": code, "label": _finding(code)}
+                     for code in (*media_review.FINDINGS, "empty", "flac_short", upload_history.NOT_RECORDED)],
     }
 
 
 # --------------------------------------------------------------- CSV
 
-FULL_HEADERS = ("Session", "Uploaded by", "Source", "Uploaded at", "Original filename", "Artist", "Title", "Album",
+FULL_HEADERS = ("Session", "Uploaded by", "Source", "Listed for upload", "Imported at", "Original filename", "Artist", "Title", "Album",
                 "Genre", "Year", "Category", "Format", "Duration", "Import result", "Import message", "Analysis result",
                 "Integrity at import", "Findings at import", "Integrity now", "Findings now", "Hidden track",
                 "Hidden track position", "Disposition", "Ready to Air", "Track ID")
@@ -374,7 +415,7 @@ def _full_row(item):
     analysis = f"{item.get_analysis_display()} ({item.analysis_outcome})" if item.analysis_outcome \
         else item.get_analysis_display() if item.analysis else ""
     return (item.session.pk, row["uploader"], item.session.get_source_display(), _local(item.created_at),
-            row["filename"], row["artist"], row["title"] if item.result == R.IMPORTED else "", row["album"],
+            _local(item.imported_at) if item.imported_at else "", row["filename"], row["artist"], row["title"] if item.result == R.IMPORTED else "", row["album"],
             row["genre"], row["year"], row["category"], row["format"], _clock(row["duration"]), row["result_label"],
             row["message"], analysis, row["original"]["condition_label"], "; ".join(row["original"]["findings"]), now,
             "; ".join(f["label"] for f in row["findings"]), row["hidden_label"], hidden, row["disposition_label"],
@@ -399,7 +440,7 @@ def adds_rows(filters):
 
 def _adds_row(item):
     return (item.cur_artist, item.cur_title, item.cur_album, item.cur_genre, item.track.year, item.cur_category,
-            timezone.localtime(item.created_at).strftime("%Y-%m-%d"))
+            timezone.localtime(item.imported_at).strftime("%Y-%m-%d"))
 
 
 def export(kind, filters):

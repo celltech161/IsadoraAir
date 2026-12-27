@@ -6,6 +6,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator, StepValueValidator, URLValidator
 from django.db import models, router, transaction
+from django.db.models.functions import Coalesce
 from django.contrib.postgres.fields import ArrayField
 from django.contrib.postgres.indexes import GinIndex
 
@@ -3903,7 +3904,12 @@ class UploadItem(models.Model):
     category_code = models.CharField(max_length=100, blank=True)
     format = models.CharField(max_length=20, blank=True)
     duration_seconds = models.FloatField(null=True, blank=True)
-    duplicate_of = models.PositiveBigIntegerField(null=True, blank=True, help_text="A Track with the very same file content.")
+    duplicate_of = models.PositiveBigIntegerField(
+        null=True, blank=True, help_text="A Track that this very file content had been imported as when this file came in.")
+    # Stat witnesses (audio_identity.stat_source): which file held which content, without reading it again.
+    imported_source = models.JSONField(null=True, blank=True, help_text="This file as it was imported.")
+    duplicate_source = models.JSONField(
+        null=True, blank=True, help_text="The other Track's file, when it was confirmed to hold the same content.")
 
     # As the background analyzer last saw it.
     analysis = models.CharField(max_length=8, choices=Analysis.choices, blank=True)
@@ -3912,6 +3918,8 @@ class UploadItem(models.Model):
     codes = ArrayField(models.CharField(max_length=24), blank=True, default=list)
     summary = models.CharField(max_length=300, blank=True)
     checked_at = models.DateTimeField(null=True, blank=True)
+    qualify_attempts = models.PositiveSmallIntegerField(default=0, help_text="Failed tries at writing the result here.")
+    retry_at = models.DateTimeField(null=True, blank=True, help_text="When a failed try is made again.")
     hidden_state = models.CharField(max_length=12, choices=Hidden.choices, blank=True)
     hidden = models.JSONField(default=dict, blank=True)
 
@@ -3925,7 +3933,8 @@ class UploadItem(models.Model):
     class Meta:
         verbose_name = "Media upload file"
         constraints = [models.UniqueConstraint(fields=["session", "position"], name="upload_item_one_per_position")]
-        indexes = [models.Index(fields=["-created_at", "-id"], name="upload_item_created"),
+        indexes = [# The date a file is shown, filtered and sorted by (upload_report.DATED).
+            models.Index(Coalesce("imported_at", "created_at"), "id", name="upload_item_dated"),
                    models.Index(fields=["condition"], name="upload_item_condition"),
                    models.Index(fields=["sha256"], name="upload_item_sha256")]
 

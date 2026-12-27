@@ -1,5 +1,5 @@
 """Reports > Media Upload History (docs/MEDIA_UPLOAD_HISTORY.md). Staff only, like every report. The pages and the two
-exports only read; the one change they offer is deleting report history. Accept, hold, release, repair and replacement
+exports only read; the one change they offer is deleting report history, which also needs library.manage_tracks. Accept, hold, release, repair and replacement
 go through Media Review's own endpoints, with its permission and its checks."""
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ def api_upload_history_export(request, kind):
 @require_http_methods(["POST"])
 def api_upload_history_delete(request):
     """Report history only: no Track, file, play record, decision, hold or analysis job is touched."""
-    denied = _reports_permission_check(request)
+    denied = _reports_permission_check(request) or _require_track_manager(request)
     if denied:
         return denied
     try:

@@ -5289,8 +5289,9 @@ def _import_upload(request, uploaded, item, category, dest_dir, written):
         genre_obj, _ = Genre.objects.get_or_create(name=genre_name)
 
     sha256 = digest.hexdigest()
-    duplicate_of = upload_history.existing_copy(sha256, item) or _same_as_namesake(dest_dir / safe_name, dest_path,
-                                                                                   sha256, size)
+    duplicate_of, duplicate_source = upload_history.existing_copy(sha256, item)
+    if duplicate_source is None and (namesake := _same_as_namesake(dest_dir / safe_name, dest_path, sha256, size)):
+        duplicate_of, duplicate_source = namesake
     track = Track.objects.create(
         filepath=str(dest_path),
         filename=dest_path.name,
@@ -5309,7 +5310,8 @@ def _import_upload(request, uploaded, item, category, dest_dir, written):
         category=category,
         uploaded_by=request.user if request.user.is_authenticated else None,
     )
-    upload_history.imported(item, track, sha256=sha256, size=size, duplicate_of=duplicate_of)
+    upload_history.imported(item, track, sha256=sha256, size=size, duplicate_of=duplicate_of,
+                            duplicate_source=duplicate_source)
 
     # Analysis (waveform + cue points, now a mono AND a stereo ffmpeg
     # decode pass per track) deliberately does NOT run inline here
@@ -5335,10 +5337,13 @@ def _import_upload(request, uploaded, item, category, dest_dir, written):
 
 
 def _same_as_namesake(namesake, saved, sha256, size):
-    """The Track of the file whose name this upload had to make way for, if the two hold the very same bytes. Reads
-    that one file, and only when the sizes agree."""
+    """``(track_id, witness)`` of the file whose name this upload had to make way for, if the two hold the very same
+    bytes, else None. Reads that one file, and only when the sizes agree."""
+    from library.services import audio_identity
+
     if namesake == saved:
         return None
+    witness = audio_identity.stat_source(namesake)
     try:
         if namesake.stat().st_size != size:
             return None
@@ -5347,7 +5352,8 @@ def _same_as_namesake(namesake, saved, sha256, size):
                 return None
     except OSError:
         return None
-    return Track.objects.filter(filepath=str(namesake)).values_list("pk", flat=True).first()
+    track_id = Track.objects.filter(filepath=str(namesake)).values_list("pk", flat=True).first()
+    return (track_id, witness) if track_id else None
 
 
 @require_http_methods(["POST"])

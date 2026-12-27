@@ -131,8 +131,8 @@
       <option value="unavailable">Not available</option><option value="disabled">Detection off</option><option value="failed">Failed</option></select></div>
     <div><label for="fReady">Ready to Air</label><select class="uh-input" id="fReady" name="ready"><option value="">Any</option>
       <option value="yes">Yes</option><option value="no">No</option></select></div>
-    <div><label for="fDuplicate">Duplicates</label><select class="uh-input" id="fDuplicate" name="duplicate"><option value="">Any</option>
-      <option value="yes">Same content imported before</option></select></div>
+    <div><label for="fDuplicate">Same content</label><select class="uh-input" id="fDuplicate" name="duplicate"><option value="">Any</option>
+      <option value="yes">Matched an existing file at import</option></select></div>
   </div>
   <p class="uh-note" id="uhSessionNote" hidden></p>
   <p class="uh-error" id="uhError" role="alert"></p>
@@ -141,16 +141,17 @@
 <div class="uh-panel">
   <div class="uh-chips" id="uhChips"></div>
   <p class="uh-note">Excellent, Needs Review, Damaged, Unknown and Analyzing add up to Imported (less any Track deleted before it
-    was analyzed). Hidden track and Duplicate overlap them. Press a count to filter by it.</p>
+    was analyzed). Hidden track and Matched at import overlap them. A file&rsquo;s date is when it was imported; for one that
+    was not, when its upload was listed. Press a count to filter by it.</p>
 </div>
 
 <details class="uh-panel" id="uhSessionsBox" open>
   <summary class="uh-head">Upload sessions <span class="uh-small" id="uhSessionCount"></span></summary>
   <div id="uhSessions"></div>
-  <div class="uh-row">
+  {% if can_manage_tracks %}<div class="uh-row">
     <button type="button" class="uh-btn danger" id="uhDelete" disabled>Delete selected reports</button>
     <span class="uh-small">Deletes report history only. Tracks, files, play records and decisions stay.</span>
-  </div>
+  </div>{% endif %}
   <div class="uh-pager" id="uhSessionPager"></div>
 </details>
 
@@ -158,14 +159,14 @@
   <div id="uhBulk"></div>
   <div class="uh-sortselect"><label for="uhSort" class="uh-small">Sort by</label>
     <select class="uh-input" id="uhSort">
-      <option value="-uploaded">Newest upload</option><option value="uploaded">Oldest upload</option><option value="artist">Artist</option>
+      <option value="-uploaded">Newest first</option><option value="uploaded">Oldest first</option><option value="artist">Artist</option>
       <option value="title">Title</option><option value="album">Album</option><option value="format">Format</option>
       <option value="condition">Integrity, worst first</option><option value="disposition">Disposition</option>
     </select></div>
   <table class="uh-table">
     <thead><tr>
       <th class="col-select" style="width:2.2rem"><input type="checkbox" id="uhAll" aria-label="Select all files on this page"></th>
-      <th class="col-uploaded" style="width:7.2rem"><button type="button" data-sort="uploaded">Uploaded</button></th>
+      <th class="col-uploaded" style="width:7.2rem"><button type="button" data-sort="uploaded">Date</button></th>
       <th class="col-artist"><button type="button" data-sort="artist">Artist</button></th>
       <th class="col-title"><button type="button" data-sort="title">Title</button></th>
       <th class="col-album"><button type="button" data-sort="album">Album</button></th>
@@ -208,6 +209,9 @@
   const $ = (id) => document.getElementById(id);
   const state = {sort: '-uploaded', page: 1, sessionPage: 1, session: '', data: null, open: new Map(), selected: new Map(),
                  deleting: new Set(), generation: 0, timer: null, options: false};
+  // Deleting reports is for track managers; the button is not on the page for anyone else.
+  const canDelete = !!$('uhDelete');
+  function offerDelete() { if (canDelete) $('uhDelete').disabled = !state.deleting.size; }
 
   const el = (tag, text, cls) => {
     const node = document.createElement(tag);
@@ -307,7 +311,7 @@
     ['Excellent', 'excellent', 'condition', 'excellent', 'c-excellent'], ['Needs Review', 'review', 'condition', 'needs_review', 'c-review'],
     ['Damaged', 'damaged', 'condition', 'damaged', 'c-damaged'], ['Unknown', 'unknown', 'condition', 'unknown', 'c-unknown'],
     ['Analyzing', 'analyzing', 'condition', 'analyzing', 'c-analyzing'], ['Not imported', 'not_imported', 'result', 'not_imported', 'c-damaged'],
-    ['Hidden track', 'hidden', 'hidden', 'found', ''], ['Duplicate', 'duplicates', 'duplicate', 'yes', ''],
+    ['Hidden track', 'hidden', 'hidden', 'found', ''], ['Matched at import', 'duplicates', 'duplicate', 'yes', ''],
   ];
   function showChips(summary) {
     const chips = CHIPS.map(([label, key, name, value, cls]) => {
@@ -341,14 +345,14 @@
       box.setAttribute('aria-label', `Select the report of ${when(session.started_at)} for deletion`);
       box.addEventListener('change', () => {
         box.checked ? state.deleting.add(session.id) : state.deleting.delete(session.id);
-        $('uhDelete').disabled = !state.deleting.size;
+        offerDelete();
       });
       const text = el('div', null, 'grow');
       const head = el('div');
-      head.append(el('strong', when(session.started_at)), ` · ${session.uploader || 'no user'} · ${session.source_label}` +
+      head.append('Started ', el('strong', when(session.started_at)), ` · ${session.uploader || 'no user'} · ${session.source_label}` +
         (session.categories.length ? ` · ${session.categories.join(', ')}` : ''));
       const counts = [`${session.selected} selected`, `${session.imported} imported`];
-      [['pending', 'waiting'], ['failed', 'failed'], ['rejected', 'rejected'], ['not_received', 'not uploaded'], ['duplicates', 'duplicate'],
+      [['pending', 'waiting'], ['failed', 'failed'], ['rejected', 'rejected'], ['not_received', 'not uploaded'], ['duplicates', 'matched at import'],
        ['analyzing', 'analyzing'], ['damaged', 'damaged'], ['review', 'need review'], ['hidden_found', 'with a hidden track'],
        ['hidden_pending', 'awaiting hidden track detection']]
         .forEach(([key, label]) => { if (session[key]) counts.push(`${session[key]} ${label}`); });
@@ -357,7 +361,8 @@
       text.append(head, detail);
       if (session.note) text.append(el('div', session.note, 'uh-small'));
       const kind = {complete: 'excellent', qualifying: 'analyzing', uploading: 'analyzing', interrupted: 'damaged', incomplete: 'review'}[session.state];
-      row.append(box, text, badge(session.state_label, kind), button(state.session === session.key ? 'Show all' : 'Show files', () => {
+      if (canDelete) row.append(box);
+      row.append(text, badge(session.state_label, kind), button(state.session === session.key ? 'Show all' : 'Show files', () => {
         state.session = state.session === session.key ? '' : session.key;
         sessionNote();
         changed();
@@ -365,7 +370,7 @@
       return row;
     }));
     if (!sessions.rows.length) $('uhSessions').replaceChildren(el('p', 'No upload is recorded for this period.', 'uh-small'));
-    $('uhDelete').disabled = !state.deleting.size;
+    offerDelete();
     pager($('uhSessionPager'), sessions, (n) => { state.sessionPage = n; load(); });
   }
   function sessionNote() {
@@ -398,7 +403,7 @@
     if (row.disposition_label) parts.push(badge(row.disposition_label + (row.disposition_stale ? ' (file since changed)' : ''),
       {held: 'damaged', accepted: 'neutral', repaired: 'excellent', replaced: 'excellent'}[row.disposition] || 'neutral'));
     if (row.hidden === 'found') parts.push(badge('Hidden track', 'review'));
-    if (row.duplicate_of) parts.push(badge('Duplicate', 'neutral'));
+    if (row.duplicate_state) parts.push(badge(row.duplicate_state === 'current' ? 'Duplicate' : 'Matched at import', 'neutral'));
     parts.forEach(p => cell.append(p, ' '));
     if (row.summary) cell.append(el('span', row.summary));
     return cell;
@@ -427,7 +432,7 @@
     const more = button(state.open.has(row.id) ? 'Less' : closedLabel(row), () => toggle(row, tr, more));
     more.setAttribute('aria-expanded', String(state.open.has(row.id)));
     actions.append(more);
-    tr.append(select, cell('col-uploaded', when(row.uploaded_at)), cell('col-artist', row.artist), cell('col-title', row.title),
+    tr.append(select, cell('col-uploaded', when(row.date) + (row.imported_at ? '' : ' (listed)')), cell('col-artist', row.artist), cell('col-title', row.title),
       cell('col-album', row.album), cell('col-category', row.category), cell('col-format', row.format.toUpperCase()),
       cell('col-duration', clock(row.duration)), integrity(row), findings(row),
       cell('col-ready', row.ready === null ? '' : row.ready ? 'Yes' : 'No'), actions);
@@ -439,7 +444,8 @@
     const list = el('dl');
     const line = (term, text) => { if (text) list.append(el('dt', term), el('dd', text)); };
     line('File', row.filename);
-    line('Uploaded', `${new Date(row.uploaded_at).toLocaleString()}${row.uploader ? ' by ' + row.uploader : ''}`);
+    line('Listed for upload', `${new Date(row.listed_at).toLocaleString()}${row.uploader ? ' by ' + row.uploader : ''}`);
+    line('Imported', row.imported_at ? new Date(row.imported_at).toLocaleString() : '');
     line('Result', row.result_label + (row.message ? `: ${row.message}` : ''));
     line('Details', [row.album, row.genre, row.year, row.category, row.format.toUpperCase(), clock(row.duration)].filter(Boolean).join(' · '));
     if (row.result === 'imported') {
@@ -452,7 +458,7 @@
       line('Hidden track', row.hidden_label + (row.hidden_unverified ? ' (the waveform is not verified for this file)' : ''));
       row.hidden_spans.forEach(span => line('Quiet gap', `from ${clock(span.gap_start)} for ${clock(span.gap_seconds)}; audio resumes at ${clock(span.resumed_at)}`));
       line('Ready to Air', row.ready === null ? '' : row.ready ? 'Yes' : 'No');
-      if (row.duplicate_of) line('Duplicate', `The same file content as Track ${row.duplicate_of}.`);
+      if (row.duplicate_state) line(row.duplicate_state === 'current' ? 'Duplicate' : 'Matched at import', row.duplicate_note);
     }
     td.append(list);
     const entry = {row, tr, panel: null};
@@ -565,7 +571,7 @@
       if (box.checked !== $('uhAll').checked) box.click();
     });
   });
-  $('uhDelete').addEventListener('click', async () => {
+  if (canDelete) $('uhDelete').addEventListener('click', async () => {
     const ids = [...state.deleting];
     if (!window.confirm(`Delete the report history of ${ids.length} upload session${ids.length === 1 ? '' : 's'}?\n\n` +
       'Tracks, audio files, waveforms, play records, holds and review decisions are not touched. This cannot be undone.')) return;
