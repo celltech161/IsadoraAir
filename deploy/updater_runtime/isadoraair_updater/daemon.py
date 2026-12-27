@@ -22,6 +22,10 @@ from .runtime_handoff import MUTATION_GATE_MILESTONE, SAFE_YIELD_MILESTONE
 from .security import assert_root_protected_parents
 
 
+#: What this runtime can do beyond the oldest one a page may meet. The page offers nothing that is not listed.
+ABILITIES = ("analyzer_hold", "cancel_update", "recheck_analyzer_hold")
+
+
 class DaemonError(RuntimeError):
     pass
 
@@ -60,6 +64,7 @@ class UpdaterDaemon:
                  expected_handoff_descriptor_sha256: str | None = None,
                  expected_resumable_job_uuid: str | None = None,
                  active_policy=None,
+                 runtime_identity: tuple[int, str] | None = None,
                  supervisor_client: object | None = None):
         self.config = config
         self.runner = runner or CommandRunner()
@@ -97,6 +102,7 @@ class UpdaterDaemon:
             expected_handoff_descriptor_sha256=expected_handoff_descriptor_sha256,
             expected_resumable_job_uuid=expected_resumable_job_uuid,
             active_policy=active_policy,
+            runtime_identity=runtime_identity,
         )
         self._supervisor_client = supervisor_client
         app_uid = pwd.getpwnam(config.application_user).pw_uid
@@ -166,6 +172,7 @@ class UpdaterDaemon:
                     f"protected runtime raised {type(exc).__name__}; operator review required",
                     manual=True,
                 )
+                self.executor.settle_held_work_of(job_id)
             except Exception:
                 pass
         finally:
@@ -188,10 +195,10 @@ class UpdaterDaemon:
                 self.executor.systemd.restart_operator_service(service)
             elif action == "STORE_ALSA_STATE":
                 self.executor.systemd.store_alsa_state()
-            self.store.update_maintenance(
-                operation_id, state="succeeded", result_code="SUCCEEDED",
-                result_detail="maintenance action completed",
-            )
+            code, detail = "SUCCEEDED", "maintenance action completed"
+            if action == "RECHECK_ANALYZER_HOLD":
+                code, detail = self._recheck_held_work()
+            self.store.update_maintenance(operation_id, state="succeeded", result_code=code, result_detail=detail)
         except Exception as exc:
             # Persist a fixed, sanitized classification. Never reflect command
             # output or arbitrary exception text through the protocol.
@@ -209,6 +216,31 @@ class UpdaterDaemon:
                 if self._maintenance_id == operation_id:
                     self._maintenance_worker = None
                     self._maintenance_id = None
+
+    def _recheck_held_work(self) -> tuple[str, str]:
+        """The same check as at the end of a job. It takes no opinion from whoever asks, so it cannot be overridden."""
+        with self.executor.lifecycle.lock:               # a job accepted now waits for this before it holds anything
+            if any(state.get("state") in {"accepted", "running"} for state in self.store.list_states()):
+                return "UPDATE_ACTIVE", "an update is running and decides this itself"
+            outcome = self.executor.settle_held_work()
+        return f"ANALYZER_{outcome['phase'].upper()}", outcome["detail"]
+
+    def _settle_left_over_hold(self) -> None:
+        """At start, without a job to resume: decide about a hold that an interrupted updater left. Unknown is asked again
+        for about a minute, because PostgreSQL may still be starting; after that it stays held until an operator asks."""
+        def work():
+            for delay in (0, 2, 4, 8, 15, 30):
+                if self._stop.wait(delay):
+                    return
+                try:
+                    code, detail = self._recheck_held_work()
+                except Exception:                        # noqa: BLE001 -- the hold stays, the daemon serves
+                    continue
+                if code != "ANALYZER_HELD" or "could not be read" not in detail:
+                    return
+
+        if self.executor.lifecycle.status()["phase"] not in {"none", "resumed"}:
+            threading.Thread(target=work, daemon=True, name="held-work").start()
 
     def _start_maintenance(self, action: str, service: str | None = None):
         """Admit at most one bounded maintenance worker; never queue work."""
@@ -290,7 +322,11 @@ class UpdaterDaemon:
 
     def _dispatch(self, request):
         if request.action == "PING":
+            newer = {} if request.protocol_version == 3 else {
+                "abilities": list(ABILITIES), "analyzer": self.executor.lifecycle.status(),
+            }
             return {
+                **newer,
                 "ok": True,
                 "protocol_version": request.protocol_version,
                 "supported_wire_protocols": list(SUPPORTED_WIRE_PROTOCOLS),
@@ -352,6 +388,11 @@ class UpdaterDaemon:
         if request.action == "STORE_ALSA_STATE":
             result = self._start_maintenance(request.action)
             return {"ok": True, "accepted": True, "maintenance": result}
+        if request.action == "RECHECK_ANALYZER_HOLD":
+            return {"ok": True, "accepted": True, "maintenance": self._start_maintenance(request.action)}
+        if request.action == "CANCEL_UPDATE":
+            _state, created = self.store.cancel(request.job_id)
+            return {"ok": True, "cancelled": True, "idempotent": not created, "job_id": request.job_id}
         if request.action == "GET_MAINTENANCE_STATUS":
             return {"ok": True, "maintenance": self.store.load_maintenance(request.operation_id)}
         if request.action == "GET_JOB_STATUS":
@@ -371,6 +412,10 @@ class UpdaterDaemon:
                     # keep working unchanged, never rewritten to backfill it.
                     "migration_plan_review": state.get("migration_plan_review"),
                     "migration_recovery": state.get("migration_recovery"),
+                    "analyzer_wait": state.get("analyzer_wait"),
+                    "analyzer": state.get("analyzer"),
+                    "cancel_requested": bool(state.get("cancel_requested")),
+                    "cancellable": self.store.cancellable(state),
                 },
             }
         if request.action == "GET_JOB_LOG":
@@ -486,6 +531,7 @@ class UpdaterDaemon:
         self._socket = self._prepare_socket()
         self.recover_jobs()
         self.report_candidate_readiness()
+        self._settle_left_over_hold()
         while not self._stop.is_set():
             try:
                 connection, _address = self._socket.accept()

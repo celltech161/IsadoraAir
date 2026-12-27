@@ -13,10 +13,11 @@ import uuid
 from urllib.parse import urlsplit
 
 from . import HANDOFF_WIRE_PROTOCOL
+from .analyzer import WAIT_LIMIT_SECONDS, WORKER_LOCK, Lifecycle, LifecycleError
 from .approvals import ApprovalError, ApprovalStore, approval_identity
 from .checkpoint import CheckpointError, create_checkpoint, verify_checkpoint
 from .config import StationConfig
-from .jobs import JobError, JobStore
+from .jobs import MILESTONE_WAITING, Cancelled, JobError, JobStore
 from .process import CommandRunner, ProcessResult
 from .migration_authorization import central_authorization_covers, load_plan_authorizations
 from .release import (
@@ -361,9 +362,13 @@ class Executor:
                  expected_handoff_generation: int | None = None,
                  expected_handoff_descriptor_sha256: str | None = None,
                  expected_resumable_job_uuid: str | None = None,
-                 active_policy=None):
+                 active_policy=None,
+                 runtime_identity: tuple[int, str] | None = None,
+                 lifecycle: Lifecycle | None = None):
         self.config = config
         self.store = store
+        # The slot this process runs from, as the supervisor launched it: (generation, descriptor SHA-256).
+        self.runtime_identity = runtime_identity
         self.approval_store = approval_store or ApprovalStore(config.approvals_root, store)
         self.runner = runner
         self.repository = TrustedRepository(config.trusted_repository, config.trusted_repository_url, config.trusted_branch, runner)
@@ -399,7 +404,157 @@ class Executor:
         self.expected_handoff_descriptor_sha256 = expected_handoff_descriptor_sha256
         self.last_authorization_source = "not_required"
         self._sleep = time.sleep
+        self._clock, self._wall_clock = time.monotonic, time.time
+        # Beside the jobs, like the approvals: root-owned, and readable for the application's own check.
+        self.lifecycle = lifecycle or Lifecycle(config.jobs_root.parent, config.systemd_unit_root, self.systemd)
         self.expected_resumable_job_uuid = expected_resumable_job_uuid
+
+    # ---- background work held during an update (analyzer.py)
+
+    def _work_lock_held(self, work) -> bool:
+        """An analyzer begun by hand. Only looked at; the updater never takes the lock."""
+        low, high = WORKER_LOCK
+        return self._psql_lines(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 2 "
+            f"AND classid = {low} AND objid = {high} "
+            "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+        ) != ["0"]
+
+    def _confirm_runtime_active(self, job_id: str) -> None:
+        """The supervisor itself names this process's generation as the active one, with nothing in flight.
+
+        Before that, an interruption could bring the previous generation back, and it would not know the hold. The
+        acceptance is therefore repeated here if the supervisor has not recorded it."""
+        activation_socket = self.config.phase_d_supervisor_activation_socket
+        if activation_socket is None:
+            return                                       # no supervisor, so no other generation either
+        problem = "this process does not know its own generation"
+        for delay in (0, 1, 2, 4, 8, 15) if self.runtime_identity is not None else ():
+            self._sleep(delay)
+            try:
+                client = SupervisorClient(activation_socket)
+                state = self._authoritative_runtime_state(client)
+                if (not state["activation_in_flight"]
+                        and (state["active_generation"], state["active_descriptor_sha256"]) == self.runtime_identity):
+                    return
+                problem = f"the supervisor names generation {state['active_generation']}"
+                record = self.store.load(job_id).get("protected_runtime_candidate")
+                if (state["activation_in_flight"] and isinstance(record, dict)
+                        and self.expected_resumable_job_uuid == job_id
+                        and (record.get("generation"), record.get("descriptor_sha256")) == self.runtime_identity):
+                    client.confirm_runtime_acceptance(
+                        transaction_id=job_id, candidate_slot=record["candidate_slot"],
+                        candidate_generation=record["generation"],
+                        candidate_descriptor_sha256=record["descriptor_sha256"], resumable_job_uuid=job_id,
+                    )
+            except SupervisorClientError as exc:
+                problem = str(exc)
+        raise ExecutionError(
+            "RUNTIME_AUTHORITY_UNCONFIRMED",
+            f"the supervisor did not confirm this runtime as active, so nothing was changed: {problem}", manual=True,
+        )
+
+    def _end_abandoned_handoff(self) -> None:
+        """A job whose handoff was requested came back to the generation that requested it.
+
+        If the supervisor has this process as the active generation and nothing in flight, that handoff is over and
+        nobody will take the job up: it ends here, before any change, instead of staying "running" for ever."""
+        activation_socket = self.config.phase_d_supervisor_activation_socket
+        if activation_socket is None or self.runtime_identity is None:
+            return
+        try:
+            state = self._authoritative_runtime_state(SupervisorClient(activation_socket))
+        except SupervisorClientError:
+            return                                       # not known; the supervisor starts this process again
+        if (not state["activation_in_flight"]
+                and (state["active_generation"], state["active_descriptor_sha256"]) == self.runtime_identity):
+            raise ExecutionError(
+                "RUNTIME_HANDOFF_ABANDONED",
+                "the change to the new updater runtime was interrupted before it was accepted; nothing was changed, "
+                "and the update can be started again",
+            )
+
+    def _wait_until_quiet(self, job_id: str, plan: TrustedPlan) -> None:
+        """Hold the background work, then wait for it to end by itself. Nothing of the update has been applied yet.
+
+        The wait is one for the whole job: when it began and how long it has lasted are stored, so neither a restarted
+        updater nor a reboot gives it a new allowance. Time during which the updater was down counts."""
+        self.lifecycle.hold(job_id=job_id, installed=plan.installed_commit, target=plan.target_commit)
+        self.store.milestone(job_id, MILESTONE_WAITING)
+        wait = self.store.load(job_id).get("analyzer_wait") or {
+            "began": self._wall_clock(), "waited": 0, "limit": WAIT_LIMIT_SECONDS, "reason": "", "over": False}
+        before, saved, unreadable = self._clock(), None, 0
+        while True:
+            if self.store.load(job_id).get("cancel_requested"):
+                raise Cancelled
+            try:
+                work, unreadable = self.lifecycle.busy(self._work_lock_held), 0
+            except ExecutionError:
+                unreadable += 1                          # PostgreSQL may still be starting after a reboot
+                if unreadable > 15:
+                    raise
+                work = None
+            now = self._clock()
+            # The wall clock covers a restart; the steady clock covers a wall clock that was set back.
+            wait["waited"] = max(wait["waited"] + now - before, self._wall_clock() - wait["began"])
+            before = now
+            quiet = work is None and not unreadable
+            wait["reason"] = "" if quiet else work.waiting_text if work else "the database does not answer yet"
+            over = wait["waited"] >= wait["limit"]
+            if quiet or over or saved is None or wait["reason"] != saved[0] or wait["waited"] - saved[1] >= 10:
+                self.store.update(job_id, analyzer_wait={**wait, "waited": int(wait["waited"]), "over": quiet or over})
+                saved = (wait["reason"], wait["waited"])
+            if quiet:
+                break
+            if over:
+                raise ExecutionError(
+                    work.busy if work else "MIGRATION_OBSERVATION_FAILED",
+                    f"The update waited {int(wait['waited']) // 60} minutes, but {wait['reason']}. "
+                    "Nothing was changed; the update can be started again.",
+                )
+            self._sleep(2)
+        self.lifecycle.quiet()
+        self.store.milestone(job_id, "analyzer_quiet")
+        self.store.begin_changes(job_id)
+
+    def _installed_facts(self) -> tuple[str | None, bool | None]:
+        """(installed commit, its schema is clean and its files are untouched). None: could not be read."""
+        head = clean = None
+        try:
+            result = self._app_git(["rev-parse", "--verify", "HEAD"])
+            value = result.stdout.decode("ascii", "replace").strip()
+            if not result.ok or not _SHA.fullmatch(value):
+                return None, None
+            head = value
+            status = self._app_git(["status", "--porcelain"])
+            if not status.ok:
+                return head, None
+            if status.stdout.strip():
+                return head, False
+            payload = self._probe(self.config.application_root)
+            clean = not (payload["conflicts"] or payload["replacements"] or payload["plan"])
+        except (ExecutionError, OSError):
+            clean = None
+        return head, clean
+
+    def settle_held_work(self, job_id: str | None = None, *, verified: str | None = None) -> dict:
+        """Bring the background work back, or keep it held. Never raises: it must not hide what a job has to report."""
+        try:
+            outcome = self.lifecycle.settle(self._installed_facts, verified=verified)
+        except Exception as exc:                         # noqa: BLE001 -- see above; the hold stays
+            outcome = {"phase": "attention", "detail": f"The analyzer could not be brought back ({type(exc).__name__})."}
+        if job_id is not None and outcome["phase"] != "none":
+            try:
+                self.store.update(job_id, analyzer=outcome)
+                self.store.append_log(job_id, f"background work: {outcome['phase']}. {outcome['detail']}")
+            except (JobError, OSError):
+                pass
+        return outcome
+
+    def settle_held_work_of(self, job_id: str) -> None:
+        """After a failure. A job that never came as far as the hold leaves an earlier job's hold alone."""
+        if MILESTONE_WAITING in self.store.load(job_id)["milestones"] or self.lifecycle.status().get("job_id") == job_id:
+            self.settle_held_work(job_id)
 
     def _app_env(self, source: Path) -> tuple[dict[str, str], dict[str, str]]:
         settings = _parse_env_file(self.config.application_environment_file)
@@ -1571,6 +1726,7 @@ class Executor:
                 job_id, "AMBIGUOUS_INTERRUPTED_MIGRATION",
                 "worker interrupted after migration_started; prefix finalized from database observation",
             )
+            self.settle_held_work(job_id)
             return self.store.fail(
                 job_id, "AMBIGUOUS_INTERRUPTED_MIGRATION",
                 "migration started without a durable verified-completion milestone; automatic retry is forbidden",
@@ -1671,6 +1827,7 @@ class Executor:
             if handoff_required(plan.protected_runtime) and not mutation_gate_satisfied(milestones):
                 if SAFE_YIELD_MILESTONE in milestones:
                     if not self._is_authorized_candidate_for(job_id, plan.protected_runtime):
+                        self._end_abandoned_handoff()
                         self.store.append_log(
                             job_id,
                             "execute() re-entered for a job already past its safe-yield boundary by a process "
@@ -1695,6 +1852,10 @@ class Executor:
             # _enter_mutation_phase's own docstring. Every mutating
             # call below this line is reachable only after this check.
             self._enter_mutation_phase(plan, milestones)
+            self._confirm_runtime_active(job_id)
+
+            # Directly before the first look at the database: everything below is checked after the wait.
+            self._wait_until_quiet(job_id, plan)
 
             current_payload = self._validate_current_schema() if "source_advanced" not in milestones else {"applied": []}
             self.store.milestone(job_id, "current_schema_validated")
@@ -1779,6 +1940,7 @@ class Executor:
                     # Final ownership decision point #3: nothing may have
                     # changed between target validation and the first command.
                     self._assert_owned_prefix(recovery)
+                self.lifecycle.migrating(plan.target_commit)
                 self.store.update(job_id, migration_recovery=recovery_record)
                 self.store.milestone(job_id, "migration_started")
                 for ref in actual_migrations:
@@ -1903,17 +2065,27 @@ class Executor:
             if "isadoraair-gunicorn" in plan.services_requiring_restart:
                 self._postflight_http()
             self.store.milestone(job_id, "postflight_complete")
+            self.store.milestone(job_id, "restoring_analyzer")
+            self.settle_held_work(job_id, verified=plan.target_commit)
             cleanup_staging()
             self.store.milestone(job_id, "staging_cleaned")
             return self.store.succeed(job_id)
+        except Cancelled:
+            cleanup_staging()
+            self.settle_held_work(job_id)
+            return self.store.fail(
+                job_id, "CANCELLED_BEFORE_CHANGES", "An operator cancelled the update before anything was changed.",
+                manual=False,
+            )
         except ExecutionError as exc:
             cleanup_staging()
             self._finalize_recovery_from_observation(job_id, exc.classification, exc.detail)
+            self.settle_held_work_of(job_id)
             return self.store.fail(
                 job_id, exc.classification, exc.detail, manual=exc.manual,
                 migration_plan_review=exc.migration_plan_review,
             )
-        except (ReleaseError, StagingError, CheckpointError, SystemdError, ProtectionError, JobError, OSError) as exc:
+        except (ReleaseError, StagingError, CheckpointError, SystemdError, ProtectionError, LifecycleError, JobError, OSError) as exc:
             cleanup_staging()
             current = self.store.load(job_id)
             crossed_mutation_boundary = bool(
@@ -1922,9 +2094,10 @@ class Executor:
             )
             if "migration_started" in current.get("milestones", []):
                 self._finalize_recovery_from_observation(job_id, "SAFE_EXECUTION_FAILURE", str(exc))
+            self.settle_held_work_of(job_id)
             return self.store.fail(
                 job_id, "SAFE_EXECUTION_FAILURE", str(exc),
-                manual=crossed_mutation_boundary or isinstance(exc, (SystemdError, ProtectionError)),
+                manual=crossed_mutation_boundary or isinstance(exc, (SystemdError, ProtectionError, LifecycleError)),
             )
 
 

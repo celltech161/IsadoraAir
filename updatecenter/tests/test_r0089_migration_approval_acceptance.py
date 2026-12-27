@@ -23,6 +23,7 @@ from .phase_b_helpers import (
     PROJECT_ROOT, config_dict, drop_guarded_receipt_table, orm_guarded_receipts, orm_migration_records,
 )
 from .test_gen7_heterogeneous_probe_compatibility import _run_real_legacy_probe
+from .phase_b_helpers import idle_analyzer
 from isadoraair_updater.config import validate_config_dict
 from isadoraair_updater.executor import Executor, _strict_probe
 from isadoraair_updater.jobs import JobStore
@@ -122,7 +123,10 @@ class ProductionStateExecutor(Executor):
     """Real execute() state machine with only host mutations test-doubled."""
 
     def __init__(self, *args, leaf_targets, transition_refs, **kwargs):
+        # As updaterd.py passes it: the slot that the supervisor launched this process from.
+        kwargs.setdefault("runtime_identity", (PersistentSupervisor.active_generation, PersistentSupervisor.active_descriptor))
         super().__init__(*args, **kwargs)
+        idle_analyzer(self)
         self.leaf_targets = leaf_targets
         self.transition_refs = set(transition_refs)
         self.live_head = R0088_COMMIT
@@ -332,6 +336,7 @@ class R0092ProductionBootstrapAcceptanceTests(TransactionTestCase):
             expected_handoff_generation=8,
             expected_handoff_descriptor_sha256=R0092_DESCRIPTOR,
             expected_resumable_job_uuid=job_a,
+            runtime_identity=(8, R0092_DESCRIPTOR),
         )
         candidate.repository.fetch = lambda: R0092_TARGET_COMMIT
         with mock.patch("isadoraair_updater.executor.SupervisorClient", PersistentSupervisor), \

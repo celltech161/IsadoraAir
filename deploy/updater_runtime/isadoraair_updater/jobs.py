@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import threading
 import uuid
 
 from .security import assert_root_protected, assert_root_protected_parents
@@ -18,12 +19,21 @@ ACTIVE_STATES = frozenset({"accepted", "running"})
 UUID_RE = re.compile(r"^[0-9a-f-]{36}$")
 MAX_JOB_RECORDS = 1000
 MAX_MAINTENANCE_RECORDS = 100
-MAINTENANCE_ACTIONS = frozenset({"RESTART_OPERATOR_SERVICE", "STORE_ALSA_STATE"})
+MAINTENANCE_ACTIONS = frozenset({"RESTART_OPERATOR_SERVICE", "STORE_ALSA_STATE", "RECHECK_ANALYZER_HOLD"})
 MAINTENANCE_STATES = frozenset({"accepted", "running", "succeeded", "failed"})
 
 
 class JobError(ValueError):
     pass
+
+
+class Cancelled(RuntimeError):
+    """An operator's cancellation was accepted before anything was changed."""
+
+
+#: The first point of a job at which the station changes. Cancelling ends here; see begin_changes().
+MILESTONE_WAITING = "waiting_for_analyzer"
+MILESTONE_CHANGES_STARTED = "changes_started"
 
 
 def _canonical_job_id(value: str) -> str:
@@ -52,6 +62,8 @@ class JobStore:
         assert_root_protected(self.logs_root)
         os.chmod(self.jobs_root, 0o700)
         os.chmod(self.logs_root, 0o700)
+        # Two threads write one job since it can be cancelled: its worker, and the connection that cancels it.
+        self._write_lock = threading.RLock()
         self.maintenance_root = self.jobs_root / "maintenance"
         self.maintenance_root.mkdir(mode=0o700, exist_ok=True)
         assert_root_protected(self.maintenance_root)
@@ -197,18 +209,28 @@ class JobStore:
             # Protocol-6 partial-prefix evidence. This is updater-owned,
             # bounded JSON and remains readable across worker restarts.
             "migration_recovery": None,
+            # Waiting for background work: when it began, how long it may last, what it waits for. Durable, so an
+            # updater that starts again continues the same wait instead of beginning a new one.
+            "analyzer_wait": None,
+            "cancel_requested": False,
+            # How the held work came back, and what an operator must still look at after a successful release.
+            "analyzer": None,
         }
         self._atomic_write(path, state)
         self.append_log(job_id, "job accepted")
         return state, True
 
     def update(self, job_id: str, **changes) -> dict:
+        with self._write_lock:
+            return self._update(job_id, **changes)
+
+    def _update(self, job_id: str, **changes) -> dict:
         state = self.load(job_id)
         allowed = {
             "state", "current_step", "failure_classification", "failure_detail",
             "trusted_plan", "checkpoint", "protected_runtime_candidate",
             "protected_runtime_satisfaction", "migration_plan_review",
-            "migration_recovery",
+            "migration_recovery", "analyzer_wait", "analyzer",
         }
         if set(changes) - allowed:
             raise JobError("attempt to write unknown job-state fields")
@@ -226,15 +248,43 @@ class JobStore:
     def milestone(self, job_id: str, name: str) -> dict:
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name):
             raise JobError("invalid milestone name")
-        state = self.load(job_id)
-        if name not in state["milestones"]:
-            state["milestones"].append(name)
-        state["state"] = "running"
-        state["current_step"] = name
-        state["updated_at"] = _now()
-        self._atomic_write(self._state_path(job_id), state)
+        with self._write_lock:
+            state = self.load(job_id)
+            if name not in state["milestones"]:
+                state["milestones"].append(name)
+            state["state"] = "running"
+            state["current_step"] = name
+            state["updated_at"] = _now()
+            self._atomic_write(self._state_path(job_id), state)
         self.append_log(job_id, f"milestone: {name}")
         return state
+
+    def cancellable(self, state: dict) -> bool:
+        milestones = state["milestones"]
+        return (state["state"] in ACTIVE_STATES and MILESTONE_WAITING in milestones
+                and MILESTONE_CHANGES_STARTED not in milestones and not state.get("cancel_requested"))
+
+    def cancel(self, job_id: str) -> tuple[dict, bool]:
+        """Accept a cancellation, or refuse it. Exactly one of this and begin_changes() wins, and the loser sees it."""
+        with self._write_lock:
+            state = self.load(job_id)
+            if state.get("cancel_requested"):
+                return state, False
+            if not self.cancellable(state):
+                raise JobError("this update can no longer be cancelled" if MILESTONE_CHANGES_STARTED in state["milestones"]
+                               else "this update cannot be cancelled now")
+            state["cancel_requested"] = True
+            state["updated_at"] = _now()
+            self._atomic_write(self._state_path(job_id), state)
+        self.append_log(job_id, "cancellation accepted; nothing will be changed")
+        return state, True
+
+    def begin_changes(self, job_id: str) -> dict:
+        """The other side of cancel(): from here on the job runs to its end."""
+        with self._write_lock:
+            if self.load(job_id).get("cancel_requested"):
+                raise Cancelled
+            return self.milestone(job_id, MILESTONE_CHANGES_STARTED)
 
     def fail(self, job_id: str, classification: str, detail: str, *, manual: bool,
              migration_plan_review: dict | None = None) -> dict:
@@ -335,7 +385,7 @@ class JobStore:
                 or not isinstance(record.get("updated_at"), str)):
             raise JobError("maintenance result identity/schema mismatch")
         service = record.get("service")
-        if ((record["action"] == "STORE_ALSA_STATE" and service is not None)
+        if ((record["action"] != "RESTART_OPERATOR_SERVICE" and service is not None)
                 or (record["action"] == "RESTART_OPERATOR_SERVICE" and not isinstance(service, str))):
             raise JobError("maintenance result action/service mismatch")
         return record
@@ -344,8 +394,8 @@ class JobStore:
         _canonical_job_id(operation_id)
         if action not in MAINTENANCE_ACTIONS:
             raise JobError("unknown maintenance action")
-        if action == "STORE_ALSA_STATE" and service is not None:
-            raise JobError("ALSA maintenance cannot carry a service")
+        if action != "RESTART_OPERATOR_SERVICE" and service is not None:
+            raise JobError("only a restart carries a service")
         if action == "RESTART_OPERATOR_SERVICE" and not isinstance(service, str):
             raise JobError("restart maintenance requires an exact service")
         records = sorted(self.maintenance_root.glob("*.json"), key=lambda path: path.stat().st_mtime)

@@ -6,7 +6,7 @@ from unittest import mock
 
 from django.test import SimpleTestCase
 
-from .phase_b_helpers import config_dict
+from .phase_b_helpers import idle_analyzer, config_dict
 from isadoraair_updater.config import validate_config_dict
 from isadoraair_updater.executor import ExecutionError, Executor
 from isadoraair_updater.jobs import JobStore
@@ -223,6 +223,7 @@ class ExecutorOrderingTests(SimpleTestCase):
         self.store = JobStore(self.config.jobs_root, self.config.logs_root, acquire_daemon_lock=False)
         self.events = []
         self.executor = Executor(self.config, self.store, CommandRunner(), systemd_manager=FakeSystemd(self.events))
+        idle_analyzer(self.executor)
         self.job_id = str(uuid.uuid4())
         self.plan = trusted_plan()
         self.store.accept(self.job_id, "r0003", self.plan.fingerprint)

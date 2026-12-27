@@ -18,7 +18,7 @@ LEGACY_ACTIONS = frozenset({
     "PING", "START_UPDATE", "GET_JOB_STATUS", "GET_JOB_LOG",
     "RESTART_OPERATOR_SERVICE", "STORE_ALSA_STATE", "GET_MAINTENANCE_STATUS",
 })
-ACTIONS = LEGACY_ACTIONS | {"APPROVE_MIGRATION_PLAN"}
+ACTIONS = LEGACY_ACTIONS | {"APPROVE_MIGRATION_PLAN", "CANCEL_UPDATE", "RECHECK_ANALYZER_HOLD"}
 SYSTEMD_UNIT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@-]{0,98}\.service$")
 
 
@@ -76,6 +76,8 @@ def decode_request(raw: bytes) -> Request:
                 "GET_JOB_LOG": {"protocol_version", "action", "job_id", "max_bytes"},
                 "RESTART_OPERATOR_SERVICE": {"protocol_version", "action", "service"},
                 "STORE_ALSA_STATE": {"protocol_version", "action"},
+                "CANCEL_UPDATE": {"protocol_version", "action", "job_id"},
+                "RECHECK_ANALYZER_HOLD": {"protocol_version", "action"},
                 "GET_MAINTENANCE_STATUS": {"protocol_version", "action", "operation_id"},
                 "APPROVE_MIGRATION_PLAN": {
                     "protocol_version", "action", "job_id",
@@ -83,7 +85,7 @@ def decode_request(raw: bytes) -> Request:
                 }}[action]
     if set(data) != required:
         raise ProtocolError(f"{action} fields must be exactly {sorted(required)!r}")
-    if action in {"PING", "STORE_ALSA_STATE"}:
+    if action in {"PING", "STORE_ALSA_STATE", "RECHECK_ANALYZER_HOLD"}:
         return Request(protocol_version=version, action=action)
     if action == "RESTART_OPERATOR_SERVICE":
         service = data["service"]

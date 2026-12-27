@@ -204,3 +204,40 @@ def drop_guarded_receipt_table() -> None:
 
     with _connection.cursor() as cursor:
         cursor.execute(f"DROP TABLE IF EXISTS {RECEIPT_TABLE}")
+
+
+class HeldUnits:
+    """systemd as analyzer.Lifecycle sees it: the state of each held unit, and what was asked, in order."""
+
+    def __init__(self, **states):
+        from isadoraair_updater.analyzer import HELD_WORK
+        self.states = {unit: {"LoadState": "loaded", "ActiveState": "active" if unit in work.starters else "inactive",
+                              "UnitFileState": "enabled" if unit in work.starters else "static", "NeedDaemonReload": "no"}
+                       for work in HELD_WORK for unit in work.units}
+        self.asked = []
+
+    def unit_state(self, unit):
+        return dict(self.states[unit])
+
+    def stop_held_unit(self, unit):
+        self.asked.append(f"stop {unit}")
+        self.states[unit]["ActiveState"] = "inactive"
+
+    def start_held_unit(self, unit):
+        self.asked.append(f"start {unit}")
+        self.states[unit]["ActiveState"] = "active"
+
+    def daemon_reload(self):
+        self.asked.append("daemon-reload")
+
+
+def idle_analyzer(executor):
+    """For tests about something else: an analyzer that is installed, idle, and held in the test's own folders."""
+    from isadoraair_updater.analyzer import Lifecycle
+    units = HeldUnits()
+    executor.lifecycle = Lifecycle(executor.config.jobs_root.parent / "held", executor.config.systemd_unit_root.parent / "held-units", units)
+    executor.lifecycle.state_root.mkdir(parents=True, exist_ok=True)
+    executor.lifecycle.unit_root.mkdir(parents=True, exist_ok=True)
+    executor._work_lock_held = lambda work: False
+    executor._sleep = lambda seconds: None
+    return units

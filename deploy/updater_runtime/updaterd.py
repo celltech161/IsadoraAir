@@ -179,16 +179,17 @@ def main() -> int:
         except (OSError, UnicodeError, ValueError) as exc:
             sys.stderr.write(f"updaterd: invalid active protected policy: {exc}\n")
             return 1
+    runtime_identity = (arguments.expected_generation, arguments.expected_descriptor_sha256) if is_slot_worker else None
     if is_candidate:
         daemon = UpdaterDaemon(
             config, expected_slot=arguments.expected_slot,
             expected_handoff_generation=arguments.expected_generation,
             expected_handoff_descriptor_sha256=arguments.expected_descriptor_sha256,
             expected_resumable_job_uuid=arguments.expected_job_uuid,
-            active_policy=active_policy,
+            active_policy=active_policy, runtime_identity=runtime_identity,
         )
     else:
-        daemon = UpdaterDaemon(config, active_policy=active_policy)
+        daemon = UpdaterDaemon(config, active_policy=active_policy, runtime_identity=runtime_identity)
     try:
         daemon.serve_forever()
     finally:

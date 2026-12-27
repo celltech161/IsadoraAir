@@ -28,7 +28,7 @@ from django.test import SimpleTestCase
 
 from updatecenter.management.commands import updatecenter_migration_preflight as preflight
 
-from .phase_b_helpers import config_dict
+from .phase_b_helpers import idle_analyzer, config_dict
 from isadoraair_updater.config import validate_config_dict
 from isadoraair_updater.executor import OBSERVATION_READINESS_DELAYS, ExecutionError, Executor
 from isadoraair_updater.jobs import JobStore
@@ -71,7 +71,9 @@ def migration_item(ref, dependencies, *, file_sha="0" * 64, operations=None):
 def make_executor(root: Path):
     config = validate_config_dict(config_dict(root, str(root / "upstream.git")), allow_local_repository=True)
     store = JobStore(config.jobs_root, config.logs_root, acquire_daemon_lock=False)
-    return config, store, Executor(config, store, CommandRunner())
+    executor = Executor(config, store, CommandRunner())
+    idle_analyzer(executor)
+    return config, store, executor
 
 
 # ---------------------------------------------------------------------------

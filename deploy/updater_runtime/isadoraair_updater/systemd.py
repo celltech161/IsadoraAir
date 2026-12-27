@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import stat
 
+from .analyzer import HELD_WORK
 from .config import StationConfig
 from .process import CommandRunner
 from .release import (
@@ -63,6 +64,32 @@ class SystemdManager:
         if not result.ok:
             raise SystemdError(f"systemctl {args[0]} failed")
         return result
+
+    # ---- the compiled units of analyzer.HELD_WORK, and only those
+
+    def unit_state(self, unit: str) -> dict[str, str]:
+        if not any(unit in work.units for work in HELD_WORK):
+            raise SystemdError("cannot read a unit outside the held work")
+        names = ("LoadState", "ActiveState", "UnitFileState", "NeedDaemonReload")
+        result = self._systemctl(["show", unit, *(f"--property={name}" for name in names)])
+        values = dict(line.partition("=")[::2] for line in result.stdout.decode("utf-8", "replace").splitlines())
+        if not values.get("ActiveState") or not values.get("LoadState"):
+            raise SystemdError(f"systemd did not describe {unit}")
+        return {name: values.get(name, "") for name in names}
+
+    def stop_held_unit(self, unit: str) -> None:
+        """Only what starts the work. The service itself is never stopped."""
+        if not any(unit in work.starters for work in HELD_WORK):
+            raise SystemdError("cannot stop a unit outside the held work")
+        self._systemctl(["stop", unit], timeout=120)
+
+    def start_held_unit(self, unit: str) -> None:
+        if not any(unit in work.starters for work in HELD_WORK):
+            raise SystemdError("cannot start a unit outside the held work")
+        self._systemctl(["start", unit], timeout=120)
+
+    def daemon_reload(self) -> None:
+        self._systemctl(["daemon-reload"], timeout=120)
 
     def _render(self, content: bytes) -> bytes:
         if len(content) > 1024 * 1024:
