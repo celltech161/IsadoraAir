@@ -44,6 +44,11 @@ so does a file that was moved to other storage. A replacement is not compared wi
 
 ## Dates
 
+The page opens with **From** seven days before today and **To** today, in the station's calendar. Both can be changed or cleared.
+What you set stays through sorting, paging, other filters and a reload; **Clear** empties both. Opening the page from the menu
+starts again with the last seven days. A link that names a date (also an empty one) or one upload session opens as it says, with
+no dates of its own added. Both CSV exports follow the dates on screen.
+
 A file is **dated when it was imported**. A file that was not imported (rejected, failed, never received or still awaited) is
 dated when the upload that named it was listed, and is marked *(listed)*. The table, the From and To filters, sorting and the
 counts all use that one date, and the Music Adds CSV's *Date added* is the import. An upload that is interrupted and finished

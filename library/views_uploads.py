@@ -4,9 +4,11 @@ go through Media Review's own endpoints, with its permission and its checks."""
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 
 from django.http import JsonResponse, StreamingHttpResponse
 from django.shortcuts import render
+from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_http_methods
 
@@ -15,6 +17,8 @@ from library.services import bulk_remediation, upload_history, upload_report
 from library.views import _reports_permission_check, _require_track_manager
 
 DELETE_MAX = 500
+#: How far back the page opens, in calendar days of the station.
+DEFAULT_DAYS = 7
 
 
 def _number(value) -> int:
@@ -28,7 +32,16 @@ def _number(value) -> int:
 @require_http_methods(["GET"])
 def upload_history_page(request):
     return _reports_permission_check(request) or render(request, "library/upload_history.html", {
-        "can_manage_tracks": bool(authorize(request.user, "library.manage_tracks"))})
+        "can_manage_tracks": bool(authorize(request.user, "library.manage_tracks")), "opening": _opening_dates(request.GET)})
+
+
+def _opening_dates(params) -> dict:
+    """The From and To the page opens with. A link that names a date, also an empty one, or one upload session decides
+    for itself. The dates are days of the station's calendar, so a clock change moves neither of them."""
+    if "date_from" in params or "date_to" in params or params.get("session"):
+        return {name: params.get(name, "") for name in ("date_from", "date_to")}
+    today = timezone.localdate()
+    return {"date_from": (today - timedelta(days=DEFAULT_DAYS)).isoformat(), "date_to": today.isoformat()}
 
 
 @require_http_methods(["GET"])

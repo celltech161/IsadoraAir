@@ -99,8 +99,8 @@
 
 <form class="uh-panel" id="uhFilters">
   <div class="uh-filters">
-    <div><label for="fFrom">From</label><input class="uh-input" type="date" id="fFrom" name="date_from"></div>
-    <div><label for="fTo">To</label><input class="uh-input" type="date" id="fTo" name="date_to"></div>
+    <div><label for="fFrom">From</label><input class="uh-input" type="date" id="fFrom" name="date_from" value="{{ opening.date_from }}" autocomplete="off"></div>
+    <div><label for="fTo">To</label><input class="uh-input" type="date" id="fTo" name="date_to" value="{{ opening.date_to }}" autocomplete="off"></div>
     <div><label for="fQ">Artist, title or album</label><input class="uh-input" type="search" id="fQ" name="q" autocomplete="off"></div>
     <button type="button" class="uh-btn" id="uhMoreBtn" aria-expanded="false" aria-controls="uhMore">More filters</button>
     <button type="button" class="uh-btn" id="uhClear">Clear</button>
@@ -245,7 +245,14 @@
     field.value = field.value === value ? '' : value;
     changed();
   }
+  // What a reload should show again. Both dates are written, also empty ones: a cleared date stays cleared.
+  function remember() {
+    const params = new URLSearchParams({date_from: form.elements.date_from.value, date_to: form.elements.date_to.value});
+    if (state.session) params.set('session', state.session);
+    history.replaceState(history.state, '', '?' + params);
+  }
   function changed() {
+    remember();
     state.page = 1;
     state.sessionPage = 1;
     state.selected.clear();
@@ -500,7 +507,8 @@
     });
     rowsEl.replaceChildren(...nodes);
     $('uhEmpty').hidden = !!data.rows.length;
-    $('uhEmpty').textContent = 'No file matches these filters.';
+    $('uhEmpty').textContent = 'No file matches these filters.' +
+      (form.elements.date_from.value || form.elements.date_to.value ? ' Clear the dates to see other days.' : '');
     document.querySelectorAll('[data-sort]').forEach(b => {
       const on = state.sort.replace('-', '') === b.dataset.sort;
       b.classList.toggle('on', on);
@@ -558,7 +566,14 @@
     $('uhMore').hidden = !$('uhMore').hidden;
     $('uhMoreBtn').setAttribute('aria-expanded', String(!$('uhMore').hidden));
   });
-  $('uhClear').addEventListener('click', () => { form.reset(); state.session = ''; sessionNote(); changed(); });
+  $('uhClear').addEventListener('click', () => {
+    form.reset();
+    form.elements.date_from.value = '';          // reset() would bring the opening dates back
+    form.elements.date_to.value = '';
+    state.session = '';
+    sessionNote();
+    changed();
+  });
   document.querySelectorAll('[data-sort]').forEach(b => b.addEventListener('click', () => {
     state.sort = state.sort === b.dataset.sort ? '-' + b.dataset.sort : b.dataset.sort;
     state.page = 1;
@@ -584,6 +599,7 @@
     state.deleting.clear();
     state.session = '';
     sessionNote();
+    remember();
     await load();
     if (!response || !response.ok) $('uhError').textContent = data.error || 'The reports could not be deleted.';
     else if (data.refused.length) $('uhError').textContent = `${data.refused.length} session(s) are still being recorded and were not deleted.`;

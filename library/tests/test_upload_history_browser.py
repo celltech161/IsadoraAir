@@ -19,6 +19,10 @@ from library.tests.test_waveform_integrity_package_b import _audio
 from webrequests import services as engine_status
 
 
+#: The page with both dates cleared, so that the older session of these tests is listed too.
+EVERY_DAY = "/reports/uploads/?date_from=&date_to="
+
+
 class UploadHistoryBrowserTests(RestoresOverContentTypes, ReviewBrowser):
     def setUp(self):
         super().setUp()
@@ -61,6 +65,31 @@ class UploadHistoryBrowserTests(RestoresOverContentTypes, ReviewBrowser):
         upload_history.not_imported(item, "rejected", "Unsupported file type: .txt")
         upload_history.settle(session)
 
+    def test_opens_on_the_last_seven_days_and_keeps_a_cleared_date(self):
+        page = self.open("/reports/uploads/")
+        today = timezone.localdate()
+        self.wait_rows(page, 7)                                                # the 40 day old session is not listed
+        self.assertEqual(page.input_value("#fFrom"), (today - timedelta(days=7)).isoformat())
+        self.assertEqual(page.input_value("#fTo"), today.isoformat())
+        self.assertIn(f"date_from={today - timedelta(days=7)}", page.get_attribute("#uhCsvFull", "href"))
+        page.fill("#fFrom", "")                                                # one end alone
+        self.wait_rows(page, 8)
+        self.assertEqual(page.input_value("#fTo"), today.isoformat())
+        page.fill("#fFrom", (today - timedelta(days=50)).isoformat())
+        page.click("[data-sort]")
+        page.fill("#fQ", "older")
+        self.wait_rows(page, 1)
+        self.assertEqual(page.input_value("#fFrom"), (today - timedelta(days=50)).isoformat())
+        page.click("#uhClear")
+        self.wait_rows(page, 8)
+        self.assertEqual((page.input_value("#fFrom"), page.input_value("#fTo"), page.input_value("#fQ")), ("", "", ""))
+        self.assertNotIn("date_", page.get_attribute("#uhCsvAdds", "href"))
+        page.reload()
+        self.wait_rows(page, 8)
+        self.assertEqual((page.input_value("#fFrom"), page.input_value("#fTo")), ("", ""))
+        page.goto(page.url.split("?")[0])                                       # from the menu: a new view
+        self.wait_rows(page, 7)
+
     def rows(self, page):
         return page.locator("#uhRows tr.uh-file")
 
@@ -74,7 +103,7 @@ class UploadHistoryBrowserTests(RestoresOverContentTypes, ReviewBrowser):
         return page.locator(f'[data-chip="{key}"] b').text_content()
 
     def test_desktop_counts_filters_sorting_player_and_a_decision(self):
-        page = self.open("/reports/uploads/")
+        page = self.open(EVERY_DAY)
         self.wait_rows(page, 8)
         self.assertEqual([self.chip(page, k) for k in ("submitted", "imported", "excellent", "review", "damaged", "not_imported",
                                                        "hidden")], ["8", "6", "2", "1", "2", "2", "1"])
@@ -136,7 +165,7 @@ class UploadHistoryBrowserTests(RestoresOverContentTypes, ReviewBrowser):
         self.assertFalse(MediaReview.objects.filter(current=True, decision="held").exists())
 
     def test_bulk_hold_and_delete_say_what_happened(self):
-        page = self.open("/reports/uploads/")
+        page = self.open(EVERY_DAY)
         self.wait_rows(page, 8)
         self.assertTrue(page.get_by_role("button", name="Delete…").is_disabled())
         for name in ("Damaged one", "Damaged two", "Clean"):
@@ -161,7 +190,7 @@ class UploadHistoryBrowserTests(RestoresOverContentTypes, ReviewBrowser):
         self.shot(page, "desktop-bulk-outcome")
 
     def test_select_all_matching_and_hold(self):
-        page = self.open("/reports/uploads/")
+        page = self.open(EVERY_DAY)
         self.wait_rows(page, 8)
         page.click('[data-chip="damaged"]')
         self.wait_rows(page, 2)
@@ -235,7 +264,7 @@ class UploadHistoryBrowserTests(RestoresOverContentTypes, ReviewBrowser):
             self.context.pages[-1].wait_for_timeout(50)
 
     def test_report_deletion_asks_first_and_keeps_the_media(self):
-        page = self.open("/reports/uploads/")
+        page = self.open(EVERY_DAY)
         self.wait_rows(page, 8)
         older = UploadSession.objects.order_by("created_at").first()
         box = page.locator(f'[data-session="{older.key}"] input[type=checkbox]')
@@ -251,7 +280,7 @@ class UploadHistoryBrowserTests(RestoresOverContentTypes, ReviewBrowser):
     def test_phone_and_tablet(self):
         for name, size in (("phone", {"width": 390, "height": 844}), ("tablet", {"width": 820, "height": 1180})):
             with self.subTest(name):
-                page = self.open("/reports/uploads/", self.context_for(self.operator, **size))
+                page = self.open(EVERY_DAY, self.context_for(self.operator, **size))
                 self.wait_rows(page, 8)
                 self.assertLessEqual(page.evaluate(OVERFLOW), 0)
                 self.shot(page, name)
@@ -263,7 +292,7 @@ class UploadHistoryBrowserTests(RestoresOverContentTypes, ReviewBrowser):
                 self.shot(page, f"{name}-review")
 
     def test_a_refresh_while_analysis_runs_keeps_an_open_review(self):
-        page = self.open("/reports/uploads/")
+        page = self.open(EVERY_DAY)
         self.wait_rows(page, 8)
         self.assertEqual(self.chip(page, "analyzing"), "1")
         self.row(page, "Damaged one").get_by_role("button", name="Review").click()
