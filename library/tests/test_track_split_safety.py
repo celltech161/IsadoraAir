@@ -61,7 +61,7 @@ class RefusalTests(_Safety, TransactionTestCase):
     def test_bad_boundaries_and_details_are_refused_before_anything_is_recorded(self):
         track = self.track()
         for end_a, start_b in [(-1, 9), (0, 9), (0.5, 9), (9, 6), (6, 13.5), (6, 99), (14, 14), ("6", 9), (True, 9),
-                               (None, 9)]:
+                               (None, 9), (10 ** 400, 9), (float("nan"), 9), (6, float("inf"))]:
             with self.subTest(end_a=end_a, start_b=start_b):
                 self.assertEqual(self.send(track, self.plan(track, end_a=end_a, start_b=start_b)).status_code, 400)
         for name, value in [("title", ""), ("artist", "  "), ("title", "x" * 300), ("year", -1), ("track_number", "3"),
@@ -74,6 +74,19 @@ class RefusalTests(_Safety, TransactionTestCase):
             with self.subTest(change=change):
                 self.assertIn(self.send(track, self.plan(track, **change)).status_code, (400, 409))
         self.assertFalse(MediaRemediation.objects.exists())
+
+    def test_new_names_never_collide_and_fit_a_file_system(self):
+        track = self.track()
+        body = self.plan(track, keep="new")
+        for portion in body["portions"].values():
+            portion.update(title="\u6b4c" * 120, artist="The Band")
+        self.assertEqual(self.send(track, body).status_code, 202)
+        self.worker()
+        self.apply(track, self.state(track)["operation"])
+        self.worker()
+        first, second = self.parts(MediaRemediation.objects.get())
+        self.assertNotEqual(first.filepath, second.filepath)
+        self.assertTrue(all(len(Path(t.filepath).name.encode()) < 255 for t in (first, second)))
 
     def test_the_shortest_parts_are_one_second(self):
         track = self.track()

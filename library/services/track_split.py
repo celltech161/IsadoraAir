@@ -201,8 +201,9 @@ def _boundaries(data, info) -> tuple[int, int]:
     values = []
     for name, label in (("end_a", "End of the first part"), ("start_b", "Start of the second part")):
         value = data.get(name)
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0 \
-                or value > 1e7:
+        # The range first: math.isfinite itself fails on an integer too large for a float.
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0 or value > 1e7 \
+                or not math.isfinite(value):
             raise Refused(f"{label} is not a valid time.", 400)
         values.append(flac_split.sample_of(value, rate))
     end_a, start_b = values
@@ -251,7 +252,8 @@ def check_plan(track, data) -> dict:
                 raise Refused("The recording is on hold, so a part of it cannot be Ready to Air.")
     confirmed = data.get("confirm_markers") or []
     needed = markers_to_confirm(track) if keep != "new" else {}
-    if missing := sorted(set(needed) - set(confirmed if isinstance(confirmed, list) else [])):
+    confirmed = {name for name in confirmed if isinstance(name, str)} if isinstance(confirmed, list) else set()
+    if missing := sorted(set(needed) - confirmed):
         raise Refused("Confirm that these cue points are cleared or recalculated for the part that keeps the Track: "
                       + ", ".join(cue_markers.LABELS[name] for name in missing) + ".")
     return {"keep": keep, "end_a": end_a, "start_b": start_b, "sample_rate": info["sample_rate"],
@@ -264,7 +266,8 @@ def request(track_id, user, data) -> MediaRemediation:
     if track is None:
         raise Refused("The Track no longer exists.", 404)
     plan = check_plan(track, data)
-    media_remediation._room(plan["source"]["size"])
+    # Both parts, their staged copies and the kept recording: up to four times the file, which _room doubles.
+    media_remediation._room(2 * plan["source"]["size"])
     return media_remediation._begin(track_id, user, kind=K.SPLIT, report={"split": plan})
 
 
@@ -379,16 +382,18 @@ def changed_since_staged(track, op) -> str:
     return ""
 
 
-def _new_path(portion) -> Path:
-    """A free name in the category's folder."""
+def _new_path(portion, taken=()) -> Path:
+    """A free name in the category's folder, none of ``taken``."""
     category = Category.objects.get(pk=portion["category_id"])
     stem = re.sub(r"[^\w .,'()&+-]", "", f"{portion['artist']} - {portion['title']}")
-    stem = re.sub(r"\s+", "_", stem.strip(" .-"))[:150] or "split"
+    # Cut by bytes: a file name has 255 of them, and a letter of another script takes up to four.
+    stem = re.sub(r"\s+", "_", stem.strip(" .-")).encode()[:180].decode(errors="ignore") or "split"
     folder = publication._root() / category.code
     folder.mkdir(exist_ok=True)
     for number in range(1, 100):
         path = folder / (f"{stem}.flac" if number == 1 else f"{stem}_{number}.flac")
-        if not path.exists() and not path.is_symlink() and not Track.objects.filter(filepath=str(path)).exists():
+        if str(path) not in taken and not path.exists() and not path.is_symlink() \
+                and not Track.objects.filter(filepath=str(path)).exists():
             return path
     raise publication.PublicationFailed("configuration", "no free file name for a new part")
 
@@ -506,7 +511,13 @@ class _Part:
         audio = {"duration_seconds": length, "sample_rate": info["sample_rate"], "channels": info["channels"],
                  "bit_depth": info["bits"], "updated_at": timezone.now()}
         if self.kept:
-            Track.objects.filter(pk=split.op.track_id).update(related_artists="", **_details(portion), **audio)
+            before = split.plan["before"]
+            renamed = {}                     # a code and credits of the whole recording do not describe another song
+            if portion["artist"] != before["artist"]:
+                renamed.update(related_artists="", isrc="")
+            elif portion["title"] != before["title"]:
+                renamed.update(isrc="")
+            Track.objects.filter(pk=split.op.track_id).update(**renamed, **_details(portion), **audio)
             self._clear_markers(prepared, length)
             track = Track.objects.select_related("artist", "category").get(pk=split.op.track_id)
         else:
@@ -590,10 +601,8 @@ def apply(op) -> None:
     try:
         destinations = {}
         for part in PARTS:
-            destinations[part] = track.filepath if plan["keep"] == part else str(_new_path(plan["portions"][part]))
-        if len(set(destinations.values())) != len(destinations):      # two new parts with the same names
-            second = Path(destinations["b"])
-            destinations["b"] = str(second.with_name(f"{second.stem}_part_2.flac"))
+            destinations[part] = track.filepath if plan["keep"] == part else \
+                str(_new_path(plan["portions"][part], set(destinations.values())))
         # Recorded before anything is published: after an interruption, these are the paths whose journals decide.
         op.report = {**op.report, "split": {**plan, "destinations": destinations}}
         MediaRemediation.objects.filter(pk=op.pk).update(report=op.report)
@@ -664,7 +673,10 @@ def page_state(track) -> dict:
              "marker_names": sorted(markers_to_confirm(track)), "suggestion": {"spans": [], "note": ""}}
     if not reason:
         state["suggestion"] = suggestion(track)
-        info = flac_split.streaminfo(track.filepath)
+        try:
+            info = flac_split.streaminfo(track.filepath)
+        except flac_split.Unusable:                         # while an operation is open, the reason above is not asked
+            return state
         state["duration"] = info["total_samples"] / info["sample_rate"] if info["total_samples"] else track.duration_seconds
         state["sample_rate"] = info["sample_rate"]
     return state

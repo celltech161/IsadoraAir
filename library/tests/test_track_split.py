@@ -177,7 +177,7 @@ class _Split(_Remediation):
 class SplitTests(_Split, TransactionTestCase):
     def test_the_first_part_keeps_the_track_and_both_are_analyzed_as_new_audio(self):
         track = self.track(HIDDEN, name="hidden.flac")
-        Track.objects.filter(pk=track.pk).update(ready2air=True, play_count=12)
+        Track.objects.filter(pk=track.pk).update(ready2air=True, play_count=12, isrc="XX0000000001")
         playlist = Playlist.objects.create(name="Mix")
         PlaylistItem.objects.create(playlist=playlist, track=track, position=0)
         original, before = Path(track.filepath).read_bytes(), pcm(track.filepath)
@@ -200,6 +200,7 @@ class SplitTests(_Split, TransactionTestCase):
         self.assertEqual((first.title, first.artist.name, second.title, second.artist.name),
                          ("First Song", "The Band", "Second Song", "Other Singer"))
         self.assertEqual((first.ready2air, first.play_count, second.ready2air, second.play_count), (True, 12, False, 0))
+        self.assertEqual((first.isrc, second.isrc), ("", ""), "the code of the combined recording names neither retitled song")
         self.assertEqual(list(PlaylistItem.objects.values_list("track_id", flat=True)), [track.pk])
         for part, seconds in ((first, 70), (second, 20)):
             self.assertAlmostEqual(part.duration_seconds, seconds, delta=0.05)
@@ -221,7 +222,9 @@ class SplitTests(_Split, TransactionTestCase):
         self.assertEqual(len(identities), 3, "each part has its own audio identity")
         self.private_is_empty()
 
+        self.worker()                                                          # the report's qualification
         session = UploadSession.objects.get(source="split")
+        self.assertEqual({(item.condition, item.hidden_state) for item in session.items.all()}, {("excellent", "none")})
         roles = {item.split_role: item.track_id for item in session.items.all()}
         self.assertEqual(roles, {"kept": first.pk, "new": second.pk})
         self.assertIsNotNone(session.closed_at)

@@ -79,7 +79,7 @@ PRODUCT = {
 }
 RESTARTS = ("isadoraair-gunicorn",)
 # Migrations introduced by later releases. They are not part of r0189's contract and are not applied at its baseline.
-LATER_MIGRATIONS = ()
+LATER_MIGRATIONS = (("library", "0120_track_split"),)
 LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)
 
 

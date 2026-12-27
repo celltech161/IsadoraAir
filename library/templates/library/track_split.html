@@ -370,7 +370,8 @@
       if (ready.disabled) ready.checked = false;
       box.dataset.was = kept ? 'kept' : 'new';
       box.querySelector('[data-role]').textContent = kept
-        ? `Keeps Track ${TRACK}: ${now.ready2air ? 'Ready to Air' : 'not Ready to Air'}${held ? ', on hold (the hold stays)' : ''}.`
+        ? `Keeps Track ${TRACK}: ${now.ready2air ? 'Ready to Air' : 'not Ready to Air'}${held ? ', on hold (the hold stays)' : ''}. `
+          + 'Its play history and settings stay; a new title or artist clears its ISRC.' 
         : `A new Track.${held ? ' The recording is on hold, so it cannot be Ready to Air yet.' : ' Not Ready to Air until you say so.'}`;
     }
     const blocked = state.blockers[chosen];
