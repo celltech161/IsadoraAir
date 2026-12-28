@@ -852,7 +852,10 @@ class Command(BaseCommand):
         limit = options["limit"]
         if not options["force"]:
             # The background worker: durable jobs, one Track at a time (docs/ANALYSIS_JOBS.md).
-            analysis_worker.run(stdout=self.stdout, limit=limit)
+            try:
+                analysis_worker.run(stdout=self.stdout, limit=limit)
+            except analyzer_admission.NoLock as exc:
+                raise CommandError(str(exc)) from exc
             return
         try:
             with analyzer_admission.admitted():

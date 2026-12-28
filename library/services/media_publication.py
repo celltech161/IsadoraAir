@@ -133,6 +133,11 @@ def _control(name="") -> Path:
     return path
 
 
+def control_folder(name) -> Path:
+    """For a lock of the application's own that is not about one file (``analyzer_admission``)."""
+    return _control(name)
+
+
 def key(path) -> str:
     return hashlib.blake2b(os.fsencode(os.path.normpath(os.fspath(path))), digest_size=16).hexdigest()
 

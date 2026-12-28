@@ -21,7 +21,7 @@ from django.utils import timezone
 
 from library.management.commands import analyze_tracks
 from library.models import AnalysisConfig, Category, Track, TrackAnalysisJob
-from library.services import analysis_jobs, analysis_worker, audio_identity, cue_markers, media_publication, \
+from library.services import analysis_jobs, analysis_worker, analyzer_admission, audio_identity, cue_markers, media_publication, \
     range_analysis, stereo_analysis, waveform_cache
 from library.tests.test_waveform_integrity_package_b import _audio, _Base
 from monitoring.models import SystemEvent
@@ -739,10 +739,8 @@ class ConcurrencyTests(TransactionTestCase):
         track = Track.objects.create(filepath="/nonexistent/a.flac", filename="a.flac", title="A", artist=artist)
         TrackAnalysisJob.objects.create(track=track, origin="operator", requested_at=timezone.now())
         output, claims = StringIO(), []
-        with patch.object(analysis_jobs, "WAKE_PATH", Path("/nonexistent/wake")), connection.cursor() as cursor:
-            cursor.execute("SELECT pg_advisory_lock(%s, %s)", analysis_worker.LOCK)
+        with patch.object(analysis_jobs, "WAKE_PATH", Path("/nonexistent/wake")), analyzer_admission.admitted():
             self.other(lambda: call_command("analyze_tracks", stdout=output))
-            cursor.execute("SELECT pg_advisory_unlock(%s, %s)", analysis_worker.LOCK)
         self.assertIn("Another analysis worker is running", output.getvalue())
         self.other(lambda: claims.append(analysis_jobs.claim()))
         claims.append(analysis_jobs.claim())

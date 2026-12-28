@@ -12,7 +12,6 @@ from library.models import (AnalysisConfig, MediaRemediation, RecurringDelivery,
 from library.services import (analysis_jobs as jobs, analyzer_admission, audio_identity, cue_out, deliveries, integrity_checks, media_publication, media_remediation,
                               playback_checks, upload_history)
 
-LOCK = analyzer_admission.LOCK
 #: After this the worker hands over to a new process, which runs the code installed by then.
 MAX_RUN_SECONDS = 600
 #: Final failures reported one by one in a single run; the rest are one summary.
@@ -37,7 +36,9 @@ def run(*, stdout, limit=0) -> None:
                 stdout.write("Analysis jobs are not available yet (an update is being installed).")
                 return
             _Worker(stdout, limit).drain()
-    except analyzer_admission.NotAdmitted as exc:
+    except (analyzer_admission.Held, analyzer_admission.Busy) as exc:
+        # Without a usable lock file (NoLock) the command fails instead. The wake file stays gone: it would start the
+        # worker again at once, for ever. The requests are in the database, and the timer comes back to them.
         if woken and isinstance(exc, analyzer_admission.Held):
             jobs._touch()
         stdout.write(str(exc))
