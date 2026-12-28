@@ -1,7 +1,8 @@
 # What was built
 
 **An unsigned engineering candidate for review.** It is not numbered or published, nothing is signed with a station's key, and no station has it. Baseline: r0190; design: the documents
-beside this one, accepted on December 27, 2026.
+beside this one, accepted on December 27, 2026. An independent review of `eaf150b3` then named four blocking findings; what they were and how they are corrected is in
+[CORRECTIONS.md](CORRECTIONS.md). This report describes the corrected candidate.
 
 ## Commits
 
@@ -13,8 +14,18 @@ beside this one, accepted on December 27, 2026.
 | 4 | Update Center: what an update is doing, how long it took, and what it left | `updatecenter/presentation.py` (new), page, `executor.py`, `jobs.py` |
 | 5 | Backup Now, and backups and updates that exclude each other | `analyzer.py`, `daemon.py`, `deploy/backup_isadoraair.sh`, page |
 | 6 | Runtime 14: compatibility, documents and qualification | `protected_bootstrap/policy.py`, runtime version, `docs/` |
+| 7 | B1: the analyzer's exclusion lasts as long as its process | `analyzer_admission.py`, `analysis_worker.py`, `analyze_tracks` |
+| 8 | B2 to B4: durable drop-ins, a debt apart from a hold, required locks, backups that wait for the payload | `isadoraair_updater/analyzer.py`, `systemd.py`, `executor.py`, `daemon.py`, `deploy/backup_isadoraair.sh` |
+| 9 | The page tells a hold from a debt | `updatecenter/presentation.py`, `views.py` |
+| 10 | The page against a real Gunicorn | one test module |
+| 11 | Operator documents | `docs/` |
+| 12 | A trigger with an unreadable unit file is owed, not forgotten (found by the rehearsal) | `isadoraair_updater/analyzer.py` |
+| 13 | Generation 17 syncs its own slot before it accepts the handoff (found by the rehearsal) | `updaterd.py` |
+| 14 | What an update fetches is synced (found by the rehearsal) | `isadoraair_updater/chain.py`, `executor.py`, `updatecenter/git_adapter.py` |
+| 15 | Only the page's fetch asks for the sync; its read-only Git calls are as in r0190 (found by the complete suite) | `updatecenter/git_adapter.py` |
+| 16 | These reports, and the restore guide | `docs/` |
 
-Commit 5 can be left out: it reverts cleanly (tried), and only the documents and one test of commit 6 mention it.
+Commits 1 to 6 are the reviewed candidate, unchanged; 7 to 16 come after it. Since commit 8, Run Backup Now can no longer be reverted by itself, because the corrections of the backup's lock and timer build on commit 5. The review kept it.
 
 ## Deviations from the investigation
 
@@ -49,11 +60,11 @@ Release chain and plan, on this development host, old reader against new. Both g
 
 | Case | Old: wall / CPU / processes | New: wall / CPU / processes |
 |---|---|---|
-| published chain, r0001 to r0190 | 16.6 s / 13.2 s / 1138 | 0.086 s / 0.074 s / 11 |
-| generation 17 candidate, plan r0190 to r0191 | 18.1 s / 14.2 s / 1159 | 0.14 s / 0.11 s / 26 |
-| ordinary release, plan r0192 to r0193 | 21.1 s / 15.8 s / 1171 | 0.11 s / 0.10 s / 26 |
-| several releases, plan r0189 to r0193 | 18.1 s / 14.6 s / 1218 | 0.26 s / 0.21 s / 73 |
-| new trusted repository (fresh installation, restore), 193 releases | not measured | fetch 1.1 s from a local copy; chain 0.09 s; plan 0.20 s / 57 |
+| published chain, r0001 to r0190 | 15.9 s / 12.9 s / 1138 | 0.12 s / 0.08 s / 11 |
+| generation 17 candidate, plan r0190 to r0191 | 17.8 s / 13.8 s / 1159 | 0.14 s / 0.10 s / 26 |
+| ordinary release, plan r0192 to r0193 | 17.4 s / 13.9 s / 1171 | 0.14 s / 0.10 s / 26 |
+| several releases, plan r0189 to r0193 | 17.8 s / 14.1 s / 1218 | 0.25 s / 0.19 s / 73 |
+| new trusted repository (fresh installation, restore), 193 releases | not measured | fetch 1.1 s from a local copy; chain 0.08 s; plan 0.17 s / 57 |
 
 Memory: 22 MB at most, for the process and for its largest child. The releases after r0190 are rehearsal releases. The old reader still does the verification for r0191 itself.
 
@@ -84,7 +95,30 @@ signing key. No network. The analyzer and backup units were the shipped ones, wi
 | Analyzer's start and the hold at the same moment, 200 times | 199 times seen as running and waited for, once refused, never started after the quiet moment. The slow machine favours the first outcome; the refusal is shown on its own above |
 | Backup against update, both orders; backup time passing during an update | Backup Now refused during the update; an update waits for a running backup; the backup that fell due ran once afterwards. The backup itself fails in this machine, as it has no remote |
 
-**Tests.** Complete updater suite: 2,774 tests in 169 modules. Nine do not pass, and the same nine do not pass on the accepted investigation commit either, whose program is r0190's:
+The table above is from the reviewed candidate. The one below was made with commits 9 to 14; commit 15 changes nothing in the protected runtime. After the corrections, in the same kind of machine, but now with the real programs instead of a pause, a local SFTP destination, and an application with Tracks:
+
+| Rehearsed on the corrected candidate | Outcome |
+|---|---|
+| 16 to 17 during a D4-P analysis of 20 minutes; updates during integrity and playback checks, a FLAC repair, a media replacement and a Track split | each operation ended by itself and is complete; the update waited; waiting requests were kept and done afterwards; nothing ran in the quiet part, looked at ten times a second |
+| Analyzer, `--force` and `publish_media --recover` started by hand before and during an update | waited for, or refused; `--force` hands over between two Tracks |
+| Backup before the update, by the timer, by the page, by hand; one killed; both orders against an update | uploaded and verified by the round trip; lock held to the end; free again at once after the kill |
+| Recovery payload of generation 16 under 17 | backups wait, the page and the refused backup say why; after the refresh the one that was due runs by itself and is verified |
+| A trigger that does not come back; a reset; the operator stops, disables and masks others; a second update with and without migrations; one that fails; the update that repairs it | as in CORRECTIONS.md, B3 |
+| A station's drop-in that undoes the hold | `HOLD_NOT_ESTABLISHED`, nothing changed |
+| The machine reset at eight points of eight updates | 58 of 58 checks. Held wherever changes had begun; all back at the end, twice after restoring Git's files as documented |
+| One update from r0190 over nine releases, generation 16 to 18, four migrations | one job, one hold |
+| **Power cuts at 221 points of two updates**, in two variants each | see below |
+| Archive of a generation 16 station, restored on an empty machine | no unit enabled or started, no hold, record or lock in it, generation 16 in its slot; then updated to generation 17 |
+| Archive of a generation 17 station, restored the same way | the same with generation 17; the analyzer refuses until the updater runs and has made its lock; one leftover job had to be ended by hand (see the limits); then an ordinary update succeeds |
+| A lock file removed, or replaced by a link, while an analyzer holds it | the update ends as `HOLD_NOT_ESTABLISHED`, a second analyzer refuses, no other file is put in its place; made again once that work has ended |
+| No watcher and no backup units installed; a generation with a wrong signature | the update succeeds and Backup Now says that there is no backup service; refused before activation, nothing held |
+
+**Power cuts, on recorded storage.** Everything an update changes lay on one virtual disk, and the host recorded each write and flush. From that record 442 disks were rebuilt, each as it is when power fails at one flush: once with
+every later write lost, once with a random half of them kept. On each, the file system was repaired and the state read: holds, drop-ins, record, jobs, release, the active slot against its descriptor, both Git stores. **Under
+generation 17: no fault.** Under generation 16, which fetches before it hands over: 10 disks with a Git store that needs the repair in GENERATION17.md, and nothing else changed. The same check on the candidate
+before the last two corrections found 146 of 434, so it does see such faults. This is a model of a disk that honours flushes. **It is not a physical power cut**, and none was made: there is no off-air machine for it.
+
+**Tests, all on the final program (commit 15).** Complete updater suite: 2,805 tests in 169 modules. Nine do not pass, and the same nine do not pass on the accepted investigation commit either, whose program is r0190's:
 
 | Module | Tests |
 |---|---|
@@ -92,10 +126,17 @@ signing key. No network. The analyzer and backup units were the shipped ones, wi
 | `test_gen7_heterogeneous_probe_compatibility`, `test_migration_hardening_postgres` | 1 each |
 | `test_r0124_release`, `test_r0158_release`, `test_r0159_release`, `test_r0167_release` | 1 each |
 
-Library, weather, backup and restore: 1,793 tests in every module that touches analysis, publication, backup or restore. The browser modules among them pass in the environment that has a browser (39 tests, the update page included). 14 tests in the
-restore and backup modules do not pass; **the same 14 fail on the baseline here**, so this environment says little about restoring. Chain reader against the old one on 1,363 generated histories: no difference, except 60 that only the new one refuses.
+Neighbours (library, media, weather, backup, restore, recorder, produced content): 5,495 tests in 156 modules, in three groups. The second passes. In the first 189 and in
+the third 87 do not pass, and the same ones, by name, fail on the baseline in this environment. Many of them are restore, retention and recorder tests, so this says little about those parts; the virtual machine does.
 
-A tenth difference was a real regression (the `.path` pattern, above) and is corrected.
+Browser tests of the update page, the analysis and the media pages: 35 pass, each module run by itself, one of them against a real Gunicorn that
+restarts. Run together in one database, three modules stop while being set up, on a duplicate key; the baseline shows the same kind of error in another module.
+
+`manage.py check` finds nothing, and `makemigrations --check` finds no change.
+
+Chain reader against the old one: 1,363 generated histories on the reviewed candidate and 3,905 on this one, with no difference except 60 and 181 that only the new one refuses.
+
+A first complete run found one regression in the corrections themselves (the page's read-only Git calls had been changed along with its fetch). It is corrected in commit 15, and the suite was then run again from the start.
 
 ## Final contents of the protected runtime
 
@@ -105,32 +146,45 @@ A tenth difference was a real regression (the `.path` pattern, above) and is cor
 |---|---|---|
 | `README.md` | changed | `03d672b1dc4c00d10c00b39f9811b230fe964d7f889986c89fc265b1d715d3a5` |
 | `isadoraair_updater/__init__.py` | changed | `0f9e52117bd13797ceed30898e16ee082020e93ba265ef1aef7e9d20edddf242` |
-| `isadoraair_updater/analyzer.py` | new | `7455ab5412fd7e9dc94f9ba6d5deb18b6101b44b4ec401359fd4256b243fa1e2` |
-| `isadoraair_updater/chain.py` | new | `2a3d5c31e6565bb3acb7074294c8470b3a6b081f8d079908d2b5eb87a12f3265` |
-| `isadoraair_updater/daemon.py` | changed | `4c9249b4491162ef0d5857c1d05446308a28b756da7372083b61deee7a9337d2` |
-| `isadoraair_updater/executor.py` | changed | `1561844d649d0e50ce527e5e6b4b58eb55f9103c6318c55d25b867f73c126e5a` |
+| `isadoraair_updater/analyzer.py` | new | `8c16609bf586e95de0f27931e622ca7b7528285df1380bbd6c0f686c67a26813` |
+| `isadoraair_updater/chain.py` | new | `a1ac19c8be2b3318f2645255122cc5e9f84ec5e2eb6b168099e459b67e68b8c5` |
+| `isadoraair_updater/daemon.py` | changed | `f980980483881b8515de8ad7d4400597b38cd92d641587542b61e92004547b17` |
+| `isadoraair_updater/executor.py` | changed | `5b123ff6c8df3253c4ed9b99cfc47c3af1562ae4a80d4a5bf5adad979df23f57` |
 | `isadoraair_updater/jobs.py` | changed | `cf669403411c6ba0362c18d2a9ed4b6419039741f0c08751c8809435e73276cb` |
 | `isadoraair_updater/protocol.py` | changed | `fc3b4dc6fad75e5ddb882cb30f92f04cebdc11c4393b05e36f6e1090f1b3449e` |
-| `isadoraair_updater/systemd.py` | changed | `abffabe6e7ea7ab159c7079aa82566a475a83e9b32f6b52645c1ca2da8b7331a` |
+| `isadoraair_updater/systemd.py` | changed | `1cd4f20a296a18bccf9b6fcab7f6c3ec4ef97ce895ed224b200cd8f29403f5a5` |
 | `protected_bootstrap/policy.py` | changed | `7b3f09d1dc23962eb9f9ee62b5d8884501645c75c2dbe267883d66194be618f2` |
-| `updaterd.py` | changed | `e65ba16d8585296bc264ffd860fdd22881d3337baa6598b1c1e7e3865d8b2f7f` |
+| `updaterd.py` | changed | `c3f2d6f1d57c30bfc17c629e022d707a5e2a379c2618b6ca82d1cf595314346e` |
 
-Descriptor for generation 17, runtime version 14, manifest protocol 5, socket protocols 3 and 4: SHA-256 `431b044bee5d5a2aa166071baed5bb8316a7b341e9f8e496b9aa294750c5c876`. It is not in the repository; the
+Descriptor for generation 17, runtime version 14, manifest protocol 5, socket protocols 3 and 4: SHA-256 `e3381ed2b98a7aca11b46314a1fc3ad59ad290c1e404c9f25f0226b8cae976db`.
+Its statement: SHA-256 `15fcda71b5a47c94e72532c5eac5337501c0711321f7f5d161fd36b5ea076b57`. The descriptor is not in the repository; the
 unsigned file and its statement are in the evidence. Any change to a file above makes another descriptor.
 
 ## Limits that remain
 
-- **During the update that brings generation 17**, the installed application is still r0190's. It does not know the hold, and `--force` there takes no lock. Direct analyzer commands and the backup script are
+- **During the update that brings generation 17**, the installed application is still r0190's. It knows neither the hold nor the lock files, and `--force` there takes no lock. Direct analyzer commands and the backup script are
   therefore excluded by instruction, not by the program.
 - Uploads, CD rips, shows and weather publish through their own processes. Gunicorn's restart ends an upload that is under way, as before.
 - `isadoraair-backup-verify` is not held; it reads the remote archive only.
 - A station that has switched `Persistent` off for its backup timer loses a backup that falls due during an update.
 - "Code and database belong together" is decided from the installed commit, a clean checkout and Django's own migration state. A database changed by hand in another way is not seen.
-- Refreshing the recovery payload stays a manual step after a new generation.
+- Refreshing the recovery payload stays a manual step after a new generation, and **there are no backups until it is done**.
+- A `.git/index.lock` that an interrupted git left in the application folder makes an update end after its migrations with `LIVE_SOURCE_ADVANCE_FAILED`. That is so in every release up to now. Everything
+  stays recoverable; GENERATION17.md says how. Checking for it before any change would be a small improvement for later.
 - **Generation 16 leaves a job behind** if the handoff to 17 is interrupted in the seconds between request and acceptance. Nothing is changed, but an operator must end it.
+- **The fetch that brings generation 17 is still made by generation 16**, which does not ask Git to sync. Power lost in the minute or so after it can damage a Git store. Nothing is installed by then; GENERATION17.md has the repair.
+- **No physical power cut was made.** What stands in its place is described above.
 - WRJE was not looked at.
+
+Found while restoring, all of it r0190's and left as it is. DISASTER_RECOVERY_RESTORE.md now says how to get past each:
+
+- **An archive can list an ended update as still running**, if nobody opened the Update Center between the update and the backup. After a restore the page then accepts no update. r0191 makes this more likely, because a
+  backup that fell due starts right after the update. The guide has a step, tried on the restored machine, that ends only a job the updater does not know. The page should do this by itself; when it may release that lock needs its own review.
+- `95-validate.sh` reports GStreamer's Python namespaces as missing although they are there (PyGObject 3.56), so the stage fails on a sound machine. It does so on this host too.
+- `30-postgresql.sh` stops without a reason if `.env` has no `DB_PORT` line.
 
 ## Proposed roadmap items
 
-1. **Prepare the recovery payload automatically after a new updater generation**, with the existing builder and its unchanged validation. Until then the page only points out that it is stale.
-2. Pending manual service actions (1.28-C1), managed `.path` units (3.3, generation 18 at the earliest) and controlled Python packages (1.32), as accepted for later.
+1. Under 1.2: **prepare the recovery payload automatically after a new updater generation**, with the existing builder and its unchanged validation. Until then the page only points out that it is stale.
+2. End an update job by itself that came with a restored archive, and correct the two restore stages named above.
+3. Pending manual service actions (1.28-C1), managed `.path` units (3.3, generation 18 at the earliest) and controlled Python packages (1.32), as accepted for later.

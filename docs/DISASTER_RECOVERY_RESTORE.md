@@ -487,6 +487,19 @@ obvious rather than pretending the whole restore is unattended:
 | Confirm sound hardware | A staging VM or spare host may not have the Topping D10s / studio card / Mixcast / transmitter path — see "Software-complete vs. audio-hardware-ready" below. |
 | Confirm transmitter/output path | Physical RF chain, entirely outside this repo's scope. |
 
+`30-postgresql.sh` reads `DB_HOST` and `DB_PORT` from the restored `.env`.
+If either line is missing, the stage ends without naming a reason: add the
+lines as `.env.example` has them, and repeat the stage.
+
+`95-validate.sh` can report `GI namespace Gst`, `GstBase`, `GstSdp` and
+`GstWebRTC` as MISSING although they are installed: with PyGObject 3.56 the
+check looks for them without importing them. Test them directly before
+installing anything:
+
+```bash
+python3 -c "import gi; [gi.require_version(n, '1.0') for n in ('Gst', 'GstBase', 'GstSdp', 'GstWebRTC')]; from gi.repository import Gst, GstBase, GstSdp, GstWebRTC; print('ok')"
+```
+
 ## GitHub access
 
 `git@github.com:celltech161/IsadoraAir.git`,
@@ -1120,6 +1133,44 @@ when it starts. Until then `manage.py analyze_tracks`,
 that names the missing file; nothing is lost by that. The station's own
 systemd drop-ins (for example the analyzer timer's `20-fallback.conf`) are
 not in an archive and have to be put back by the operator.
+
+**The updater's database login is not in an archive either.** If
+`station.json` names a `pgpass_file`, or the application user has a
+`~/.pgpass`, make that file again (mode 0600, with the values of the
+restored `.env`) before the first update. Without it the update stops with
+`MIGRATION_OBSERVATION_FAILED` before it changes anything.
+
+**An update that the archive still lists as running.** The archive's
+database can hold an update job that had ended, but that nobody had looked
+at in the Update Center before the backup. The restored updater does not
+know that job: the page says `job does not exist` and accepts no new
+update. On a restored machine only, with the updater answering, end it:
+
+```bash
+cd /opt/isadoraair && sudo -u "$(stat -c %U manage.py)" venv/bin/python manage.py shell -c '
+from django.utils import timezone
+from updatecenter.backend_client import BackendRejectedError, UpdaterClient
+from updatecenter.models import UpdateJob
+for job in UpdateJob.objects.filter(active_lock=1):
+    try:
+        UpdaterClient().get_job_status(job.id)
+        print(job.id, "is known to the updater: left alone")
+    except BackendRejectedError as exc:
+        if str(exc) != "job does not exist":
+            raise
+        job.state, job.active_lock, job.finished_at = "failed", None, timezone.now()
+        job.failure_classification = "RESTORED_FROM_ARCHIVE"
+        job.failure_detail = "The job came with a restored archive; this updater never had it."
+        job.save()
+        print(job.id, "ended")
+'
+```
+
+It changes only the page's own record. The installed release is what
+`git log -1` in the checkout says, not this entry.
+
+A restored machine has no recovery payload yet. Prepare one
+(`docs/RUNTIME_BACKUP_PAYLOAD.md`) before the first backup.
 
 The controller is a Python source file invoked explicitly through
 `/usr/bin/python3`; it does **not** need to have its executable bit set.

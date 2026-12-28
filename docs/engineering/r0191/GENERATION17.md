@@ -4,11 +4,11 @@
 
 | File | Change |
 |---|---|
-| `isadoraair_updater/analyzer.py` (new) | record, hold, decision, restore; five compiled unit names (analyzer and backup) and one compiled drop-in |
+| `isadoraair_updater/analyzer.py` (new) | record, hold, decision, restore, the two lock files; five compiled unit names (analyzer and backup) and one compiled drop-in |
 | `isadoraair_updater/chain.py` (new) | the single-pass reader |
 | `executor.py` | chooses the reader; confirms generation 17 with the supervisor, holds, waits, settles; bounded output |
-| `systemd.py` | reading a unit's state; stopping and starting the compiled units; starting the backup service |
-| `daemon.py`, `protocol.py` | `CANCEL_UPDATE`, `RECHECK_ANALYZER_HOLD`, `START_BACKUP`; a list of abilities in `PING`; a check for a left-over hold at start |
+| `systemd.py` | reading a unit's state and its conditions; stopping and starting the compiled units; starting the backup service |
+| `daemon.py`, `protocol.py` | `CANCEL_UPDATE`, `RECHECK_ANALYZER_HOLD`, `START_BACKUP`; a list of abilities in `PING`; the lock files and a check for a left-over hold at start; a look once a minute whether waiting backups can go on |
 | `jobs.py` | wait, cancellation, step durations, failure phase, output within its limits; older files stay readable |
 | `protected_bootstrap/policy.py` | a policy may name a unit ending in `.path`, and names are matched whole |
 | `release.py` | **unchanged**, byte for byte |
@@ -38,13 +38,26 @@ begins. So nothing new acts before the runtime is verified and active, and the s
 |---|---|
 | Handoff interrupted before the activation is requested | generation 16 comes back, resumes the same job by itself and hands over again |
 | Interrupted between the request and the acceptance (seconds), or the new runtime does not start | generation 16 stays active and nothing was changed, but **it leaves its job "running" for ever**; see "If the handoff itself is interrupted". Generation 17 ends such a job by itself |
-| Interrupted after acceptance | generation 17 stays and resumes the job |
+| Interrupted after acceptance | generation 17 stays and resumes the job. Its files are on the disk by then: it syncs them before it accepts |
 | Bad signature, altered file, wrong generation | refused before activation |
 | Unknown or newer runtime on the station | existing rule: refused, needs an operator |
 | Station several releases behind | one plan; the latest runtime in the range is activated first and then applies all of them, with the analyzer and the backup held |
-| Restore from an archive | the captured runtime is restored; no hold exists; the drop-ins appear with the next update |
+| Restore from an archive | the captured runtime is restored; no hold, record or lock file exists; the updater makes the lock files when it is started, and the drop-ins appear with the next update |
 
 r0191's own verification still takes about 29 s, since the old worker does it. The gain begins with the next release.
+
+### The plan to expect
+
+Derived from the candidate with a throwaway release and signature, r0190 to r0191. The fingerprint of the real release will differ, because it covers the real commit.
+
+| Field | Value |
+|---|---|
+| Releases | r0191 only |
+| Migrations | none |
+| Python or system packages, systemd units, nginx, native components | no change |
+| `collectstatic` | not required |
+| Restarts | `isadoraair-gunicorn`, nothing else |
+| Protected runtime | generation 17, runtime version 14, supervisor protocol 1 or later, manifest protocol 5, socket protocols 3 and 4 |
 
 ## Signing on KOGR-SC
 
@@ -107,23 +120,25 @@ blocker and the announced fingerprint.
 ## Installation and acceptance (each station separately)
 
 Before: installed release and commit, clean checkout, generation 16 active and no activation under way, enough space, no upload or CD rip. **The preceding backup has succeeded and was verified.**
-Record the state of the analyzer's three units and of the backup timer. **Do not stop them:** if they are stopped, the update leaves them stopped.
+The stored recovery payload validates and is of generation 16. Record the state of the analyzer's three units and of the backup timer. **Do not stop them:** if they are stopped, the update leaves them stopped.
 
 **During this one update nobody runs `manage.py analyze_tracks`, with or without `--force`, or `backup_isadoraair.sh` by hand.** The application that is still
-installed is r0190's; it does not know the hold. Runs through systemd are covered.
+installed is r0190's; it does not know the hold or the new lock files. Runs through systemd are covered. From r0191 on, commands by hand are covered as well.
+
+**Plan the refresh of the recovery payload (step 6) for the same day.** Backups wait until it is done.
 
 | # | Check | Accept when |
 |---|---|---|
 | 1 | Start the job while a harmless Reanalyze is running | the page shows that it waits, and for how long; the analysis ends normally |
 | 2 | Job | succeeds; only the declared services have new process IDs; the engine does not |
-| 3 | Runtime | generation 17 active, 16 kept as the previous one |
-| 4 | Analyzer | watcher and timer active, `20-fallback.conf` still listed, no hold file, waiting work done once |
-| 5 | Units found stopped | stay stopped (on the test machine, not on a station) |
-| 6 | **Refresh the recovery payload** (`docs/RUNTIME_BACKUP_PAYLOAD.md`) | plan, apply, activate; then a backup and its verification succeed |
-| 7 | *Run Backup Now*, after step 6 | *uploaded*, later *verified*; the nightly time is unchanged; the page's notice about the payload is gone |
+| 3 | Runtime | generation 17 active, 16 kept as the previous one; `analyzer.lock` and `backup.lock` in `/var/lib/isadoraair-updater`, both root's, mode 0644 |
+| 4 | Analyzer | watcher and timer active, `20-fallback.conf` still listed, no `analyzer.hold`, waiting work done once |
+| 5 | Backups | the page says that they wait for the recovery payload; `backup.hold` is there and the nightly timer is stopped. This is as intended |
+| 6 | **Refresh the recovery payload** (`docs/RUNTIME_BACKUP_PAYLOAD.md`) | plan, apply, activate, validate. Within about a minute `backup.hold` is gone and the timer runs. If the nightly time passed meanwhile, one backup starts by itself |
+| 7 | *Run Backup Now*, after step 6 | *uploaded*; then `deploy/verify_backup_roundtrip.sh` passes and the page says *verified*; the nightly time is unchanged; the page's notice about the payload is gone |
 | 8 | Next ordinary release | no SSH before or after; validation takes about a second |
 
-**Generation 17 is not fully accepted on a station before steps 6 and 7 are done.** Step 6 cannot be left out: every new generation makes the stored payload stale, and nightly backups fail until it is refreshed. This is the one manual step that remains, and
+**Generation 17 is not fully accepted on a station before steps 6 and 7 are done.** Step 6 cannot be left out: every new generation makes the stored payload stale, and there are no backups until it is refreshed. This is the one manual step that remains, and
 only for releases with a new runtime. Automating it belongs on the roadmap as its own item; the payload's validation must not be weakened for it.
 
 ### If the handoff itself is interrupted
@@ -147,10 +162,26 @@ sudo systemctl start updater-bootstrapd
 
 They were tried on the real generation 16 in the virtual machine (IMPLEMENTATION.md).
 
-### If the job stops
+### If the job stops, or something needs attention
+
+**Needs attention** means: the update is over, and a unit named on the page did not start again. Look at that unit (`systemctl status`), start it, and press *Recheck*. The next update does not have to wait for that.
+
+**`HOLD_NOT_ESTABLISHED`** means: nothing was changed, because a unit would have started in spite of a hold, or a lock file cannot be relied on. The message names it. A drop-in with an empty `ConditionPathExists=` has to go; a lock
+file that was removed while in use is made again once the work that used it has ended.
+
+**Held:** a migration or the change of the source did not end well.
 
 Updates go forward only. If the page says that the analyzer is held, leave it so until a following job succeeds. Do not delete the hold by hand.
 
 One case has no following job: **power was lost just after the new source was installed.** Git does not force its files onto the disk, so some can be missing or empty afterwards. The job then ends
 with `LIVE_CHECKOUT_DIRTY`, everything stays held, and the release already counts as installed. Look at `git status` in the application folder; if it lists only files of that release, restore them as the application user with
-`git reset --hard HEAD`, restart Gunicorn, and press *Recheck*. The hold is released only if the check then finds release and database in agreement.
+`git reset --hard HEAD`, restart Gunicorn, and press *Recheck*. If git says that `.git/index.lock` exists,
+or that the reference `ORIG_HEAD` is broken, an interrupted git left that file behind: make sure that no git process runs, remove the file, and repeat the command. The same leftover makes an update end with
+`LIVE_SOURCE_ADVANCE_FAILED`. The hold is released only if the check then finds release and database in agreement.
+
+**If power was lost during the very first seconds of the update to r0191** (while r0190 and generation 16 fetch), a Git store can be left with empty objects. Nothing of the release has been changed then. The signs
+are "could not check for updates", or a job that ends with "trusted fetch failed" although the network is fine. From generation 17 on this no longer happens. The repair, with no update running:
+
+- The updater's own store: `sudo systemctl stop updater-bootstrapd`, rename `/var/lib/isadoraair-updater/trusted.git` to `trusted.git.damaged`, `sudo systemctl start updater-bootstrapd`. The next job makes a new store from
+  the canonical repository and verifies the whole chain again. Nothing trusted is kept only in the old one. Delete the renamed folder once an update has succeeded.
+- The application folder, as the application user: `find .git/objects -type f -size 0 -delete`, `rm -f .git/refs/remotes/origin/main`, `git fetch origin`, then `git fsck` (dangling objects are harmless).

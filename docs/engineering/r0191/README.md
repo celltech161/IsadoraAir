@@ -1,7 +1,8 @@
 # r0191 investigation: Update Center modernization and protected runtime generation 17
 
 **Status: the investigation was accepted on December 27, 2026, and has been implemented as an unsigned candidate: see [IMPLEMENTATION.md](IMPLEMENTATION.md).** The text below is the investigation,
-as accepted. Signing, publication and installation each need their own authorization.
+as accepted. An independent review of that candidate named four blocking findings; they are corrected, see [CORRECTIONS.md](CORRECTIONS.md). The corrected candidate is unsigned and awaits its own review.
+Where an investigation document says something else than IMPLEMENTATION.md or CORRECTIONS.md, those two are right. Signing, publication and installation each need their own authorization.
 
 Baseline: r0190, commit `2044851560c2162b1b04db18affba3e5bf5fe58b`, tree `39c24e4b66b597c4ac245aeb41a441f5ebb6a230`, protocol 5, generation 16,
 runtime version 13. Verified on the canonical remote and, read-only, as the installed release at KOGR. The workorder cites roadmap UPDATED160; that file
@@ -15,6 +16,7 @@ was not found in the repository or on this host, so the roadmap items are taken 
 | [GENERATION17.md](GENERATION17.md) | generation 17, sequencing, the KOGR-SC signing guide, installation and acceptance |
 | [QUALIFICATION.md](QUALIFICATION.md) | what the prototypes proved, and the test matrix for the implementation |
 | [IMPLEMENTATION.md](IMPLEMENTATION.md) | what was built, deviations, measurements, results, runtime contents, limits |
+| [CORRECTIONS.md](CORRECTIONS.md) | the four findings of the independent review: reproduced, corrected, proven |
 | `prototypes/` | the prototypes and their tests |
 
 ## Conclusions

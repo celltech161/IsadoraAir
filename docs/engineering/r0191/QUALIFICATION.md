@@ -74,28 +74,47 @@ passes only in every kind named.
 | P6 | phone and desktop | usable | B |
 | P7 | page newer than the runtime, and older | offers only what `PING` lists; ignores what it does not know | M B |
 
-### Outcome for the candidate
+### Outcome for the reviewed candidate, and what was open then
 
-"V" below is the virtual machine described in [IMPLEMENTATION.md](IMPLEMENTATION.md); "P" the guarded runner with real PostgreSQL. A case is **done** when every kind the matrix names was carried out.
+On `eaf150b3` all cases were done except: A4 to A6 in V (a pause stood for the work), U2 from an old release, U11 (no restore in V), P3 with a real restart of Gunicorn, P1, P4 and P7 in B, a complete
+successful backup in V, and a physical power cut. The table that said so in detail is in that commit.
 
-| Cases | Outcome |
-|---|---|
-| A1, A2, A7, A9, A10, A11, A12, A14, A15 | done. A9: "failed" in M and V, missing units in M only |
-| A3, A8 | done; in V the queue was empty, so "runs once with the new code" rests on M and P |
-| A4, A5, A6 | **M and P only.** In V a pause stood for the work; no long file was replaced or split there |
-| A13 | M at every step; V at the three handoff phases, right after activation, while waiting, during the migration and after the source was advanced |
-| A16, A17 | done |
-| U1, U3, U5, U7, U8, U12, U13, U14 | done; U5 in M only |
-| U2 | V over two and three releases. **Not from r0152**; that plan was derived and compared (M) |
-| U4 | done for the phases that can be met by a kill from outside; the shorter ones in M |
-| U6 | V: wrong signature; altered file and `.path` in the policy in M |
-| U9 | done (Gunicorn does not come back) |
-| U10 | done, with the stricter rule of the authorization: a backup by timer waits until the update is over. In V the backup itself ended with an error, as there is no remote to upload to |
-| U11 | **fresh installation only in part, and no restore from an archive in V.** In P, 14 tests of the existing restore and backup modules fail in this environment, the same 14 as on the baseline |
-| P2, P5, P6 | done; in B against a stand-in for the updater's socket |
-| P3 | reload in B; **not with a real restart of Gunicorn under an open page** |
-| P1, P4, P7 | **M only**: rights, two requests at once, older and newer runtimes |
+### Outcome for the corrected candidate
 
-**Before any station**, the investigation asked for U3, A13 and A14 in a virtual machine restored from an r0190 archive, with the published runtime and a throwaway trust root. They were done with the published
-runtime and a throwaway key, but in a machine **installed** from r0190, not restored from an archive.
-**Still open:** that restore, long real media work in the virtual machine, a complete successful backup there, and a real power cut. The simulated ones reset the kernel without writing anything out; the virtual disk itself was never cut off.
+**New** was carried out on the corrected candidate; **reused** was shown on `eaf150b3`, for code that has not changed since. Logs are in the evidence under `corrective/`.
+
+| Cases | Result | New or reused | Evidence |
+|---|---|---|---|
+| A1, A2, A7, A11, A12, A16 | pass | V reused, M new | `../implementation/runs`; `runs/updater-0*` |
+| A3 | pass: requests kept during five updates, done afterwards by the new release | new, V | `runs/guest-first/work*`, `media_ops` |
+| A4 integrity and playback check | pass | new, V, real check | `work` |
+| A5 replacement, and a FLAC repair | pass: file published whole, every file decodes | new, V, real work | `media_ops` |
+| A6 split | pass: both parts, right lengths | new, V, real work | `media_ops` |
+| A8 by hand, `--force`, `publish_media --recover` | pass | new, P V | `work`, `runs/b1` |
+| A9 failed; units missing | pass | failed: reused; missing: new, V | `locks` |
+| A10 stopped, disabled, masked | pass | new, V; page B | `debt` |
+| A13, A14 interruptions and resets | pass: 58 checks, eight points | new, M V | `resets` |
+| A15 failing migration, fix forward | pass | new, V | `debt` |
+| A17 station drop-in | pass in every rehearsal; one that undoes the hold is refused | new, V | all, `debt` |
+| U1, U13 | pass | new, V | all |
+| U2 several releases | r0190 to r0199 over two generations: pass. **From r0152: refused by the existing rule**, see below | new, V | `catchup` |
+| U3, U4, U5, U6 | pass | handoff cut at every step: reused; the rest new | `locks`, `resets` |
+| U7, U8, U12, U14 | pass | reused; suites repeated | `runs/updater-0*` |
+| U9, U10 | pass; backups complete this time | new, V | `work`, `archives` |
+| U11 restore with 16 and with 17 | pass, with two faults of r0190 found: see below | new, V | `restore16b`, `restore17b`, `restore17c` |
+| P1, P3, P4, P7 | pass: a real Gunicorn restart under the open page; two operators; staff and outsiders; older and newer updaters | new, B | `runs/q5-browser` |
+| P2, P5, P6 | pass | reused; P2 new in V | `debt`, `locks` |
+| Power loss | recorded storage: pass from generation 17 on. **Physical: open** | new | `runs/power-cuts-*` |
+
+**From before r0188 there is no single update.** r0161 and r0188 change the Python packages, and `PYTHON_REQUIREMENTS_MANUAL` stops there, as it must. Such a station installs up to that point, follows the manual
+procedure, and goes on from there.
+
+**Restoring (U11).** Both archives were restored by the shipped stages 00 to 95 on an empty Ubuntu 26.04, and both machines then took an update. In both, `95-validate.sh` fails on a false report about GStreamer. From
+the generation 17 archive one update job was left over and had to be ended by the guide's step. Not shown there: a backup without a recovery payload. The scenario stopped earlier, for want of credentials and a destination; that the
+script refuses is read from its code, which is r0190's in this place. FAIL lines about it in the logs, and two about the job list in `restore17c`, are the scenario's own: it could not query that database directly.
+
+**Open.**
+
+1. A physical power cut. There is no off-air machine for it, and no station or signing host may be used. The recorded storage assumes a disk that keeps what it has confirmed; a real drive or controller that does not
+   could still lose it. Needed: a spare machine with the stations' kind of drive, or the decision to accept the recorded storage as sufficient.
+2. WRJE was not looked at.

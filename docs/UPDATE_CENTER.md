@@ -2097,7 +2097,7 @@ prevents every change, and once changes have begun it is refused.
 | Page | Meaning | What to do |
 |---|---|---|
 | Succeeded | installed; background work is back | nothing |
-| Succeeded — Analyzer needs attention | installed, release and database are fine; a unit named there did not start again | look at that unit, start it, then *Recheck*. The note on the finished job then says that it has been restored since |
+| Needs Attention ("The release is installed. Background work is not fully back.") | installed, release and database are fine; a unit named there did not start again | look at that unit, start it, then *Recheck*. The note on the finished job then says that it has been restored since |
 | Backups wait for the recovery payload | installed; a new updater generation came with it | refresh the payload, see below. Backups then follow by themselves |
 | Analyzer Held | code and database may not belong together, or could not be read | resolve the update first; the next successful one releases the hold |
 | Cancelled before changes, Analyzer Busy, Backup Busy | nothing was changed | start it again when convenient |

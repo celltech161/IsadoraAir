@@ -88,7 +88,8 @@ stateDiagram-v2
 **The analyzer is never stopped or killed.** A run hands over after 10 minutes, but only between operations. One operation may take up to 30 minutes (decoding) or 60
 (repair). The limit is therefore 75 minutes. In practice it is short: 233 runs in three days at KOGR, median 1.1 s, longest 59.5 s.
 
-**No database lock is held while waiting.** The worker lock is only looked at (`pg_locks`), through the existing read-only path.
+**No database lock is held while waiting.** Since the review the worker's lock is a file, `analyzer.lock` (CORRECTIONS.md, B1). r0190's own lock in the database is still looked at (`pg_locks`), through the existing
+read-only path, because r0190 is what runs during the update that brings generation 17.
 
 **Cancel** is possible only while waiting. It is a new closed action, `CANCEL_UPDATE` with the job's ID, for a superuser. Afterwards the units are back and the job ends as
 `CANCELLED_BEFORE_CHANGES`. A timeout ends as `ANALYZER_BUSY`. Both can simply be started again.
