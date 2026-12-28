@@ -398,6 +398,18 @@ class DebtTests(_Station, SimpleTestCase):
                     self.assertEqual(outcome["phase"], "resumed")
                     self.assertEqual((self.active(PATH), self.active(TIMER)), ("active", "inactive"))
 
+    def test_a_unit_that_ran_with_a_file_systemd_cannot_read(self):
+        """Found by the rehearsal: such a unit was stopped, did not come back, and nobody was told."""
+        self.units.states[TIMER]["LoadState"] = "bad-setting"
+        outcome = self.finished(TIMER)
+        self.assertEqual(outcome["phase"], "attention")
+        self.assertIn(f"{TIMER} did not start again", outcome["detail"])
+        self.assertEqual((self.active(PATH), self.active(TIMER)), ("active", "inactive"))
+        self.assertTrue((self.root / "units" / f"{TIMER}.d" / DROP_IN).is_file())          # held as well once it is repaired
+        self.units.states[TIMER]["LoadState"] = "loaded"
+        self.assertEqual(self.life.settle(self.facts(NEW))["phase"], "resumed")
+        self.assertEqual(self.active(TIMER), "active")
+
     def test_the_debt_itself(self):
         for name, change, expected in (
             ("still down", lambda: None, "active"),

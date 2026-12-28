@@ -166,9 +166,11 @@ class Lifecycle:
             content = ("# Written by the protected updater: nothing starts this unit while an update holds it.\n"
                        f"[Unit]\nConditionPathExists=!{hold}\n")
             for unit in work.units:
-                if self.systemd.unit_state(unit)["LoadState"] != "loaded":
+                state = self.systemd.unit_state(unit)["LoadState"]
+                if state in {"not-found", "masked"}:
                     continue
-                installed.append((unit, hold))
+                if state == "loaded":                    # one that systemd cannot read does not start; prepared for its repair
+                    installed.append((unit, hold))
                 folder = self.unit_root / f"{unit}.d"
                 assert_root_protected_parents(folder)
                 if not folder.is_dir():
@@ -382,7 +384,7 @@ class Lifecycle:
 
     def _to_start(self, unit: str, found: dict | None) -> bool:
         """It ran when the update began, and nobody has switched it off since."""
-        if not found or found["LoadState"] != "loaded" or found["ActiveState"] != "active":
+        if not found or found["ActiveState"] != "active":
             return False
         now = self.systemd.unit_state(unit)
         return now["UnitFileState"] not in {"disabled", "masked"} or now["UnitFileState"] == found["UnitFileState"]
@@ -395,10 +397,9 @@ class Lifecycle:
 
     def _bring_back(self, unit: str, found: dict, trouble: list, notes: list) -> bool:
         """False: it should run and does not."""
-        if found["LoadState"] != "loaded":
-            return True                                  # not installed when the update began
-        if found["ActiveState"] != "active":
-            notes.append(f"{unit} was already stopped before this update and stays so.")
+        if found["ActiveState"] != "active":             # and nothing to say about one that is not installed
+            if found["LoadState"] == "loaded":
+                notes.append(f"{unit} was already stopped before this update and stays so.")
             return True
         if not self._to_start(unit, found):
             notes.append(f"{unit} was switched off during the update and stays so.")
