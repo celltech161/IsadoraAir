@@ -1,24 +1,36 @@
 {
-  "bundle_sha256": "3fe0c0bc51ba4f5082cc7247c14a0cf69f0ca121304d8d68362901df5901fc2c",
+  "bundle_sha256": "96659f7eb59a233053652498dbdf7f136df51632373ac8c09aeee5b1f41bad05",
   "entrypoint": "updaterd.py",
   "files": [
     {
       "mode": "0644",
       "path": "README.md",
-      "sha256": "c1079735e18b17c36cc08581dd55f524f7bc7f3ef6c5dee4eae4a8a37c87ad3f",
-      "size_bytes": 5073
+      "sha256": "03d672b1dc4c00d10c00b39f9811b230fe964d7f889986c89fc265b1d715d3a5",
+      "size_bytes": 5786
     },
     {
       "mode": "0644",
       "path": "isadoraair_updater/__init__.py",
-      "sha256": "92e2c10f96cf01625a07650290056a2afb7f0d6279ad662c3e1fafc3ca6ec7d8",
-      "size_bytes": 11596
+      "sha256": "0f9e52117bd13797ceed30898e16ee082020e93ba265ef1aef7e9d20edddf242",
+      "size_bytes": 12353
+    },
+    {
+      "mode": "0644",
+      "path": "isadoraair_updater/analyzer.py",
+      "sha256": "3fa37169b4bf2845ed62932d60da168f61cc494b25cb57880f0ca956fb8792bd",
+      "size_bytes": 25290
     },
     {
       "mode": "0644",
       "path": "isadoraair_updater/approvals.py",
       "sha256": "35e76f40d3f49ed01b334dab810ee974cb748f4cdfe334b10d2ed0685efc8faa",
       "size_bytes": 14429
+    },
+    {
+      "mode": "0644",
+      "path": "isadoraair_updater/chain.py",
+      "sha256": "a1ac19c8be2b3318f2645255122cc5e9f84ec5e2eb6b168099e459b67e68b8c5",
+      "size_bytes": 10561
     },
     {
       "mode": "0644",
@@ -35,20 +47,20 @@
     {
       "mode": "0644",
       "path": "isadoraair_updater/daemon.py",
-      "sha256": "cf797e7c9fbe8dfcc141ee7b704ee54d6a3fff94212b5c27ccaf028c9c3c87ff",
-      "size_bytes": 24489
+      "sha256": "f1d142465183ae98a8a9c5aa904776c9e736737343512645d06804e2283dc6d9",
+      "size_bytes": 30875
     },
     {
       "mode": "0644",
       "path": "isadoraair_updater/executor.py",
-      "sha256": "0ec511e1bb9d3ae3f5b313526005968bfd3b711550f62a1d852519e8b358ad52",
-      "size_bytes": 114106
+      "sha256": "5b123ff6c8df3253c4ed9b99cfc47c3af1562ae4a80d4a5bf5adad979df23f57",
+      "size_bytes": 128544
     },
     {
       "mode": "0644",
       "path": "isadoraair_updater/jobs.py",
-      "sha256": "a45fedb73838c57549021370846326d394c9300a66623017b2c53c6bf6269f34",
-      "size_bytes": 17639
+      "sha256": "cf669403411c6ba0362c18d2a9ed4b6419039741f0c08751c8809435e73276cb",
+      "size_bytes": 23116
     },
     {
       "mode": "0644",
@@ -65,8 +77,8 @@
     {
       "mode": "0644",
       "path": "isadoraair_updater/protocol.py",
-      "sha256": "f2792a2e53e3575380221376f8ded485ec0c5b010f2452f96579a1f3c736153b",
-      "size_bytes": 6526
+      "sha256": "fc3b4dc6fad75e5ddb882cb30f92f04cebdc11c4393b05e36f6e1090f1b3449e",
+      "size_bytes": 6837
     },
     {
       "mode": "0644",
@@ -101,8 +113,8 @@
     {
       "mode": "0644",
       "path": "isadoraair_updater/systemd.py",
-      "sha256": "9b1942773a81512ea57c9895d7702f2459e4b4f25feb1e01970a16d5de1edd7d",
-      "size_bytes": 12850
+      "sha256": "1cd4f20a296a18bccf9b6fcab7f6c3ec4ef97ce895ed224b200cd8f29403f5a5",
+      "size_bytes": 15704
     },
     {
       "mode": "0644",
@@ -143,8 +155,8 @@
     {
       "mode": "0644",
       "path": "protected_bootstrap/policy.py",
-      "sha256": "9c464ebee51834a8a88a1bd88a6f65d56adeb0d77d679372f323d1ac8a4bc426",
-      "size_bytes": 6589
+      "sha256": "7b3f09d1dc23962eb9f9ee62b5d8884501645c75c2dbe267883d66194be618f2",
+      "size_bytes": 6612
     },
     {
       "mode": "0644",
@@ -167,13 +179,13 @@
     {
       "mode": "0755",
       "path": "updaterd.py",
-      "sha256": "b1f64373bc58858d99f25b8b3f740419684ff5472596da593297df42e6e87122",
-      "size_bytes": 9975
+      "sha256": "c3f2d6f1d57c30bfc17c629e022d707a5e2a379c2618b6ca82d1cf595314346e",
+      "size_bytes": 11558
     }
   ],
-  "generation": 16,
+  "generation": 17,
   "manifest_protocol_version": 5,
-  "runtime_version": 13,
+  "runtime_version": 14,
   "schema_version": 1,
   "supported_wire_protocols": [
     3,
