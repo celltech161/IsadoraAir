@@ -631,6 +631,9 @@ class PayloadTests(_Station, SimpleTestCase):
         self.prepared(16)
         self.updated()
         self.units.states[self.BACKUP_TIMER]["UnitFileState"] = "disabled"
+        self.assertEqual(self.life.settle(self.facts(NEW))["phase"], "attention")               # only the payload ends the wait
+        self.assertEqual((self.active(self.BACKUP_TIMER), self.backup_hold.exists()), ("inactive", True))
+        self.prepared(17)
         self.assertEqual(self.life.settle(self.facts(NEW))["phase"], "resumed")
         self.assertEqual((self.active(self.BACKUP_TIMER), self.backup_hold.exists()), ("inactive", False))
 
@@ -643,6 +646,231 @@ class PayloadTests(_Station, SimpleTestCase):
         self.prepared(17)
         self.assertEqual(self.life.settle(self.facts(OTHER))["phase"], "resumed")
         self.assertEqual(self.active(self.BACKUP_TIMER), "active")
+
+
+class PayloadUnknownTests(PayloadTests):
+    """Backups that wait for the recovery payload go on only when it is seen to be the one of this updater. A payload
+    that is missing, damaged or unreadable is no reason to let them go: it says nothing."""
+
+    test_only_backups_wait_and_go_on_by_themselves = test_nothing_waits_without_need = None
+    test_switched_off_while_it_waits = test_the_next_update_keeps_what_waits = None
+
+    def unknown(self):
+        """Every way in which nothing can be said about the payload."""
+        good = "7" * 64
+
+        def manifest():
+            return self.root / "manifest.json"           # each case has its own folder
+
+        def text(value):
+            return lambda: manifest().write_text(value if isinstance(value, str) else json.dumps(value))
+
+        def folder():
+            manifest().mkdir()
+
+        def no_permission():
+            self.prepared(17)
+            self.enterContext(mock.patch.object(analyzer.os, "open", side_effect=self.refuse(manifest(), PermissionError(13, "x"))))
+
+        def input_output_error():
+            self.prepared(17)
+            self.enterContext(mock.patch.object(analyzer.os, "open", side_effect=self.refuse(manifest(), OSError(5, "x"))))
+
+        def link():
+            (self.root / "elsewhere.json").write_text(json.dumps({"active": {"generation": 17, "descriptor_sha256": good}}))
+            manifest().symlink_to(self.root / "elsewhere.json")
+
+        yield "missing", lambda: None
+        yield "empty", text("")
+        yield "cut short", text('{"active": {"generation": 17, "descr')
+        yield "not text", lambda: manifest().write_bytes(b"\xff\xfe\x00")
+        yield "another form", text([17, good])
+        yield "nothing active", text({"previous": {"generation": 17, "descriptor_sha256": good}})
+        yield "active is null", text({"active": None})
+        yield "no generation", text({"active": {"descriptor_sha256": good}})
+        yield "no descriptor", text({"active": {"generation": 17}})
+        yield "generation as text", text({"active": {"generation": "17", "descriptor_sha256": good}})
+        yield "generation as a fraction", text({"active": {"generation": 17.5, "descriptor_sha256": good}})
+        yield "descriptor is no digest", text({"active": {"generation": 17, "descriptor_sha256": "7"}})
+        yield "too deeply nested", text("[" * 200000)
+        yield "a folder", folder
+        yield "a pipe", lambda: os.mkfifo(manifest())
+        yield "a link", link
+        yield "no permission", no_permission
+        yield "input/output error", input_output_error
+
+    @staticmethod
+    def refuse(path, error):
+        really = os.open
+
+        def opened(name, *more, **options):
+            if str(name) == str(path):
+                raise error
+            return really(name, *more, **options)
+        return opened
+
+    def each(self, check):
+        """Backups wait for the payload; then the payload becomes one about which nothing can be said."""
+        for name, damage in self.unknown():
+            with self.subTest(name):
+                self.setUp()
+                self.prepared(16)
+                self.assertEqual(self.updated()["phase"], "attention")
+                (self.root / "manifest.json").unlink()
+                damage()
+                try:
+                    check()
+                finally:
+                    self.doCleanups()
+
+    def still_waits(self, life=None):
+        life = life or self.life
+        self.assertEqual((life.status()["phase"], life.status()["waits_for_payload"]), ("attention", True))
+        self.assertEqual((self.active(self.BACKUP_TIMER), self.backup_hold.exists()), ("inactive", True))
+        self.assertEqual((self.active(PATH), self.hold_file.exists()), ("active", False))          # the analyzer is not concerned
+
+    def refreshed(self, facts, life=None):
+        """And the night that was due is not lost."""
+        path = self.root / "manifest.json"
+        if path.is_dir():
+            path.rmdir()
+        path.unlink(missing_ok=True)
+        life = life or self.life
+        self.prepared(17)
+        self.assertTrue(life.payload_has_come())
+        self.assertEqual(life.settle(facts)["phase"], "resumed")
+        self.assertEqual((self.active(self.BACKUP_TIMER), self.backup_hold.exists(), life.payload_has_come()), ("active", False, False))
+
+    def test_the_updaters_own_look(self):
+        self.each(lambda: self.assertFalse(self.life.payload_has_come()))
+
+    def test_a_recheck(self):
+        def check():
+            self.assertEqual(self.life.settle(self.facts(NEW))["phase"], "attention")
+            self.still_waits()
+        self.each(check)
+
+    def test_an_updater_that_starts_after_a_reboot(self):
+        def check():
+            self.units.states[self.BACKUP_TIMER]["ActiveEnterTimestampMonotonic"] = "0"
+            life = self.started_again()
+            self.assertEqual(life.settle(self.facts(NEW))["phase"], "attention")
+            self.still_waits(life)
+        self.each(check)
+
+    def test_the_next_update(self):
+        def check():
+            self.hold(job="job-2", installed=NEW, target=OTHER)
+            self.life.quiet()
+            self.assertEqual(self.life.settle(self.facts(OTHER), verified=OTHER)["phase"], "attention")
+            self.still_waits()
+        self.each(check)
+
+    def test_an_updater_that_does_not_know_itself(self):
+        self.prepared(16)
+        self.updated()
+        self.prepared(17)
+        self.life.identity = None
+        self.assertEqual((self.life.payload_has_come(), self.life.settle(self.facts(NEW))["phase"]), (False, "attention"))
+        self.still_waits()
+
+    def test_only_this_descriptor_will_do(self):
+        self.prepared(16)
+        self.updated()
+        (self.root / "manifest.json").write_text(json.dumps({"active": {"generation": 17, "descriptor_sha256": "8" * 64}}))
+        self.assertEqual((self.life.payload_has_come(), self.life.settle(self.facts(NEW))["phase"]), (False, "attention"))
+        self.still_waits()
+        self.refreshed(self.facts(NEW))
+
+    def test_then_the_right_payload_comes(self):
+        for name in ("missing", "cut short"):
+            with self.subTest(name):
+                self.setUp()
+                self.prepared(16)
+                self.updated()
+                (self.root / "manifest.json").unlink()
+                dict(self.unknown())[name]()
+                self.life.settle(self.facts(NEW))
+                self.still_waits()
+                self.refreshed(self.facts(NEW))
+
+    def test_an_update_that_fails_or_is_cancelled_in_between(self):
+        self.prepared(16)
+        self.updated()
+        (self.root / "manifest.json").unlink()
+        self.hold(job="job-2", installed=NEW, target=OTHER)                   # cancelled before anything was changed
+        self.assertEqual(self.life.settle(self.facts(NEW))["phase"], "attention")
+        self.still_waits()
+        self.hold(job="job-3", installed=NEW, target=OTHER)                   # failed in the migrations
+        self.life.quiet()
+        self.life.migrating(OTHER)
+        life = self.started_again()
+        self.assertEqual(life.settle(self.facts(NEW))["phase"], "held")
+        self.assertTrue(self.hold_file.exists() and self.backup_hold.exists())
+        self.hold(life, job="job-4", installed=NEW, target=OTHER)             # the one that repairs it
+        life.quiet()
+        self.assertEqual(life.settle(self.facts(OTHER), verified=OTHER)["phase"], "attention")
+        self.still_waits(life)
+        self.refreshed(self.facts(OTHER), life)
+
+    def test_cut_short_at_every_step(self):
+        """Wherever the updater dies in deciding that backups wait, or in the next update, the wait is not forgotten."""
+        for second in (False, True):
+            for steps in range(1, 40):
+                self.setUp()
+                self.prepared(16)
+                if second:
+                    self.updated()
+                    (self.root / "manifest.json").unlink()
+                left = [steps]
+
+                def dying(call):
+                    def wrapped(*args, **options):
+                        left[0] -= 1
+                        if left[0] == 0:
+                            raise Killed
+                        return call(*args, **options)
+                    return wrapped
+                goal, job = (OTHER, "job-2") if second else (NEW, "job-1")
+                if not second:
+                    self.hold()
+                    self.life.quiet()
+                finished = False
+                with mock.patch.object(analyzer, "write_durably", dying(analyzer.write_durably)), \
+                        mock.patch.object(analyzer, "sync_folder", dying(analyzer.sync_folder)):
+                    try:
+                        if second:
+                            self.hold(job=job, installed=NEW, target=goal)
+                            self.life.quiet()
+                        self.life.settle(self.facts(goal), verified=goal)
+                        finished = True
+                    except Killed:
+                        pass
+                begun = self.life.record()["phase"] in {"resuming", "attention"} or second
+                (self.root / "manifest.json").unlink(missing_ok=True)
+                life = self.started_again()
+                with self.subTest(second=second, steps=steps):
+                    outcome = life.settle(self.facts(goal), verified=goal)
+                    if begun:
+                        self.assertEqual(outcome["phase"], "attention")
+                        self.still_waits(life)
+                self.doCleanups()
+                if finished:
+                    break
+            else:
+                self.fail("never came to an end")
+
+    def test_switched_off_and_on_again_while_it_waits(self):
+        self.prepared(16)
+        self.updated()
+        self.units.states[self.BACKUP_TIMER]["UnitFileState"] = "disabled"
+        self.assertEqual(self.life.settle(self.facts(NEW))["phase"], "attention")
+        self.still_waits()
+        self.hold(job="job-2", installed=NEW, target=OTHER)
+        self.life.quiet()
+        self.assertEqual(self.life.settle(self.facts(OTHER), verified=OTHER)["phase"], "attention")
+        self.units.states[self.BACKUP_TIMER]["UnitFileState"] = "enabled"
+        self.refreshed(self.facts(OTHER))
 
 
 class _Job(SimpleTestCase):

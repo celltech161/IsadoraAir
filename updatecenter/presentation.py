@@ -114,13 +114,14 @@ def held_notice(readiness: dict, active_job) -> dict | None:
 
 def recovery_payload_notice(manifest: Path = RECOVERY_MANIFEST, descriptor: Path = PRODUCT_DESCRIPTOR) -> dict | None:
     """Whether the disaster-recovery payload holds another updater generation than this release. A hint only: the backup's
-    own validation decides, and it refuses a stale payload. A station without a payload is not told anything."""
+    own validation decides, and it refuses a stale payload. One that is missing or cannot be read is not mentioned here;
+    if backups wait for it, the updater says so (held_notice)."""
     try:
         active = json.loads(manifest.read_text(encoding="utf-8"))["active"]
         payload, held = int(active["generation"]), str(active["descriptor_sha256"])
         raw = descriptor.read_bytes()
         expected = int(json.loads(raw)["generation"])
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return None
     if (payload, held) == (expected, hashlib.sha256(raw).hexdigest()):
         return None
@@ -136,6 +137,7 @@ def backup_status(readiness: dict, active_job) -> dict | None:
     result = {"state": {"running": "Running", "idle": "Idle"}.get(state, "Unknown"), "problem": "",
               "can_start": state == "idle" and active_job is None
               and _dict(readiness.get("analyzer")).get("phase") in {"none", "resumed", "attention"}
+              and not _dict(readiness.get("analyzer")).get("waits_for_payload")
               and recovery_payload_notice() is None}
     for name, read in (("attempt", backup_assurance.read_last_attempt), ("success", backup_assurance.read_last_success),
                        ("check", backup_assurance.read_roundtrip_last_success),

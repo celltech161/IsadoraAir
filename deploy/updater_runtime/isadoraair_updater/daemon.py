@@ -13,7 +13,7 @@ import time
 import uuid
 
 from . import BOOTSTRAP_PROTOCOL_VERSION, PROTOCOL_VERSION, RUNTIME_VERSION, SUPPORTED_WIRE_PROTOCOLS
-from .analyzer import BACKUP, IDLE
+from .analyzer import BACKUP, IDLE, STALE
 from .approvals import ApprovalError, ApprovalStore
 from .config import StationConfig
 from .executor import Executor
@@ -237,12 +237,15 @@ class UpdaterDaemon:
         with self._start_lock:
             if any(state.get("state") in {"accepted", "running"} for state in self.store.list_states()):
                 return "UPDATE_ACTIVE", "an update is running"
-            if self.executor.lifecycle.payload_is_stale():
+            if self.executor.lifecycle.payload_state() == STALE:
                 return "BACKUP_NEEDS_PAYLOAD", "the recovery payload is of another updater generation"
             if self.executor.lifecycle.payload_has_come():
                 self.executor.settle_held_work()         # the scheduled backup may begin here by itself
-            if self.executor.lifecycle.status()["phase"] not in {"none", "resumed", "attention"}:
+            now = self.executor.lifecycle.status()
+            if now["phase"] not in {"none", "resumed", "attention"}:
                 return "BACKUP_HELD", "backups are held until the last update is resolved"
+            if now.get("waits_for_payload"):
+                return "BACKUP_NEEDS_PAYLOAD", "the recovery payload is missing or cannot be read"
             state = self.executor.systemd.unit_state(BACKUP.service)
             if state["LoadState"] != "loaded":
                 return "BACKUP_UNAVAILABLE", "the backup service is not installed"

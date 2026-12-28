@@ -186,7 +186,7 @@ class DescribeTests(SimpleTestCase):
                                                (17, "0" * 64, {"payload_generation": 17, "installed_generation": 17})):
                 manifest.write_text(json.dumps({"active": {"generation": generation, "descriptor_sha256": held}}))
                 self.assertEqual(presentation.recovery_payload_notice(manifest, descriptor), expected)
-            for text in ("{", "[]", '{"active": null}'):
+            for text in ("{", "[]", '{"active": null}', "[" * 200000):
                 manifest.write_text(text)
                 self.assertIsNone(presentation.recovery_payload_notice(manifest, descriptor))
 

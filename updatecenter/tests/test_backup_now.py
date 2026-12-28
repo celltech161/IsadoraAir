@@ -167,6 +167,43 @@ class RequestTests(_Job):
         self.assertEqual(self.start(daemon), "BACKUP_STARTED")
         self.assertEqual((self.units.states[TIMER]["ActiveState"], life.status()["phase"]), ("active", "resumed"))
 
+    def test_not_while_nothing_can_be_said_about_the_payload(self):
+        """Neither the look once a minute, nor a request, nor an operator's recheck lets a waiting backup go."""
+        life = self.executor.lifecycle
+        life.identity, life.payload = (17, "7" * 64), life.state_root / "manifest.json"
+        life.payload.write_text('{"active": {"generation": 16, "descriptor_sha256": "%s"}}' % ("6" * 64))
+        life.hold(job_id=self.job, installed=OLD, target=NEW)
+        self.executor._installed_facts = lambda: (NEW, True)
+        self.executor.settle_held_work()
+
+        def look(daemon):
+            daemon._next_payload_look = 0.0
+            daemon._follow_payload()
+            for thread in threading.enumerate():
+                if thread.name == "recovery-payload":
+                    thread.join(5)
+        for name, damage in (("missing", life.payload.unlink), ("cut short", lambda: life.payload.write_text('{"active": {"gen'))):
+            with self.subTest(name):
+                damage()
+                daemon = self.daemon()
+                look(daemon)
+                self.assertEqual(self.start(daemon), "BACKUP_NEEDS_PAYLOAD")
+                self.assertEqual(daemon._recheck_held_work()[0], "ANALYZER_ATTENTION")
+                self.assertTrue(self.ask(daemon, "PING")["analyzer"]["waits_for_payload"])
+                self.assertEqual(self.units.states[TIMER]["ActiveState"], "inactive")
+                self.assertTrue((life.state_root / "backup.hold").exists())
+                self.assertNotIn("start-backup", self.units.asked)
+        life.payload.write_text('{"active": {"generation": 17, "descriptor_sha256": "%s"}}' % ("7" * 64))
+        look(daemon)
+        self.assertEqual((self.units.states[TIMER]["ActiveState"], life.status()["phase"]), ("active", "resumed"))
+        self.assertEqual(self.start(daemon), "BACKUP_STARTED")
+
+    def test_a_station_whose_backups_do_not_wait(self):
+        """Without a wait nothing changes: the backup is tried, and its own validation decides about the payload."""
+        life = self.executor.lifecycle
+        life.identity, life.payload = (17, "7" * 64), life.state_root / "manifest.json"
+        self.assertEqual(self.start(self.daemon()), "BACKUP_STARTED")
+
     def test_the_updater_notices_the_new_payload_by_itself(self):
         daemon, life = self.daemon(), self.executor.lifecycle
         with mock.patch.object(life, "payload_has_come", return_value=True), mock.patch.object(daemon, "_recheck_held_work") as recheck:
@@ -221,8 +258,8 @@ class PageTests(TestCase):
         self.enterContext(mock.patch.dict("os.environ", {"BACKUP_ASSURANCE_STATE_DIR": folder.name}))
         self.folder = Path(folder.name)
 
-    def page(self, backup="idle", abilities=(*ABLE, "start_backup"), phase="none"):
-        readiness = {**READY_BACKEND, "abilities": abilities, "analyzer": {"phase": phase}, "backup": backup}
+    def page(self, backup="idle", abilities=(*ABLE, "start_backup"), phase="none", **analyzer):
+        readiness = {**READY_BACKEND, "abilities": abilities, "analyzer": {"phase": phase, **analyzer}, "backup": backup}
         with mock.patch.object(uc_views, "_backend_readiness", return_value=readiness):
             return self.client.get(reverse("updatecenter:dashboard")).content.decode()
 
@@ -262,6 +299,10 @@ class PageTests(TestCase):
             self.assertIn(disabled, page)
         with mock.patch.object(presentation, "recovery_payload_notice", return_value={"payload_generation": 16, "installed_generation": 17}):
             self.assertIn(disabled, self.page(phase="attention"))
+        waits = self.page(phase="attention", waits_for_payload=True, detail="At the last check it was missing or could not be read.")
+        self.assertIn(disabled, waits)                                        # though the page itself sees nothing wrong
+        for text in ("Backups wait for the recovery payload", "missing or could not be read"):
+            self.assertIn(text, waits)
         for page in (self.page(backup="unavailable"), self.page(abilities=ABLE)):
             self.assertNotIn("uc-backup", page)
         self.client.force_login(self.staff)

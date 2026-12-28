@@ -31,16 +31,21 @@ WORKER_LOCK = (0x414E4C5A, 1)
 RECORD_NAME = "held-work.json"
 LOCKS_NAME = "work-locks.json"
 BOOT_ID, PROC_LOCKS = Path("/proc/sys/kernel/random/boot_id"), Path("/proc/locks")
-#: Written by the operator's payload procedure. Only its generation is read here; the backup itself validates it.
+#: Written by the operator's payload procedure. Only whose it is is read here; the backup itself validates it.
 RECOVERY_MANIFEST = Path("/var/lib/isadoraair/runtime-recovery/current/protected-updater/restore-manifest.json")
+#: What the payload in force says about itself. UNKNOWN is everything that is neither: missing, damaged, unreadable.
+CURRENT, STALE, UNKNOWN = "current", "stale", "unknown"
 PAYLOAD_TEXT = ("Backups wait until the recovery payload is refreshed for the new protected updater generation "
                 "(docs/RUNTIME_BACKUP_PAYLOAD.md). A scheduled backup that became due then follows by itself.")
+PAYLOAD_LOOK_TEXT = {STALE: "At the last check it was of another generation.",
+                     UNKNOWN: "At the last check it was missing or could not be read."}
 DROP_IN = "05-update-hold.conf"
 IDLE = frozenset({"inactive", "failed"})
 PHASES = frozenset({"holding", "quiet", "held", "resuming", "attention", "resumed"})
 WAIT_LIMIT_SECONDS = 75 * 60
 _PLAIN_PATH = re.compile(r"/[A-Za-z0-9/_.-]+")
 _SHA = re.compile(r"[0-9a-f]{40}")
+_DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -201,9 +206,9 @@ class Lifecycle:
             if record is None or record["phase"] in {"resumed", "attention"}:
                 # The last update is over, so the station counts as it is now, with what the operator changed since.
                 # Only a unit that the updater itself still owes counts as it was.
-                record = {"schema_version": 1, "installed": installed, "migrating": None,
-                          "found": {unit: debt["found"] for unit, debt in (record or {}).get("owed", {}).items()
-                                    if self._still_owed(unit, debt)}}
+                # That backups wait for the payload goes over to this update: only the payload itself ends it.
+                record = {"schema_version": 1, "installed": installed, "migrating": None, "found": self._debts(record),
+                          "waits_for_payload": self._waits(record)}
             elif record["phase"] == "resuming":          # decided, and cut short while the units came back
                 record.update(installed=installed, migrating=None)
             for work in self.work:
@@ -348,7 +353,7 @@ class Lifecycle:
             if record is None or record["phase"] == "resumed":
                 return {"phase": "none", "detail": ""}
             if record["phase"] == "attention":           # that update is over: only what is still owed
-                back = {unit: debt["found"] for unit, debt in record.get("owed", {}).items() if self._still_owed(unit, debt)}
+                back = self._debts(record)
             else:
                 head, clean = facts()
                 if not belongs_together(record, head=head, clean=clean, verified=verified):
@@ -360,11 +365,14 @@ class Lifecycle:
                             write_durably(self.hold_path(work), str(record.get("job_id", "")) + "\n", 0o644)
                     self._save(record, "held", detail=why)
                     return {"phase": "held", "detail": why}
-                record = self._save(record, "resuming", detail="")
                 back = record["found"]
-            stale = self.payload_is_stale()
-            waiting = [work for work in self.work if work.needs_payload and stale
-                       and any(self._to_start(unit, back.get(unit)) for unit in work.starters)]
+            # A wait begins only with a payload that is seen to be of another generation, and ends only with one that is
+            # seen to be of this one. In between, nothing that cannot be read changes anything.
+            payload, waited = self.payload_state(), self._waits(record)
+            waiting = [work for work in self.work if work.needs_payload and payload != CURRENT and (waited or (
+                payload == STALE and any(self._to_start(unit, back.get(unit)) for unit in work.starters)))]
+            if record["phase"] != "attention":           # noted first, so that a run cut short here does not forget it
+                record = self._save(record, "resuming", detail="", waits_for_payload=bool(waiting))
             for work in self.work:
                 if work not in waiting:
                     self.hold_path(work).unlink(missing_ok=True)
@@ -377,8 +385,8 @@ class Lifecycle:
                     if unit in back and (work in waiting or not self._bring_back(unit, back[unit], trouble, notes)):
                         owed[unit] = {"found": back[unit], "since": self.systemd.unit_state(unit).get("ActiveEnterTimestampMonotonic", "")}
             if waiting:
-                trouble.append(PAYLOAD_TEXT)
-            phase, detail = ("attention", " ".join(trouble)) if owed else ("resumed", " ".join(notes))
+                trouble += [PAYLOAD_TEXT, PAYLOAD_LOOK_TEXT[payload]]
+            phase, detail = ("attention", " ".join(trouble)) if owed or waiting else ("resumed", " ".join(notes))
             self._save(record, phase, detail=detail, owed=owed, waits_for_payload=bool(waiting))
             return {"phase": phase, "detail": detail}
 
@@ -388,6 +396,17 @@ class Lifecycle:
             return False
         now = self.systemd.unit_state(unit)
         return now["UnitFileState"] not in {"disabled", "masked"} or now["UnitFileState"] == found["UnitFileState"]
+
+    @staticmethod
+    def _waits(record: dict | None) -> bool:
+        return bool(record) and record.get("waits_for_payload") is True
+
+    def _debts(self, record: dict | None) -> dict:
+        """What the last update still owes. Units that wait for the payload stay in it whatever is switched on or off
+        meanwhile, since nobody can start them now; whether they come back is decided when the wait ends."""
+        waiting = {unit for work in self.work if work.needs_payload and self._waits(record) for unit in work.starters}
+        return {unit: debt["found"] for unit, debt in (record or {}).get("owed", {}).items()
+                if unit in waiting or self._still_owed(unit, debt)}
 
     def _still_owed(self, unit: str, debt: dict) -> bool:
         """Not once it runs, is switched off, or has run since: then it was the operator who stopped it."""
@@ -417,25 +436,27 @@ class Lifecycle:
 
     # ---- backups and the recovery payload
 
-    def payload_is_stale(self) -> bool:
-        """There is a recovery payload, and it holds another updater generation than the one that runs. Unknown is not
-        stale: the backup's own validation decides, this only keeps a backup from being tried in vain."""
+    def payload_state(self) -> str:
+        """CURRENT only if the payload in force names the generation and the descriptor of the updater that runs, STALE
+        only if it names others. This never replaces the backup's own validation, which decides about every archive."""
         if self.identity is None:
-            return False
+            return UNKNOWN
         try:
             fd = os.open(self.payload, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
             with os.fdopen(fd, "rb") as stream:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    return UNKNOWN
                 active = json.loads(stream.read(1024 * 1024))["active"]
-            return (int(active["generation"]), str(active["descriptor_sha256"])) != tuple(self.identity)
-        except (OSError, ValueError, KeyError, TypeError):
-            return False
+            generation, descriptor = active["generation"], active["descriptor_sha256"]
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            return UNKNOWN
+        if type(generation) is not int or not isinstance(descriptor, str) or not _DIGEST.fullmatch(descriptor):
+            return UNKNOWN
+        return CURRENT if (generation, descriptor) == tuple(self.identity) else STALE
 
     def payload_has_come(self) -> bool:
-        try:
-            record = self.record()
-        except (LifecycleError, OSError):
-            return False
-        return bool(record and record["phase"] == "attention" and record.get("waits_for_payload")) and not self.payload_is_stale()
+        """Backups wait for the payload, and it is there now."""
+        return self.status().get("waits_for_payload") is True and self.payload_state() == CURRENT
 
     def status(self) -> dict:
         """For the page: nothing secret, nothing that fails."""
@@ -446,4 +467,4 @@ class Lifecycle:
         if record is None:
             return {"phase": "none", "detail": ""}
         return {"phase": record["phase"], "detail": str(record.get("detail", ""))[:500], "job_id": record.get("job_id"),
-                "waits_for_payload": record["phase"] == "attention" and record.get("waits_for_payload") is True}
+                "waits_for_payload": record["phase"] == "attention" and self._waits(record)}
