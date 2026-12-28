@@ -1,7 +1,7 @@
 # r0191 investigation: Update Center modernization and protected runtime generation 17
 
 **Status: the investigation was accepted on December 27, 2026, and has been implemented as an unsigned candidate: see [IMPLEMENTATION.md](IMPLEMENTATION.md).** The text below is the investigation,
-as accepted. An independent review of that candidate named four blocking findings; they are corrected, see [CORRECTIONS.md](CORRECTIONS.md). The corrected candidate is unsigned and awaits its own review.
+as accepted. An independent review of that candidate named four blocking findings; they are corrected and accepted. A second review named a fifth, B5, which is corrected as well: see [CORRECTIONS.md](CORRECTIONS.md). The candidate is unsigned and awaits the authorization to sign.
 Where an investigation document says something else than IMPLEMENTATION.md or CORRECTIONS.md, those two are right. Signing, publication and installation each need their own authorization.
 
 Baseline: r0190, commit `2044851560c2162b1b04db18affba3e5bf5fe58b`, tree `39c24e4b66b597c4ac245aeb41a441f5ebb6a230`, protocol 5, generation 16,

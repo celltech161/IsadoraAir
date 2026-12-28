@@ -104,7 +104,7 @@ successful backup in V, and a physical power cut. The table that said so in deta
 | U11 restore with 16 and with 17 | pass, with two faults of r0190 found: see below | new, V | `restore16b`, `restore17b`, `restore17c` |
 | P1, P3, P4, P7 | pass: a real Gunicorn restart under the open page; two operators; staff and outsiders; older and newer updaters | new, B | `runs/q5-browser` |
 | P2, P5, P6 | pass | reused; P2 new in V | `debt`, `locks` |
-| Power loss | recorded storage: pass from generation 17 on. **Physical: open** | new | `runs/power-cuts-*` |
+| Power loss | recorded storage: pass from generation 17 on. Accepted by the operator in place of a physical power cut | new | `runs/power-cuts-*` |
 
 **From before r0188 there is no single update.** r0161 and r0188 change the Python packages, and `PYTHON_REQUIREMENTS_MANUAL` stops there, as it must. Such a station installs up to that point, follows the manual
 procedure, and goes on from there.
@@ -113,8 +113,11 @@ procedure, and goes on from there.
 the generation 17 archive one update job was left over and had to be ended by the guide's step. Not shown there: a backup without a recovery payload. The scenario stopped earlier, for want of credentials and a destination; that the
 script refuses is read from its code, which is r0190's in this place. FAIL lines about it in the logs, and two about the job list in `restore17c`, are the scenario's own: it could not query that database directly.
 
-**Open.**
+**Power loss: accepted alternative.** No physical power cut was made. There is no off-air machine for one, and no station or signing host may be used. On December 28, 2026 the operator expressly accepted the fault injection at the
+level of the storage in its place: disks rebuilt from every recorded write and flush of two updates. **What it does not cover:** it assumes that a drive keeps what it has confirmed as written. A real drive or controller that confirms
+a flush and loses the data all the same could still lose it.
 
-1. A physical power cut. There is no off-air machine for it, and no station or signing host may be used. The recorded storage assumes a disk that keeps what it has confirmed; a real drive or controller that does not
-   could still lose it. Needed: a spare machine with the stations' kind of drive, or the decision to accept the recorded storage as sufficient.
-2. WRJE was not looked at.
+**B5 (second review).** Shown on the commit before, then corrected; tests of 18 kinds of unusable payload on four paths, of a failed and a cancelled update in between, and of a cut at every step. M; the wider qualification above
+is reused, not repeated: B5 changes `analyzer.py`, `daemon.py` and one condition on the page. Evidence: `b5/`.
+
+**Open.** WRJE was not looked at.

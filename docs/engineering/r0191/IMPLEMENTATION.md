@@ -23,9 +23,11 @@ beside this one, accepted on December 27, 2026. An independent review of `eaf150
 | 13 | Generation 17 syncs its own slot before it accepts the handoff (found by the rehearsal) | `updaterd.py` |
 | 14 | What an update fetches is synced (found by the rehearsal) | `isadoraair_updater/chain.py`, `executor.py`, `updatecenter/git_adapter.py` |
 | 15 | Only the page's fetch asks for the sync; its read-only Git calls are as in r0190 (found by the complete suite) | `updatecenter/git_adapter.py` |
-| 16 | These reports, and the restore guide | `docs/` |
+| 16 | Reports, and the restore guide | `docs/` |
+| 17 | B5: backups that wait go on only with the current payload | `isadoraair_updater/analyzer.py`, `daemon.py`, `updatecenter/presentation.py` |
+| 18 | These reports | `docs/` |
 
-Commits 1 to 6 are the reviewed candidate, unchanged; 7 to 16 come after it. Since commit 8, Run Backup Now can no longer be reverted by itself, because the corrections of the backup's lock and timer build on commit 5. The review kept it.
+Commits 1 to 6 are the reviewed candidate, unchanged; 7 to 18 come after it. Since commit 8, Run Backup Now can no longer be reverted by itself, because the corrections of the backup's lock and timer build on commit 5. The review kept it.
 
 ## Deviations from the investigation
 
@@ -116,9 +118,12 @@ The table above is from the reviewed candidate. The one below was made with comm
 **Power cuts, on recorded storage.** Everything an update changes lay on one virtual disk, and the host recorded each write and flush. From that record 442 disks were rebuilt, each as it is when power fails at one flush: once with
 every later write lost, once with a random half of them kept. On each, the file system was repaired and the state read: holds, drop-ins, record, jobs, release, the active slot against its descriptor, both Git stores. **Under
 generation 17: no fault.** Under generation 16, which fetches before it hands over: 10 disks with a Git store that needs the repair in GENERATION17.md, and nothing else changed. The same check on the candidate
-before the last two corrections found 146 of 434, so it does see such faults. This is a model of a disk that honours flushes. **It is not a physical power cut**, and none was made: there is no off-air machine for it.
+before the last two corrections found 146 of 434, so it does see such faults. This is a model of a disk that honours flushes. **It is not a physical power cut**, and none was made; the operator has accepted it in place of one (see the limits).
 
-**Tests, all on the final program (commit 15).** Complete updater suite: 2,805 tests in 169 modules. Nine do not pass, and the same nine do not pass on the accepted investigation commit either, whose program is r0190's:
+**Tests, on the program as of commit 15.** B5 (commit 17) changed `analyzer.py`, `daemon.py` and one condition on the page after that; for it a targeted selection was run, see below.
+The runs on virtual machines were not repeated either.
+
+ Complete updater suite: 2,805 tests in 169 modules. Nine do not pass, and the same nine do not pass on the accepted investigation commit either, whose program is r0190's:
 
 | Module | Tests |
 |---|---|
@@ -138,6 +143,10 @@ Chain reader against the old one: 1,363 generated histories on the reviewed cand
 
 A first complete run found one regression in the corrections themselves (the page's read-only Git calls had been changed along with its fetch). It is corrected in commit 15, and the suite was then run again from the start.
 
+**B5, on commit 17.** The new tests fail on the program before it, for each of 18 kinds of unusable payload on each of four paths, and pass on this one. Targeted selection: 143 tests of the lifecycle, Backup Now, the
+page's status, the generation contract and analyzer admission, 7 browser tests, and 428 updater tests (daemon, protocol, executor, handoff, slots, signing tools, security contract) all pass. Of 304 backup and recovery
+tests 39 do not pass, all in `test_phase_d_recovery`, and the same 39, by name, fail on the baseline: this environment gives their fixture files mode 0600.
+
 ## Final contents of the protected runtime
 
 30 files; 28 in generation 16. 19 are the same, byte for byte, among them `release.py`, `protected-policy.json`, `runtime_handoff.py`, `updaterctl.py` and the signature checks. These differ:
@@ -146,9 +155,9 @@ A first complete run found one regression in the corrections themselves (the pag
 |---|---|---|
 | `README.md` | changed | `03d672b1dc4c00d10c00b39f9811b230fe964d7f889986c89fc265b1d715d3a5` |
 | `isadoraair_updater/__init__.py` | changed | `0f9e52117bd13797ceed30898e16ee082020e93ba265ef1aef7e9d20edddf242` |
-| `isadoraair_updater/analyzer.py` | new | `8c16609bf586e95de0f27931e622ca7b7528285df1380bbd6c0f686c67a26813` |
+| `isadoraair_updater/analyzer.py` | new | `3fa37169b4bf2845ed62932d60da168f61cc494b25cb57880f0ca956fb8792bd` |
 | `isadoraair_updater/chain.py` | new | `a1ac19c8be2b3318f2645255122cc5e9f84ec5e2eb6b168099e459b67e68b8c5` |
-| `isadoraair_updater/daemon.py` | changed | `f980980483881b8515de8ad7d4400597b38cd92d641587542b61e92004547b17` |
+| `isadoraair_updater/daemon.py` | changed | `f1d142465183ae98a8a9c5aa904776c9e736737343512645d06804e2283dc6d9` |
 | `isadoraair_updater/executor.py` | changed | `5b123ff6c8df3253c4ed9b99cfc47c3af1562ae4a80d4a5bf5adad979df23f57` |
 | `isadoraair_updater/jobs.py` | changed | `cf669403411c6ba0362c18d2a9ed4b6419039741f0c08751c8809435e73276cb` |
 | `isadoraair_updater/protocol.py` | changed | `fc3b4dc6fad75e5ddb882cb30f92f04cebdc11c4393b05e36f6e1090f1b3449e` |
@@ -156,8 +165,8 @@ A first complete run found one regression in the corrections themselves (the pag
 | `protected_bootstrap/policy.py` | changed | `7b3f09d1dc23962eb9f9ee62b5d8884501645c75c2dbe267883d66194be618f2` |
 | `updaterd.py` | changed | `c3f2d6f1d57c30bfc17c629e022d707a5e2a379c2618b6ca82d1cf595314346e` |
 
-Descriptor for generation 17, runtime version 14, manifest protocol 5, socket protocols 3 and 4: SHA-256 `e3381ed2b98a7aca11b46314a1fc3ad59ad290c1e404c9f25f0226b8cae976db`.
-Its statement: SHA-256 `15fcda71b5a47c94e72532c5eac5337501c0711321f7f5d161fd36b5ea076b57`. The descriptor is not in the repository; the
+Descriptor for generation 17, runtime version 14, manifest protocol 5, socket protocols 3 and 4: SHA-256 `91c79ad484a966bc0cad67e1633755521104a63a23dd668d9c8dd9c29ef014d5`.
+Its statement: SHA-256 `bb47f65ba58edb17e6063e7fd908223e8b0664363670ad1ef92880290ad40c3e`. The descriptor is not in the repository; the
 unsigned file and its statement are in the evidence. Any change to a file above makes another descriptor.
 
 ## Limits that remain
@@ -173,10 +182,11 @@ unsigned file and its statement are in the evidence. Any change to a file above 
   stays recoverable; GENERATION17.md says how. Checking for it before any change would be a small improvement for later.
 - **Generation 16 leaves a job behind** if the handoff to 17 is interrupted in the seconds between request and acceptance. Nothing is changed, but an operator must end it.
 - **The fetch that brings generation 17 is still made by generation 16**, which does not ask Git to sync. Power lost in the minute or so after it can damage a Git store. Nothing is installed by then; GENERATION17.md has the repair.
-- **No physical power cut was made.** What stands in its place is described above.
+- **No physical power cut was made.** On December 28, 2026 the operator accepted the qualification on recorded storage in its place. The limit remains: it shows that everything needed has been handed to the storage and its
+  flush confirmed. Whether a drive or controller really keeps what it has confirmed, for instance one with a volatile write cache and no protection against power loss, it cannot show.
 - WRJE was not looked at.
 
-Found while restoring, all of it r0190's and left as it is. DISASTER_RECOVERY_RESTORE.md now says how to get past each:
+Found while restoring, all of it r0190's and left as it is. **The operator has deferred these three to an ordinary release of their own.** DISASTER_RECOVERY_RESTORE.md now says how to get past each:
 
 - **An archive can list an ended update as still running**, if nobody opened the Update Center between the update and the backup. After a restore the page then accepts no update. r0191 makes this more likely, because a
   backup that fell due starts right after the update. The guide has a step, tried on the restored machine, that ends only a job the updater does not know. The page should do this by itself; when it may release that lock needs its own review.

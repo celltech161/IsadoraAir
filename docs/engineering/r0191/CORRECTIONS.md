@@ -86,5 +86,31 @@ r0191 itself makes the stored payload stale. A backup that fell due during that 
 nightly timer stays stopped, and the page, *Run Backup Now* and the script say that the payload has to be refreshed. The analyzer goes on. The updater compares the payload in force with itself once a
 minute. When they match, it removes the hold and starts the timer, and if the night has passed, systemd starts that one backup.
 
-The payload is never prepared automatically, and its validation and the backup's are unchanged. What cannot be read counts as *not stale*, so that the existing validation decides, as before. **The price:** until
+The payload is never prepared automatically, and its validation and the backup's are unchanged. When a wait begins and when it ends is described under B5. **The price:** until
 somebody refreshes the payload there are no backups at all. The review should weigh that; the alternative is a backup that fails every night with the same result.
+
+## B5: a payload about which nothing can be said ended the wait
+
+Found by the second review, on `11fbc01740b3da29290d698fb4f33f57eec0d8d4`.
+
+**Reproduced.** The updater asked only whether the payload is stale. A payload that was missing, damaged or unreadable counted as not stale, and that ended a wait that had begun rightly: at the look once a minute, at an
+operator's *Recheck*, when the updater started, and at the end of the next update. The hold was removed and the timer started, so the backup that was due would have failed its validation and used up its night. Two more faults
+came to light: the next update forgot that backups wait, and a file nested deeply enough raised an error in the updater's main loop that nothing caught, which would have ended the updater.
+
+**Now** there are three answers, and only one of them ends a wait:
+
+| The payload in force | Means | A wait that has begun | No wait |
+|---|---|---|---|
+| **Current** | a plain file that names exactly the generation and the descriptor of the updater that runs | ends; the timer starts, and a night that was missed is made up once | nothing to do |
+| **Stale** | it names another generation or another descriptor | goes on | an update ends with a wait, if the nightly timer is in use |
+| **Unknown** | everything else: missing, empty, cut short, another form, a link, no permission, a read error, or the updater does not know its own identity | goes on | nothing changes: the backup is tried, and its own validation decides |
+
+- The same rule holds for the look once a minute, *Recheck*, *Run Backup Now*, the start of the updater, and the end of every later update, also one that fails or is cancelled.
+- That backups wait is part of the record. It is carried into the next update, and written before anything else is decided, so that an updater cut short at any step does not forget it.
+- Switching the nightly timer off no longer ends a wait either. When the right payload comes, the hold goes and the timer stays off, or comes back if it has been switched on again.
+- *Run Backup Now* refuses while backups wait, and its button is off. Before, it could say "started" about a service that was still held.
+- The page says which of the two it was: of another generation, or missing or unreadable.
+
+An unknown payload does not *begin* a wait. A station that has never had one would otherwise lose its backups by an update. There the backup's own validation refuses, visibly, as in r0190.
+
+The reading by the updater never replaces the backup's validation, which is unchanged and decides about every archive.

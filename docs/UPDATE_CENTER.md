@@ -2129,7 +2129,7 @@ under a hold. A running analyzer looks for the hold between two operations and h
 
 A new generation makes the stored disaster-recovery payload stale. **Backups then wait**: the update leaves `backup.hold` in place, the nightly timer stays stopped, *Run Backup Now* and the script by hand
 say why, and the page shows a notice. No archive is made or uploaded with a stale payload. Once the refreshed payload is in force, the updater releases the hold by itself within about a minute, or at once with
-*Recheck* or *Run Backup Now*. If the nightly time passed meanwhile, one backup starts then. The payload is never prepared automatically, and the backup's own validation is unchanged. A station that has never had a payload is
+*Recheck* or *Run Backup Now*. Only a payload that names exactly the running generation and descriptor does that; one that is missing, damaged or unreadable leaves backups waiting. If the nightly time passed meanwhile, one backup starts then. The payload is never prepared automatically, and the backup's own validation is unchanged. A station that has never had a payload is
 not held. **While backups wait, there are none**, so refresh the payload on the same day. On each station, in this order:
 
 1. before the update, check that the last backup succeeded and was verified;

@@ -134,7 +134,7 @@ installed is r0190's; it does not know the hold or the new lock files. Runs thro
 | 3 | Runtime | generation 17 active, 16 kept as the previous one; `analyzer.lock` and `backup.lock` in `/var/lib/isadoraair-updater`, both root's, mode 0644 |
 | 4 | Analyzer | watcher and timer active, `20-fallback.conf` still listed, no `analyzer.hold`, waiting work done once |
 | 5 | Backups | the page says that they wait for the recovery payload; `backup.hold` is there and the nightly timer is stopped. This is as intended |
-| 6 | **Refresh the recovery payload** (`docs/RUNTIME_BACKUP_PAYLOAD.md`) | plan, apply, activate, validate. Within about a minute `backup.hold` is gone and the timer runs. If the nightly time passed meanwhile, one backup starts by itself |
+| 6 | **Refresh the recovery payload** (`docs/RUNTIME_BACKUP_PAYLOAD.md`) | plan, apply, activate, validate. Within about a minute, once the payload names exactly generation 17 and its descriptor, `backup.hold` is gone and the timer runs. If the nightly time passed meanwhile, one backup starts by itself |
 | 7 | *Run Backup Now*, after step 6 | *uploaded*; then `deploy/verify_backup_roundtrip.sh` passes and the page says *verified*; the nightly time is unchanged; the page's notice about the payload is gone |
 | 8 | Next ordinary release | no SSH before or after; validation takes about a second |
 
