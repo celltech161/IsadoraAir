@@ -15,7 +15,7 @@ and never wait behind background work.
    `isadoraair-analyze.service` (`manage.py analyze_tracks`). Without the watcher, `isadoraair-analyze.timer` starts the
    same service within a minute. The file only shortens the wait; losing it loses nothing.
 3. The worker takes one Track at a time: operator requests, then new Tracks, then category resets; oldest first. It does
-   not interrupt a file. Only one worker runs (a PostgreSQL advisory lock). After 10 minutes it finishes its file and
+   not interrupt a file. Only one worker runs (a lock on the file `/var/lib/isadoraair-updater/analyzer.lock`, held by the process until it ends; see `docs/UPDATE_CENTER.md`). After 10 minutes it finishes its file and
    hands over to a new process.
 
 There is one row per Track in `library_trackanalysisjob`: the current or last analysis. It is not a history.

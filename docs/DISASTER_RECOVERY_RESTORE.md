@@ -1111,6 +1111,16 @@ systemctl is-active updater-bootstrapd.service
 systemctl is-enabled updater-bootstrapd.service
 ```
 
+**Start the updater before the analyzer and before any backup** when the
+restored release carries protected runtime generation 17 or later. An
+archive contains no hold, no update record and no lock file, and a restore
+creates none. `updater-bootstrapd` makes `analyzer.lock` and `backup.lock`
+when it starts. Until then `manage.py analyze_tracks`,
+`publish_media --recover` and `backup_isadoraair.sh` refuse with a message
+that names the missing file; nothing is lost by that. The station's own
+systemd drop-ins (for example the analyzer timer's `20-fallback.conf`) are
+not in an archive and have to be put back by the operator.
+
 The controller is a Python source file invoked explicitly through
 `/usr/bin/python3`; it does **not** need to have its executable bit set.
 Test it with `-f`, not `-x`.

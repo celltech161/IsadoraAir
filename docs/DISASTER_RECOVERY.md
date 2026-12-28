@@ -129,7 +129,7 @@ station backup-v3 archive — has not been done yet either.
 ### Backups during an update
 
 Since protected runtime generation 17, a backup and an update exclude each other. `backup_isadoraair.sh` locks `/var/lib/isadoraair-updater/backup.lock` and ends with status 75,
-without a backup, when an update holds backups or when another backup runs. A nightly backup that falls due during an update runs once after it. Details: "Backups and updates exclude each other" in
+without a backup, when an update holds backups, when another backup runs, or when that lock file is missing or unusable on a machine with a protected updater. A nightly backup that falls due during an update runs once after it. Details: "Backups and updates exclude each other" in
 `docs/UPDATE_CENTER.md`. After a release with a new updater generation, backups fail until the recovery payload is refreshed; see the same document.
 
 ### Known deployment follow-up, resolved

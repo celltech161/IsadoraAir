@@ -2076,6 +2076,15 @@ analyzer service and the nightly backup, and brings back what was running. A uni
 does not start while the file exists. The five are `isadoraair-analyze.service`, `.path` and `.timer`, `isadoraair-backup.service` and `.timer`; their names are compiled in. Unit files and other
 drop-ins are not touched. `held-work.json` beside them records what was found before the first hold. **Never delete these files by hand.**
 
+**The order in which a hold is made** is what makes it survive a power cut: folders, drop-ins and the folder that lists them are written to the disk; systemd reads them, and the updater
+asks systemd whether each unit now really has the condition; only then is the hold written, the watcher and timers are stopped, and running work is waited for. (The backup timer is stopped before
+its hold, so that a missed night is caught up.) If any step fails, the job ends as `HOLD_NOT_ESTABLISHED` and nothing was changed.
+
+**The two locks.** `analyzer.lock` and `backup.lock` in the same folder are how the updater sees work that systemd does not know of, for instance a command typed by hand. The updater makes both files
+once, when it starts, and never replaces them. The analyzer, `publish_media --recover` and the backup script lock their file for as long as they run. The lock belongs to the process, not to a database
+connection. Where a protected updater is installed, these programs **refuse to begin** if the file is missing, is a link, can be written by others, or was replaced. In that case start the updater
+(`sudo systemctl start updater-bootstrapd`), which makes a missing file; if it reports that a lock file was removed while in use, let the work that uses it end, then restart the updater.
+
 **Waiting.** An analysis or a backup that is already running is never stopped. The update waits for it, for at most 75 minutes, and the page shows the reason, the time and the limit. The
 limit belongs to the job: its beginning and the time used are stored, so a restarted updater or a reboot continues the same wait, and time during which the updater was down counts. When it
 is used up, the job ends as `ANALYZER_BUSY` or `BACKUP_BUSY`. That is not a failed update: nothing was changed, the units are back, and nothing starts again by itself.
@@ -2088,9 +2097,13 @@ prevents every change, and once changes have begun it is refused.
 | Page | Meaning | What to do |
 |---|---|---|
 | Succeeded | installed; background work is back | nothing |
-| Needs Attention | installed, but a unit did not start again | look at that unit, start it, then *Recheck* |
+| Succeeded — Analyzer needs attention | installed, release and database are fine; a unit named there did not start again | look at that unit, start it, then *Recheck*. The note on the finished job then says that it has been restored since |
+| Backups wait for the recovery payload | installed; a new updater generation came with it | refresh the payload, see below. Backups then follow by themselves |
 | Analyzer Held | code and database may not belong together, or could not be read | resolve the update first; the next successful one releases the hold |
 | Cancelled before changes, Analyzer Busy, Backup Busy | nothing was changed | start it again when convenient |
+
+A unit that did not start again is a debt of an update that is **over**, not a hold: the next update takes a fresh look at every unit, and what an operator has stopped, disabled or masked since then
+stays so. Only an unresolved hold passes its first snapshot on to the update that repairs it.
 
 *Recheck* repeats the same decision. It cannot override it. Neither a restart of the updater nor a reboot releases a hold without that decision.
 
@@ -2100,7 +2113,7 @@ no newer release may exist to resolve it. Look at `git status` in the applicatio
 **The new runtime was interrupted before it took over.** The job ends as `RUNTIME_HANDOFF_ABANDONED`; nothing was changed; start it again. (Generation 16 leaves such a job "running"; see `docs/engineering/r0191/GENERATION17.md`.)
 
 **By hand.** `manage.py analyze_tracks`, with or without `--force`, takes the analyzer's lock before it does anything, recovery of interrupted publications included, and refuses to begin
-under a hold. A running analyzer looks for the hold between two operations and hands over. `deploy/backup_isadoraair.sh` ends with status 75 when an update holds backups or another backup runs.
+under a hold. A running analyzer looks for the hold between two operations and hands over. `deploy/backup_isadoraair.sh` ends with status 75 when an update holds backups, another backup runs, or its lock file cannot be used.
 
 #### Backups and updates exclude each other
 
@@ -2114,8 +2127,10 @@ under a hold. A running analyzer looks for the hold between two operations and h
 
 #### After an updater generation changes
 
-A new generation makes the stored disaster-recovery payload stale, and **the next backup fails on purpose** until it is refreshed. The page shows a notice while
-the payload names another generation. On each station, in this order:
+A new generation makes the stored disaster-recovery payload stale. **Backups then wait**: the update leaves `backup.hold` in place, the nightly timer stays stopped, *Run Backup Now* and the script by hand
+say why, and the page shows a notice. No archive is made or uploaded with a stale payload. Once the refreshed payload is in force, the updater releases the hold by itself within about a minute, or at once with
+*Recheck* or *Run Backup Now*. If the nightly time passed meanwhile, one backup starts then. The payload is never prepared automatically, and the backup's own validation is unchanged. A station that has never had a payload is
+not held. **While backups wait, there are none**, so refresh the payload on the same day. On each station, in this order:
 
 1. before the update, check that the last backup succeeded and was verified;
 2. install the release;

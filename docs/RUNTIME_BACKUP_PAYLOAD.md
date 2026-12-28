@@ -576,7 +576,11 @@ refreshed DR artifact, not a live mirror of the protected runtime's own
 state. The refresh's `--plan` must report the new generation as
 *active* and the generation it replaced as *previous*; the payload it
 supersedes stays under `payloads/` and remains a valid `--activate`
-rollback target. Confirm afterwards, as the service user:
+rollback target. Since protected runtime generation 17, backups do not
+run and fail in the meantime: they wait, the Update Center says so, and a
+nightly backup that became due follows by itself within about a minute
+after `--activate` (docs/UPDATE_CENTER.md, "After an updater generation
+changes"). Confirm afterwards, as the service user:
 
 ```bash
 venv/bin/python manage.py validate_runtime_recovery_payload \
