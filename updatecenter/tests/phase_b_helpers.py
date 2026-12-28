@@ -212,12 +212,16 @@ class HeldUnits:
     def __init__(self, **states):
         from isadoraair_updater.analyzer import HELD_WORK
         self.states = {unit: {"LoadState": "loaded", "ActiveState": "active" if unit in work.starters else "inactive",
-                              "UnitFileState": "enabled" if unit in work.starters else "static", "NeedDaemonReload": "no"}
+                              "UnitFileState": "enabled" if unit in work.starters else "static", "NeedDaemonReload": "no",
+                              "ActiveEnterTimestampMonotonic": "1" if unit in work.starters else "0"}
                        for work in HELD_WORK for unit in work.units}
-        self.asked = []
+        self.asked, self.now, self.ignored = [], 1, set()
 
     def unit_state(self, unit):
         return dict(self.states[unit])
+
+    def starts_only_without(self, unit, path):
+        return unit not in self.ignored
 
     def stop_held_unit(self, unit):
         self.asked.append(f"stop {unit}")
@@ -225,7 +229,11 @@ class HeldUnits:
 
     def start_held_unit(self, unit):
         self.asked.append(f"start {unit}")
-        self.states[unit]["ActiveState"] = "active"
+        self.runs(unit)
+
+    def runs(self, unit):
+        self.now += 1
+        self.states[unit].update(ActiveState="active", ActiveEnterTimestampMonotonic=str(self.now))
 
     def daemon_reload(self):
         self.asked.append("daemon-reload")

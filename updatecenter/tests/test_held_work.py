@@ -1,6 +1,9 @@
 """Holding the analyzer during an update: order, waiting, cancelling, coming back, and every place it can be cut short."""
+import fcntl
 import json
+import os
 from pathlib import Path
+import shutil
 import tempfile
 import threading
 import uuid
@@ -269,6 +272,365 @@ class InterruptionTests(_Station, SimpleTestCase):
         self.assertEqual(target.read_text(), "old")
         analyzer.write_durably(target, "new", 0o600)                          # what was left behind is no obstacle
         self.assertEqual(target.read_text(), "new")
+
+
+class PowerCutTests(_Station, SimpleTestCase):
+    """r0191 review, B2: a file system that keeps nothing it was not told to keep."""
+
+    def setUp(self):
+        super().setUp()
+        self.synced = {"units": set(), "state": set()}
+        self.folders = {}
+
+    def sync(self, folder):
+        """What an fsync of this folder makes last: the names that are in it now."""
+        folder = Path(folder)
+        self.folders[folder] = {entry.name for entry in folder.iterdir() if not entry.name.startswith(".")}
+
+    def power_cut(self):
+        """Only names that were synced stay, from the top down."""
+        for top in (self.root / "units", self.root / "state"):
+            for entry in list(top.iterdir()):
+                if entry.name not in self.folders.get(top, set()):
+                    shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
+                elif entry.is_dir():
+                    for inner in list(entry.iterdir()):
+                        if inner.name not in self.folders.get(entry, set()):
+                            inner.unlink()
+
+    def test_no_hold_without_its_conditions(self):
+        """The machine loses power before and after every step. Whenever the hold is still there afterwards, so is the
+        condition on every unit: before r0191 is installed the application itself does not know the hold."""
+        at, holds, mkdir, chmod = 0, 0, Path.mkdir, Path.chmod
+        while True:
+            at += 1
+            self.setUp()
+            steps = [0]
+
+            def step(real, after=lambda *a: None):
+                def call(*args, **kwargs):
+                    steps[0] += 1
+                    if steps[0] == at:
+                        raise Killed
+                    result = real(*args, **kwargs)
+                    after(*args)
+                    steps[0] += 1
+                    if steps[0] == at:
+                        raise Killed
+                    return result
+                return call
+            patches = [mock.patch.object(analyzer, "sync_folder", step(analyzer.sync_folder, self.sync)),
+                       mock.patch.object(Path, "mkdir", step(mkdir)), mock.patch.object(Path, "chmod", step(chmod)),
+                       mock.patch.object(analyzer.os, "replace", step(os.replace)),
+                       mock.patch.object(self.units, "daemon_reload", step(self.units.daemon_reload)),
+                       mock.patch.object(self.units, "stop_held_unit", step(self.units.stop_held_unit))]
+            for patch in patches:
+                patch.start()
+            killed = False
+            try:
+                self.hold()
+                self.life.quiet()
+                self.life.migrating(NEW)
+            except Killed:
+                killed = True
+            finally:
+                for patch in reversed(patches):
+                    patch.stop()
+            self.power_cut()
+            with self.subTest(at=at):
+                for work in HELD_WORK:
+                    if (self.root / "state" / work.hold_name).exists():
+                        holds += 1
+                        for unit in work.units:
+                            self.assertIn(work.hold_name, (self.root / "units" / f"{unit}.d" / DROP_IN).read_text())
+                record = self.life.record()
+                if record and record.get("migrating"):                        # and mutation only behind both holds
+                    self.assertTrue(all((self.root / "state" / work.hold_name).exists() for work in HELD_WORK))
+            if not killed:
+                break
+        self.assertGreater(at, 60)
+        self.assertGreater(holds, 20)
+
+    def test_an_interrupted_run_is_completed(self):
+        """The folder is there and the drop-in is right, but neither had been synced."""
+        self.hold()
+        with mock.patch.object(analyzer, "sync_folder", wraps=analyzer.sync_folder) as sync:
+            self.started_again()._install_drop_ins()
+        asked = [call.args[0] for call in sync.call_args_list]
+        self.assertEqual(asked[-1], self.root / "units")
+        self.assertIn(self.root / "units" / f"{SERVICE}.d", asked)
+
+    def test_a_condition_that_does_not_apply_stops_the_update(self):
+        self.units.ignored.add(TIMER)                                         # say, a station drop-in with "ConditionPathExists="
+        with self.assertRaisesMessage(LifecycleError, f"{TIMER} would start in spite of a hold"):
+            self.hold()
+        self.assertFalse(self.hold_file.exists())
+        self.assertIsNone(self.life.record())
+        self.assertEqual(self.active(TIMER), "active")
+
+
+class DebtTests(_Station, SimpleTestCase):
+    """r0191 review, B3: an update that succeeded, with a unit that did not start again, is over."""
+
+    def finished(self, *failing, migrating=None, head=NEW, job="job-1", installed=OLD):
+        start = self.units.start_held_unit
+
+        def starting(unit):
+            if unit in failing:
+                raise SystemdError("no")
+            start(unit)
+        self.hold(job=job, installed=installed, target=head)
+        self.life.quiet()
+        if migrating:
+            self.life.migrating(migrating)
+        with mock.patch.object(self.units, "start_held_unit", starting):
+            return self.life.settle(self.facts(head), verified=head)
+
+    def test_what_the_operator_changed_since_then_counts(self):
+        for change in (dict(ActiveState="inactive"), dict(ActiveState="inactive", UnitFileState="disabled"),
+                       dict(ActiveState="inactive", LoadState="masked", UnitFileState="masked")):
+            for migrating in (None, OTHER):
+                with self.subTest(**change, migrating=migrating):
+                    self.setUp()
+                    self.assertEqual(self.finished(PATH, migrating=NEW)["phase"], "attention")
+                    self.units.states[TIMER].update(change)
+                    outcome = self.finished(migrating=migrating, head=OTHER, installed=NEW, job="job-2")
+                    self.assertEqual(outcome["phase"], "resumed")
+                    self.assertEqual((self.active(PATH), self.active(TIMER)), ("active", "inactive"))
+
+    def test_the_debt_itself(self):
+        for name, change, expected in (
+            ("still down", lambda: None, "active"),
+            ("came up by itself", lambda: self.units.runs(PATH), "active"),
+            ("disabled", lambda: self.units.states[PATH].update(UnitFileState="disabled"), "inactive"),
+            ("started and stopped again", lambda: (self.units.runs(PATH), self.units.states[PATH].update(ActiveState="inactive")),
+             "inactive"),
+        ):
+            for ask in ("recheck", "next update"):
+                with self.subTest(name, ask=ask):
+                    self.setUp()
+                    self.finished(PATH)
+                    change()
+                    if ask == "recheck":
+                        outcome = self.started_again().settle(lambda: self.fail("that update is over"))
+                    else:
+                        outcome = self.finished(head=OTHER, installed=NEW, job="job-2")
+                    self.assertEqual((outcome["phase"], self.active(PATH)), ("resumed", expected))
+
+    def test_a_recheck_is_about_the_debt_only(self):
+        self.finished(PATH)
+        self.units.states[TIMER]["ActiveState"] = "inactive"                  # stopped by the operator
+        self.units.asked.clear()
+        self.assertEqual(self.life.settle(self.facts(NEW))["phase"], "resumed")
+        self.assertEqual([asked for asked in self.units.asked], [f"start {PATH}"])
+
+    def test_the_debt_survives_a_reboot(self):
+        self.finished(PATH)
+        self.units.states[PATH]["ActiveEnterTimestampMonotonic"] = "0"        # it failed again when the machine started
+        with mock.patch.object(self.units, "start_held_unit", side_effect=SystemdError("no")):
+            self.assertEqual(self.started_again().settle(self.facts(NEW))["phase"], "attention")
+        self.assertFalse(self.hold_file.exists())
+        self.assertEqual(self.started_again().settle(self.facts(NEW))["phase"], "resumed")
+
+    def test_old_migration_evidence_does_not_judge_the_next_update(self):
+        self.finished(PATH, migrating=NEW)
+        self.hold(job="job-2", installed=NEW, target=OTHER)
+        self.assertIsNone(self.life.record()["migrating"])
+        self.life.quiet()                                                     # installed, then a later step failed
+        self.assertEqual(self.life.settle(self.facts(OTHER))["phase"], "resumed")
+
+    def test_a_second_update_that_fails(self):
+        self.finished(PATH, migrating=NEW)
+        self.hold(job="job-2", installed=NEW, target=OTHER)
+        self.life.quiet()
+        self.life.migrating(OTHER)
+        self.assertEqual(self.life.settle(self.facts(NEW))["phase"], "held")
+        # The fix goes forward and inherits that hold, with what was found before it.
+        self.units.states[TIMER]["ActiveState"] = "inactive"
+        self.hold(job="job-3", installed=NEW, target=OLD)
+        self.assertEqual((self.life.record()["migrating"], self.life.record()["found"][TIMER]["ActiveState"]), (OTHER, "active"))
+        self.assertEqual(self.life.settle(self.facts(OLD), verified=OLD)["phase"], "resumed")
+        self.assertEqual((self.active(PATH), self.active(TIMER)), ("active", "active"))
+
+    def test_cut_short_while_the_units_came_back(self):
+        self.hold()
+        self.life.migrating(NEW)
+        with mock.patch.object(self.units, "start_held_unit", side_effect=Killed), self.assertRaises(Killed):
+            self.life.settle(self.facts(NEW), verified=NEW)
+        life = self.started_again()
+        self.hold(life, job="job-2", installed=NEW, target=OTHER)             # before anything looked at it
+        self.assertEqual((life.record()["migrating"], life.record()["installed"]), (None, NEW))
+        self.assertEqual(life.settle(self.facts(OTHER))["phase"], "resumed")
+        self.assertEqual((self.active(PATH), self.active(TIMER)), ("active", "active"))
+
+
+class LockFileTests(_Station, SimpleTestCase):
+    """r0191 review, B4 and B1: files that are made once, checked always and never replaced."""
+
+    def setUp(self):
+        super().setUp()
+        self.backup = HELD_WORK[1]
+        self.path = self.root / "state" / self.backup.lock_name
+
+    def test_made_once_and_never_again(self):
+        old = os.umask(0o077)
+        try:
+            self.life.make_locks()
+        finally:
+            os.umask(old)
+        inodes = [(self.root / "state" / work.lock_name).stat() for work in HELD_WORK]
+        self.assertEqual([info.st_mode & 0o777 for info in inodes], [0o644, 0o644])
+        self.started_again().make_locks()
+        self.hold()
+        self.assertEqual([(self.root / "state" / work.lock_name).stat().st_ino for work in HELD_WORK], [i.st_ino for i in inodes])
+
+    def test_cut_short_before_readers_could_open_it(self):
+        self.path.touch(0o600)
+        inode = self.path.stat().st_ino
+        self.life.make_locks()
+        self.assertEqual((self.path.stat().st_ino, self.path.stat().st_mode & 0o777), (inode, 0o644))
+
+    def test_two_updaters_make_one_file(self):
+        lives, failed = [self.started_again() for _ in range(8)], []
+
+        def make(life):
+            try:
+                life.make_locks()
+            except (LifecycleError, OSError) as exc:                          # refused is fine, replaced is not
+                failed.append(exc)
+        seen = set()
+        self.enterContext(mock.patch.object(analyzer, "write_durably"))       # only the lock files themselves
+        for _ in range(20):
+            self.path.unlink(missing_ok=True)
+            threads = [threading.Thread(target=make, args=(life,)) for life in lives]
+            for thread in threads:
+                thread.start()
+            while not self.path.exists():
+                pass
+            with open(self.path, "rb") as first:
+                for thread in threads:
+                    thread.join()
+                seen.add(os.fstat(first.fileno()).st_ino == self.path.stat().st_ino)
+        self.assertEqual(seen, {True})
+
+    def test_malformed(self):
+        def planted(make):
+            self.path.unlink(missing_ok=True)
+            make()
+        other = self.root / "other"
+        other.touch()
+        for name, make in (("symlink", lambda: self.path.symlink_to(other)), ("fifo", lambda: os.mkfifo(self.path)),
+                           ("second name", lambda: os.link(other, self.path)),
+                           ("writable", lambda: (self.path.touch(), self.path.chmod(0o666)))):
+            with self.subTest(name):
+                planted(make)
+                self.assertIn("not usable", self.life.lock_trouble())
+                for look in (self.hold, lambda: self.life.file_lock_held(self.backup)):
+                    with self.assertRaises(LifecycleError):
+                        look()
+                self.assertFalse(self.hold_file.exists())
+        self.path.unlink()
+        self.assertEqual(self.life.lock_trouble(), "")                        # and it is made again
+
+    def test_removed_or_replaced_while_it_is_held(self):
+        self.life.make_locks()
+        for replaced in (False, True):
+            with self.subTest(replaced=replaced):
+                with open(self.path, "rb") as work:
+                    fcntl.flock(work, fcntl.LOCK_EX)
+                    self.path.unlink()
+                    if replaced:
+                        self.path.touch(0o644)
+                    with self.assertRaisesMessage(LifecycleError, "removed or replaced while its lock is held"):
+                        self.life.file_lock_held(self.backup)
+                    with self.assertRaises(LifecycleError):
+                        self.started_again().make_locks()                     # a new updater knows it as well
+                self.assertFalse(self.life.file_lock_held(self.backup))       # that work has ended
+
+    def test_a_reboot_ends_every_lock(self):
+        self.life.make_locks()
+        boot = self.root / "boot"
+        boot.write_text("another\n")
+        with open(self.path, "rb") as work, mock.patch.object(analyzer, "BOOT_ID", boot):
+            fcntl.flock(work, fcntl.LOCK_EX)                                  # the same number, but not that file
+            self.path.unlink()
+            self.assertFalse(self.life.file_lock_held(self.backup))
+
+    def test_it_cannot_be_made(self):
+        with mock.patch.object(analyzer.os, "open", side_effect=OSError(28, "No space left on device")):
+            self.assertIn("not usable", self.life.lock_trouble())
+            with self.assertRaises((LifecycleError, OSError)):
+                self.life.file_lock_held(self.backup)
+
+
+class PayloadTests(_Station, SimpleTestCase):
+    """A backup that became due during a change of generation waits for the new recovery payload; its turn is not lost."""
+
+    BACKUP_TIMER = "isadoraair-backup.timer"
+
+    def started_again(self):
+        return Lifecycle(self.root / "state", self.root / "units", self.units, identity=(17, "7" * 64),
+                         payload=self.root / "manifest.json")
+
+    def prepared(self, generation):
+        (self.root / "manifest.json").write_text(json.dumps(
+            {"active": {"generation": generation, "descriptor_sha256": str(generation % 10) * 64}}))
+
+    @property
+    def backup_hold(self):
+        return self.root / "state" / HELD_WORK[1].hold_name
+
+    def updated(self):
+        self.hold()
+        self.life.quiet()
+        return self.life.settle(self.facts(NEW), verified=NEW)
+
+    def test_only_backups_wait_and_go_on_by_themselves(self):
+        self.prepared(16)
+        outcome = self.updated()
+        self.assertEqual(outcome["phase"], "attention")
+        self.assertIn("recovery payload", outcome["detail"])
+        self.assertTrue(self.life.status()["waits_for_payload"])
+        self.assertEqual((self.active(PATH), self.active(TIMER), self.active(self.BACKUP_TIMER)), ("active", "active", "inactive"))
+        self.assertEqual((self.hold_file.exists(), self.backup_hold.exists()), (False, True))
+        # A reboot, and an operator who asks too early.
+        self.units.states[self.BACKUP_TIMER]["ActiveEnterTimestampMonotonic"] = "0"
+        life = self.started_again()
+        self.assertEqual((life.payload_has_come(), life.settle(self.facts(NEW))["phase"]), (False, "attention"))
+        self.assertTrue(self.backup_hold.exists())
+        self.prepared(17)
+        self.assertTrue(life.payload_has_come())
+        self.assertEqual(life.settle(self.facts(NEW))["phase"], "resumed")
+        self.assertEqual((self.active(self.BACKUP_TIMER), self.backup_hold.exists()), ("active", False))
+        self.assertFalse(life.payload_has_come())
+
+    def test_nothing_waits_without_need(self):
+        for name, setup in (("no payload on this station", lambda: None), ("already new", lambda: self.prepared(17)),
+                            ("unreadable", lambda: (self.root / "manifest.json").write_text("{")),
+                            ("no nightly backup", lambda: (self.prepared(16), self.units.states[self.BACKUP_TIMER].update(
+                                ActiveState="inactive", UnitFileState="disabled")))):
+            with self.subTest(name):
+                self.setUp()
+                setup()
+                self.assertEqual(self.updated()["phase"], "resumed")
+                self.assertFalse(self.backup_hold.exists())
+
+    def test_switched_off_while_it_waits(self):
+        self.prepared(16)
+        self.updated()
+        self.units.states[self.BACKUP_TIMER]["UnitFileState"] = "disabled"
+        self.assertEqual(self.life.settle(self.facts(NEW))["phase"], "resumed")
+        self.assertEqual((self.active(self.BACKUP_TIMER), self.backup_hold.exists()), ("inactive", False))
+
+    def test_the_next_update_keeps_what_waits(self):
+        self.prepared(16)
+        self.updated()
+        self.hold(job="job-2", installed=NEW, target=OTHER)
+        self.life.quiet()
+        self.assertEqual(self.life.settle(self.facts(OTHER), verified=OTHER)["phase"], "attention")
+        self.prepared(17)
+        self.assertEqual(self.life.settle(self.facts(OTHER))["phase"], "resumed")
+        self.assertEqual(self.active(self.BACKUP_TIMER), "active")
 
 
 class _Job(SimpleTestCase):

@@ -14,7 +14,7 @@ import uuid
 from urllib.parse import urlsplit
 
 from . import HANDOFF_WIRE_PROTOCOL
-from .analyzer import WAIT_LIMIT_SECONDS, WORKER_LOCK, Lifecycle, LifecycleError
+from .analyzer import ANALYZER, WAIT_LIMIT_SECONDS, WORKER_LOCK, Lifecycle, LifecycleError
 from .approvals import ApprovalError, ApprovalStore, approval_identity
 from .chain import SinglePassRepository
 from .checkpoint import CheckpointError, create_checkpoint, verify_checkpoint
@@ -456,15 +456,19 @@ class Executor:
         self._sleep = time.sleep
         self._clock, self._wall_clock = time.monotonic, time.time
         # Beside the jobs, like the approvals: root-owned, and readable for the application's own check.
-        self.lifecycle = lifecycle or Lifecycle(config.jobs_root.parent, config.systemd_unit_root, self.systemd)
+        self.lifecycle = lifecycle or Lifecycle(config.jobs_root.parent, config.systemd_unit_root, self.systemd,
+                                                identity=runtime_identity)
         self.expected_resumable_job_uuid = expected_resumable_job_uuid
 
     # ---- background work held during an update (analyzer.py)
 
     def _work_lock_held(self, work) -> bool:
-        """Work begun by hand, seen by its lock. Only looked at; the updater never keeps one."""
-        if work.lock_name:
-            return self.lifecycle.file_lock_held(work)
+        """Work seen by its lock, however it was begun. Only looked at; the updater never keeps one."""
+        if self.lifecycle.file_lock_held(work):
+            return True
+        if work is not ANALYZER:
+            return False
+        # An analyzer of r0190 or before, which this update replaces, takes only this one.
         low, high = WORKER_LOCK
         return self._psql_lines(
             "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 2 "
@@ -531,7 +535,16 @@ class Executor:
 
         The wait is one for the whole job: when it began and how long it has lasted are stored, so neither a restarted
         updater nor a reboot gives it a new allowance. Time during which the updater was down counts."""
-        self.lifecycle.hold(job_id=job_id, installed=plan.installed_commit, target=plan.target_commit)
+        try:
+            self.lifecycle.hold(job_id=job_id, installed=plan.installed_commit, target=plan.target_commit)
+            self._wait_for_work(job_id)
+            self.lifecycle.quiet()
+        except LifecycleError as exc:
+            raise ExecutionError("HOLD_NOT_ESTABLISHED", f"Background work could not be held: {exc}. Nothing was changed.") from exc
+        self.store.milestone(job_id, "analyzer_quiet")
+        self.store.begin_changes(job_id)
+
+    def _wait_for_work(self, job_id: str) -> None:
         self.store.milestone(job_id, MILESTONE_WAITING)
         wait = self.store.load(job_id).get("analyzer_wait") or {
             "began": self._wall_clock(), "waited": 0, "limit": WAIT_LIMIT_SECONDS, "reason": "", "over": False}
@@ -566,9 +579,6 @@ class Executor:
                     "Nothing was changed; the update can be started again.",
                 )
             self._sleep(2)
-        self.lifecycle.quiet()
-        self.store.milestone(job_id, "analyzer_quiet")
-        self.store.begin_changes(job_id)
 
     def _installed_facts(self) -> tuple[str | None, bool | None]:
         """(installed commit, its schema is clean and its files are untouched). None: could not be read."""

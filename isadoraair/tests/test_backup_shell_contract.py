@@ -195,6 +195,8 @@ class BackupShellContractTests(SimpleTestCase):
             "PROJECT_DIR": str(self.project_dir),
             "FAKE_REMOTE_DIR": str(self.remote_dir),
             "UPDATER_STATE": str(self.tmpdir / "updater"),       # never this host's own
+            "UPDATER_CONFIG": str(self.tmpdir / "updater-bootstrap.json"),
+            "UPDATER_OWNER": str(os.getuid()),
         }
         env.update(overrides)
         return env
@@ -242,7 +244,22 @@ class BackupShellContractTests(SimpleTestCase):
         self.addCleanup(updater.chmod, 0o700)
         self._refused("cannot see whether an update is running")
         updater.chmod(0o700)
+        for name, spoil in (("is missing", lambda: None), ("not a regular file", lambda: lock.symlink_to("/dev/null")),
+                            ("not a regular file", lambda: os.mkfifo(lock)), ("not a regular file", lock.mkdir),
+                            ("cannot be read", lambda: lock.touch(0)), ("not the protected file", lambda: (lock.touch(), lock.chmod(0o666)))):
+            lock.rmdir() if lock.is_dir() and not lock.is_symlink() else lock.unlink(missing_ok=True)
+            spoil()
+            self._refused(name)
+        lock.chmod(0o644)
+        self._refused("not the protected file", UPDATER_OWNER=str(os.getuid() + 1))
         self.assertEqual(self._run_backup().returncode, 0)
+
+    def test_an_updater_that_has_never_run_yet(self):
+        (self.tmpdir / "updater-bootstrap.json").touch()                     # restored or just installed
+        self._refused("is missing")
+        (self.tmpdir / "updater-bootstrap.json").unlink()                    # and a station without one
+        self.assertEqual(self._run_backup().returncode, 0)
+        self.assertFalse((self.tmpdir / "updater").exists())
 
     def test_the_lock_is_kept_to_the_end_and_seen_by_the_updater(self):
         sys.path.insert(0, str(SCRIPT_PATH.parent / "updater_runtime"))
@@ -251,7 +268,6 @@ class BackupShellContractTests(SimpleTestCase):
         updater = self.tmpdir / "updater"
         updater.mkdir()
         life = Lifecycle(updater, updater, None)
-        self.assertFalse(life.file_lock_held(BACKUP))
         life.make_locks()
         self.assertFalse(life.file_lock_held(BACKUP))
         gate = self.tmpdir / "gate"

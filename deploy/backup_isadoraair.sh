@@ -397,23 +397,46 @@ fi
 # lock it), writes the hold, and then looks whether the lock is taken. This
 # script takes the lock first and looks at the hold afterwards, so in whichever
 # order the two meet, one of them sees the other. FD 8 stays open to the end.
-# Without the folder there is no protected updater on this host.
+#
+# With a protected updater on this host the lock is required: a backup that the
+# updater cannot see must not begin. The updater makes the file when it starts,
+# before it accepts anything, and never replaces it. Without its folder and its
+# configuration there is no protected updater here, and nothing to exclude.
 UPDATER_STATE="${UPDATER_STATE:-/var/lib/isadoraair-updater}"
-if [ -d "$UPDATER_STATE" ]; then
-  if [ ! -x "$UPDATER_STATE" ]; then
-    echo "Error: cannot see whether an update is running ($UPDATER_STATE); backup not started." >&2
-    exit 75
+UPDATER_CONFIG="${UPDATER_CONFIG:-/etc/isadoraair/updater-bootstrap.json}"
+UPDATER_OWNER="${UPDATER_OWNER:-0}"
+updater_refuses() {
+  echo "$1 Nothing was started." >&2
+  exit 75
+}
+updater_lock_unusable() {
+  updater_refuses "Error: $UPDATER_STATE/backup.lock $1, so an update could not see this backup. The protected updater makes the file when it starts (systemctl status updater-bootstrapd); see docs/UPDATE_CENTER.md."
+}
+if [ -e "$UPDATER_STATE" ] || [ -L "$UPDATER_STATE" ] || [ -e "$UPDATER_CONFIG" ] || [ -L "$UPDATER_CONFIG" ]; then
+  if [ -e "$UPDATER_STATE" ] && { [ ! -d "$UPDATER_STATE" ] || [ ! -x "$UPDATER_STATE" ]; }; then
+    updater_refuses "Error: cannot see whether an update is running ($UPDATER_STATE)."
   fi
-  if [ -e "$UPDATER_STATE/backup.lock" ]; then
-    exec 8<"$UPDATER_STATE/backup.lock"
-    if ! flock --exclusive --wait 10 8; then
-      echo "Another backup is running; nothing was started." >&2
-      exit 75
-    fi
+  UPDATER_LOCK="$UPDATER_STATE/backup.lock"
+  if [ -L "$UPDATER_LOCK" ] || { [ -e "$UPDATER_LOCK" ] && [ ! -f "$UPDATER_LOCK" ]; }; then
+    updater_lock_unusable "is not a regular file"
+  elif [ ! -e "$UPDATER_LOCK" ]; then
+    updater_lock_unusable "is missing"
+  elif [ ! -r "$UPDATER_LOCK" ]; then
+    updater_lock_unusable "cannot be read"
+  fi
+  exec 8<"$UPDATER_LOCK"
+  read -r UPDATER_LOCK_UID UPDATER_LOCK_MODE UPDATER_LOCK_LINKS < <(stat -L -c '%u %a %h' "/proc/$$/fd/8")
+  if [ "$UPDATER_LOCK_UID" != "$UPDATER_OWNER" ] || [ "$UPDATER_LOCK_LINKS" != 1 ] || (( 8#$UPDATER_LOCK_MODE & 8#022 )); then
+    updater_lock_unusable "is not the protected file it should be"
+  fi
+  if ! flock --exclusive --wait 10 8; then
+    updater_refuses "Another backup is running."
+  fi
+  if [ "$(stat -c '%d:%i' "$UPDATER_LOCK" 2>/dev/null)" != "$(stat -L -c '%d:%i' "/proc/$$/fd/8")" ]; then
+    updater_lock_unusable "was replaced"
   fi
   if [ -e "$UPDATER_STATE/backup.hold" ] || [ -L "$UPDATER_STATE/backup.hold" ]; then
-    echo "An update holds backups; nothing was started. The scheduled backup follows after the update." >&2
-    exit 75
+    updater_refuses "An update holds backups, or they wait for a new recovery payload (see the Update Center). The scheduled backup follows by itself."
   fi
 fi
 

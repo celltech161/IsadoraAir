@@ -4,8 +4,10 @@ Order is the whole design: (1) what was running is recorded, (2) the hold exists
 stopped, (4) the work is seen to have ended. From (2) on systemd starts none of the held units, also after a reboot.
 Running work is never stopped; the wait for it has a limit.
 
-The record belongs to the station, not to one job. A later job inherits it, so what comes back in the end is what ran
-before the FIRST hold. The hold goes only when the installed code and the database are known to belong together.
+The record belongs to the station, not to one job. While a hold is unresolved a later job inherits it, so what comes back
+in the end is what ran before the FIRST hold. The hold goes only when the installed code and the database are known to
+belong together. From then on that update is over ("resumed"), even if a unit did not start again or backups still wait for
+the recovery payload ("attention": a debt about those units only). The next update looks at the station afresh.
 
 Unit names, drop-in and hold are compiled in. Nothing here comes from a request, a manifest or the application."""
 from __future__ import annotations
@@ -24,8 +26,15 @@ from .security import assert_root_protected, assert_root_protected_parents
 
 #: Where the application looks (library/services/analyzer_admission.py); config.jobs_root's parent on every station.
 HOLD = Path("/var/lib/isadoraair-updater/analyzer.hold")
-WORKER_LOCK = (0x414E4C5A, 1)                            # the analyzer's PostgreSQL session advisory lock
+#: The PostgreSQL session advisory lock that analyzers up to r0190 take. Seen during the update that replaces them.
+WORKER_LOCK = (0x414E4C5A, 1)
 RECORD_NAME = "held-work.json"
+LOCKS_NAME = "work-locks.json"
+BOOT_ID, PROC_LOCKS = Path("/proc/sys/kernel/random/boot_id"), Path("/proc/locks")
+#: Written by the operator's payload procedure. Only its generation is read here; the backup itself validates it.
+RECOVERY_MANIFEST = Path("/var/lib/isadoraair/runtime-recovery/current/protected-updater/restore-manifest.json")
+PAYLOAD_TEXT = ("Backups wait until the recovery payload is refreshed for the new protected updater generation "
+                "(docs/RUNTIME_BACKUP_PAYLOAD.md). A scheduled backup that became due then follows by itself.")
 DROP_IN = "05-update-hold.conf"
 IDLE = frozenset({"inactive", "failed"})
 PHASES = frozenset({"holding", "quiet", "held", "resuming", "attention", "resumed"})
@@ -43,11 +52,14 @@ class Work:
     starters: tuple[str, ...]
     waiting_text: str
     busy: str
-    #: Work begun by hand takes this file's lock (made here, readable for the application). Empty: PostgreSQL's lock.
-    lock_name: str = ""
+    #: The work takes this file's lock for as long as it lasts, however it was started (made here, readable for the
+    #: application).
+    lock_name: str
     #: A timer that fires while its service is held would count its turn as done. Stopped before the hold exists, it
     #: catches up once instead (Persistent=true). Work that has begun by then is waited for like any other.
     stop_first: bool = False
+    #: It would fail as long as the recovery payload is of another updater generation, and its turn would be used up.
+    needs_payload: bool = False
 
     @property
     def units(self) -> tuple[str, ...]:
@@ -56,9 +68,9 @@ class Work:
 
 ANALYZER = Work("analyzer", HOLD.name, "isadoraair-analyze.service",
                 ("isadoraair-analyze.path", "isadoraair-analyze.timer"),
-                "the background analyzer is finishing its current operation", "ANALYZER_BUSY")
+                "the background analyzer is finishing its current operation", "ANALYZER_BUSY", lock_name="analyzer.lock")
 BACKUP = Work("backup", "backup.hold", "isadoraair-backup.service", ("isadoraair-backup.timer",),
-              "a backup is running", "BACKUP_BUSY", lock_name="backup.lock", stop_first=True)
+              "a backup is running", "BACKUP_BUSY", lock_name="backup.lock", stop_first=True, needs_payload=True)
 HELD_WORK = (ANALYZER, BACKUP)
 
 
@@ -104,11 +116,14 @@ def belongs_together(record: dict, *, head: str | None, clean: bool | None, veri
 
 
 class Lifecycle:
-    def __init__(self, state_root: Path, unit_root: Path, systemd, *, work: tuple[Work, ...] = HELD_WORK):
+    def __init__(self, state_root: Path, unit_root: Path, systemd, *, work: tuple[Work, ...] = HELD_WORK,
+                 identity: tuple[int, str] | None = None, payload: Path = RECOVERY_MANIFEST):
         self.state_root, self.unit_root = Path(state_root), Path(unit_root)
         self.systemd, self.work = systemd, work
         self.record_path = self.state_root / RECORD_NAME
         self.lock = threading.RLock()                    # a job, the check at start and an operator's check
+        self._files_lock = threading.Lock()              # apart from it: the page asks while a job decides
+        self.identity, self.payload = identity, payload  # (generation, descriptor) of this runtime, if it is known
 
     # ---- record and hold
 
@@ -140,8 +155,10 @@ class Lifecycle:
         return record
 
     def _install_drop_ins(self) -> None:
-        """The condition that makes the hold work, on every held unit that exists. Nothing else of a unit is touched."""
-        changed = False
+        """The condition that makes the hold work, on every held unit that exists. Nothing else of a unit is touched.
+        On return it is on the disk with everything that leads to it, and systemd itself says that it applies: a hold
+        that survives a power cut must not find a unit without its condition."""
+        changed, installed = False, []
         for work in self.work:
             hold = str(self.hold_path(work))
             if not _PLAIN_PATH.fullmatch(hold):
@@ -151,29 +168,42 @@ class Lifecycle:
             for unit in work.units:
                 if self.systemd.unit_state(unit)["LoadState"] != "loaded":
                     continue
+                installed.append((unit, hold))
                 folder = self.unit_root / f"{unit}.d"
                 assert_root_protected_parents(folder)
-                folder.mkdir(mode=0o755, exist_ok=True)
+                if not folder.is_dir():
+                    folder.mkdir(mode=0o755, exist_ok=True)
+                    folder.chmod(0o755)                  # whatever the umask
                 assert_root_protected(folder)
                 path = folder / DROP_IN
                 if path.is_symlink() or not path.is_file() or path.read_text(encoding="utf-8", errors="replace") != content:
                     write_durably(path, content, 0o644)
                     changed = True
+                sync_folder(folder)                      # also what an interrupted run had only just put there
+        sync_folder(self.unit_root)                      # the entries of the folders themselves
         # Also when a run was cut short after writing: systemd says itself whether it knows the files.
-        if changed or any(self.systemd.unit_state(unit)["NeedDaemonReload"] == "yes"
-                          for work in self.work for unit in work.units):
+        if changed or any(self.systemd.unit_state(unit)["NeedDaemonReload"] == "yes" for unit, _hold in installed):
             self.systemd.daemon_reload()
+        for unit, hold in installed:
+            if not self.systemd.starts_only_without(unit, hold):
+                raise LifecycleError(f"{unit} would start in spite of a hold; look at its drop-ins")
 
     # ---- before the update
 
     def hold(self, *, job_id: str, installed: str, target: str) -> None:
-        """Steps 1 to 3. Repeatable; what was found before the first hold stays recorded."""
+        """Steps 1 to 3. Repeatable; while a hold is unresolved, what was found before the first one stays recorded."""
         with self.lock:
             self._install_drop_ins()
             self.make_locks()
             record = self.record()
-            if record is None or record["phase"] == "resumed":
-                record = {"schema_version": 1, "found": {}, "installed": installed, "migrating": None}
+            if record is None or record["phase"] in {"resumed", "attention"}:
+                # The last update is over, so the station counts as it is now, with what the operator changed since.
+                # Only a unit that the updater itself still owes counts as it was.
+                record = {"schema_version": 1, "installed": installed, "migrating": None,
+                          "found": {unit: debt["found"] for unit, debt in (record or {}).get("owed", {}).items()
+                                    if self._still_owed(unit, debt)}}
+            elif record["phase"] == "resuming":          # decided, and cut short while the units came back
+                record.update(installed=installed, migrating=None)
             for work in self.work:
                 for unit in work.starters:
                     if unit not in record["found"]:
@@ -192,18 +222,91 @@ class Lifecycle:
             if self.systemd.unit_state(unit)["ActiveState"] not in IDLE:
                 self.systemd.stop_held_unit(unit)
 
+    # ---- the files that work locks. Read permission is enough to lock, so the application owns nothing.
+
     def make_locks(self) -> None:
-        """The files that work begun by hand locks. Read permission is enough to lock, so the application owns nothing."""
-        for work in self.work:
-            path = self.state_root / work.lock_name
-            if work.lock_name and not path.exists():
-                write_durably(path, "", 0o644)
+        """Each lock file exists, is ours and is still the same file. Raises LifecycleError if work cannot be seen by it.
+
+        A file is never replaced. One that is missing is made, unless the file before it is still locked by somebody:
+        that work would be invisible. Which file it was is known for as long as the machine runs; no lock lasts longer."""
+        with self._files_lock:
+            boot = BOOT_ID.read_text().strip()
+            known = self._known_locks(boot)
+            found = {}
+            for name in (work.lock_name for work in self.work):
+                path, before = self.state_root / name, known.get(name)
+                inode = self._lock_inode(path)
+                if before is not None and inode != before and before in self._locked_inodes():
+                    raise LifecycleError(f"{name} was removed or replaced while its lock is held; "
+                                         "wait for that work to end")
+                if inode is None:
+                    # Made in place: a rename could put a second file over one that is locked already.
+                    fd = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+                    try:
+                        os.fchmod(fd, 0o644)
+                        os.fsync(fd)
+                        inode = os.fstat(fd).st_ino
+                    finally:
+                        os.close(fd)
+                    sync_folder(self.state_root)
+                found[name] = inode
+            if found != known:
+                write_durably(self.state_root / LOCKS_NAME, json.dumps({"boot": boot, "inodes": found}) + "\n", 0o600)
+
+    def _known_locks(self, boot: str) -> dict:
+        try:
+            value = json.loads((self.state_root / LOCKS_NAME).read_text(encoding="utf-8"))
+            return dict(value["inodes"]) if value["boot"] == boot else {}
+        except FileNotFoundError:
+            return {}
+        except (ValueError, KeyError, TypeError) as exc:
+            raise LifecycleError(f"{LOCKS_NAME} is unreadable") from exc
+
+    @staticmethod
+    def _locked_inodes() -> set[int]:
+        """Of every flock on this machine. Without the device: at worst a lock on another disk makes us wait."""
+        return {int(match[1]) for line in PROC_LOCKS.read_text().splitlines()
+                if " FLOCK " in line and (match := re.search(r":(\d+) \d+ (?:\d+|EOF)$", line))}
+
+    @staticmethod
+    def _open_lock(path: Path) -> int | None:
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise LifecycleError(f"{path.name} cannot be opened") from exc
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or info.st_nlink != 1
+                or (os.geteuid() == 0 and info.st_uid != 0)):
+            os.close(fd)
+            raise LifecycleError(f"{path.name} is not the protected file it should be")
+        if stat.S_IMODE(info.st_mode) == 0o600:          # cut short between making it and opening it to readers
+            os.fchmod(fd, 0o644)
+        return fd
+
+    def _lock_inode(self, path: Path) -> int | None:
+        fd = self._open_lock(path)
+        if fd is None:
+            return None
+        try:
+            return os.fstat(fd).st_ino
+        finally:
+            os.close(fd)
+
+    def lock_trouble(self) -> str:
+        """Why work could go unseen, or nothing. Asked for every page, so that it also mends what it can."""
+        try:
+            self.make_locks()
+        except (LifecycleError, OSError) as exc:
+            return f"The locks of background work are not usable: {exc}."
+        return ""
 
     def file_lock_held(self, work: Work) -> bool:
-        try:
-            fd = os.open(self.state_root / work.lock_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-        except FileNotFoundError:
-            return False
+        self.make_locks()
+        fd = self._open_lock(self.state_root / work.lock_name)
+        if fd is None:
+            raise LifecycleError(f"{work.lock_name} is missing")
         try:
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)            # closing releases it
         except BlockingIOError:
@@ -213,7 +316,7 @@ class Lifecycle:
         return False
 
     def busy(self, lock_held) -> Work | None:
-        """Step 4, one look: the work that has not ended yet. ``lock_held(work)`` answers for work begun by hand."""
+        """Step 4, one look: the work that has not ended yet. ``lock_held(work)`` answers for work however begun."""
         for work in self.work:
             if self.systemd.unit_state(work.service)["ActiveState"] not in IDLE or lock_held(work):
                 return work
@@ -242,46 +345,96 @@ class Lifecycle:
             record = self.record()
             if record is None or record["phase"] == "resumed":
                 return {"phase": "none", "detail": ""}
-            head, clean = facts()
-            if not belongs_together(record, head=head, clean=clean, verified=verified):
-                why = ("The installed release or the database state could not be read."
-                       if head is None or clean is None else
-                       "The installed release and the database may not belong together.")
-                for work in self.work:                   # also when only the record had survived
-                    if not self.hold_path(work).is_file():
-                        write_durably(self.hold_path(work), str(record.get("job_id", "")) + "\n", 0o644)
-                self._save(record, "held", detail=why)
-                return {"phase": "held", "detail": why}
-            record = self._save(record, "resuming", detail="")
+            if record["phase"] == "attention":           # that update is over: only what is still owed
+                back = {unit: debt["found"] for unit, debt in record.get("owed", {}).items() if self._still_owed(unit, debt)}
+            else:
+                head, clean = facts()
+                if not belongs_together(record, head=head, clean=clean, verified=verified):
+                    why = ("The installed release or the database state could not be read."
+                           if head is None or clean is None else
+                           "The installed release and the database may not belong together.")
+                    for work in self.work:               # also when only the record had survived
+                        if not self.hold_path(work).is_file():
+                            write_durably(self.hold_path(work), str(record.get("job_id", "")) + "\n", 0o644)
+                    self._save(record, "held", detail=why)
+                    return {"phase": "held", "detail": why}
+                record = self._save(record, "resuming", detail="")
+                back = record["found"]
+            stale = self.payload_is_stale()
+            waiting = [work for work in self.work if work.needs_payload and stale
+                       and any(self._to_start(unit, back.get(unit)) for unit in work.starters)]
             for work in self.work:
-                self.hold_path(work).unlink(missing_ok=True)
+                if work not in waiting:
+                    self.hold_path(work).unlink(missing_ok=True)
+                elif not self.hold_path(work).is_file():
+                    write_durably(self.hold_path(work), str(record.get("job_id", "")) + "\n", 0o644)
             sync_folder(self.state_root)
-            trouble, notes = [], []
+            trouble, notes, owed = [], [], {}
             for work in self.work:
                 for unit in work.starters:
-                    self._bring_back(unit, record["found"].get(unit), trouble, notes)
-            phase, detail = ("attention", " ".join(trouble)) if trouble else ("resumed", " ".join(notes))
-            self._save(record, phase, detail=detail)
+                    if unit in back and (work in waiting or not self._bring_back(unit, back[unit], trouble, notes)):
+                        owed[unit] = {"found": back[unit], "since": self.systemd.unit_state(unit).get("ActiveEnterTimestampMonotonic", "")}
+            if waiting:
+                trouble.append(PAYLOAD_TEXT)
+            phase, detail = ("attention", " ".join(trouble)) if owed else ("resumed", " ".join(notes))
+            self._save(record, phase, detail=detail, owed=owed, waits_for_payload=bool(waiting))
             return {"phase": phase, "detail": detail}
 
-    def _bring_back(self, unit: str, found: dict | None, trouble: list, notes: list) -> None:
-        if not found or found["LoadState"] != "loaded":
-            return                                       # not installed when the update began
+    def _to_start(self, unit: str, found: dict | None) -> bool:
+        """It ran when the update began, and nobody has switched it off since."""
+        if not found or found["LoadState"] != "loaded" or found["ActiveState"] != "active":
+            return False
+        now = self.systemd.unit_state(unit)
+        return now["UnitFileState"] not in {"disabled", "masked"} or now["UnitFileState"] == found["UnitFileState"]
+
+    def _still_owed(self, unit: str, debt: dict) -> bool:
+        """Not once it runs, is switched off, or has run since: then it was the operator who stopped it."""
+        now = self.systemd.unit_state(unit)
+        return (now["ActiveState"] != "active" and self._to_start(unit, debt["found"])
+                and now.get("ActiveEnterTimestampMonotonic", "") in {"", "0", debt["since"]})
+
+    def _bring_back(self, unit: str, found: dict, trouble: list, notes: list) -> bool:
+        """False: it should run and does not."""
+        if found["LoadState"] != "loaded":
+            return True                                  # not installed when the update began
         if found["ActiveState"] != "active":
             notes.append(f"{unit} was already stopped before this update and stays so.")
-            return
-        now = self.systemd.unit_state(unit)
-        if now["UnitFileState"] in {"disabled", "masked"} and now["UnitFileState"] != found["UnitFileState"]:
+            return True
+        if not self._to_start(unit, found):
             notes.append(f"{unit} was switched off during the update and stays so.")
-            return
+            return True
         try:
-            if now["ActiveState"] != "active":
+            if self.systemd.unit_state(unit)["ActiveState"] != "active":
                 self.systemd.start_held_unit(unit)
             now = self.systemd.unit_state(unit)
         except Exception:                                # noqa: BLE001 -- the other units still come back
             now = {"ActiveState": "unknown"}
         if now["ActiveState"] != "active":
             trouble.append(f"{unit} did not start again.")
+            return False
+        return True
+
+    # ---- backups and the recovery payload
+
+    def payload_is_stale(self) -> bool:
+        """There is a recovery payload, and it holds another updater generation than the one that runs. Unknown is not
+        stale: the backup's own validation decides, this only keeps a backup from being tried in vain."""
+        if self.identity is None:
+            return False
+        try:
+            fd = os.open(self.payload, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+            with os.fdopen(fd, "rb") as stream:
+                active = json.loads(stream.read(1024 * 1024))["active"]
+            return (int(active["generation"]), str(active["descriptor_sha256"])) != tuple(self.identity)
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+
+    def payload_has_come(self) -> bool:
+        try:
+            record = self.record()
+        except (LifecycleError, OSError):
+            return False
+        return bool(record and record["phase"] == "attention" and record.get("waits_for_payload")) and not self.payload_is_stale()
 
     def status(self) -> dict:
         """For the page: nothing secret, nothing that fails."""
@@ -291,4 +444,5 @@ class Lifecycle:
             return {"phase": "unknown", "detail": "The record of held work cannot be read."}
         if record is None:
             return {"phase": "none", "detail": ""}
-        return {"phase": record["phase"], "detail": str(record.get("detail", ""))[:500], "job_id": record.get("job_id")}
+        return {"phase": record["phase"], "detail": str(record.get("detail", ""))[:500], "job_id": record.get("job_id"),
+                "waits_for_payload": record["phase"] == "attention" and record.get("waits_for_payload") is True}

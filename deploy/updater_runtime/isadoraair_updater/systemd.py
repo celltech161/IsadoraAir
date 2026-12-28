@@ -1,6 +1,7 @@
 """Closed-allowlist systemd file reconciliation and service health checks."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
@@ -16,6 +17,7 @@ from .security import assert_root_protected, assert_root_protected_parents
 
 
 SYSTEMCTL = "/usr/bin/systemctl"
+BUSCTL = "/usr/bin/busctl"
 ALSACTL = "/usr/sbin/alsactl"
 TOKEN_RE = re.compile(r"@@[A-Z_]+@@")
 TOKENS = {
@@ -70,12 +72,28 @@ class SystemdManager:
     def unit_state(self, unit: str) -> dict[str, str]:
         if not any(unit in work.units for work in HELD_WORK):
             raise SystemdError("cannot read a unit outside the held work")
-        names = ("LoadState", "ActiveState", "UnitFileState", "NeedDaemonReload")
+        names = ("LoadState", "ActiveState", "UnitFileState", "NeedDaemonReload", "ActiveEnterTimestampMonotonic")
         result = self._systemctl(["show", unit, *(f"--property={name}" for name in names)])
         values = dict(line.partition("=")[::2] for line in result.stdout.decode("utf-8", "replace").splitlines())
         if not values.get("ActiveState") or not values.get("LoadState"):
             raise SystemdError(f"systemd did not describe {unit}")
         return {name: values.get(name, "") for name in names}
+
+    def starts_only_without(self, unit: str, path: str) -> bool:
+        """Whether systemd, as it has the unit loaded, would refuse to start it while ``path`` exists. ``systemctl show``
+        cannot print conditions; the same property is read from systemd's own bus."""
+        if not any(unit in work.units for work in HELD_WORK):
+            raise SystemdError("cannot read a unit outside the held work")
+        name = "".join(c if c.isascii() and c.isalnum() else f"_{ord(c):02x}" for c in unit)
+        result = self.runner.run([BUSCTL, "--json=short", "get-property", "org.freedesktop.systemd1",
+                                  f"/org/freedesktop/systemd1/unit/{name}", "org.freedesktop.systemd1.Unit", "Conditions"],
+                                 timeout=30)
+        try:
+            # (type, one of several alternatives, negated, argument, last result)
+            return result.ok and any(item[:4] == ["ConditionPathExists", False, True, path]
+                                     for item in json.loads(result.stdout)["data"])
+        except (ValueError, KeyError, TypeError):
+            return False
 
     def stop_held_unit(self, unit: str) -> None:
         """Only what starts the work. The service itself is never stopped."""

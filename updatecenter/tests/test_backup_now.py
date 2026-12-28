@@ -131,6 +131,52 @@ class RequestTests(_Job):
             self.assertEqual(answers["backup"], "BACKUP_STARTED" if busy else "UPDATE_ACTIVE")
             self.store.fail(job, "X", "x", manual=False)
 
+    def test_not_while_the_lock_cannot_be_relied_on(self):
+        daemon = self.daemon()
+        self.assertIn("start_backup", self.ask(daemon, "PING")["abilities"])
+        lock = self.executor.lifecycle.state_root / BACKUP.lock_name
+        lock.unlink()
+        lock.symlink_to("/dev/null")
+        answer = self.ask(daemon, "PING")
+        self.assertNotIn("start_backup", answer["abilities"])
+        self.assertEqual((answer["backup"], answer["analyzer"]["phase"]), ("unknown", "unknown"))
+        self.assertIn("backup.lock cannot be opened", answer["analyzer"]["detail"])
+        self.start(daemon)
+        self.assertNotIn("start-backup", self.units.asked)
+        with self.assertRaises(ExecutionError) as caught:
+            self.wait()                                                       # and no update either
+        self.assertEqual((caught.exception.classification, caught.exception.manual), ("HOLD_NOT_ESTABLISHED", False))
+        self.assertNotIn("changes_started", self.store.load(self.job)["milestones"])
+        lock.unlink()
+        self.assertIn("start_backup", self.ask(daemon, "PING")["abilities"])
+
+    def test_not_with_a_stale_recovery_payload(self):
+        daemon, life = self.daemon(), self.executor.lifecycle
+        life.identity, life.payload = (17, "7" * 64), life.state_root / "manifest.json"
+        life.payload.write_text('{"active": {"generation": 16, "descriptor_sha256": "%s"}}' % ("6" * 64))
+        life.hold(job_id=self.job, installed=OLD, target=NEW)
+        self.executor._installed_facts = lambda: (NEW, True)
+        self.assertEqual(self.executor.settle_held_work()["phase"], "attention")
+        self.assertEqual(self.start(daemon), "BACKUP_NEEDS_PAYLOAD")
+        self.assertTrue(self.ask(daemon, "PING")["analyzer"]["waits_for_payload"])
+        daemon._follow_payload()
+        self.assertEqual(self.units.states[TIMER]["ActiveState"], "inactive")
+        life.payload.write_text('{"active": {"generation": 17, "descriptor_sha256": "%s"}}' % ("7" * 64))
+        daemon._follow_payload()                                              # not before a minute has passed
+        self.assertEqual(self.units.states[TIMER]["ActiveState"], "inactive")
+        self.assertEqual(self.start(daemon), "BACKUP_STARTED")
+        self.assertEqual((self.units.states[TIMER]["ActiveState"], life.status()["phase"]), ("active", "resumed"))
+
+    def test_the_updater_notices_the_new_payload_by_itself(self):
+        daemon, life = self.daemon(), self.executor.lifecycle
+        with mock.patch.object(life, "payload_has_come", return_value=True), mock.patch.object(daemon, "_recheck_held_work") as recheck:
+            daemon._follow_payload()
+            for thread in threading.enumerate():
+                if thread.name == "recovery-payload":
+                    thread.join(5)
+            daemon._follow_payload()
+        recheck.assert_called_once_with()
+
     def test_the_action_carries_nothing(self):
         with self.assertRaises(ProtocolError):
             self.ask(self.daemon(), "START_BACKUP", service="x.service")
@@ -214,6 +260,8 @@ class PageTests(TestCase):
         self.assertIn(ready, self.page(phase="attention"))
         for page in (self.page(backup="running"), self.page(backup="unknown"), self.page(phase="held")):
             self.assertIn(disabled, page)
+        with mock.patch.object(presentation, "recovery_payload_notice", return_value={"payload_generation": 16, "installed_generation": 17}):
+            self.assertIn(disabled, self.page(phase="attention"))
         for page in (self.page(backup="unavailable"), self.page(abilities=ABLE)):
             self.assertNotIn("uc-backup", page)
         self.client.force_login(self.staff)

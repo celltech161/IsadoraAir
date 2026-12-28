@@ -9,6 +9,7 @@ import socket
 import stat
 import struct
 import threading
+import time
 import uuid
 
 from . import BOOTSTRAP_PROTOCOL_VERSION, PROTOCOL_VERSION, RUNTIME_VERSION, SUPPORTED_WIRE_PROTOCOLS
@@ -25,6 +26,7 @@ from .security import assert_root_protected_parents
 
 #: What this runtime can do beyond the oldest one a page may meet. The page offers nothing that is not listed.
 ABILITIES = ("analyzer_hold", "cancel_update", "recheck_analyzer_hold", "timings", "start_backup")
+PAYLOAD_LOOK_SECONDS = 60
 
 
 class DaemonError(RuntimeError):
@@ -117,6 +119,7 @@ class UpdaterDaemon:
         self._maintenance_id: str | None = None
         self._stop = threading.Event()
         self._socket: socket.socket | None = None
+        self._next_payload_look = 0.0
 
     def _read_request(self, connection: socket.socket) -> bytes:
         data = bytearray()
@@ -234,6 +237,10 @@ class UpdaterDaemon:
         with self._start_lock:
             if any(state.get("state") in {"accepted", "running"} for state in self.store.list_states()):
                 return "UPDATE_ACTIVE", "an update is running"
+            if self.executor.lifecycle.payload_is_stale():
+                return "BACKUP_NEEDS_PAYLOAD", "the recovery payload is of another updater generation"
+            if self.executor.lifecycle.payload_has_come():
+                self.executor.settle_held_work()         # the scheduled backup may begin here by itself
             if self.executor.lifecycle.status()["phase"] not in {"none", "resumed", "attention"}:
                 return "BACKUP_HELD", "backups are held until the last update is resolved"
             state = self.executor.systemd.unit_state(BACKUP.service)
@@ -243,6 +250,13 @@ class UpdaterDaemon:
                 return "BACKUP_ALREADY_RUNNING", "a backup is already running"
             self.executor.systemd.start_backup()
         return "BACKUP_STARTED", "the backup was started"
+
+    def _background_work(self) -> dict:
+        trouble, analyzer = self.executor.lifecycle.lock_trouble(), self.executor.lifecycle.status()
+        if trouble:
+            analyzer = {**analyzer, "phase": "unknown", "detail": f"{trouble} {analyzer['detail']}".strip()}
+        return {"abilities": [name for name in ABILITIES if not trouble or name != "start_backup"], "analyzer": analyzer,
+                "backup": "unknown" if trouble else self._backup_state()}
 
     def _backup_state(self) -> str:
         try:
@@ -267,10 +281,6 @@ class UpdaterDaemon:
                 if code != "ANALYZER_HELD" or "could not be read" not in detail:
                     return
 
-        try:
-            self.executor.lifecycle.make_locks()
-        except OSError:
-            pass                                         # made again before anything is held
         if self.executor.lifecycle.status()["phase"] not in {"none", "resumed"}:
             threading.Thread(target=work, daemon=True, name="held-work").start()
 
@@ -354,10 +364,7 @@ class UpdaterDaemon:
 
     def _dispatch(self, request):
         if request.action == "PING":
-            newer = {} if request.protocol_version == 3 else {
-                "abilities": list(ABILITIES), "analyzer": self.executor.lifecycle.status(),
-                "backup": self._backup_state(),
-            }
+            newer = {} if request.protocol_version == 3 else self._background_work()
             return {
                 **newer,
                 "ok": True,
@@ -562,12 +569,23 @@ class UpdaterDaemon:
         if active:
             self._ensure_worker(active[0]["job_id"])
 
+    def _follow_payload(self) -> None:
+        """Backups that wait for the recovery payload go on once it is there, without anybody asking."""
+        if time.monotonic() < self._next_payload_look:
+            return
+        self._next_payload_look = time.monotonic() + PAYLOAD_LOOK_SECONDS
+        if self.executor.lifecycle.payload_has_come():
+            threading.Thread(target=self._recheck_held_work, daemon=True, name="recovery-payload").start()
+
     def serve_forever(self):
         self._socket = self._prepare_socket()
+        # Before any request is answered or any job goes on. What cannot be made keeps updates and backups from starting.
+        self.executor.lifecycle.lock_trouble()
         self.recover_jobs()
         self.report_candidate_readiness()
         self._settle_left_over_hold()
         while not self._stop.is_set():
+            self._follow_payload()
             try:
                 connection, _address = self._socket.accept()
             except socket.timeout:
