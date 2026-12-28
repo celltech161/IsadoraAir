@@ -103,6 +103,31 @@ def _assert_descriptor_identity(*, expected_slot: str, expected_descriptor_sha25
         )
 
 
+def _settle_on_disk(*, expected_slot: str) -> None:
+    """Every file of this slot reaches the disk before this process may accept.
+
+    The runtime that staged it (generation 16 among them) does not sync what it writes, while the supervisor's record that
+    this slot is the active one is durable at once. A power cut in the seconds after the handoff then left a station whose
+    active updater consisted of empty files. The supervisor makes that record only when this process has confirmed itself,
+    so syncing here, first of all, closes the gap whoever wrote the files. An error ends the process: the supervisor then
+    keeps the runtime that was active before."""
+    def sync(path: Path) -> None:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    staging = _ENTRY_ROOT.parent / ".staging"
+    for root in (_ENTRY_ROOT, staging / f"attestations-{expected_slot}"):       # the signatures: the recovery payload needs them
+        for folder, _folders, files in os.walk(root, topdown=False):
+            for name in sorted(files):
+                sync(Path(folder, name))
+            sync(Path(folder))
+    for path in (staging / f"descriptor-{expected_slot}.json", staging, _ENTRY_ROOT.parent):
+        sync(path)
+
+
 def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--config", default="/etc/isadoraair/station.json")
@@ -153,6 +178,7 @@ def main() -> int:
             expected_slot=arguments.expected_slot,
             expected_descriptor_sha256=arguments.expected_descriptor_sha256,
         )
+        _settle_on_disk(expected_slot=arguments.expected_slot)
     # Import privileged implementation only after the installation path and
     # every package file have been proven root-owned and application-unwritable.
     from isadoraair_updater.config import load_config

@@ -1,9 +1,12 @@
 """What generation 17 may change and what it may not."""
+import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
+from unittest import mock
 
 from django.test import SimpleTestCase
 
@@ -73,3 +76,54 @@ class CompatibilityTests(SimpleTestCase):
         for work in analyzer.HELD_WORK:
             for unit in work.units:
                 self.assertTrue((ROOT / "deploy" / unit).is_file(), unit)
+
+
+class SlotOnDiskTests(SimpleTestCase):
+    """Found by the rehearsal: a power cut soon after the handoff left the active slot full of empty files, because the
+    runtime that stages a slot does not sync it, while the record that makes it the active one is durable at once."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("updaterd_of_generation17", ROOT / "deploy/updater_runtime/updaterd.py")
+        self.updaterd = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.updaterd)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.slots = Path(folder.name) / "slots"
+        self.slot = self.slots / "B"
+        for name in ("updaterd.py", "protected-policy.json", "isadoraair_updater/analyzer.py", "isadoraair_updater/daemon.py", "protected_bootstrap/trust.py"):
+            (self.slot / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.slot / name).write_text("x")
+        (self.slots / ".staging/attestations-B").mkdir(parents=True)
+        (self.slots / ".staging/attestations-B/00-primary.json").write_text("{}")
+        (self.slots / ".staging/descriptor-B.json").write_text("{}")
+        self.synced = []
+        for patch in (mock.patch.object(self.updaterd, "_ENTRY_ROOT", self.slot),
+                      mock.patch.object(self.updaterd.os, "fsync", lambda fd: self.synced.append(Path(os.readlink(f"/proc/self/fd/{fd}"))))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_every_file_and_folder_and_files_first(self):
+        self.updaterd._settle_on_disk(expected_slot="B")
+        every = {self.slot, *self.slot.rglob("*")}
+        staging = self.slots / ".staging"
+        self.assertLessEqual(every | {self.slots, staging, *staging.rglob("*")}, set(self.synced))
+        for path in every - {self.slot}:
+            self.assertLess(self.synced.index(path), self.synced.index(path.parent), path)
+
+    def test_a_slot_that_cannot_be_synced_or_holds_a_link_ends_the_process(self):
+        with mock.patch.object(self.updaterd.os, "fsync", side_effect=OSError("no")), self.assertRaises(OSError):
+            self.updaterd._settle_on_disk(expected_slot="B")
+        (self.slot / "link.py").symlink_to("/etc/hostname")
+        with self.assertRaises(OSError):
+            self.updaterd._settle_on_disk(expected_slot="B")
+
+    def test_it_comes_before_anything_that_could_accept(self):
+        """main() syncs before it even imports the package that talks to the supervisor."""
+        class Reached(Exception):
+            pass
+        arguments = ["--expected-slot", "B", "--expected-generation", "17", "--expected-descriptor-sha256", "0" * 64]
+        with mock.patch.object(self.updaterd.sys, "argv", ["updaterd.py", *arguments]), mock.patch.object(self.updaterd.os, "geteuid", return_value=0), \
+                mock.patch.object(self.updaterd, "_assert_protected_install"), mock.patch.object(self.updaterd, "_assert_descriptor_identity"), \
+                mock.patch.object(self.updaterd, "_settle_on_disk", side_effect=Reached), \
+                mock.patch.object(self.updaterd, "Path", side_effect=AssertionError("went on")), self.assertRaises(Reached):
+            self.updaterd.main()
