@@ -348,7 +348,7 @@ def recheck_analyzer_hold(request):
         return redirect("updatecenter:dashboard")
     code = record.get("result_code")
     if code in {"ANALYZER_RESUMED", "ANALYZER_NONE"}:
-        messages.success(request, "The background analyzer is no longer held.")
+        messages.success(request, "Background work is no longer held.")
     elif record["state"] in {"accepted", "running"}:
         messages.info(request, "The check is running. Reload this page in a moment.")
     else:
@@ -361,6 +361,8 @@ BACKUP_ANSWERS = {
     "BACKUP_ALREADY_RUNNING": (messages.info, "A backup is already running. Nothing was started."),
     "UPDATE_ACTIVE": (messages.warning, "An update is running, so no backup was started."),
     "BACKUP_HELD": (messages.warning, "Backups are held until the last update is resolved. Nothing was started."),
+    "BACKUP_NEEDS_PAYLOAD": (messages.warning, "The recovery payload has to be refreshed first (see the notice on this page). "
+                                               "Nothing was started."),
     "BACKUP_UNAVAILABLE": (messages.error, "This station has no backup service."),
 }
 

@@ -50,12 +50,14 @@ def describe(job, root_job=None, analyzer_now=None) -> dict:
     if job.state == UpdateJobState.SUCCEEDED:
         status, tone = job.get_state_display(), "good"
         unresolved = analyzer.get("phase") in UNRESOLVED or (not root and job.progress_detail.startswith(NEEDS_ATTENTION))
-        now = _dict(analyzer_now).get("phase")
-        if unresolved and now in {"none", "resumed"}:
+        now = _dict(analyzer_now)
+        if unresolved and now.get("phase") in {"none", "resumed"}:
             detail = "Background work needed attention after this update and has been restored since."
+        elif unresolved and now.get("job_id") not in {None, str(job.id)}:
+            detail = "Background work needed attention after this update. A later update has taken over from there."
         elif unresolved:
             status, tone = NEEDS_ATTENTION, "warning"
-            detail = ("The release is installed. Background work was not fully restored. " + str(analyzer.get("detail") or "")).strip()
+            detail = ("The release is installed. Background work is not fully back. " + str(analyzer.get("detail") or "")).strip()
         elif analyzer.get("detail"):
             detail = str(analyzer["detail"])
     elif job.state in UpdateJobState.TERMINAL:
@@ -99,9 +101,10 @@ def held_notice(readiness: dict, active_job) -> dict | None:
         return None
     attention = analyzer["phase"] == "attention"
     return {
-        "title": "Analyzer needs attention" if attention else "Analyzer Held",
+        "title": "Backups wait for the recovery payload" if analyzer.get("waits_for_payload") else
+                 "Background work needs attention" if attention else "Analyzer Held",
         "detail": str(analyzer.get("detail") or "An update was interrupted, and what it left is still being checked.")[:500],
-        "consequence": ("New audio may not be analyzed until this is resolved." if attention else
+        "consequence": ("The installed release and the database are fine. This is about the units named here only." if attention else
                         "New audio is not analyzed while the hold is in place. It is released only when the installed "
                         "release and the database are known to agree."
                         + (" Backups wait as well." if "start_backup" in readiness.get("abilities", ()) else "")),
@@ -132,7 +135,8 @@ def backup_status(readiness: dict, active_job) -> dict | None:
         return None
     result = {"state": {"running": "Running", "idle": "Idle"}.get(state, "Unknown"), "problem": "",
               "can_start": state == "idle" and active_job is None
-              and _dict(readiness.get("analyzer")).get("phase") in {"none", "resumed", "attention"}}
+              and _dict(readiness.get("analyzer")).get("phase") in {"none", "resumed", "attention"}
+              and recovery_payload_notice() is None}
     for name, read in (("attempt", backup_assurance.read_last_attempt), ("success", backup_assurance.read_last_success),
                        ("check", backup_assurance.read_roundtrip_last_success),
                        ("check_attempt", backup_assurance.read_roundtrip_last_attempt)):

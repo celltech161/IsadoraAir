@@ -157,6 +157,18 @@ class DescribeTests(SimpleTestCase):
         facts = root(analyzer={"phase": "attention", "detail": "y"})
         self.assertEqual(presentation.describe(item, facts, {"phase": "resumed"})["status"], "Succeeded")
         self.assertEqual(presentation.describe(item, None, None)["status"], "Needs Attention")
+        now = {"phase": "attention", "job_id": str(item.id)}
+        self.assertEqual(presentation.describe(item, facts, now)["status"], "Needs Attention")
+        for phase in ("attention", "held"):                                   # the state of another, later update
+            shown = presentation.describe(item, facts, {"phase": phase, "job_id": "another"})
+            self.assertEqual((shown["status"], "later update" in shown["detail"]), ("Succeeded", True))
+
+    def test_notices_tell_a_hold_from_a_debt(self):
+        for phase, more, title, words in (("held", {}, "Analyzer Held", "known to agree"),
+                                          ("attention", {}, "Background work needs attention", "are fine"),
+                                          ("attention", {"waits_for_payload": True}, "Backups wait for the recovery payload", "are fine")):
+            notice = presentation.held_notice({"analyzer": {"phase": phase, "detail": "d", **more}}, None)
+            self.assertEqual((notice["title"], words in notice["consequence"]), (title, True))
 
     def test_an_older_updater_changes_nothing(self):
         for state in (UpdateJobState.RUNNING, UpdateJobState.SUCCEEDED, UpdateJobState.FAILED):
