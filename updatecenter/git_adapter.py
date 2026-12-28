@@ -153,7 +153,7 @@ def run_git(args, cwd: Path, timeout: float = GIT_TIMEOUT_SECONDS) -> GitResult:
     # r0157 page fence (isadoraair/web_release.py) watches, so the Update
     # Center would reject its own rendered page (R0157-07).
     returncode, stdout_bytes = _run_git_argv(
-        ["git", "--no-optional-locks", "-C", str(cwd), *ON_DISK, *args], timeout,
+        ["git", "--no-optional-locks", "-C", str(cwd), *(ON_DISK if subcommand == "fetch" else ()), *args], timeout,
     )
     if returncode is None:
         return GitResult(ok=False, stdout="", returncode=None)
