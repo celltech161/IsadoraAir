@@ -13,6 +13,7 @@ grafts, which could show another ancestry, are switched off for every trusted qu
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 
 from .process import ProcessResult
@@ -26,6 +27,11 @@ SHA = re.compile(r"[0-9a-f]{40}")
 FILE_MODES = frozenset({b"100644", b"100755"})
 #: Whatever a repository carries to rewrite its own ancestry, except the objects themselves.
 PLAIN_HISTORY = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": "/dev/null"}
+
+
+#: Git syncs a pack and a reference, but not the single objects of a small fetch. After a power cut the references then name
+#: empty files, and every later fetch into that store fails.
+ON_DISK = ("-c", "core.fsync=all")
 
 
 def object_id(kind: str, content: bytes) -> str:
@@ -61,11 +67,23 @@ class SinglePassRepository(TrustedRepository):
 
     def _git(self, args: list[str], *, timeout: float, limit: int) -> ProcessResult:
         return self.runner.run(
-            [GIT, f"--git-dir={self.path}", "-c", "core.hooksPath=/dev/null", "-c", "core.commitGraph=false", *args],
+            [GIT, f"--git-dir={self.path}", "-c", "core.hooksPath=/dev/null", "-c", "core.commitGraph=false", *ON_DISK, *args],
             timeout=timeout, env=PLAIN_HISTORY, output_limit=limit)
 
     def _run(self, args: list[str], timeout: float = 30) -> ProcessResult:
         return self._git(args, timeout=timeout, limit=1024 * 1024)
+
+    def fetch(self) -> str:
+        """As before; afterwards the store is on the disk, also what an older runtime fetched into it."""
+        tip = super().fetch()
+        for folder, _folders, files in os.walk(self.path / "objects", topdown=False):
+            for path in (*(os.path.join(folder, name) for name in files), folder):
+                fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+        return tip
 
     # ---- reading ahead; load_chain() asks for this list first
 

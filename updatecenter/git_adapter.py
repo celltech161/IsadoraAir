@@ -125,6 +125,11 @@ def _run_git_argv(argv: list[str], timeout: float) -> tuple[int | None, bytes]:
     return process.returncode, bytes(collector.data)
 
 
+#: A small fetch otherwise leaves its objects unsynced behind references that are. After a power cut this checkout could then
+#: neither fetch nor be repaired from its own objects.
+ON_DISK = ("-c", "core.fsync=all")
+
+
 def run_git(args, cwd: Path, timeout: float = GIT_TIMEOUT_SECONDS) -> GitResult:
     """The one subprocess entry point in this module. `args` must be a
     list of plain strings (never a single string, never shell-joined);
@@ -148,7 +153,7 @@ def run_git(args, cwd: Path, timeout: float = GIT_TIMEOUT_SECONDS) -> GitResult:
     # r0157 page fence (isadoraair/web_release.py) watches, so the Update
     # Center would reject its own rendered page (R0157-07).
     returncode, stdout_bytes = _run_git_argv(
-        ["git", "--no-optional-locks", "-C", str(cwd), *args], timeout,
+        ["git", "--no-optional-locks", "-C", str(cwd), *ON_DISK, *args], timeout,
     )
     if returncode is None:
         return GitResult(ok=False, stdout="", returncode=None)

@@ -356,6 +356,28 @@ class OutputNotUnderstoodTests(_History):
             with self.subTest(raw), self.assertRaises(release.ReleaseError):
                 parse_tree(raw)
 
+    def test_a_fetched_store_is_on_the_disk(self):
+        """Found by the rehearsal: after a power cut the references named empty objects, and no update could be fetched again."""
+        calls = []
+
+        class Runner(CommandRunner):
+            def run(self, argv, **kwargs):
+                calls.append(argv)
+                return super().run(argv, **kwargs)
+        self.put(1)
+        store = Path(self.repo).parent / "trusted.git"
+        repository = SinglePassRepository(store, str(self.repo), "main", Runner())
+        synced = []
+        with mock.patch.object(release, "assert_root_protected_parents"), mock.patch.object(release, "assert_root_protected"), \
+                mock.patch("isadoraair_updater.chain.os.fsync", lambda fd: synced.append(os.readlink(f"/proc/self/fd/{fd}"))):
+            tip = repository.fetch()
+        self.assertEqual(tip, self.git("rev-parse", "main"))
+        objects = store / "objects"
+        self.assertTrue([path for path in objects.glob("??/*")])                             # a small fetch: single objects
+        self.assertEqual(set(synced), {str(objects), *(str(path) for path in objects.rglob("*"))})
+        for argv in [argv for argv in calls if "init" not in argv]:
+            self.assertIn("core.fsync=all", argv)
+
     def test_the_updater_uses_it(self):
         from isadoraair_updater import executor
         self.assertIs(executor.SinglePassRepository, SinglePassRepository)

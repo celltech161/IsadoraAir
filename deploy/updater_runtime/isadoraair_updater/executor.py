@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from . import HANDOFF_WIRE_PROTOCOL
 from .analyzer import ANALYZER, WAIT_LIMIT_SECONDS, WORKER_LOCK, Lifecycle, LifecycleError
 from .approvals import ApprovalError, ApprovalStore, approval_identity
-from .chain import SinglePassRepository
+from .chain import ON_DISK, SinglePassRepository
 from .checkpoint import CheckpointError, create_checkpoint, verify_checkpoint
 from .config import StationConfig
 from .jobs import MILESTONE_WAITING, Cancelled, JobError, JobStore
@@ -685,7 +685,7 @@ class Executor:
     def _app_git(self, args: list[str], *, timeout: float = 60) -> ProcessResult:
         return self.runner.run_as_user(
             self.config.application_user,
-            [GIT, "-C", str(self.config.application_root), "-c", "core.hooksPath=/dev/null", *args],
+            [GIT, "-C", str(self.config.application_root), "-c", "core.hooksPath=/dev/null", *ON_DISK, *args],
             timeout=timeout,
         )
 

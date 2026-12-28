@@ -1,6 +1,7 @@
 """Read-only git adapter tests -- real throwaway git repos, no mocking
 of subprocess itself (proves actual git behavior, not an assumption
 about it). [P0] 1.1 Phase A."""
+from pathlib import Path
 import subprocess
 from unittest import mock
 
@@ -124,6 +125,13 @@ class FetchTests(SimpleTestCase):
     def test_fetch_succeeds_against_real_origin(self):
         with FakeRepo() as repo:
             self.assertTrue(ga.fetch_remote(repo.work))
+
+    def test_what_a_fetch_brings_is_synced(self):
+        """Otherwise a power cut leaves references that name empty objects, in the checkout that the update needs."""
+        with mock.patch.object(ga, "_run_git_argv", return_value=(0, b"")) as run:
+            self.assertTrue(ga.fetch_remote(Path("/x")))
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[argv.index("fetch") - 2:argv.index("fetch")], ["-c", "core.fsync=all"])
 
     def test_fetch_does_not_touch_working_tree(self):
         with FakeRepo() as repo:
