@@ -291,6 +291,28 @@ class PageTests(TestCase):
         (self.folder / "last-success.json").write_text("{")
         self.assertIn("A backup record cannot be read.", self.page())
 
+    def test_the_panels_own_address(self):
+        url = reverse("updatecenter:backup-status")
+
+        def ask(backup="idle", **more):
+            readiness = {**READY_BACKEND, "abilities": (*ABLE, "start_backup"), "analyzer": {"phase": "none"}, "backup": backup, **more}
+            with mock.patch.object(uc_views, "_backend_readiness", return_value=readiness):
+                return self.client.get(url).json()
+        self.backed_up()
+        running, idle = ask("running"), ask()
+        self.assertEqual((running["running"], running["can_start"], idle["running"], idle["can_start"]), (True, False, False, True))
+        self.assertIn("Running", running["html"])
+        self.assertIn("isadoraair-backup-1.tar.gz", idle["html"])
+        self.assertIn(idle["html"].strip()[:60], self.page())                 # the same rows as the page itself
+        self.assertFalse(ask(analyzer={"phase": "attention", "waits_for_payload": True})["can_start"])
+        self.assertEqual(ask(abilities=()), {"running": False, "can_start": False, "html": None})
+        self.assertEqual(self.client.post(url).status_code, 405)
+        self.client.force_login(self.staff)
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.client.logout()
+        self.assertNotEqual(self.client.get(url).status_code, 200)
+        self.updater.start_backup.assert_not_called()
+
     def test_the_button(self):
         ready, disabled = 'type="submit">Run Backup Now', 'type="submit" disabled>Run Backup Now'
         self.assertIn(ready, self.page())

@@ -392,14 +392,9 @@
   {% endif %}
 
   {% if backup %}
-  <section class="uc-panel" id="uc-backup">
+  <section class="uc-panel" id="uc-backup" data-status-url="{% url 'updatecenter:backup-status' %}" data-running="{{ backup.running|yesno:'1,' }}">
     <h2>Backup</h2>
-    <div class="uc-row"><span class="k">Now</span><span class="v">{{ backup.state }}</span></div>
-    <div class="uc-row"><span class="k">Last successful backup</span><span class="v">{% if backup.success %}{{ backup.success.when|date:"Y-m-d H:i" }} · {{ backup.success.archive_bytes|filesizeformat }}{% else %}None recorded{% endif %}</span></div>
-    <div class="uc-row"><span class="k">Offsite copy</span><span class="v">{% if backup.success %}Uploaded — {{ backup.success.remote_filename }}{% else %}None recorded{% endif %}</span></div>
-    <div class="uc-row"><span class="k">Archive verified independently</span><span class="v">{% if not backup.check %}Not yet{% else %}{{ backup.check.when|date:"Y-m-d H:i" }}{% if backup.checked_is_latest %} (the latest backup){% else %} (an earlier backup: {{ backup.check.remote_filename }}){% endif %}{% endif %}{% if backup.check_attempt.outcome == "failed" %} — <span class="uc-danger">the last check failed ({{ backup.check_attempt.when|date:"Y-m-d H:i" }})</span>{% endif %}</span></div>
-    {% if backup.attempt %}<div class="uc-row"><span class="k">Last attempt</span><span class="v {% if backup.attempt.outcome == 'failed' or backup.attempt.outcome == 'interrupted' %}uc-danger{% endif %}">{{ backup.attempt.when|date:"Y-m-d H:i" }} · {{ backup.attempt.outcome }}{% if backup.attempt.outcome != "success" %} at {{ backup.attempt.stage }}{% endif %}</span></div>{% endif %}
-    {% if backup.problem %}<p class="uc-alert">{{ backup.problem }}</p>{% endif %}
+    <div id="uc-backup-rows" aria-live="polite">{% include "updatecenter/_backup_rows.html" %}</div>
     {% if request.user.is_superuser %}
     <form class="uc-actions" method="post" action="{% url 'updatecenter:start-backup' %}">
       {% csrf_token %}
@@ -408,6 +403,31 @@
     </form>
     {% endif %}
   </section>
+  <script>
+  (() => {
+    // Keeps this panel true while the page is open: every few seconds while a backup runs, else twice a minute (the nightly
+    // one starts by itself). Only the facts and the button change; nothing else on the page is touched.
+    const panel = document.getElementById('uc-backup'), rows = document.getElementById('uc-backup-rows');
+    const button = panel.querySelector('button[type=submit]');
+    let running = !!panel.dataset.running, timer = null, shown = null;
+    const next = () => { clearTimeout(timer); timer = setTimeout(poll, running ? 4000 : 30000); };
+    async function poll() {
+      if (document.hidden) return next();
+      try {
+        const response = await fetch(panel.dataset.statusUrl, {headers: {'Accept': 'application/json'}});
+        if (!response.ok || response.redirected) throw new Error();
+        const data = await response.json();
+        if (data.html === null) return next();             // the updater does not answer: what is shown stays
+        running = data.running;
+        if (shown !== data.html) rows.innerHTML = shown = data.html;
+        if (button) button.disabled = !data.can_start;
+      } catch (_error) { /* restarting, or signed out: what is shown stays, and it is asked again */ }
+      next();
+    }
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) { clearTimeout(timer); poll(); } });
+    next();
+  })();
+  </script>
   {% endif %}
 
   <details class="uc-details">

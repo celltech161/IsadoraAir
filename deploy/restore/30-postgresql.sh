@@ -113,6 +113,49 @@ _stage30_verify_durable_output() {
   fi
 }
 
+# settle_inherited_update_job -- the dump can hold an update job that still
+# owns the Update Center's one active lock: it ended, but nobody opened the
+# page between the update and the backup, or the backup was made while it
+# ran. Its updater was the source machine's. This one never had it, so
+# nothing would ever end it and every later update would be refused.
+#
+# Only this row is touched, and only here: straight after this stage loaded
+# it from an archive, or adopted a database that an earlier run had loaded. It ends as "interrupted" with the reason; what it said
+# before is kept in that reason, and every other field stays. A job this
+# machine's updater has a record of (a restore in place) is left alone: the
+# page asks that updater and ends it by itself. Nothing of the updater's own
+# is read beyond that file's existence, and nothing of it is changed.
+# Running it again finds nothing to do.
+settle_inherited_update_job() {
+  local db=(psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$RESTORE_DB_NAME" -v ON_ERROR_STOP=1 -qtA)
+  local job records="/var/lib/isadoraair-updater/jobs"
+  if [ "$("${db[@]}" -c "SELECT to_regclass('public.updatecenter_updatejob') IS NOT NULL")" != "t" ]; then
+    log_info "Update jobs: this release has no Update Center table -- nothing to do."
+    return 0
+  fi
+  job=$("${db[@]}" -c "SELECT id FROM updatecenter_updatejob WHERE active_lock = 1")
+  if [ -z "$job" ]; then
+    log_info "Update jobs: the archive lists none as running."
+    return 0
+  fi
+  if [ -z "$RESTORE_STAGING_ROOT" ] && sudo test -e "$records/$job.json"; then
+    log_warn "Update job $job is listed as running and this machine's own updater has a record of it -- left alone. The Update Center reads its outcome from the updater."
+    return 0
+  fi
+  log_apply "ending update job $job, which came with the archive as still running"
+  "${db[@]}" -v job="$job" <<'SQL'
+UPDATE updatecenter_updatejob
+   SET failure_detail = left('This entry came with a restored backup, which listed the update as "' || state
+         || '" at step "' || current_step || '". It ran on the machine the backup was made on; the updater of this '
+         || 'machine never had it. The installed release and the database are what the backup contained.'
+         || CASE WHEN failure_detail = '' THEN '' ELSE ' Recorded before: ' || failure_detail END, 10000),
+       state = 'interrupted', failure_classification = 'RESTORED_FROM_ARCHIVE',
+       finished_at = coalesce(finished_at, now()), active_lock = NULL
+ WHERE id = :'job'::uuid AND active_lock = 1;
+SQL
+  log_info "Update job $job: ended as interrupted (RESTORED_FROM_ARCHIVE). New updates are not blocked by it."
+}
+
 OPERATION="verifying a database restored earlier"
 if [ "$RESTORE_RESUME" -eq 1 ] && [ "$RESTORE_MODE" = "apply" ]; then
   STAGE_STATE=$(restore_ledger_stage_state "30-postgresql") || exit 1
@@ -135,6 +178,7 @@ if [ "$RESTORE_RESUME" -eq 1 ] && [ "$RESTORE_MODE" = "apply" ]; then
       exit 1
     fi
     log_info "30-postgresql: adoption verification PASS -- $STAGE30_TABLE_COUNT table(s), django_migrations present. Adopting -- recording this stage complete without re-running pg_restore."
+    settle_inherited_update_job
     restore_ledger_record "30-postgresql" --detail '{"adopted":true}'
     log_info "30-postgresql: PASS (adopted)"
     exit 0
@@ -222,49 +266,6 @@ SQL
 create_postgresql_role_with_password() {
   sudo -u postgres createuser -p "$DB_PORT" --no-password "$DB_USER"
   set_postgresql_role_password
-}
-
-# settle_inherited_update_job -- the dump can hold an update job that still
-# owns the Update Center's one active lock: it ended, but nobody opened the
-# page between the update and the backup, or the backup was made while it
-# ran. Its updater was the source machine's. This one never had it, so
-# nothing would ever end it and every later update would be refused.
-#
-# Only this row is touched, and only here: straight after this stage loaded
-# it from an archive. It ends as "interrupted" with the reason; what it said
-# before is kept in that reason, and every other field stays. A job this
-# machine's updater has a record of (a restore in place) is left alone: the
-# page asks that updater and ends it by itself. Nothing of the updater's own
-# is read beyond that file's existence, and nothing of it is changed.
-# Running it again finds nothing to do.
-settle_inherited_update_job() {
-  local db=(psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$RESTORE_DB_NAME" -v ON_ERROR_STOP=1 -qtA)
-  local job records="/var/lib/isadoraair-updater/jobs"
-  if [ "$("${db[@]}" -c "SELECT to_regclass('public.updatecenter_updatejob') IS NOT NULL")" != "t" ]; then
-    log_info "Update jobs: this release has no Update Center table -- nothing to do."
-    return 0
-  fi
-  job=$("${db[@]}" -c "SELECT id FROM updatecenter_updatejob WHERE active_lock = 1")
-  if [ -z "$job" ]; then
-    log_info "Update jobs: the archive lists none as running."
-    return 0
-  fi
-  if [ -z "$RESTORE_STAGING_ROOT" ] && sudo test -e "$records/$job.json"; then
-    log_warn "Update job $job is listed as running and this machine's own updater has a record of it -- left alone. The Update Center reads its outcome from the updater."
-    return 0
-  fi
-  log_apply "ending update job $job, which came with the archive as still running"
-  "${db[@]}" -v job="$job" <<'SQL'
-UPDATE updatecenter_updatejob
-   SET failure_detail = left('This entry came with a restored backup, which listed the update as "' || state
-         || '" at step "' || current_step || '". It ran on the machine the backup was made on; the updater of this '
-         || 'machine never had it. The installed release and the database are what the backup contained.'
-         || CASE WHEN failure_detail = '' THEN '' ELSE ' Recorded before: ' || failure_detail END, 10000),
-       state = 'interrupted', failure_classification = 'RESTORED_FROM_ARCHIVE',
-       finished_at = coalesce(finished_at, now()), active_lock = NULL
- WHERE id = :'job'::uuid AND active_lock = 1;
-SQL
-  log_info "Update job $job: ended as interrupted (RESTORED_FROM_ARCHIVE). New updates are not blocked by it."
 }
 
 # ---- 1. Role + database existence (read-only; safe under --plan too, and

@@ -163,6 +163,24 @@ class DescribeTests(SimpleTestCase):
             shown = presentation.describe(item, facts, {"phase": phase, "job_id": "another"})
             self.assertEqual((shown["status"], "later update" in shown["detail"]), ("Succeeded", True))
 
+    def test_only_the_payload_is_outstanding(self):
+        item = job(UpdateJobState.SUCCEEDED)
+        waits = "Backups wait until the recovery payload is refreshed. At the last check it was of another generation."
+        facts = root(analyzer={"phase": "attention", "detail": waits})
+        now = {"phase": "attention", "job_id": str(item.id), "waits_for_payload": True, "detail": waits}
+        shown = presentation.describe(item, facts, now)
+        self.assertEqual((shown["status"], shown["tone"]), ("Succeeded, recovery payload refresh needed", "warning"))
+        self.assertIn(waits, shown["detail"])
+        for other in ({**now, "detail": "isadoraair-analyze.path did not start again. " + waits}, {**now, "waits_for_payload": False},
+                      {**now, "waits_for_payload": None}, None):         # anything else outstanding, or not known
+            self.assertEqual(presentation.describe(item, facts, other)["status"], "Needs Attention", other)
+        self.assertEqual(presentation.describe(item, facts, {**now, "phase": "resumed", "waits_for_payload": False})["status"], "Succeeded")
+        self.assertIn("Analyzer Held", presentation.describe(job(UpdateJobState.FAILED), root(analyzer={"phase": "held", "detail": waits}), now)["status"])
+
+    def test_a_job_ended_by_a_restore(self):
+        shown = presentation.describe(job(UpdateJobState.INTERRUPTED, failure_classification="RESTORED_FROM_ARCHIVE"))
+        self.assertEqual((shown["status"], shown["tone"]), ("Ended by a restore", "warning"))
+
     def test_notices_tell_a_hold_from_a_debt(self):
         for phase, more, title, words in (("held", {}, "Analyzer Held", "known to agree"),
                                           ("attention", {}, "Background work needs attention", "are fine"),

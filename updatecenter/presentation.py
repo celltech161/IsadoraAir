@@ -15,6 +15,7 @@ from isadoraair import backup_assurance
 from .models import UpdateJobState
 
 NEEDS_ATTENTION = "Needs Attention"
+PAYLOAD_NEEDED = "Succeeded, recovery payload refresh needed"
 STOPPED_STATUS = {"CANCELLED_BEFORE_CHANGES": "Cancelled before changes", "ANALYZER_BUSY": "Analyzer Busy",
                   "BACKUP_BUSY": "Backup Busy", "RESTORED_FROM_ARCHIVE": "Ended by a restore"}
 PHASE_TEXT = {
@@ -40,6 +41,14 @@ def _dict(value) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def only_payload(analyzer_now) -> bool:
+    """Backups wait for the recovery payload and nothing else is outstanding. A unit that did not come back is named first
+    in the updater's text ("... did not start again."); then, and whenever this is not certain, it stays Needs Attention."""
+    now = _dict(analyzer_now)
+    return (now.get("phase") == "attention" and now.get("waits_for_payload") is True
+            and "did not start again" not in str(now.get("detail") or ""))
+
+
 def describe(job, root_job=None, analyzer_now=None) -> dict:
     """Status line of one job. ``root_job``: the updater's own record; without it, what the audit row holds."""
     root = _dict(root_job)
@@ -55,6 +64,9 @@ def describe(job, root_job=None, analyzer_now=None) -> dict:
             detail = "Background work needed attention after this update and has been restored since."
         elif unresolved and now.get("job_id") not in {None, str(job.id)}:
             detail = "Background work needed attention after this update. A later update has taken over from there."
+        elif unresolved and only_payload(now):
+            status, tone = PAYLOAD_NEEDED, "warning"
+            detail = "The release is installed, and the analyzer is back. " + str(now.get("detail") or "")
         elif unresolved:
             status, tone = NEEDS_ATTENTION, "warning"
             detail = ("The release is installed. Background work is not fully back. " + str(analyzer.get("detail") or "")).strip()
@@ -134,7 +146,7 @@ def backup_status(readiness: dict, active_job) -> dict | None:
     state = readiness.get("backup")
     if "start_backup" not in readiness.get("abilities", ()) or state == "unavailable":
         return None
-    result = {"state": {"running": "Running", "idle": "Idle"}.get(state, "Unknown"), "problem": "",
+    result = {"state": {"running": "Running", "idle": "Idle"}.get(state, "Unknown"), "problem": "", "running": state == "running",
               "can_start": state == "idle" and active_job is None
               and _dict(readiness.get("analyzer")).get("phase") in {"none", "resumed", "attention"}
               and not _dict(readiness.get("analyzer")).get("waits_for_payload")

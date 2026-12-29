@@ -100,3 +100,19 @@ class UpdatePageBrowserTests(StaticLiveServerTestCase):
 
     def test_afterwards_on_a_phone(self):
         self._afterwards("phone")
+
+    def test_the_backup_panel_follows_a_backup_without_a_reload(self):
+        UpdateJob.objects.filter(pk=self.job.pk).update(state=UpdateJobState.SUCCEEDED, active_lock=None)
+        self.answer(root(), backup="running", state="succeeded")
+        page = self.open("desktop")
+        now, button = page.locator("#uc-backup .v").first, page.get_by_role("button", name="Run Backup Now")
+        self.assertEqual((now.inner_text(), button.is_enabled()), ("Running", False))
+        page.evaluate("window.kept = true")
+        self.ready.return_value = {**self.ready.return_value, "abilities": ()}         # the updater restarts: nothing changes
+        page.wait_for_timeout(4500)
+        self.assertEqual(now.inner_text(), "Running")
+        self.answer(root(), backup="idle", state="succeeded")
+        page.locator("#uc-backup .v", has_text="Idle").first.wait_for(timeout=10000)
+        page.wait_for_function("!document.querySelector('#uc-backup button').disabled")
+        self.assertTrue(page.evaluate("window.kept"))                                  # not by reloading the page
+        self.seen(page, "backup")

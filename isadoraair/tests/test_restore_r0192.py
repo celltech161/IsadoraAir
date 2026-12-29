@@ -162,6 +162,16 @@ class InheritedUpdateJobTests(Stage30):
         self.assertIn("PASS (resumed/verified)", output)
         self.assertEqual(self.rows("SELECT * FROM updatecenter_updatejob ORDER BY id"), before)
 
+    def test_an_adopted_database_is_settled_as_well(self):
+        archive = self.archive(JOBS + RUNNING)
+        self.assertEqual(self.stage30(archive, "")[0], 0)
+        shutil.rmtree(self.tmp / "ledger")               # as if restored before there was a ledger, or by an earlier release
+        self.rows(f"UPDATE updatecenter_updatejob SET state='running', active_lock=1, failure_detail='', finished_at=NULL WHERE id='{JOB}'")
+        code, output = self.stage30(archive, "", "--resume", "--adopt-pre-ledger")
+        self.assertEqual(code, 0, output)
+        self.assertIn("PASS (adopted)", output)
+        self.assertEqual(self.rows(f"SELECT state, active_lock IS NULL FROM updatecenter_updatejob WHERE id='{JOB}'"), "interrupted|t")
+
     def test_what_was_recorded_before_is_kept_in_the_reason(self):
         archive = self.archive(JOBS + RUNNING.replace("'', '', NULL", "'X', 'first reason', NULL"))
         self.assertEqual(self.stage30(archive, "")[0], 0)

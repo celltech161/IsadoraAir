@@ -2098,7 +2098,7 @@ prevents every change, and once changes have begun it is refused.
 |---|---|---|
 | Succeeded | installed; background work is back | nothing |
 | Needs Attention ("The release is installed. Background work is not fully back.") | installed, release and database are fine; a unit named there did not start again | look at that unit, start it, then *Recheck*. The note on the finished job then says that it has been restored since |
-| Backups wait for the recovery payload | installed; a new updater generation came with it | refresh the payload, see below. Backups then follow by themselves |
+| Succeeded, recovery payload refresh needed ("Backups wait for the recovery payload") | installed, and everything else is back; a new updater generation came with it | refresh the payload, see below. Backups then follow by themselves |
 | Analyzer Held | code and database may not belong together, or could not be read | resolve the update first; the next successful one releases the hold |
 | Cancelled before changes, Analyzer Busy, Backup Busy | nothing was changed | start it again when convenient |
 
@@ -2121,6 +2121,7 @@ under a hold. A running analyzer looks for the hold between two operations and h
 - During an update no backup starts. If the nightly time passes meanwhile, systemd runs **one** backup after the hold is released (`Persistent=true` in the timer). A station that has
   switched `Persistent` off loses that night's backup.
 - *Run Backup Now* starts the existing backup service and nothing else. It is refused during an update and while another backup runs. The nightly time does not change.
+- The **Backup** panel keeps itself up to date while the page is open: every few seconds while a backup runs, else twice a minute. Up to r0191 it did not; there, reload the page.
 - The page shows three different facts: the last backup that reached its destination, the last attempt, and the last archive that was fetched back and verified. An upload is not a verification.
 
 `isadoraair-backup-verify` only reads the remote archive and is not held.

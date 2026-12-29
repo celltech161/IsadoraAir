@@ -70,7 +70,7 @@ If backups still wait after five minutes although step 4 passed, press **Recheck
 
 ## 6. Back up and verify
 
-1. If no backup started by itself, press **Run Backup Now** on the Update Center page. Wait until the **Backup** panel shows *Idle* again.
+1. If no backup started by itself, press **Run Backup Now** on the Update Center page. Wait until the **Backup** panel shows *Idle* again. With r0191 the panel does not refresh itself: reload the page after about a minute.
 2. The backup succeeded. This must print `Result=success` and a time after step 5:
 
 ```bash

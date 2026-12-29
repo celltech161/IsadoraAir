@@ -487,18 +487,16 @@ obvious rather than pretending the whole restore is unattended:
 | Confirm sound hardware | A staging VM or spare host may not have the Topping D10s / studio card / Mixcast / transmitter path — see "Software-complete vs. audio-hardware-ready" below. |
 | Confirm transmitter/output path | Physical RF chain, entirely outside this repo's scope. |
 
-`30-postgresql.sh` reads `DB_HOST` and `DB_PORT` from the restored `.env`.
-If either line is missing, the stage ends without naming a reason: add the
-lines as `.env.example` has them, and repeat the stage.
+`30-postgresql.sh` reads `DB_HOST` and `DB_PORT` from the restored `.env`,
+as the application does: without a `DB_PORT` line it is 5432. The port is
+that of this machine's own cluster (`pg_lsclusters`), also for the commands
+the stage runs as `postgres`. If the stage fails, its last line names the
+operation it was in.
 
-`95-validate.sh` can report `GI namespace Gst`, `GstBase`, `GstSdp` and
-`GstWebRTC` as MISSING although they are installed: with PyGObject 3.56 the
-check looks for them without importing them. Test them directly before
-installing anything:
-
-```bash
-python3 -c "import gi; [gi.require_version(n, '1.0') for n in ('Gst', 'GstBase', 'GstSdp', 'GstWebRTC')]; from gi.repository import Gst, GstBase, GstSdp, GstWebRTC; print('ok')"
-```
+`95-validate.sh` imports `Gst`, `GstBase`, `GstSdp` and `GstWebRTC` with the
+application's own Python, as the engine does. One reported as MISSING cannot
+be used: install `gir1.2-gstreamer-1.0`, `gir1.2-gst-plugins-base-1.0` and
+`gir1.2-gst-plugins-bad-1.0` (stage 10 does).
 
 ## GitHub access
 
@@ -1142,9 +1140,16 @@ restored `.env`) before the first update. Without it the update stops with
 
 **An update that the archive still lists as running.** The archive's
 database can hold an update job that had ended, but that nobody had looked
-at in the Update Center before the backup. The restored updater does not
-know that job: the page says `job does not exist` and accepts no new
-update. On a restored machine only, with the updater answering, end it:
+at in the Update Center before the backup. Stage 30 ends such a job as
+soon as it has loaded the database: it becomes *Ended by a restore*
+(`RESTORED_FROM_ARCHIVE`), with what it said before kept in its reason, and
+no longer blocks new updates. It changes only the page's own record; what is
+installed is what `git log -1` in the checkout says. A job that this
+machine's own updater has a record of (a restore in place) is left alone,
+and the page reads its outcome from the updater. On a machine
+restored by a release before r0192 the page can still say `job does not
+exist` and accept no update. There, with the updater answering, end it by
+hand:
 
 ```bash
 cd /opt/isadoraair && sudo -u "$(stat -c %U manage.py)" venv/bin/python manage.py shell -c '
@@ -1165,9 +1170,6 @@ for job in UpdateJob.objects.filter(active_lock=1):
         print(job.id, "ended")
 '
 ```
-
-It changes only the page's own record. The installed release is what
-`git log -1` in the checkout says, not this entry.
 
 A restored machine has no recovery payload yet. Prepare one
 (`docs/RUNTIME_BACKUP_PAYLOAD.md`) before the first backup.

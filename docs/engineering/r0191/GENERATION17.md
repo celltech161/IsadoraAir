@@ -182,6 +182,6 @@ or that the reference `ORIG_HEAD` is broken, an interrupted git left that file b
 **If power was lost during the very first seconds of the update to r0191** (while r0190 and generation 16 fetch), a Git store can be left with empty objects. Nothing of the release has been changed then. The signs
 are "could not check for updates", or a job that ends with "trusted fetch failed" although the network is fine. From generation 17 on this no longer happens. The repair, with no update running:
 
-- The updater's own store: `sudo systemctl stop updater-bootstrapd`, rename `/var/lib/isadoraair-updater/trusted.git` to `trusted.git.damaged`, `sudo systemctl start updater-bootstrapd`. The next job makes a new store from
+- The updater's own store is the folder that `trusted_repository` names in `/etc/isadoraair/station.json`, on a normal installation `/var/lib/isadoraair-updater/repository.git`: `sudo systemctl stop updater-bootstrapd`, rename that folder to `repository.git.damaged`, `sudo systemctl start updater-bootstrapd`. The next job makes a new store from
   the canonical repository and verifies the whole chain again. Nothing trusted is kept only in the old one. Delete the renamed folder once an update has succeeded.
 - The application folder, as the application user: `find .git/objects -type f -size 0 -delete`, `rm -f .git/refs/remotes/origin/main`, `git fetch origin`, then `git fsck` (dangling objects are harmless).

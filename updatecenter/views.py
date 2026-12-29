@@ -5,6 +5,7 @@ from pathlib import Path
 from django.contrib import messages
 from django.db import IntegrityError, transaction
 from django.http import HttpResponseForbidden, JsonResponse
+from django.template.loader import render_to_string
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_http_methods
@@ -357,7 +358,7 @@ def recheck_analyzer_hold(request):
 
 
 BACKUP_ANSWERS = {
-    "BACKUP_STARTED": (messages.success, "The backup was started. This page shows its result when it has ended."),
+    "BACKUP_STARTED": (messages.success, "The backup was started. The Backup panel shows when it has ended."),
     "BACKUP_ALREADY_RUNNING": (messages.info, "A backup is already running. Nothing was started."),
     "UPDATE_ACTIVE": (messages.warning, "An update is running, so no backup was started."),
     "BACKUP_HELD": (messages.warning, "Backups are held until the last update is resolved. Nothing was started."),
@@ -385,6 +386,19 @@ def start_backup(request):
     show, text = BACKUP_ANSWERS.get(code, (messages.info, "The request was accepted. Reload this page in a moment."))
     show(request, text)
     return redirect("updatecenter:dashboard")
+
+
+@require_http_methods(["GET"])
+def backup_status(request):
+    """The Backup panel's facts, as the page shows them. Reads only; the panel asks for them while it is open."""
+    denied = _permission_check(request)
+    if denied:
+        return denied
+    backup = presentation.backup_status(_backend_readiness(), UpdateJob.objects.filter(active_lock=1).first())
+    if backup is None:                                   # the updater does not answer: what is shown stays
+        return JsonResponse({"running": False, "can_start": False, "html": None})
+    return JsonResponse({"running": backup["running"], "can_start": backup["can_start"],
+                         "html": render_to_string("updatecenter/_backup_rows.html", {"backup": backup})})
 
 
 @require_http_methods(["GET"])
