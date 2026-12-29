@@ -976,7 +976,7 @@ class EncryptRecoveryCredentialsScriptTests(SimpleTestCase):
         sealed = self.output_dir / "station_private.cred.age"
         self.assertNotIn(b"login-marker", sealed.read_bytes())
         plain = subprocess.run(["age", "--decrypt", "-i", str(identity), str(sealed)], capture_output=True, check=True).stdout
-        listing = subprocess.run(["tar", "-xO", "syndicated-ingest/session.txt"], input=plain, capture_output=True, check=True)
+        listing = subprocess.run(["tar", "-xO", "station-private/companions/syndicated-ingest/session.txt"], input=plain, capture_output=True, check=True)
         self.assertEqual(listing.stdout, b"login-marker")
 
     @unittest.skipUnless(AGE_INSTALLED, "age is not installed on this test machine")
