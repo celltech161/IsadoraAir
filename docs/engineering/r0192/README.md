@@ -141,6 +141,23 @@ Restore tools: `870323cd`, before the one-command restore was added; that one is
 - The interruptions found two of the corrections above. A power cut while Ubuntu's own package tool installs was not tried; that tool may then ask for
   `sudo dpkg --configure -a`.
 
+**Repeated after the corrections of B1 to B3**, on the corrected code (`1417c1de`), again with one archive and nothing else:
+
+| Rehearsal | Machine | Checks |
+|---|---|---|
+| A station of generation 17 with invented logins in a misleading file, a nested folder, a unit and the crontab makes the archive | Ubuntu with the packages | 36 of 36 |
+| Recovery with three power cuts, a damaged payload and a companion at another commit | bare Ubuntu | 32 of 32 |
+| Archive made before script 3.5.0, completed with the tool | Ubuntu with the packages | 23 of 23 |
+
+- No invented login was anywhere in the plain part, and the archive passed its independent verification. The logins came back out of the encrypted part.
+- The machine was cut off while an ignored sound, a companion's history and the payload were being put in place. Each time only the unfinished piece was
+  there, without its final name. The same command then went on, and at the end the files were whole and no piece was left. The files were still empty at the
+  cut; files that stopped half way are covered by the tests of the helpers.
+- With a damaged payload in place the command ended with `recovery INCOMPLETE`, status 4, no PASS, and the payload was not selected. Without it: PASS, and the
+  payload of generation 17 valid.
+- A companion at another commit was refused by name and not touched.
+- The recovered machines recognized their release, made a verified backup of their own and installed a later update through the Update Center's updater.
+
 Limits of the rehearsals:
 
 - The machines are emulated, without sound hardware; the engine did not run.
@@ -151,14 +168,14 @@ Limits of the rehearsals:
 
 ## Tests
 
-Guarded test runner, on the last code commit (`ca779562`); only this document changed afterwards.
+Guarded test runner. The group the corrections touch was repeated on the corrected code (`1417c1de`); the others are unchanged since `ca779562`.
 
-| Group | Tests | Result |
-|---|---|---|
-| Update Center, protected updater, release contracts | 1676 | pass, 2 skipped |
-| Restore, backup, recovery payload, runtime | 1249 | 2 failures, listed below; 7 skipped |
-| Track splitting, upload history, hidden tracks, media integrity | 360 | pass |
-| Browser: split, uploads, hidden tracks, remediation, Update Center | 31 | pass |
+| Group | Commit | Tests | Result |
+|---|---|---|---|
+| Restore, backup, recovery payload, runtime | `1417c1de` | 1364 | 3 failures, listed below; 7 skipped |
+| Update Center, protected updater, release contracts | `ca779562` | 1676 | pass, 2 skipped |
+| Track splitting, upload history, hidden tracks, media integrity | `ca779562` | 360 | pass |
+| Browser: split, uploads, hidden tracks, remediation, Update Center | `ca779562` | 31 | pass |
 
 The tests of all releases and the full repository suite were not run.
 
@@ -170,6 +187,8 @@ They fail on r0190 and r0191 as well and are not counted as passing.
   validation service are separate sandboxes, and the service may not reopen a file of the other (`docs/TEST_ISOLATION.md`). The station has one file system
   view; there the same confinement opens the file. Repair means changing how the sandbox separates its processes, which this work may not do.
 - **`WeatherDataDirDjangoImportRegressionTests`** (2): they need a child process with settings that the test-safety guard refuses.
+- **`test_explicit_media_root_is_deterministic_non_tty`** (1, now and then): it compares two outputs including their time of day, and fails if the second
+  changes between them. r0191 fails the same way.
 
 ## Left for later
 
