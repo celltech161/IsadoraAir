@@ -319,7 +319,12 @@ fi
 case "$FINISH_EXIT" in
   0)
     echo "Archive-only bare-metal recovery PASS."
-    echo "Everything the archive holds was put back and checked. What is listed as TO DO above is for you." ;;
+    echo "Put back and checked: the application, its database, the companions, units, histories, the private part if the archive has one, and the recovery payload."
+    echo "Yours to do: what is listed as TO DO above, and any other login in recovery-credentials/, which only you can decrypt." ;;
+  6)
+    echo "Archive restored, PRIVATE PART PENDING: units, a crontab or companion files that may hold a login are still encrypted in the archive."
+    echo "This is not a full recovery yet. Decrypt recovery-credentials/station_private.cred.age (docs/DISASTER_RECOVERY_RESTORE.md), then run: $TOOLS/finish_recovery.sh $ARCHIVE"
+    exit 6 ;;
   5)
     echo "Archive restored, WITHOUT a recovery payload: this archive has none."
     echo "This is not a full recovery. Prepare a payload before the first backup (docs/RUNTIME_BACKUP_PAYLOAD.md)." ;;

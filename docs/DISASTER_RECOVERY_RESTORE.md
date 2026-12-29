@@ -1185,7 +1185,8 @@ How it ends:
 
 | Last words | Exit status | Meaning |
 |---|---|---|
-| `recovery PASS` | 0 | Everything the archive holds is in place and checked. Lines marked `TO DO` are commissioning: logins, certificate, sound cards. |
+| `recovery PASS` | 0 | In place and checked: application, database, companions, units, histories, the private part if the archive has one, the recovery payload. Lines marked `TO DO` are yours: other logins, the crontab, unit files that differ here, certificate, sound cards. |
+| `PRIVATE PART PENDING` | 6 | All but the private part is in place. It is still encrypted; see below. Not a full recovery yet. |
 | `restored, WITHOUT a recovery payload` | 0 (`finish_recovery.sh`: 5) | The archive never had one. Prepare one (`docs/RUNTIME_BACKUP_PAYLOAD.md`) before the first backup. |
 | `recovery INCOMPLETE` | 4 | Something the archive holds could not be put back or is not valid. Each is a line marked `FAILED`. Correct it and run the same command again. |
 
@@ -1218,18 +1219,33 @@ station has encryption set up (`BACKUP_RECOVERY_AGE_RECIPIENT_FILE`); otherwise 
 - the companions' `state.json` and `state_….json`, if they hold nothing but episode numbers and dates. Histories with addresses, file names or titles are in
   the encrypted part.
 
-After decrypting, that file is a tar. Unpack it in the home folder; everything goes to `~/station-private`:
+After decrypting, that file is a tar. Unpack it in the home folder; everything goes to `~/station-private`. If that folder is there from another
+restore or an attempt that was cut off, delete it first:
 
 ```bash
 age --decrypt -i /path/to/recovery-private-key.txt recovery-credentials/station_private.cred.age | tar -x -C ~
 ```
 
-Run `deploy/finish_recovery.sh ARCHIVE` again. It puts the units and the companions' files in place, readable by their owner only (units: root), and
-overwrites nothing that is there. If unpacking was cut off it says so and uses none of it: unpack again. Look at the crontab and install it by hand.
-Then delete `~/station-private`.
+Run `deploy/finish_recovery.sh ARCHIVE` again. The archive records which private files are its own. The folder is used only if it holds exactly those, whole:
+if it was cut off, is damaged, has a file too many, a link, or is another archive's, none of it is used and the result is `INCOMPLETE`.
+Otherwise the units and the companions' files are put in place, readable by their owner only (units: root), and nothing that is there is overwritten.
+Look at `crontab.txt` in it and install it by hand. When the result is `complete`, delete `~/station-private`. Later runs know that it was put back, and
+ask for it again only if one of its files is gone or empty.
+
+Archives made before backup script 3.5.0 have no private part. For them nothing is asked for, and a `~/station-private` that is there is not used.
 
 A unit that only root can read is not in this machine's next backup, which runs without root; the backup names it as `cannot be read`. To have it
-in the encrypted part again, let the backup's account read it: `sudo chgrp` to a group of that account alone, and `sudo chmod 640`.
+in the encrypted part again, let the backup's account read it, through a group of that account alone (usually the one with its own name):
+
+```bash
+sudo chgrp "$(id -gn)" /etc/systemd/system/NAME.service
+```
+
+```bash
+sudo chmod 640 /etc/systemd/system/NAME.service
+```
+
+The next backup then no longer names it as unreadable, and has it in the encrypted part only.
 
 The restore ends with the application on `main` at the archive's release, also if the archive's `main` was further on. An existing checkout whose `main` is
 elsewhere is not touched: the restore ends before it changes anything. If the application is not on `main` at the end, the result is `INCOMPLETE`.

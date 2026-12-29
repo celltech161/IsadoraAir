@@ -60,7 +60,7 @@ class Files:
             make_folder(self.journal.parent)
 
     def _note(self, target, beside, digest, size):
-        found = beside.stat()
+        found = beside.lstat()
         entry = {"operation": self.operation, "path": str(target), "sha256": digest, "size": size, "inode": found.st_ino, "mtime_ns": found.st_mtime_ns}
         new = not self.journal.exists()
         with open(self.journal, "a") as out:
@@ -87,6 +87,8 @@ class Files:
                     return CONFLICT
                 return RESTORED
             verdict = self._judge(target, digest, size, beside)
+            if verdict == COMPLETE and str(target) not in self.known:
+                self._note(target, target, digest, size)        # so a later run knows that it was, whatever the station does with it since
             if verdict == REPAIRED:
                 self._note(target, beside, digest, size)
                 os.replace(beside, target)

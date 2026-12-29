@@ -1,5 +1,5 @@
 """What a backup carries beyond Git and the database, and what a restore does with it. Invented names only."""
-import io, json, os, shutil, signal, subprocess, sys, tarfile, tempfile
+import hashlib, io, json, os, shutil, signal, subprocess, sys, tarfile, tempfile
 from pathlib import Path
 from django.test import SimpleTestCase
 
@@ -30,7 +30,7 @@ class Base(SimpleTestCase):
     def state(self, *args, home=None):
         return subprocess.run([sys.executable, "-I", str(STATE), *args, "--home", str(home or self.home), "--unit-dir", str(self.units),
                                "--project", str(self.tmp / "app"), *(("--archive-id", "a" * 64, "--journal", str(self.tmp / "journal"))
-                               if args[0] in ("restore", "units") else ())], capture_output=True, text=args[0] != "sealed")
+                               if args[0] in ("restore", "units", "private") else ()), *(("--state", str(self.out)) if args == ("sealed",) and self.out.exists() else ())], capture_output=True, text=args[0] != "sealed", env=getattr(self, "env", None))
 
     def write(self, path, text="x"):
         path.parent.mkdir(parents=True, exist_ok=True); path.write_text(text); return path
@@ -55,7 +55,7 @@ class StationStateTests(Base):
         return {str(p.relative_to(self.out)) for p in self.out.rglob("*") if p.is_file()}
 
     def sealed(self):
-        done = self.state("sealed"); self.assertEqual(done.returncode, 0, done.stderr); self.complaint = done.stderr.decode()
+        done = self.state("sealed"); self.assertEqual(done.returncode, 0 if done.stdout else 3, done.stderr); self.complaint = done.stderr.decode()
         if not done.stdout:
             return {}
         with tarfile.open(fileobj=io.BytesIO(done.stdout)) as t:
@@ -197,8 +197,7 @@ class StationStateTests(Base):
         self.assertEqual(done.returncode, 4); self.assertIn("a.timer.d/20-mine.conf is incomplete here", done.stdout)
 
     def test_decrypted_units_are_installed_as_they_were(self):
-        text = "[Service]\nExecStart=/bin/sh -c 'x'\n"; self.write(self.units / "s.service", text); self.collected()
-        (self.units / "s.service").unlink(); self.write(self.home / "station-private/units/s.service", text)
+        text = "[Service]\nExecStart=/bin/sh -c 'x'\n"; self.write(self.units / "s.service", text); self.collected(); self.unpack(); (self.units / "s.service").unlink()
         self.assertEqual(self.state("units", "--state", str(self.out)).returncode, 0); self.assertEqual((self.units / "s.service").read_text(), text)
 
     def unpack(self):
@@ -238,15 +237,86 @@ class StationStateTests(Base):
     def test_files_that_are_there_keep_their_permissions(self):
         *private, plain = self.private_station(); self.unpack(); unit, drop, login, history = private
         unit.write_text("mine"); unit.chmod(0o600); login.write_text("mine"); login.chmod(0o600); drop.chmod(0o640)
-        self.assertEqual(self.put_back(), [4, 0], self.said)                                            # the login differs: a conflict
+        self.assertEqual(self.put_back(), [4, 3], self.said)                    # the login differs: a conflict; the unit: left for the operator
         self.assertEqual([(p.read_text(), p.stat().st_mode & 0o777) for p in (unit, login)], [("mine", 0o600)] * 2); self.assertEqual(drop.stat().st_mode & 0o777, 0o640)
         self.assertIn("differs from the decrypted one, left alone: s.service", self.said); self.assertIn("readable by others; look at its permissions: x.service.d/10-a.conf", self.said)
-        plain.unlink(); self.assertEqual(self.put_back()[1], 0); plain.write_text("[Ti"); plain.chmod(0o600)      # ours, damaged, narrowed by the operator
-        self.assertEqual(self.put_back()[1], 0); self.assertEqual((plain.read_text(), plain.stat().st_mode & 0o777), ("[Timer]\nOnCalendar=hourly\n", 0o600))
+        plain.unlink(); self.assertEqual(self.put_back()[1], 3); plain.write_text("[Ti"); plain.chmod(0o600)      # ours, damaged, narrowed by the operator
+        self.assertEqual(self.put_back()[1], 3); self.assertEqual((plain.read_text(), plain.stat().st_mode & 0o777), ("[Timer]\nOnCalendar=hourly\n", 0o600))
 
     def test_a_unit_without_its_comment_is_no_conflict_after_decryption(self):
         unit = self.write(self.units / "a.service", f"[Service]\n# password is {MARK}\nExecStart=/usr/bin/true\n"); self.collected("--encryption", "on"); self.unpack(); unit.unlink()
         for _ in range(2): self.assertEqual(self.put_back()[1], 0, self.said); self.assertEqual(unit.read_text(), "[Service]\nExecStart=/usr/bin/true\n")
+
+    def private(self, part="yes"):
+        done = self.state("private", "--state", str(self.out), "--record", str(self.tmp / "record"), "--encrypted-part", part); self.said = done.stdout + done.stderr; return done.returncode
+
+    def sealed_station(self):
+        """A station's private files, gone from their places and unpacked in the home folder. Returns their targets and the sealed tar."""
+        *private, plain = self.private_station(); done = self.state("sealed"); self.assertEqual(done.returncode, 0)
+        for p in (*private, plain): p.unlink()
+        return private, done.stdout
+
+    def refused(self, private, reason):
+        self.assertEqual(self.private(), 4, self.said); self.assertIn(reason, self.said)
+        self.assertEqual(self.put_back(), [4, 4], self.said); self.assertIn(reason, self.said); self.assertIn("nothing of it was used", self.said)
+        self.assertFalse([p for p in private if os.path.lexists(p)]); self.assertNotIn(MARK, self.said)
+
+    def test_only_the_whole_set_of_this_archive_is_used(self):
+        private, tar = self.sealed_station(); folder = self.home / "station-private"; listed = folder / "contents.json"; login = folder / "companions/syndicated-ingest/social/session.txt"
+        outside = self.write(self.tmp / "outside", MARK + "-outside")
+        def rewritten():        # a list that fits the files, but is not the sealed one
+            v = json.loads(listed.read_text()); self.write(folder / "units/extra.service"); v["files"]["units/extra.service"] = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"; listed.write_text(json.dumps(v))
+        def linked_parent(): shutil.move(str(login.parent), str(self.tmp / "moved")); login.parent.symlink_to(self.tmp / "moved")
+        def linked_folder(): shutil.move(str(folder), str(self.tmp / "whole")); folder.symlink_to(self.tmp / "whole")
+        for what, spoil, reason in (
+            ("no list", listed.unlink, "contents.json, is missing"), ("a list cut off", lambda: listed.write_bytes(listed.read_bytes()[:-9]), "damaged or of another archive"),
+            ("an empty list", lambda: listed.write_text(""), "damaged or of another archive"), ("another list", rewritten, "damaged or of another archive"),
+            ("a file too many", lambda: self.write(folder / "units/extra.service"), "do not belong to it: units/extra.service"), ("a folder too many", lambda: (folder / "units/y.service.d").mkdir(), "do not belong to it: units/y.service.d"),
+            ("a file missing", login.unlink, "are missing: companions/syndicated-ingest/social/session.txt"), ("a file damaged", lambda: login.write_text(""), "are damaged: companions/syndicated-ingest/social/session.txt"),
+            ("a link for a file", lambda: (login.unlink(), login.symlink_to(outside)), "is a link"), ("a link for the list", lambda: (shutil.copy(listed, self.tmp / "list"), listed.unlink(), listed.symlink_to(self.tmp / "list")), "is a link"),
+            ("a link for a folder", linked_parent, "is a link"), ("a link for all of it", linked_folder, "is a link"), ("a pipe", lambda: (login.unlink(), os.mkfifo(login)), "no ordinary file"), ("no folder", lambda: (shutil.rmtree(folder), folder.write_text("")), "no folder")):
+            with self.subTest(what):
+                for left in (folder, self.tmp / "moved", self.tmp / "whole"): left.unlink() if left.is_symlink() or left.is_file() else shutil.rmtree(left, ignore_errors=True)
+                subprocess.run(["tar", "-x", "-C", str(self.home)], input=tar, check=True); self.assertEqual(self.private(), 6, self.said)
+                spoil(); self.refused(private, reason)
+
+    def test_the_private_part_of_another_archive_is_not_used(self):
+        private, tar = self.sealed_station(); first = self.out.rename(self.tmp / "first"); subprocess.run(["tar", "-x", "-C", str(self.home)], input=tar, check=True)
+        self.assertEqual(self.state("restore", "--state", str(first)).returncode, 0); self.assertEqual(self.state("units", "--state", str(first)).returncode, 0)
+        self.collected("--encryption", "on"); second = self.state("sealed").stdout              # the same files: still another archive
+        for p in private: p.unlink()
+        self.refused(private, "of another archive")
+        shutil.rmtree(self.home / "station-private"); subprocess.run(["tar", "-x", "-C", str(self.home)], input=second, check=True); self.assertEqual(self.private(), 6, self.said); self.assertEqual(self.put_back(), [0, 0], self.said)
+        extra = self.write(self.home / "syndicated-ingest/old/session.txt", MARK); self.collected("--encryption", "on"); third = self.state("sealed").stdout; shutil.rmtree(extra.parent)
+        with tarfile.open(fileobj=io.BytesIO(third)) as t: self.assertIn("station-private/companions/syndicated-ingest/old/session.txt", t.getnames())
+        self.collected("--encryption", "on"); fourth = self.state("sealed").stdout               # unpacked over an older one: what is left of that is noticed
+        for p in (third, fourth): subprocess.run(["tar", "-x", "-C", str(self.home)], input=p, check=True)
+        self.assertEqual(self.private(), 4); self.assertIn("do not belong to it: companions/syndicated-ingest/old", self.said)
+
+    def test_names_that_lead_elsewhere_are_refused(self):
+        private, tar = self.sealed_station(); self.write(self.tmp / "outside")
+        for name in ("../outside", "/etc/passwd", "units/../../outside", "units//s.service", "companions/other/x", "companions/syndicated-ingest", "companions/syndicated-ingest/.git/config", "notes.txt", "units/a/b/c", ""):
+            with self.subTest(name):
+                shutil.rmtree(self.home / "station-private", ignore_errors=True); subprocess.run(["tar", "-x", "-C", str(self.home)], input=tar, check=True)
+                listed = self.home / "station-private/contents.json"; v = json.loads(listed.read_text()); v["files"][name] = "0" * 64; listed.write_text(json.dumps(v))
+                info = json.loads((self.out / "state.json").read_text()); info["private"]["contents_sha256"] = hashlib.sha256(listed.read_bytes()).hexdigest(); (self.out / "state.json").write_text(json.dumps(info))
+                self.refused(private, "places that are not allowed")
+
+    def test_the_plain_part_says_nothing_about_private_contents(self):
+        """The recorded digest changes with every archive, although the files are the same: it cannot be used to guess them."""
+        self.private_station(); seen = set()
+        for _ in range(2):
+            self.assertEqual(self.state("sealed").returncode, 0); info = json.loads((self.out / "state.json").read_text()); self.assertEqual(sorted(info["private"]), ["contents_sha256", "files"]); self.assertEqual(info["private"]["files"], 4); seen.add(info["private"]["contents_sha256"])
+        self.assertEqual(len(seen), 2); self.assertNoSecretInPlain()
+
+    def test_a_linked_drop_in_folder_is_not_followed(self):
+        private, tar = self.sealed_station(); subprocess.run(["tar", "-x", "-C", str(self.home)], input=tar, check=True); away = self.tmp / "away"; away.mkdir(); (self.units / "x.service.d").rmdir(); (self.units / "x.service.d").symlink_to(away)
+        self.assertEqual(self.put_back(), [0, 4], self.said); self.assertEqual(list(away.iterdir()), [])
+
+    def test_archives_of_unpublished_versions_are_not_guessed_at(self):
+        private, tar = self.sealed_station(); info = json.loads((self.out / "state.json").read_text()); del info["private"]; info["schema"] = 2; (self.out / "state.json").write_text(json.dumps(info))
+        self.assertEqual(self.private(), 4); self.assertIn("unpublished version", self.said); self.assertEqual(self.put_back(), [0, 0], self.said)
+        subprocess.run(["tar", "-x", "-C", str(self.home)], input=tar, check=True); self.assertEqual(self.private(), 4); self.assertEqual(self.put_back(), [4, 4], self.said); self.assertFalse(any(p.exists() for p in private))
 
     def test_units_naming_another_home_are_not_installed(self):
         self.collect(); (self.units / "odd-name-poll.timer").unlink()
@@ -399,10 +469,12 @@ class FinishRecoveryTests(Base):
     def updater(self, generation, digest="d" * 64):
         self.runtime.write_text(json.dumps({"active_generation": generation, "active_descriptor_sha256": digest}))
 
-    def archive(self, payload="valid", generation=17, described=True, histories=True):
+    def archive(self, payload="valid", generation=17, described=True, histories=True, private=False):
         a = self.tmp / "a"; shutil.rmtree(a, ignore_errors=True); a.mkdir(); os.chmod(a, 0o755)
         if histories:
-            shutil.rmtree(self.out, ignore_errors=True); self.assertEqual(self.state("collect", "--output", str(self.out)).returncode, 0); shutil.copytree(self.out, a / "station-state")
+            shutil.rmtree(self.out, ignore_errors=True); self.assertEqual(self.state("collect", "--output", str(self.out)).returncode, 0)
+            if private: self.tar = self.state("sealed").stdout; self.assertTrue(self.tar); self.write(a / "recovery-credentials/station_private.cred.age", "invented")
+            shutil.copytree(self.out, a / "station-state")
         if payload is not None:
             self.write(a / "runtime-recovery/runtime-recovery.json", payload)
             self.write(a / "runtime-recovery/protected-updater/restore-manifest.json", json.dumps({"active": {"generation": generation, "descriptor_sha256": "d" * 64}}))
@@ -442,8 +514,8 @@ class FinishRecoveryTests(Base):
                     self.assertEqual(self.finish(), 0, self.said); self.assertEqual(path.read_text(), whole[path]); self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
 
     def test_interrupted_while_it_puts_private_files_back(self):
-        unit = self.write(self.units / "s.service", f"[Service]\nEnvironment=API_TOKEN={MARK}\n"); login = self.write(self.home / "syndicated-ingest/social/session.txt", MARK); self.archive()
-        whole = {p: p.read_text() for p in (login, unit)}; subprocess.run(["tar", "-x", "-C", str(self.home)], input=self.state("sealed").stdout, check=True)
+        unit = self.write(self.units / "s.service", f"[Service]\nEnvironment=API_TOKEN={MARK}\n"); login = self.write(self.home / "syndicated-ingest/social/session.txt", MARK); self.archive(private=True)
+        whole = {p: p.read_text() for p in (login, unit)}; self.unpack()
         for kind, path in (("restore", login), ("units", unit)):
             for point in POINTS:
                 with self.subTest(kind=kind, point=point):
@@ -455,11 +527,73 @@ class FinishRecoveryTests(Base):
                     self.assertEqual(self.finish(), 0, self.said); self.assertEqual((path.read_text(), path.stat().st_mode & 0o777), (whole[path], 0o600))
                     self.assertFalse([p.name for p in path.parent.iterdir() if p.name.startswith(".")])
 
-    def test_an_encrypted_part_that_was_not_unpacked_is_a_step_to_do(self):
-        self.archive(); a = self.tmp / "a"; self.write(a / "recovery-credentials/station_private.cred.age")
-        with tarfile.open(self.backup, "w:gz") as t: t.add(a, ".")
-        self.assertEqual(self.finish(), 0, self.said); self.assertIn("TO DO: decrypt recovery-credentials/station_private.cred.age", self.said)
-        (self.home / "station-private").mkdir(); self.assertEqual(self.finish(), 0, self.said); self.assertNotIn("TO DO: decrypt", self.said)
+    def unpack(self, tar=None):
+        shutil.rmtree(self.home / "station-private", ignore_errors=True); subprocess.run(["tar", "-x", "-C", str(self.home)], input=self.tar if tar is None else tar, capture_output=True)
+
+    def private_archive(self):
+        self.odd = self.write(self.units / "s.service", f"[Service]\nEnvironment=API_TOKEN={MARK}\n"); self.login = self.write(self.home / "syndicated-ingest/social/session.txt", MARK)
+        self.whole = {p: p.read_text() for p in (self.odd, self.login)}; self.archive(private=True); self.odd.unlink(); self.login.unlink()
+
+    def assertPrivate(self, there):
+        self.assertEqual({p: p.exists() and (p.read_text(), p.stat().st_mode & 0o777) for p in self.whole}, {p: there and (t, 0o600) for p, t in self.whole.items()}, self.said)
+
+    def test_a_private_part_that_is_still_encrypted_is_pending(self):
+        self.private_archive(); folder = self.home / "station-private"
+        for step in (lambda: None, folder.mkdir):
+            step(); self.assertEqual(self.finish(), 6, self.said); self.assertIn("NOT PUT BACK YET, still encrypted in the archive: 2 files", self.said); self.assertIn("TO DO: decrypt recovery-credentials/station_private.cred.age", self.said)
+            self.assertIn("Result: PENDING", self.said); self.assertNotIn("Result: complete", self.said); self.assertPrivate(False)
+        self.assertIn("it is empty", self.said); self.unpack(); self.assertEqual(self.finish(), 0, self.said); self.assertPrivate(True); self.assertIn("all 2 private files are in place", self.said)
+
+    def test_a_private_part_that_is_not_whole_or_not_its_own_is_incomplete(self):
+        self.private_archive(); mine = self.tar; folder = self.home / "station-private"
+        for what, spoil in (("no list", lambda: (folder / "contents.json").unlink()), ("a file too many", lambda: self.write(folder / "units/extra.service")), ("cut off", lambda: self.unpack(mine[:1700])),
+                            ("cut off before its first file", lambda: (shutil.rmtree(folder), (folder / "units").mkdir(parents=True)))):
+            with self.subTest(what):
+                self.unpack(); spoil(); self.assertEqual(self.finish(), 4, self.said); self.assertIn("Result: INCOMPLETE", self.said); self.assertPrivate(False); self.assertFalse((self.units / "extra.service").exists())
+        for p, t in self.whole.items(): self.write(p, t)
+        backup = self.backup.read_bytes(); self.archive(private=True); other = self.tar; self.backup.write_bytes(backup)
+        for p in self.whole: p.unlink()
+        self.unpack(other); self.assertEqual(self.finish(), 4, self.said); self.assertIn("of another archive", self.said); self.assertPrivate(False)
+        self.unpack(mine); self.assertEqual(self.finish(), 0, self.said); self.assertPrivate(True)
+
+    def test_it_can_be_run_again_after_the_decrypted_files_were_deleted(self):
+        self.private_archive(); self.unpack(); self.assertEqual(self.finish(), 0, self.said); shutil.rmtree(self.home / "station-private")
+        self.login.write_text("renewed since"); self.history.write_text('{"last_episode": 8}')
+        for step in (lambda: None, (self.home / "station-private").mkdir):
+            step(); self.assertEqual(self.finish(), 0, self.said); self.assertIn("put back and checked by an earlier run", self.said); self.assertIn("Result: complete", self.said)
+            self.assertEqual((self.login.read_text(), self.history.read_text()), ("renewed since", '{"last_episode": 8}'))
+        for spoil in (self.odd.unlink, lambda: self.odd.write_text("")):
+            spoil(); self.assertEqual(self.finish(), 6, self.said); self.assertIn(f"these are gone or empty: {self.odd}", self.said)
+        self.odd.unlink(); self.unpack(); self.assertEqual(self.finish(), 0, self.said); self.assertEqual((self.odd.read_text(), self.login.read_text()), (self.whole[self.odd], "renewed since"))
+        first = self.backup.read_bytes(); self.archive(private=True); self.assertNotEqual(first, self.backup.read_bytes()); shutil.rmtree(self.home / "station-private")
+        self.assertEqual(self.finish(), 6, self.said)                                                   # what was done for one archive does not count for another
+
+    def test_private_files_that_are_there_and_differ(self):
+        self.private_archive(); self.unpack(); self.login.write_text("mine")
+        self.assertEqual(self.finish(), 4, self.said); self.assertIn("social/session.txt: CONFLICT", self.said); self.assertEqual(self.login.read_text(), "mine"); self.assertFalse((self.home / ".local/state/isadoraair/restored-private.json").exists())
+        self.login.unlink(); shutil.rmtree(self.home / ".local"); self.odd.write_text("mine"); self.assertEqual(self.finish(), 0, self.said); self.assertIn("TO DO: compare the unit files named above", self.said); self.assertEqual(self.odd.read_text(), "mine")
+
+    def test_files_that_were_there_already_may_change_later(self):
+        self.archive(); self.assertEqual(self.finish(), 0, self.said); self.history.write_text('{"last_episode": 8}'); self.assertEqual(self.finish(), 0, self.said); self.assertEqual(self.history.read_text(), '{"last_episode": 8}')
+
+    def test_a_private_crontab_is_left_to_the_operator(self):
+        table = self.write(self.tmp / "table", f"5 4 * * * TOKEN={MARK} /usr/bin/true\n"); cron = self.tmp / "bin/crontab"; none = cron.read_text(); cron.write_text(f"#!/bin/sh\ncat {table}\n")
+        self.archive(private=True); cron.write_text(none); self.unpack(); self.assertEqual(self.finish(), 0, self.said); self.assertIn("TO DO: look at crontab.txt", self.said); self.assertNotIn(MARK, self.said)
+        shutil.rmtree(self.home / "station-private"); self.assertEqual(self.finish(), 0, self.said); self.assertIn("TO DO: look at crontab.txt", self.said)
+        cron.write_text(f"#!/bin/sh\ncat {table}\n"); self.assertEqual(self.finish(), 0, self.said); self.assertNotIn("TO DO: look at crontab.txt", self.said)
+
+    def test_an_archive_that_contradicts_itself_about_its_private_part(self):
+        self.private_archive(); a = self.tmp / "a"; pack = lambda: self.backup.unlink() or tarfile.open(self.backup, "w:gz")
+        (a / "recovery-credentials/station_private.cred.age").unlink()
+        with pack() as t: t.add(a, ".")
+        self.assertEqual(self.finish(), 4, self.said); self.assertIn("contradicts itself", self.said)
+        self.archive(); self.write(a / "recovery-credentials/station_private.cred.age")
+        with pack() as t: t.add(a, ".")
+        self.assertEqual(self.finish(), 4, self.said); self.assertIn("contradicts itself", self.said)
+
+    def test_a_published_archive_from_before_3_5_0_needs_no_private_part(self):
+        self.private_archive(); tar = self.tar; self.archive(histories=False); self.assertEqual(self.finish(), 0, self.said); self.assertIn("older than script version 3.5.0", self.said); self.assertNotIn("decrypt recovery", self.said)
+        self.unpack(tar); self.assertEqual(self.finish(), 0, self.said); self.assertIn("is not of this archive; it was not used", self.said); self.assertPrivate(False)
 
     def test_interrupted_while_it_installs_the_payload(self):
         self.archive()
@@ -495,7 +629,7 @@ class FinishRecoveryTests(Base):
 
     def test_only_a_complete_recovery_is_called_pass(self):
         script = (REPO / "deploy/recover_from_backup.sh").read_text(); end = script[script.index("FINISH_EXIT=0"):]; fail = script[script.index("fail() {"):script.index("}\n", script.index("fail() {")) + 2]
-        for code, status, words in ((0, 0, "recovery PASS"), (4, 4, "recovery INCOMPLETE"), (1, 4, "recovery INCOMPLETE"), (137, 4, "recovery INCOMPLETE"), (5, 0, "WITHOUT a recovery payload")):
+        for code, status, words in ((0, 0, "recovery PASS"), (4, 4, "recovery INCOMPLETE"), (1, 4, "recovery INCOMPLETE"), (137, 4, "recovery INCOMPLETE"), (5, 0, "WITHOUT a recovery payload"), (6, 6, "PRIVATE PART PENDING")):
             self.write(self.tmp / "tools/finish_recovery.sh", f"#!/bin/sh\nexit {code}\n").chmod(0o755)
             done = subprocess.run(["bash", "-c", f"set -euo pipefail\n{fail}\nTOOLS={self.tmp}/tools ARCHIVE=x\n{end}"], capture_output=True, text=True); said = done.stdout + done.stderr
             self.assertEqual(done.returncode, status, said); self.assertIn(words, said); self.assertEqual("PASS" in said, code == 0)

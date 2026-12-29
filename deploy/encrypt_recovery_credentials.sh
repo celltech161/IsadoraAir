@@ -200,16 +200,23 @@ done
 # What the backup must not store in plain and cannot judge to be harmless: units, crontab and files of the
 # companions, as one tar. station_state.py decides, and its `collect` leaves exactly these out of the plain
 # archive. The tar goes straight into age: no plaintext copy.
-sealed() { python3 "$(dirname "${BASH_SOURCE[0]}")/restore/station_state.py" sealed --home "$HOME"; }
-SEALED_BYTES="$(sealed | wc -c)"
-if [ "$SEALED_BYTES" -gt 0 ]; then
-  dest="$OUTPUT_DIR/station_private.cred.age"
-  if ! sealed 2>/dev/null | age -r "$BACKUP_RECOVERY_AGE_RECIPIENT" -o "$dest" || [ ! -s "$dest" ]; then
-    echo "Error: age encryption failed for station_private." >&2
-    exit 1
-  fi
+# STATION_STATE_DIR (from the backup) is the plain part, which is told which private set belongs to it.
+sealed() {
+  if [ -n "${STATION_STATE_DIR:-}" ]; then set -- --state "$STATION_STATE_DIR"; fi
+  python3 "$(dirname "${BASH_SOURCE[0]}")/restore/station_state.py" sealed --home "$HOME" "$@"
+}
+dest="$OUTPUT_DIR/station_private.cred.age"
+set +e
+sealed | age -r "$BACKUP_RECOVERY_AGE_RECIPIENT" -o "$dest"
+SEALED=("${PIPESTATUS[@]}")
+set -e
+if [ "${SEALED[0]}" = 3 ]; then            # there is nothing to seal
+  rm -f "$dest"
+  echo "CRED station_private absent"
+elif [ "${SEALED[*]}" = "0 0" ] && [ -s "$dest" ]; then
   chmod 600 "$dest"
   echo "CRED station_private included"
 else
-  echo "CRED station_private absent"
+  echo "Error: age encryption failed for station_private." >&2
+  exit 1
 fi

@@ -33,6 +33,8 @@ on the machine running the tests (it is an optional package, see
 deploy/packages-ubuntu-26.04.txt's OPTIONAL_BACKUP_ENCRYPTION); the
 fail-closed-path tests (disabled, bad recipient, private-key-rejected,
 missing-age) need no real binary at all and always run."""
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -978,6 +980,21 @@ class EncryptRecoveryCredentialsScriptTests(SimpleTestCase):
         plain = subprocess.run(["age", "--decrypt", "-i", str(identity), str(sealed)], capture_output=True, check=True).stdout
         listing = subprocess.run(["tar", "-xO", "station-private/companions/syndicated-ingest/session.txt"], input=plain, capture_output=True, check=True)
         self.assertEqual(listing.stdout, b"login-marker")
+
+        state = self.tmpdir / "station-state"
+        state.mkdir()
+        (state / "state.json").write_text('{"schema": 3, "private": null}')
+        self.assertEqual(self._run({**env, "STATION_STATE_DIR": str(state)}).returncode, 0)
+        plain = subprocess.run(["age", "--decrypt", "-i", str(identity), str(sealed)], capture_output=True, check=True).stdout
+        contents = subprocess.run(["tar", "-xO", "station-private/contents.json"], input=plain, capture_output=True, check=True).stdout
+        recorded = json.loads((state / "state.json").read_text())["private"]
+        self.assertEqual(recorded, {"contents_sha256": hashlib.sha256(contents).hexdigest(), "files": 1})
+
+        (repo / "session.txt").unlink()
+        result = self._run(env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("CRED station_private absent", result.stdout)
+        self.assertFalse(sealed.exists())
 
     @unittest.skipUnless(AGE_INSTALLED, "age is not installed on this test machine")
     def test_enabled_via_recipient_file_with_leading_comment(self):

@@ -8,8 +8,9 @@
 #   FAILED   something this archive holds could not be put back, or is not valid
 #   TO DO    commissioning: what no archive holds (logins, certificate, sound cards)
 #
-# Exit status: 0  everything the archive holds is in place and checked
+# Exit status: 0  in place and checked: units, schedules, histories, the private part if there is one, the payload
 #              4  incomplete: at least one FAILED
+#              6  the archive's private part is still encrypted; decrypt it and run this again
 #              5  in place, but this archive has no recovery payload; one must be prepared by hand
 #              other: this script was interrupted; run it again
 set -euo pipefail
@@ -21,12 +22,14 @@ UPDATER_STATE="${UPDATER_RUNTIME_STATE:-/var/lib/isadoraair-updater-bootstrap/ru
 MEMORY="$HOME/.local/state/isadoraair"
 KEEP="$MEMORY/station-state"
 MANAGE=("$ROOT/venv/bin/python" -B "$ROOT/manage.py")
-TODO=0 FAILED=0 NO_PAYLOAD=0
+TODO=0 FAILED=0 NO_PAYLOAD=0 PENDING=0
 todo() { TODO=$((TODO + 1)); echo "  TO DO: $*"; }
 failed() { FAILED=$((FAILED + 1)); echo "  FAILED: $*"; }
 
 ARCHIVE_ID="$(sha256sum "$ARCHIVE" | cut -d' ' -f1)"
 LISTING="$(tar -tzf "$ARCHIVE")"
+
+SEALED_PART=no; grep -qE '(^|/)recovery-credentials/station_private\.cred\.age$' <<< "$LISTING" && SEALED_PART=yes
 
 echo "=== Units, schedules and histories ==="
 if grep -qE '^(\./)?station-state/state\.json$' <<< "$LISTING"; then
@@ -36,16 +39,41 @@ if grep -qE '^(\./)?station-state/state\.json$' <<< "$LISTING"; then
   tar -xzf "$ARCHIVE" -C "$KEEP.new" --strip-components="$([ "$MEMBER" = station-state ] && echo 1 || echo 2)" --no-same-owner "$MEMBER"
   sync
   rm -rf "$KEEP"; mv "$KEEP.new" "$KEEP"
-  python3 "$HERE/station_state.py" restore --state "$KEEP" --archive-id "$ARCHIVE_ID" --journal "$MEMORY/restored-files.jsonl" \
-    || failed "the companions' histories are not all in place; see above"
-  sudo python3 "$HERE/station_state.py" units --state "$KEEP" --home "$HOME" --archive-id "$ARCHIVE_ID" --journal "$MEMORY/restored-units.jsonl" \
-    || failed "the station's own unit files are not all in place; see above"
+  # Judged as a whole before any of it is used. `restore` and `units` judge it again and use nothing of it if it is not whole.
+  RECORD="$MEMORY/restored-private.json"
+  PRIVATE=0; echo "Private part (units, crontab and companion files that may hold a login):"
+  python3 "$HERE/station_state.py" private --state "$KEEP" --archive-id "$ARCHIVE_ID" --record "$RECORD" --encrypted-part "$SEALED_PART" || PRIVATE=$?
+  RESTORED=0 UNITS=0
+  python3 "$HERE/station_state.py" restore --state "$KEEP" --archive-id "$ARCHIVE_ID" --journal "$MEMORY/restored-files.jsonl" || RESTORED=$?
+  [ "$RESTORED" = 0 ] || failed "the companions' histories are not all in place; see above"
+  sudo python3 "$HERE/station_state.py" units --state "$KEEP" --home "$HOME" --archive-id "$ARCHIVE_ID" --journal "$MEMORY/restored-units.jsonl" || UNITS=$?
+  case "$UNITS" in
+    0) ;;
+    3) todo "compare the unit files named above with this machine's; they were left alone" ;;
+    *) failed "the station's own unit files are not all in place; see above" ;;
+  esac
   sudo systemctl daemon-reload || failed "systemd did not reload its units"
-  if grep -qE '(^|/)recovery-credentials/station_private\.cred\.age$' <<< "$LISTING" && [ ! -d "$HOME/station-private" ]; then
-    todo "decrypt recovery-credentials/station_private.cred.age, unpack it in the home folder and run this script again: it holds units, a crontab or companion files that may hold a login (docs/DISASTER_RECOVERY_RESTORE.md)"
+  if [ "$PRIVATE" = 6 ]; then
+    if [ "$RESTORED" = 0 ] && { [ "$UNITS" = 0 ] || [ "$UNITS" = 3 ]; }; then
+      PRIVATE=0
+      python3 "$HERE/station_state.py" settled --state "$KEEP" --archive-id "$ARCHIVE_ID" --record "$RECORD" || PRIVATE=$?
+    else
+      PRIVATE=4
+    fi
   fi
+  case "$PRIVATE" in
+    0) ;;
+    3) PENDING=1
+       todo "decrypt recovery-credentials/station_private.cred.age, unpack it in the home folder and run this script again (docs/DISASTER_RECOVERY_RESTORE.md)" ;;
+    5) todo "look at crontab.txt in ~/station-private and install it by hand" ;;
+    *) failed "the archive's private part is not in place; see above" ;;
+  esac
+elif [ "$SEALED_PART" = yes ]; then
+  failed "the archive holds a private part, but not the station-state that says what is in it"
 else
+  # Every published backup before 3.5.0. It has no private part, so a ~/station-private here is another archive's.
   todo "this archive is older than script version 3.5.0: compare units, drop-ins, crontab and the companions' histories with the source by hand"
+  [ ! -e "$HOME/station-private" ] || echo "  ~/station-private is not of this archive; it was not used"
 fi
 
 # Is this payload whole, does it fit the checkout's release and this station's needs? The reason if not.
@@ -157,6 +185,8 @@ echo "  SSH keys. Logins are there only encrypted. Sound cards: check every bind
 echo "  This database still names the live streams and mail recipients: never run both machines as the station."
 
 echo
-echo "=== Result: $([ "$FAILED" = 0 ] && echo complete || echo INCOMPLETE), $FAILED failed, $TODO to do ==="
+if [ "$FAILED" != 0 ]; then RESULT=INCOMPLETE; elif [ "$PENDING" = 1 ]; then RESULT="PENDING, the private part is still encrypted"; else RESULT=complete; fi
+echo "=== Result: $RESULT, $FAILED failed, $TODO to do ==="
 [ "$FAILED" = 0 ] || exit 4
+[ "$PENDING" = 0 ] || exit 6
 [ "$NO_PAYLOAD" = 0 ] || exit 5

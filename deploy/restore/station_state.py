@@ -4,18 +4,28 @@
 collect   (backup)  own systemd units and drop-ins, what is enabled and active, the crontab, the
                     backup server's host key, and the companions' download and posting histories
 sealed    (backup)  a tar, for the encrypted part only, of what `collect` did not store in full
+private   (restore) is the decrypted part here, whole, and of this archive? Installs nothing
 restore   (restore) puts back the companions' files and the host key
 units     (restore) puts back unit files that are absent; as root
+settled   (restore) notes that all of the private part is in place, for runs after its folder was deleted
 report    (restore) what the source had that this machine lacks; exit status 3 if there is any
 
 A file goes into the plain part only if it is known to be harmless: a unit or crontab in which every line is
 understood (plain_contents.py) or that is a published file of IsadoraAir; of the companions' files the histories
 named in HISTORIES, if they hold nothing but episode numbers and dates. Everything else is sealed, or, without
 encryption, not stored. Either way it is printed and recorded. The operator unpacks the sealed tar in the home folder; all
-of it goes to ~/station-private, from where `restore` and `units` put it in place, readable by its owner only. `restore` and `units` never overwrite what is not theirs, and nothing here enables
-or starts anything. Exit status 4 of `restore` and `units`: something could not be put back. Standard library only."""
-import argparse, hashlib, io, json, os, re, subprocess, sys, tarfile
-from pathlib import Path
+of it goes to ~/station-private, from where `restore` and `units` put it in place, readable by its owner only.
+
+The archive's plain part holds the SHA-256 of the sealed list of checksums. Only a folder with exactly that list, and
+exactly the files it names, is used; otherwise nothing of it is. The list holds a random value, so its SHA-256 says
+nothing about the files.
+
+`restore` and `units` never overwrite what is not theirs, and nothing here enables or starts anything.
+Exit status of `restore` and `units`: 4, something could not be put back; 3, unit files were left for the operator.
+Exit status of `private`: 0, nothing (more) to put back; 6, whole, to be put back; 3, not decrypted yet; 4, not usable.
+`private` and `settled`: 5, only the crontab is left for the operator. `sealed`: 3, there is nothing. Standard library only."""
+import argparse, hashlib, io, json, os, re, secrets, stat, subprocess, sys, tarfile
+from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True             # also run as root, in the application's folder
@@ -32,7 +42,9 @@ SKIP_NAMES = re.compile(r"(\.log(\.\d+)?(\.gz)?|\.lock|\.tmp|\.partial|\.pyc|\.i
 MEDIA = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".webm", ".zip"}
 PRIVATE = "station-private"                # folder of everything sealed
 CONTENTS = "contents.json"                 # in it, and first in the tar: the SHA-256 of each file
-SCHEMA = 2
+CRONTAB = "crontab.txt"
+SCHEMA = 3                                 # the first published one; 1 and 2 were engineering candidates
+NONE, PENDING, WHOLE, BAD = "none", "pending", "whole", "bad"
 
 
 def _run(*argv):
@@ -159,7 +171,7 @@ def collect(args):
         else:
             problems.append("the backup server's host key is not in known_hosts")
     (out / "state.json").write_text(json.dumps({"schema": SCHEMA, "home": str(args.home), "histories": histories, "left_out": left_out,
-                                                "abridged": abridged, "problems": problems}, indent=1) + "\n")
+                                                "abridged": abridged, "problems": problems, "private": None}, indent=1) + "\n")
     print(f"  {len(units)} unit files and drop-ins, histories: {histories or 'none'}, not in the plain part: {len(left_out)}")
     for line in left_out if args.encryption != "on" else ():
         if elsewhere in line:
@@ -170,7 +182,7 @@ def collect(args):
 
 
 def sealed(args):
-    """Writes nothing if there is nothing. The caller encrypts the stream; no copy is made here."""
+    """The caller encrypts the stream; no copy is made here. With --state, that plain part is told which set this is."""
     files = {}
     for kind, name, data, plain, reason in _survey(args):
         if kind == "problem":
@@ -179,8 +191,12 @@ def sealed(args):
             continue
         files[{"unit": f"units/{name}", "crontab": name, "companion": f"companions/{name}"}[kind]] = data
     if not files:
-        return 0
-    contents = json.dumps({name: hashlib.sha256(data).hexdigest() for name, data in files.items()}, indent=1).encode()
+        return 3
+    contents = json.dumps({"seal": secrets.token_hex(32), "files": {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}, indent=1).encode()
+    if args.state:
+        info = json.loads((args.state / "state.json").read_text())
+        info["private"] = {"contents_sha256": hashlib.sha256(contents).hexdigest(), "files": len(files)}
+        whole_files.replace(args.state / "state.json", (json.dumps(info, indent=1) + "\n").encode(), 0o644)
     with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
         folder = tarfile.TarInfo(PRIVATE); folder.type, folder.mode = tarfile.DIRTYPE, 0o700
         archive.addfile(folder)
@@ -191,19 +207,128 @@ def sealed(args):
     return 0
 
 
-def _private(args, part):
-    """The decrypted files of one part, or None if unpacking stopped in the middle: then none of them is used."""
-    folder = args.home / PRIVATE
-    if (folder / CONTENTS).is_file():
-        try:
-            wrong = [name for name, digest in json.loads((folder / CONTENTS).read_text()).items()
-                     if not (folder / name).is_file() or hashlib.sha256((folder / name).read_bytes()).hexdigest() != digest]
-        except (OSError, ValueError, AttributeError):
-            wrong = [CONTENTS]
-        if wrong:
-            print(f"~/{PRIVATE} is not as it was sealed, nothing of it was used: {', '.join(wrong)}. Decrypt and unpack it again.")
-            return None
-    return {relative: folder / part / relative for relative in _tree(folder / part)}
+def _expected_name(name):
+    """Is this a place where `sealed` puts files?"""
+    path = PurePosixPath(name); parts = path.parts
+    if not parts or path.is_absolute() or str(path) != name or {"..", ".git"} & set(parts):
+        return False
+    return name == CRONTAB or (parts[0] == "units" and len(parts) in (2, 3)) or (parts[0] == "companions" and len(parts) > 2 and parts[1] in COMPANIONS)
+
+
+def _bytes(path):
+    """A regular file's contents; never through a link."""
+    with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise ValueError(f"{path.name} is no ordinary file")
+        return file.read()
+
+
+def _verified(folder, digest):
+    """Everything in the folder, by name, if it is exactly the set with this digest. Otherwise ValueError, with the reason."""
+    if folder.is_symlink() or not folder.is_dir():
+        raise ValueError("it is a link or no folder")
+    files, folders = set(), set()
+    def cannot(exc): raise exc
+    for root, below, names in os.walk(folder, onerror=cannot):      # follows no links
+        for path in (Path(root, name) for name in below + names):
+            kind, name = path.lstat().st_mode, path.relative_to(folder).as_posix()
+            if stat.S_ISDIR(kind): folders.add(name)
+            elif stat.S_ISREG(kind): files.add(name)
+            else: raise ValueError(f"{name} is a link or no ordinary file")
+    if CONTENTS not in files:
+        raise ValueError(f"its list of checksums, {CONTENTS}, is missing")
+    contents = _bytes(folder / CONTENTS)
+    if hashlib.sha256(contents).hexdigest() != digest:
+        raise ValueError(f"its list of checksums, {CONTENTS}, is damaged or of another archive")
+    listed = json.loads(contents)["files"]
+    unsafe = [name for name in listed if not _expected_name(name)]
+    if unsafe:
+        raise ValueError(f"it names places that are not allowed: {', '.join(map(repr, unsafe))}")
+    parents = {str(parent) for name in listed for parent in PurePosixPath(name).parents}
+    if extra := sorted((files - {CONTENTS} - set(listed)) | (folders - parents)):
+        raise ValueError(f"these do not belong to it: {', '.join(extra)}")
+    if missing := sorted(set(listed) - files):
+        raise ValueError(f"these are missing: {', '.join(missing)}")
+    found = {name: _bytes(folder / name) for name in listed}
+    if wrong := sorted(name for name, data in found.items() if hashlib.sha256(data).hexdigest() != listed[name]):
+        raise ValueError(f"these are damaged: {', '.join(wrong)}")
+    return found
+
+
+def _private(args):
+    """(NONE | PENDING | WHOLE | BAD, the files by name, the reason). What is returned is what was checked: nobody reads the
+    folder again."""
+    folder, info = args.home / PRIVATE, json.loads((args.state / "state.json").read_text())
+    again = f"Delete ~/{PRIVATE}, then decrypt and unpack this archive's again."
+    try:
+        there = os.path.lexists(folder) and (folder.is_symlink() or not folder.is_dir() or any(folder.iterdir()))
+        if info.get("schema") != SCHEMA:
+            return (BAD if there else NONE), {}, "this archive is of an unpublished version of the backup and does not say which private files are its own; none was used"
+        if not info["private"]:
+            return NONE, {}, f"~/{PRIVATE} is not of this archive, which has no private part; it was not used" if there else ""
+        if not there:
+            return PENDING, {}, "it is empty" if folder.is_dir() else "it is not there"
+        return WHOLE, _verified(folder, info["private"]["contents_sha256"]), ""
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return BAD, {}, f"~/{PRIVATE} is not this archive's private part as it was sealed, nothing of it was used: {exc}. {again}"
+
+
+def _part(files, part):
+    return {Path(name).relative_to(part): data for name, data in files.items() if Path(part) in Path(name).parents}
+
+
+def _cron_lines(text):
+    return {hashlib.sha256(l.encode()).hexdigest() for l in text.splitlines() if l.strip() and l.lstrip()[0] != "#"}
+
+
+def _cron_left(wanted):
+    left = len(set(wanted) - _cron_lines(_run("crontab", "-l") or ""))
+    if left:
+        print(f"{left} line(s) of the private crontab are not in this account's crontab")
+    return 5 if left else 0
+
+
+def private(args):
+    word, files, why = _private(args)
+    info = json.loads((args.state / "state.json").read_text()); expected = info.get("private")
+    if word == BAD:
+        print(why); return 4
+    if bool(expected) != (args.encrypted_part == "yes"):
+        print("the archive contradicts itself: its state.json and recovery-credentials do not agree about a private part" if info.get("schema") == SCHEMA else why); return 4
+    if word == NONE:
+        print(why or "this archive has no private part"); return 0
+    if word == WHOLE:
+        print(f"decrypted, whole and of this archive: {len(files)} files"); return 6
+    try:
+        note = json.loads(args.record.read_text())
+        if (note["archive"], note["contents_sha256"]) == (args.archive_id, expected["contents_sha256"]):
+            gone = [path for path, filled in note["targets"].items() if not os.path.isfile(path) or (filled and not os.path.getsize(path))]
+            if not gone:
+                print("put back and checked by an earlier run"); return _cron_left(note["crontab"])
+            why = f"an earlier run had put it back, but these are gone or empty: {', '.join(gone)}"
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass                                # no such run
+    print(f"NOT PUT BACK YET, still encrypted in the archive: {expected['files']} files (~/{PRIVATE}: {why})")
+    return 3
+
+
+def settled(args):
+    """After `restore` and `units` succeeded with a whole private part."""
+    word, files, why = _private(args); info = json.loads((args.state / "state.json").read_text())
+    if word != WHOLE:
+        print(why or "there is no private part"); return 4
+    targets = {}
+    for name, data in files.items():
+        kind, _, rest = name.partition("/")
+        if kind == "companions" or (kind == "units" and info["home"] == str(args.home)):
+            targets[str((args.home if kind == "companions" else args.unit_dir) / rest)] = bool(data)
+    if gone := [path for path in targets if not os.path.isfile(path)]:
+        print(f"these are not in place: {', '.join(gone)}"); return 4
+    cron = sorted(_cron_lines(files.get(CRONTAB, b"").decode(errors="replace")))
+    whole_files.replace(args.record, (json.dumps({"archive": args.archive_id, "contents_sha256": info["private"]["contents_sha256"],
+                                                  "targets": targets, "crontab": cron}, indent=1) + "\n").encode(), 0o600)
+    print(f"all {len(targets)} private files are in place; ~/{PRIVATE} is no longer needed" + (f", except for its {CRONTAB}" if (left := _cron_left(cron)) else ""))
+    return left
 
 
 def _open_to_others(target):
@@ -216,20 +341,22 @@ def _tree(root):
 
 def restore(args):
     state, files, trouble = args.state, whole_files.Files(args.journal, args.archive_id), 0
+    word, sealed_files, why = _private(args)
+    if word == BAD:
+        trouble += 1; print(why)
     for name in COMPANIONS:
-        home, private = args.home / name, _private(args, f"companions/{name}")
-        trouble += private is None
-        stored = {relative: (state / "companions" / name / relative, 0o644) for relative in _tree(state / "companions" / name)}
-        stored.update({relative: (source, 0o600) for relative, source in (private or {}).items()})
+        home = args.home / name
+        stored = {relative: ((state / "companions" / name / relative).read_bytes(), 0o644) for relative in _tree(state / "companions" / name)}
+        stored.update({relative: (data, 0o600) for relative, data in _part(sealed_files, f"companions/{name}").items()})
         if not (home / ".git").exists():
             if stored:
                 trouble += 1; print(f"{name}: NOT PUT BACK, there is no checkout here: {len(stored)} files")
             continue
         found = {}
-        for relative, (source, mode) in stored.items():
+        for relative, (data, mode) in stored.items():
             target = home / relative
             inside = not any(p.is_symlink() for p in target.parents if home in p.parents)
-            verdict = files.put(target, [source.read_bytes()], mode) if inside else whole_files.CONFLICT
+            verdict = files.put(target, [data], mode) if inside else whole_files.CONFLICT
             if mode == 0o600 and inside and _open_to_others(target):
                 print(f"  {name}/{relative}: may hold a login and was here already, readable by others; look at its permissions")
             found.setdefault(verdict, []).append(relative)
@@ -257,21 +384,24 @@ def units(args):
     info, files, trouble = json.loads((args.state / "state.json").read_text()), whole_files.Files(args.journal, args.archive_id), 0
     if info["home"] != str(args.home):
         print(f"unit files not installed: they name {info['home']}, this account's folder is {args.home}")
-        return 0
-    private = _private(args, "units")
-    trouble += private is None
-    stored = {unit: (source, 0o600) for unit, source in (private or {}).items()}
-    stored.update({unit: (args.state / "units" / unit, 0o644) for unit in _tree(args.state / "units")})
-    for unit, (source, mode) in sorted(stored.items()):
-        target, data = args.unit_dir / unit, source.read_bytes()
-        if os.path.lexists(target) and str(target) not in files.known:
+        return 3
+    word, sealed_files, why = _private(args); left = 0
+    if word == BAD:
+        trouble += 1; print(why)
+    stored = {unit: (data, 0o600) for unit, data in _part(sealed_files, "units").items()}
+    stored.update({unit: ((args.state / "units" / unit).read_bytes(), 0o644) for unit in _tree(args.state / "units")})
+    for unit, (data, mode) in sorted(stored.items()):
+        target = args.unit_dir / unit
+        if target.parent != args.unit_dir and target.parent.is_symlink():
+            trouble += 1; print(f"CONFLICT, left alone: the folder of {unit} is a link here"); continue
+        have = target.read_bytes() if target.is_file() and not target.is_symlink() else None
+        if os.path.lexists(target) and str(target) not in files.known and have != data:
             # Units also come with packages and earlier stages: `report` lists the differences. Only a file that
             # stops in the middle is no other version.
-            have = target.read_bytes() if target.is_file() and not target.is_symlink() else None
             if have is not None and len(have) < len(data) and data.startswith(have):
                 trouble += 1; print(f"CONFLICT: {unit} is incomplete here and not from this restore; left alone")
-            elif mode == 0o600 and have != data:
-                print(f"differs from the decrypted one, left alone: {unit}")
+            elif mode == 0o600:
+                left += 1; print(f"differs from the decrypted one, left alone: {unit}")
         else:
             verdict = files.put(target, [data], mode)
             if verdict != whole_files.COMPLETE:
@@ -280,7 +410,7 @@ def units(args):
             trouble += verdict == whole_files.CONFLICT
         if mode == 0o600 and _open_to_others(target):
             print(f"may hold a login and is readable by others; look at its permissions: {unit}")
-    return 4 if trouble else 0
+    return 4 if trouble else 3 if left else 0
 
 
 def report(args):
@@ -312,19 +442,22 @@ def report(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=("collect", "sealed", "restore", "units", "report"))
+    parser.add_argument("command", choices=("collect", "sealed", "private", "restore", "units", "settled", "report"))
     parser.add_argument("--home", type=Path, default=Path.home())
     parser.add_argument("--unit-dir", type=Path, default=UNIT_DIR)
-    parser.add_argument("--output", type=Path); parser.add_argument("--state", type=Path)
+    parser.add_argument("--output", type=Path); parser.add_argument("--state", type=Path, help="the plain part, station-state")
     parser.add_argument("--backup-host", default=""); parser.add_argument("--backup-port", type=int, default=22)
     parser.add_argument("--project", type=Path, default=Path(os.environ.get("PROJECT_DIR") or "/opt/isadoraair"))
     parser.add_argument("--encryption", choices=("on", "off"), default="off", help="collect: is there an encrypted part?")
-    parser.add_argument("--archive-id", help="restore, units: SHA-256 of the archive")
+    parser.add_argument("--encrypted-part", choices=("yes", "no"), help="private: does the archive hold station_private.cred.age?")
+    parser.add_argument("--record", type=Path, help="private, settled: what an earlier run has finished")
+    parser.add_argument("--archive-id", help="private, restore, units, settled: SHA-256 of the archive")
     parser.add_argument("--journal", type=Path, help="restore, units: which files this restore has put back")
     args = parser.parse_args()
-    needed = {"collect": args.output, "report": args.state, "sealed": True}.get(args.command, args.state and args.archive_id and args.journal)
-    if not needed:
-        parser.error("an option is missing: --output, or --state, or --archive-id and --journal")
+    once = args.state and args.archive_id
+    if not {"collect": args.output, "report": args.state, "sealed": True, "private": once and args.record and args.encrypted_part,
+            "settled": once and args.record}.get(args.command, once and args.journal):
+        parser.error("an option is missing: --output, or --state, --archive-id, --journal, --record or --encrypted-part")
     return globals()[args.command](args)
 
 

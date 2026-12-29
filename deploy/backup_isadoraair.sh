@@ -973,7 +973,7 @@ echo "Encrypting recovery credentials (if configured)..."
 # runtime state, never parsing/using any value from those files.
 RECOVERY_CRED_DIR="$WORKDIR/recovery-credentials"
 RECOVERY_CRED_STATUS_OUTPUT=""
-if ! RECOVERY_CRED_STATUS_OUTPUT=$("$SCRIPT_DIR/encrypt_recovery_credentials.sh" "$RECOVERY_CRED_DIR"); then
+if ! RECOVERY_CRED_STATUS_OUTPUT=$(STATION_STATE_DIR="$WORKDIR/station-state" "$SCRIPT_DIR/encrypt_recovery_credentials.sh" "$RECOVERY_CRED_DIR"); then
   echo "Error: encrypted recovery-credential preservation is configured but failed -- see output above. Aborting before upload rather than producing a backup that appears to protect recovery credentials when it does not." >&2
   echo "$RECOVERY_CRED_STATUS_OUTPUT" >&2
   exit 1
