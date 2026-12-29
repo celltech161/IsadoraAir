@@ -59,14 +59,11 @@ VENV_DIR="$RESTORE_TARGET_ROOT/venv"
 PY_VERSION=$(python3 --version 2>&1)
 log_info "System Python: $PY_VERSION"
 
-if [ -x "$VENV_DIR/bin/pip" ]; then
-  log_info "$VENV_DIR already exists -- verifying rather than recreating (idempotent). Delete it manually first if a from-scratch rebuild is actually what's wanted."
-else
-  do_or_plan python3 -m venv "$VENV_DIR" --system-site-packages
-fi
+restore_make_venv "$VENV_DIR" --system-site-packages
 
 do_or_plan "$VENV_DIR/bin/pip" install --upgrade pip
 do_or_plan "$VENV_DIR/bin/pip" install -r "$REQUIREMENTS"
+restore_venv_done "$VENV_DIR"
 
 if [ "$RESTORE_MODE" = "apply" ]; then
   log_info "Verifying GStreamer/PyGObject visibility inside the venv..."
@@ -118,14 +115,11 @@ if restore_target_has_intree_weather "$RESTORE_TARGET_ROOT"; then
   WEATHER_VENV_DIR="$WEATHER_ROOT/venv"
   log_info "In-tree weather source detected ($WEATHER_ROOT) -- provisioning its isolated venv."
 
-  if [ -x "$WEATHER_VENV_DIR/bin/pip" ]; then
-    log_info "$WEATHER_VENV_DIR already exists -- verifying rather than recreating (idempotent). Delete it manually first if a from-scratch rebuild is actually what's wanted."
-  else
-    do_or_plan python3 -m venv "$WEATHER_VENV_DIR"
-  fi
+  restore_make_venv "$WEATHER_VENV_DIR"
 
   do_or_plan "$WEATHER_VENV_DIR/bin/pip" install --upgrade pip
   do_or_plan "$WEATHER_VENV_DIR/bin/pip" install -r "$WEATHER_REQUIREMENTS"
+  restore_venv_done "$WEATHER_VENV_DIR"
 
   if [ "$RESTORE_MODE" = "apply" ]; then
     log_info "Verifying the weather venv's own interpreter is usable..."

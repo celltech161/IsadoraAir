@@ -667,9 +667,43 @@ restore_ledger_record() {
     return 0
   fi
   _restore_ensure_recovery_receipt_dir
+  # The entry says the stage's files are there. It must not outlive them in a power cut.
+  restore_flush
   local ledger; ledger="$(restore_ledger_path)"
   local helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/restore_ledger.py"
   python3 "$helper" record --ledger "$ledger" --archive "$RESTORE_ARCHIVE" --target-root "$RESTORE_TARGET_ROOT" --stage "$stage" "$@"
+}
+
+# restore_flush -- everything written so far is on the disk afterwards.
+# A staging restore is a trial; it needs no such promise.
+restore_flush() {
+  [ -n "${RESTORE_STAGING_ROOT:-}" ] || sync
+}
+
+# restore_make_venv DIR [venv options] / restore_venv_done DIR -- an
+# environment carries a mark from before its creation until its packages
+# are installed and on the disk. One that still has the mark was cut off:
+# pip can take half-written packages for installed ones, so it is made again.
+RESTORE_VENV_MARK=".restore-unfinished"
+restore_make_venv() {
+  local dir="$1"; shift
+  if [ -x "$dir/bin/pip" ] && [ ! -e "$dir/$RESTORE_VENV_MARK" ]; then
+    log_info "$dir already exists -- verifying rather than recreating (idempotent). Delete it manually first if a from-scratch rebuild is actually what's wanted."
+    return 0
+  fi
+  if [ -e "$dir/$RESTORE_VENV_MARK" ]; then
+    log_warn "$dir was left unfinished by an interrupted restore -- making it again."
+    do_or_plan rm -rf "$dir"
+  fi
+  do_or_plan mkdir -p "$dir"
+  do_or_plan touch "$dir/$RESTORE_VENV_MARK"
+  do_or_plan python3 -m venv "$dir" "$@"
+}
+restore_venv_done() {
+  [ "$RESTORE_MODE" = "apply" ] || return 0
+  [ -e "$1/$RESTORE_VENV_MARK" ] || return 0
+  restore_flush
+  rm -f "$1/$RESTORE_VENV_MARK"
 }
 
 # restore_ledger_stage_state STAGE -- prints "complete" or "absent" to

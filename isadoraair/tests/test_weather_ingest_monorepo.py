@@ -20,7 +20,10 @@ from pathlib import Path
 
 from django.test import SimpleTestCase
 
+from isadoraair.tests import station_shell
 from isadoraair.tests.test_restore_tooling import RESTORE_DIR
+
+setUpModule = station_shell.enter
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -146,6 +149,23 @@ class Stage60WeatherVenvProvisioningTests(SimpleTestCase):
         self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
         self.assertIn("already exists -- verifying rather than recreating", second.stdout)
 
+    def test_an_environment_left_unfinished_is_made_again(self):
+        """r0192: pip can take packages that a power cut left half written for installed ones."""
+        _make_modern_checkout(self.target)
+        self.assertEqual(self._run_stage().returncode, 0)
+        venvs = [self.target / "venv", self.target / "weather_ingest" / "venv"]
+        for venv in venvs:
+            self.assertFalse((venv / ".restore-unfinished").exists(), "a finished one has no mark")
+            (venv / ".restore-unfinished").touch()
+            (venv / "half-written.py").touch()
+        again = self._run_stage()
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        for venv in venvs:
+            self.assertIn(f"{venv} was left unfinished", again.stdout + again.stderr)
+            self.assertFalse((venv / "half-written.py").exists())
+            self.assertFalse((venv / ".restore-unfinished").exists())
+            self.assertTrue((venv / "bin/pip").exists())
+
     def test_legacy_target_defers_weather_provisioning_without_failing(self):
         # No weather_ingest/ at all -- a legacy target.
         result = self._run_stage()
@@ -174,7 +194,7 @@ class Stage60WeatherVenvProvisioningTests(SimpleTestCase):
         script = (RESTORE_DIR / "60-python.sh").read_text(encoding="utf-8")
         weather_section = script[script.index("in-tree weather-ingest venv"):]
         venv_call_line = [
-            line for line in weather_section.splitlines() if "python3 -m venv" in line
+            line for line in weather_section.splitlines() if "restore_make_venv " in line
         ][0]
         self.assertNotIn("--system-site-packages", venv_call_line)
 

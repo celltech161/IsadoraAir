@@ -15,7 +15,6 @@ Baseline: r0191, `f8bf4b4c8830f8d51ac995813bef99da90fd115d`. Not a release: no n
 | 2 | A complete update after which only the recovery payload was outstanding said *Needs Attention*. | *Succeeded, recovery payload refresh needed*. Anything else outstanding, or not certain, still says *Needs Attention*. | `updatecenter/presentation.py` |
 | 3 | `GENERATION17.md` named the updater's Git store wrongly. | It says where the name is set, and the usual one. | document only |
 | 5 | Tests of the updater, restore and backup suites that failed on r0190 as well. | Repaired, except those under "Tests that still fail". | tests only |
-
 | R | An archive could not rebuild a station alone: it lacked the companions' code, their histories and the station's own units, and the restore ended on no branch. | One archive, one command. See "One-command restore". | `deploy/backup_isadoraair.sh` (3.5.0), `deploy/recover_from_backup.sh`, `deploy/finish_recovery.sh` and their helpers |
 
 ### A1: what is touched, and what is not
@@ -51,6 +50,8 @@ Corrected in review, each with a test:
 - A run cut off inside a stage could not be resumed: after `.env` was written, or during the load of the database, the next run refused what it found. The
   file is now put in place in one step and accepted if it is the archive's own; the database is loaded in one transaction; an unfinished Python environment
   is made again.
+- After a power cut the ledger could call a stage complete whose files had not reached the disk. Everything is now flushed before an entry is made, and a
+  checkout or Python environment that was cut off is recognized and made again.
 - The restore used the tools of the archive's release. Those before r0192 cannot finish, so the tools of the script's own checkout are used for them; a lone
   script says so before it changes anything further.
 - The document did not say how to get the script out of an archive.
@@ -90,7 +91,7 @@ of their own. The updates to "r0192" are this branch with an example manifest. L
 | Bring-up, analyzer, interrupted publication | works, settled | works, settled |
 | Update afterwards | to the real r0191 (generation 17), then "r0192" | to "r0192" |
 
-Restore tools: `870323cd`. The "r0192" installed afterwards was built from `26298364`; the two differ in `95-validate.sh`, a test and documents.
+Restore tools: `870323cd`, before the one-command restore was added; that one is rehearsed below. The "r0192" installed afterwards was built from `26298364`; the two differ in `95-validate.sh`, a test and documents.
 
 **An ordinary update under generation 17**, with a current recovery payload:
 
@@ -107,10 +108,10 @@ Restore tools: `870323cd`. The "r0192" installed afterwards was built from `2629
 Limits of the rehearsals:
 
 - The machines are emulated, without sound hardware; the engine did not run.
-- After the restores no backup was made: the credential file is the operator's to put back. That a backup needs a valid payload was qualified with r0191 and the
-  backup script is unchanged.
-- A restored checkout is on no branch, as before. `git switch main` came before the first update.
-- `80-companions.sh` needs the companions' own repositories; empty stand-ins were used.
+- In the restores of the table above, the checkout was on no branch and the companions were empty stand-ins. The one-command restore was rehearsed with both.
+- The companions of the one-command restore are small stand-ins with a history, a login file and an ignored sound; their real programs did not run.
+- A run cut off in the second or two between the finished load of the database and its entry in the ledger is refused by the next run, which names the
+  remedy (`--adopt-pre-ledger`).
 
 ## Tests
 
@@ -128,5 +129,7 @@ They fail on r0190 and r0191 as well and are not counted as passing.
 ## Left for later
 
 - `.git/index.lock` left by an interrupted git makes an update fail after its migrations: generation 18.
+- Restore: the web certificate and address, the assignment of sound cards, the StereoTool program, a standby role, and the 503 page while a backup starts.
+- Each backup grows by the code of the three repositories, about 99 MB at a station.
 - The items excluded by the workorder: update sequencing, dependency handling, managed `.path` units, pending manual actions, automatic payload refresh,
   VoiceTrack tests, tag synchronization, more split formats.

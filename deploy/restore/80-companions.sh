@@ -192,13 +192,10 @@ for repo in "${REPOS[@]}"; do
   fi
 
   VENV_DIR="$TARGET/venv"
-  if [ -x "$VENV_DIR/bin/pip" ]; then
-    log_info "$VENV_DIR already exists -- skipping recreation."
-  else
-    do_or_plan python3 -m venv "$VENV_DIR"
-  fi
+  restore_make_venv "$VENV_DIR"
   do_or_plan "$VENV_DIR/bin/pip" install --upgrade pip
   do_or_plan "$VENV_DIR/bin/pip" install -r "$REQUIREMENTS"
+  restore_venv_done "$VENV_DIR"
 
   if [ "$repo" = "ogremote-ingest" ]; then
     do_or_plan mkdir -p "$TARGET/data"

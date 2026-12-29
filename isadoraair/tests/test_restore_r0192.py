@@ -311,3 +311,35 @@ sys.exit(bool(missing))
         result = self.run_check(spoil="GstWebRTC")
         self.assertEqual((result.returncode, result.stdout.split()), (1, ["MISSING", "GstWebRTC"]))
         self.assertIn("GStreamer namespace GstWebRTC cannot be loaded", result.stderr)
+
+
+class PowerCutTests(SimpleTestCase):
+    """What the ledger calls complete has to be on the disk."""
+
+    def test_the_stage_is_flushed_before_the_ledger_says_it_is_complete(self):
+        tmp = Path(tempfile.mkdtemp(prefix="isadoraair-r0192-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        archive = tmp / "backup.tar.gz"
+        with tarfile.open(archive, "w:gz") as tf:
+            (tmp / "MANIFEST.txt").write_text(f"IsadoraAir Git SHA: {'a' * 40}\n")
+            tf.add(tmp / "MANIFEST.txt", arcname="./MANIFEST.txt")
+        ledger, seen = tmp / "ledger", tmp / "seen"
+        for staging, flushed in (("", True), (str(tmp / "staging"), False)):
+            shutil.rmtree(ledger, ignore_errors=True)
+            seen.unlink(missing_ok=True)
+            done = subprocess.run(["bash", "-euc", f"""
+                source {RESTORE_DIR}/lib.sh
+                sync() {{ if [ -e "$(restore_ledger_path)" ]; then echo late; else echo first; fi >> {seen}; }}
+                RESTORE_ARCHIVE={archive} RESTORE_TARGET_ROOT={tmp}/target RESTORE_STAGING_ROOT={staging}
+                restore_ledger_record 40-station-content; test -s "$(restore_ledger_path)" """],
+                capture_output=True, text=True, timeout=60, env={**os.environ, "RESTORE_RECOVERY_RECEIPT_ROOT": str(ledger)})
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertEqual(seen.read_text() if seen.exists() else "", "first\n" if flushed else "")
+
+    def test_a_checkout_gets_its_name_only_when_it_is_complete_and_flushed(self):
+        script = (RESTORE_DIR.parent / "recover_from_backup.sh").read_text(encoding="utf-8")
+        for steps in (('cp -a "$APP_SEED/." /opt/isadoraair.restoring/', "  sync\n", "sudo mv /opt/isadoraair.restoring /opt/isadoraair\n"),
+                      ('git clone "$bundle" "$target.restoring"', "  sync\n", 'mv "$target.restoring" "$target"\n')):
+            at = -1
+            for step in steps:
+                at = script.index(step, at + 1)

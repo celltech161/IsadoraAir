@@ -149,7 +149,12 @@ seed_checkout() {
     return 1
   fi
   mkdir -p "$(dirname "$target")"
-  git clone "$bundle" "$target"
+  # Complete and on the disk before it has its name: a run that is cut off leaves no half checkout.
+  rm -rf "$target.restoring"
+  git clone "$bundle" "$target.restoring"
+  sync
+  [ ! -d "$target" ] || rmdir "$target"
+  mv "$target.restoring" "$target"
 }
 
 if [ -d /opt/isadoraair/.git ]; then
@@ -162,9 +167,13 @@ else
   APP_SEED="$STATE_ROOT/IsadoraAir-seed"
   rm -rf "$APP_SEED"
   git clone "$RECOVERY_ROOT/IsadoraAir.bundle" "$APP_SEED"
-  sudo mkdir -p /opt/isadoraair
-  sudo chown "$ISA_USER:$ISA_GROUP" /opt/isadoraair
-  cp -a "$APP_SEED/." /opt/isadoraair/
+  sudo rm -rf /opt/isadoraair.restoring
+  sudo mkdir -p /opt/isadoraair.restoring
+  sudo chown "$ISA_USER:$ISA_GROUP" /opt/isadoraair.restoring
+  cp -a "$APP_SEED/." /opt/isadoraair.restoring/
+  sync
+  [ ! -d /opt/isadoraair ] || sudo rmdir /opt/isadoraair
+  sudo mv /opt/isadoraair.restoring /opt/isadoraair
 fi
 
 if ! git -C /opt/isadoraair cat-file -e "${EXPECTED_APP_SHA}^{commit}" 2>/dev/null; then
