@@ -335,7 +335,7 @@ class BackupScriptContentTests(SimpleTestCase):
 
     def test_encryption_step_calls_the_standalone_helper_script(self):
         self.assertIn(
-            '$("$SCRIPT_DIR/encrypt_recovery_credentials.sh" "$RECOVERY_CRED_DIR")', self.text,
+            '$(STATION_STATE_DIR="$WORKDIR/station-state" "$SCRIPT_DIR/encrypt_recovery_credentials.sh" "$RECOVERY_CRED_DIR")', self.text,
         )
 
     def test_encryption_failure_aborts_before_manifest_and_upload(self):
