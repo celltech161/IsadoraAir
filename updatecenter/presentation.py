@@ -16,7 +16,7 @@ from .models import UpdateJobState
 
 NEEDS_ATTENTION = "Needs Attention"
 STOPPED_STATUS = {"CANCELLED_BEFORE_CHANGES": "Cancelled before changes", "ANALYZER_BUSY": "Analyzer Busy",
-                  "BACKUP_BUSY": "Backup Busy"}
+                  "BACKUP_BUSY": "Backup Busy", "RESTORED_FROM_ARCHIVE": "Ended by a restore"}
 PHASE_TEXT = {
     "before_changes": "It stopped before anything was changed.",
     "during_changes": "It stopped while the release was being applied.",

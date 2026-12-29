@@ -29,6 +29,18 @@ source "$SCRIPT_DIR/lib.sh"
 
 restore_parse_common_args "$@"
 
+# Every failure of this stage names the operation it happened in: `set -e`
+# alone ends the script without a word (r0192: a .env with no DB_PORT line
+# did exactly that). OPERATION never contains a credential.
+OPERATION="starting"
+TMPDIR_DUMP=""
+stage30_exit() {
+  local status=$?
+  [ -z "$TMPDIR_DUMP" ] || rm -rf "$TMPDIR_DUMP"
+  [ "$status" -eq 0 ] || log_error "30-postgresql: FAILED while $OPERATION (exit $status)."
+}
+trap stage30_exit EXIT
+
 log_info "=== 30-postgresql ==="
 guard_production_target
 require_cmd psql
@@ -47,14 +59,27 @@ if [ ! -f "$ENV_FILE" ]; then
   exit 1
 fi
 
-DB_USER=$(grep -E '^DB_USER=' "$ENV_FILE" | head -1 | cut -d= -f2-)
-DB_PASSWORD=$(grep -E '^DB_PASSWORD=' "$ENV_FILE" | head -1 | cut -d= -f2-)
-DB_HOST=$(grep -E '^DB_HOST=' "$ENV_FILE" | head -1 | cut -d= -f2-)
-DB_PORT=$(grep -E '^DB_PORT=' "$ENV_FILE" | head -1 | cut -d= -f2-)
+OPERATION="reading the database settings from $ENV_FILE"
+# `|| true`: an absent line is not a failure here; it is judged below.
+DB_USER=$(grep -E '^DB_USER=' "$ENV_FILE" | head -1 | cut -d= -f2- || true)
+DB_PASSWORD=$(grep -E '^DB_PASSWORD=' "$ENV_FILE" | head -1 | cut -d= -f2- || true)
+DB_HOST=$(grep -E '^DB_HOST=' "$ENV_FILE" | head -1 | cut -d= -f2- || true)
+# The port as the application itself reads it (python-decouple's rules:
+# blanks and one pair of quotes around the value are not part of it).
+# Absent or empty means PostgreSQL's 5432, as in isadoraair/settings.py.
+DB_PORT=$(python3 -c 'import sys; from pathlib import Path; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); from restore_manage import parse_dotenv; print(parse_dotenv(Path(sys.argv[2])).get("DB_PORT", ""))' "$SCRIPT_DIR" "$ENV_FILE")
 DB_HOST="${DB_HOST:-localhost}"
 DB_PORT="${DB_PORT:-5432}"
-: "${DB_USER:?DB_USER not found in $ENV_FILE}"
-: "${DB_PASSWORD:?DB_PASSWORD not found in $ENV_FILE}"
+for setting in DB_USER DB_PASSWORD; do
+  if [ -z "${!setting}" ]; then
+    log_error "$setting is missing or empty in $ENV_FILE -- the restored application needs it, and this stage never invents one."
+    exit 1
+  fi
+done
+if ! [[ "$DB_PORT" =~ ^[0-9]{1,5}$ ]] || [ "$((10#$DB_PORT))" -lt 1 ] || [ "$((10#$DB_PORT))" -gt 65535 ]; then
+  log_error "DB_PORT in $ENV_FILE is not a port number from 1 to 65535. Correct that line, or remove it to use PostgreSQL's default port 5432."
+  exit 1
+fi
 export PGPASSWORD="$DB_PASSWORD"
 log_info "DB target: ${DB_USER}@${DB_HOST}:${DB_PORT}/${RESTORE_DB_NAME} (password read from .env, not logged)"
 
@@ -88,6 +113,7 @@ _stage30_verify_durable_output() {
   fi
 }
 
+OPERATION="verifying a database restored earlier"
 if [ "$RESTORE_RESUME" -eq 1 ] && [ "$RESTORE_MODE" = "apply" ]; then
   STAGE_STATE=$(restore_ledger_stage_state "30-postgresql") || exit 1
   if [ "$STAGE_STATE" = "complete" ]; then
@@ -188,27 +214,79 @@ SQL
     rm -f "$envfile" "$sqlfile"
     return 1
   fi
-  sudo -u postgres bash -c 'set -a; source "$1"; set +a; exec psql -v ON_ERROR_STOP=1 -d postgres -f "$2"' _ "$envfile" "$sqlfile" || status=$?
+  sudo -u postgres bash -c 'set -a; source "$1"; set +a; exec psql -p "$3" -v ON_ERROR_STOP=1 -d postgres -f "$2"' _ "$envfile" "$sqlfile" "$DB_PORT" || status=$?
   sudo rm -f "$envfile" "$sqlfile"
   return "$status"
 }
 
 create_postgresql_role_with_password() {
-  sudo -u postgres createuser --no-password "$DB_USER"
+  sudo -u postgres createuser -p "$DB_PORT" --no-password "$DB_USER"
   set_postgresql_role_password
+}
+
+# settle_inherited_update_job -- the dump can hold an update job that still
+# owns the Update Center's one active lock: it ended, but nobody opened the
+# page between the update and the backup, or the backup was made while it
+# ran. Its updater was the source machine's. This one never had it, so
+# nothing would ever end it and every later update would be refused.
+#
+# Only this row is touched, and only here: straight after this stage loaded
+# it from an archive. It ends as "interrupted" with the reason; what it said
+# before is kept in that reason, and every other field stays. A job this
+# machine's updater has a record of (a restore in place) is left alone: the
+# page asks that updater and ends it by itself. Nothing of the updater's own
+# is read beyond that file's existence, and nothing of it is changed.
+# Running it again finds nothing to do.
+settle_inherited_update_job() {
+  local db=(psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$RESTORE_DB_NAME" -v ON_ERROR_STOP=1 -qtA)
+  local job records="/var/lib/isadoraair-updater/jobs"
+  if [ "$("${db[@]}" -c "SELECT to_regclass('public.updatecenter_updatejob') IS NOT NULL")" != "t" ]; then
+    log_info "Update jobs: this release has no Update Center table -- nothing to do."
+    return 0
+  fi
+  job=$("${db[@]}" -c "SELECT id FROM updatecenter_updatejob WHERE active_lock = 1")
+  if [ -z "$job" ]; then
+    log_info "Update jobs: the archive lists none as running."
+    return 0
+  fi
+  if [ -z "$RESTORE_STAGING_ROOT" ] && sudo test -e "$records/$job.json"; then
+    log_warn "Update job $job is listed as running and this machine's own updater has a record of it -- left alone. The Update Center reads its outcome from the updater."
+    return 0
+  fi
+  log_apply "ending update job $job, which came with the archive as still running"
+  "${db[@]}" -v job="$job" <<'SQL'
+UPDATE updatecenter_updatejob
+   SET failure_detail = left('This entry came with a restored backup, which listed the update as "' || state
+         || '" at step "' || current_step || '". It ran on the machine the backup was made on; the updater of this '
+         || 'machine never had it. The installed release and the database are what the backup contained.'
+         || CASE WHEN failure_detail = '' THEN '' ELSE ' Recorded before: ' || failure_detail END, 10000),
+       state = 'interrupted', failure_classification = 'RESTORED_FROM_ARCHIVE',
+       finished_at = coalesce(finished_at, now()), active_lock = NULL
+ WHERE id = :'job'::uuid AND active_lock = 1;
+SQL
+  log_info "Update job $job: ended as interrupted (RESTORED_FROM_ARCHIVE). New updates are not blocked by it."
 }
 
 # ---- 1. Role + database existence (read-only; safe under --plan too, and
 #         needed together to decide the role-bootstrap path below) --------
-ROLE_EXISTS=$(sudo -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname = '${DB_USER}'" 2>/dev/null || true)
+# The administrator commands use the same port as the application: a
+# station on another port must never have its role made in the cluster
+# that happens to listen on 5432.
+OPERATION="connecting to PostgreSQL on this machine, port $DB_PORT, as its administrator"
+if [ "$RESTORE_MODE" = "apply" ] && ! sudo -u postgres psql -p "$DB_PORT" -d postgres -tAc "SELECT 1" >/dev/null; then
+  log_error "PostgreSQL does not answer on port $DB_PORT of this machine. Is it running, and is that the port of its cluster (pg_lsclusters)? The port comes from DB_PORT in $ENV_FILE; without that line it is 5432."
+  exit 1
+fi
+OPERATION="looking for the role and the database"
+ROLE_EXISTS=$(sudo -u postgres psql -p "$DB_PORT" -tAc "SELECT 1 FROM pg_roles WHERE rolname = '${DB_USER}'" 2>/dev/null || true)
 ROLE_IS_SUPERUSER=""
 if [ "$ROLE_EXISTS" = "1" ]; then
-  ROLE_IS_SUPERUSER=$(sudo -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname = '${DB_USER}' AND rolsuper" 2>/dev/null || true)
+  ROLE_IS_SUPERUSER=$(sudo -u postgres psql -p "$DB_PORT" -tAc "SELECT 1 FROM pg_roles WHERE rolname = '${DB_USER}' AND rolsuper" 2>/dev/null || true)
 fi
-DB_EXISTS=$(sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname = '${RESTORE_DB_NAME}'" 2>/dev/null || true)
+DB_EXISTS=$(sudo -u postgres psql -p "$DB_PORT" -tAc "SELECT 1 FROM pg_database WHERE datname = '${RESTORE_DB_NAME}'" 2>/dev/null || true)
 TARGET_DB_TABLE_COUNT=""
 if [ "$DB_EXISTS" = "1" ]; then
-  TARGET_DB_TABLE_COUNT=$(sudo -u postgres psql -tAc \
+  TARGET_DB_TABLE_COUNT=$(sudo -u postgres psql -p "$DB_PORT" -tAc \
     "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'" \
     -d "$RESTORE_DB_NAME" 2>/dev/null || true)
 fi
@@ -227,6 +305,7 @@ fi
 #   2/3. role exists, target DB absent or empty        -> synchronize password
 #   4. role exists, target DB has restored content     -> refuse (untouched)
 #   5. role exists and is a PostgreSQL superuser        -> refuse (untouched)
+OPERATION="setting up the database role"
 if [ "$ROLE_EXISTS" != "1" ]; then
   do_or_plan_redacted \
     "create PostgreSQL login role '$DB_USER' (password from $ENV_FILE: $(redact "$DB_PASSWORD"))" \
@@ -250,14 +329,16 @@ fi
 # real gap ("Not explicitly forced by any CREATE DATABASE flag") on a
 # target whose default locale differs from production's
 # (en_US.UTF-8/libc). Deterministic per Phase 4's own mandate.
+OPERATION="creating the database"
 if [ "$DB_EXISTS" = "1" ]; then
   log_info "Database '$RESTORE_DB_NAME' already exists -- skipping CREATE DATABASE."
 else
-  do_or_plan sudo -u postgres psql -c "CREATE DATABASE ${RESTORE_DB_NAME} OWNER ${DB_USER} ENCODING 'UTF8' LC_COLLATE 'en_US.UTF-8' LC_CTYPE 'en_US.UTF-8' TEMPLATE template0"
+  do_or_plan sudo -u postgres psql -p "$DB_PORT" -c "CREATE DATABASE ${RESTORE_DB_NAME} OWNER ${DB_USER} ENCODING 'UTF8' LC_COLLATE 'en_US.UTF-8' LC_CTYPE 'en_US.UTF-8' TEMPLATE template0"
 fi
-do_or_plan sudo -u postgres psql -c "GRANT ALL PRIVILEGES ON DATABASE ${RESTORE_DB_NAME} TO ${DB_USER}"
+do_or_plan sudo -u postgres psql -p "$DB_PORT" -c "GRANT ALL PRIVILEGES ON DATABASE ${RESTORE_DB_NAME} TO ${DB_USER}"
 
 # ---- 4. Guard against overwriting real content ---------------------------
+OPERATION="checking that the database holds nothing yet"
 if [ "$RESTORE_MODE" = "apply" ]; then
   guard_db_overwrite "$RESTORE_DB_NAME" "$DB_USER" "$DB_HOST" "$DB_PORT"
 fi
@@ -266,15 +347,15 @@ fi
 # pg_restore needs a real seekable file for -Fc (custom format) -- unlike
 # inspect_backup.sh's other checks, this cannot be streamed through a
 # pipe. Extracted to a private temp dir, cleaned up on exit regardless of
-# outcome (trap), never left lying around with a station's full database
+# outcome (stage30_exit), never left lying around with a station's full database
 # dump in it.
 TMPDIR_DUMP="$(mktemp -d /tmp/isadoraair-restore-dbdump.XXXXXX)"
-cleanup_dump() { rm -rf "$TMPDIR_DUMP"; }
-trap cleanup_dump EXIT
 
 if [ "$RESTORE_MODE" = "apply" ]; then
+  OPERATION="taking database.dump out of the archive"
   log_apply "extracting database.dump to $TMPDIR_DUMP (temporary, removed on exit)"
   tar -xzO -f "$RESTORE_ARCHIVE" ./database.dump > "$TMPDIR_DUMP/database.dump"
+  OPERATION="loading the dump with pg_restore over $DB_HOST:$DB_PORT"
   log_apply "pg_restore -h $DB_HOST -p $DB_PORT -U $DB_USER -d $RESTORE_DB_NAME --no-owner $TMPDIR_DUMP/database.dump"
   pg_restore -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$RESTORE_DB_NAME" --no-owner "$TMPDIR_DUMP/database.dump"
   log_info "pg_restore completed."
@@ -283,6 +364,7 @@ if [ "$RESTORE_MODE" = "apply" ]; then
   #         exist yet at this point in the restore order, see
   #         deploy/restore/README.md's dependency map, so this checks via
   #         psql directly rather than manage.py). ------------------------
+  OPERATION="checking the restored database"
   TABLE_COUNT=$(psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$RESTORE_DB_NAME" -tAc \
     "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'")
   log_info "Restored database has $TABLE_COUNT table(s) in the public schema."
@@ -300,10 +382,15 @@ if [ "$RESTORE_MODE" = "apply" ]; then
     log_error "No django_migrations table found -- this does not look like a valid IsadoraAir database dump."
     exit 1
   fi
+
+  # ---- 7. An update the archive still lists as running (r0192) -----------
+  OPERATION="ending an update job that came with the archive"
+  settle_inherited_update_job
   restore_ledger_record "30-postgresql"
   log_info "30-postgresql: PASS"
 else
   log_plan "extract database.dump to a temp file, then: pg_restore -h $DB_HOST -p $DB_PORT -U $DB_USER -d $RESTORE_DB_NAME --no-owner <dump>"
   log_plan "verify table count > 0 and django_migrations exists via direct psql query"
+  log_plan "end an update job the archive still lists as running, unless this machine's own updater has a record of it"
   log_info "30-postgresql: PLAN complete"
 fi

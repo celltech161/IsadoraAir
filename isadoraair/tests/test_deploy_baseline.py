@@ -348,16 +348,9 @@ class GStreamerGiNamespaceBaselineTests(SimpleTestCase):
                 raise ValueError(f"Namespace {namespace} not available")
 
     @staticmethod
-    def _repository():
-        from isadoraair.deploy_baseline import REQUIRED_GST_GI_NAMESPACES
-
-        class Repository:
-            pass
-
-        repository = Repository()
-        for namespace in REQUIRED_GST_GI_NAMESPACES:
-            setattr(repository, namespace, object())
-        return repository
+    def _load(name):
+        """Stands in for the import; the real one is in test_restore_r0192."""
+        return object()
 
     def test_required_namespace_contract_is_exact(self):
         from isadoraair.deploy_baseline import REQUIRED_GST_GI_NAMESPACES
@@ -375,7 +368,7 @@ class GStreamerGiNamespaceBaselineTests(SimpleTestCase):
 
         checks = _check_gstreamer_gi_namespaces(
             gi_module=self.FakeGI(),
-            repository=self._repository(),
+            load=self._load,
         )
 
         self.assertEqual(len(checks), 4)
@@ -390,7 +383,7 @@ class GStreamerGiNamespaceBaselineTests(SimpleTestCase):
 
         checks = _check_gstreamer_gi_namespaces(
             gi_module=self.FakeGI(missing={"GstWebRTC"}),
-            repository=self._repository(),
+            load=self._load,
         )
 
         check = next(
@@ -408,7 +401,7 @@ class GStreamerGiNamespaceBaselineTests(SimpleTestCase):
 
         checks = _check_gstreamer_gi_namespaces(
             gi_module=self.FakeGI(missing={"GstSdp"}),
-            repository=self._repository(),
+            load=self._load,
         )
 
         check = next(

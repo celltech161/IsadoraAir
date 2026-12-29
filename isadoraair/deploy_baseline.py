@@ -52,6 +52,7 @@ Structural vs. station baseline (see docs/RUNTIME_DEPLOY_BASELINE.md):
 
 from __future__ import annotations
 
+import importlib
 import os
 import shutil
 import subprocess
@@ -183,7 +184,7 @@ def _check_one_gst_element(gst_inspect: str, elem: str) -> LegacyCheck:
 
 
 def _check_gstreamer_gi_namespaces(
-    *, gi_module=None, repository=None
+    *, gi_module=None, load=importlib.import_module
 ) -> list[LegacyCheck]:
     """Verify the exact PyGObject namespaces required by the audio/WebRTC
     runtime.
@@ -192,11 +193,14 @@ def _check_gstreamer_gi_namespaces(
     plugin binaries can be present while their Python introspection
     typelibs are absent, which is exactly what the physical DR drill
     reproduced.
+
+    Each namespace is imported, as the engine does it. Asking gi.repository
+    for an attribute is not the same: PyGObject 3.56 makes it only once the
+    namespace has been imported, so that question fails on a sound machine.
     """
-    if gi_module is None or repository is None:
+    if gi_module is None:
         try:
-            import gi as imported_gi
-            from gi import repository as imported_repository
+            import gi as gi_module
         except Exception as exc:
             return [
                 LegacyCheck(
@@ -207,16 +211,11 @@ def _check_gstreamer_gi_namespaces(
                 for namespace in REQUIRED_GST_GI_NAMESPACES
             ]
 
-        if gi_module is None:
-            gi_module = imported_gi
-        if repository is None:
-            repository = imported_repository
-
     results = []
     for namespace in REQUIRED_GST_GI_NAMESPACES:
         try:
             gi_module.require_version(namespace, "1.0")
-            getattr(repository, namespace)
+            load(f"gi.repository.{namespace}")
         except Exception as exc:
             results.append(
                 LegacyCheck(
