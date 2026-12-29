@@ -117,7 +117,9 @@ class Gen7HeterogeneousProbeCompatibilityTests(TransactionTestCase):
         self.leaf_targets = self.migration_executor.loader.graph.leaf_nodes()
         # Roll the real DB back to exactly pre-r0089, same technique as
         # test_r0089_migration_approval_acceptance.py.
-        self.migration_executor.migrate([
+        # In two steps: undone together with authz, library.0092 gets a Group and a GroupAccess from two different states.
+        self.migration_executor.migrate([("library", "0084_alter_uitheme_logo_alter_uitheme_station_logo")])
+        MigrationExecutor(connection).migrate([
             ("authz", None),
             ("library", "0084_alter_uitheme_logo_alter_uitheme_station_logo"),
         ])

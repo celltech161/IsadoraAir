@@ -160,6 +160,20 @@ class R0158ReleaseContractTests(SimpleTestCase):
             trusted_release.derive_plan(self.repo, self.release, R0156, "r0158", known_units=self.units)
 
 
+def as_released(payload, release):
+    """The probe as this release's own tree would answer: without the migrations that later releases added, which rolling
+    the database back has unapplied as well."""
+    known = {f"{path.split('/')[-3]}.{path.split('/')[-1][:-3]}"
+             for path in git("ls-tree", "-r", "--name-only", release).splitlines() if "/migrations/" in path and path.endswith(".py")}
+
+    def existed(ref):
+        return ref in known or ref.split(".")[0] in {"admin", "auth", "contenttypes", "sessions"}
+    plan = [entry for entry in payload["plan"] if existed(entry["ref"])]
+    return {**payload, "plan": plan, "manual_operations": extract_manual_operations(plan),
+            "applied": [ref for ref in payload["applied"] if existed(ref)],
+            "nodes": {ref: parents for ref, parents in payload["nodes"].items() if existed(ref)}}
+
+
 class R0158MigrationContractTests(TransactionTestCase):
     def test_applied_r0157_schema_has_only_the_additive_rbds_operation_and_preserves_selection(self):
         release = release_identity()
@@ -172,7 +186,7 @@ class R0158MigrationContractTests(TransactionTestCase):
             migrations.migrate([RBDS_BEFORE])
             before = migrations.loader.project_state([RBDS_BEFORE]).apps.get_model("rbds", "RBDSConfig")
             row, _ = before.objects.update_or_create(pk=1, defaults={"dynamic_ps_mode": 3})
-            raw = build_probe_payload(release_id="r0158", target_commit=release)
+            raw = as_released(build_probe_payload(release_id="r0158", target_commit=release), release)
             payload = _strict_probe(json.dumps(raw).encode(), review_context=True)
             self.assertEqual(payload["manifest_sha256"], hashlib.sha256((ROOT / MANIFEST).read_bytes()).hexdigest())
             entry, = payload["plan"]

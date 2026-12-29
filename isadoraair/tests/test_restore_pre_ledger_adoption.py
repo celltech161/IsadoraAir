@@ -34,6 +34,11 @@ from django.test import SimpleTestCase
 from isadoraair.tests.test_restore_tooling import RESTORE_DIR, Stage30RealPostgreSQLTestCase
 from isadoraair.tests.test_restore_resume_ledger import _make_git_fixture_repo, _make_minimal_archive
 
+from isadoraair.tests import station_shell
+
+setUpModule = station_shell.enter
+
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 LEDGER_HELPER = RESTORE_DIR / "restore_ledger.py"
 RECOVERY_HELPER = RESTORE_DIR / "runtime_recovery_archive.py"
@@ -629,6 +634,10 @@ exec {real_git} "$@"
                 encoding="utf-8",
             )
             (shim_dir / "git").chmod(0o755)
+            # The test sandbox hides /var/lib/dpkg, so stage 10 would find every package missing and turn to sudo.
+            # These tests are about the stages after it: here the host has its packages.
+            (shim_dir / "dpkg").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            (shim_dir / "dpkg").chmod(0o755)
         # r0045: restore.sh's interactive path also does recovery-media
         # discovery under $HOME -- isolate it so these ledger/adoption
         # tests can't pick up any REAL recovery-media tree that happens

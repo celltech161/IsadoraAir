@@ -289,6 +289,7 @@ class RealGraphReconstructionTests(TransactionTestCase):
                                            "aircheck.0004_manual_aircheck_config",
                                            "aircheck.0005_manualaircheckconfig_max_duration_minutes",
                                            "aircheck.0006_scheduled_recording",
+                                           "aircheck.0007_manualrecordingissueacknowledgement",
                                            "produced_content.0001_initial",
                                            "active_messages.0003_message_content_type",
                                            "active_messages.0004_message_content_type_identity",

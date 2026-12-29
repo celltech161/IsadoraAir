@@ -158,8 +158,7 @@ class R0159MigrationContractTests(TransactionTestCase):
         plan = trusted_release.derive_plan(repo, release, R0158, "r0159", known_units=units)
         executor = MigrationExecutor(connection)
         leaves = executor.loader.graph.leaf_nodes()
-        target_nodes = {tuple(ref.split(".", 1)) for ref in MIGRATIONS}
-        baseline = sorted(set(leaves).difference(target_nodes).union(BASELINE_MIGRATIONS))
+        baseline = list(BASELINE_MIGRATIONS)             # and whatever later releases built on these two goes with them
         try:
             executor.migrate(baseline)
             apps = executor.loader.project_state(baseline).apps
@@ -167,7 +166,7 @@ class R0159MigrationContractTests(TransactionTestCase):
                 "start_next_fade_ms": 3000, "start_next_releases_manual": True,
             })
             apps.get_model("rbds", "RBDSConfig").objects.update_or_create(pk=1, defaults={"dynamic_ps_mode": 4})
-            raw = build_probe_payload(release_id="r0159", target_commit=release)
+            raw = previous.as_released(build_probe_payload(release_id="r0159", target_commit=release), release)
             probe = _strict_probe(json.dumps(raw).encode(), review_context=True)
             self.assertEqual(probe["manifest_sha256"], hashlib.sha256((ROOT / MANIFEST).read_bytes()).hexdigest())
             self.assertEqual(tuple(entry["ref"] for entry in probe["plan"]), MIGRATIONS)
@@ -204,7 +203,7 @@ class R0159MigrationContractTests(TransactionTestCase):
                               rbds.dynamic_ps_mode), (3000, True, 4))
             self.assertEqual((transport.fade_stop_silence_enabled, transport.fade_stop_silence_timeout_s,
                               transport.fade_stop_silence_threshold_dbfs), (True, 30, -55))
-            final = build_probe_payload(release_id="r0159", target_commit=release)
+            final = previous.as_released(build_probe_payload(release_id="r0159", target_commit=release), release)
             self.assertEqual(final["plan"], [])
             self.assertEqual(final["applied"], sorted(probe["applied"] + list(MIGRATIONS)))
         finally:

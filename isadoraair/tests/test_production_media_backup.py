@@ -23,6 +23,11 @@ from pathlib import Path
 
 from django.test import SimpleTestCase
 
+from isadoraair.tests import station_shell
+
+setUpModule = station_shell.enter
+
+
 DEPLOY_DIR = Path(__file__).resolve().parent.parent.parent / "deploy"
 RESTORE_DIR = DEPLOY_DIR / "restore"
 BACKUP_SCRIPT = DEPLOY_DIR / "backup_isadoraair.sh"

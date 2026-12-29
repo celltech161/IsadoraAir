@@ -250,7 +250,7 @@ log_info "Rendered $UNIT_COUNT unit/timer/conf file(s)."
 #
 # Restore that exact unit as CONFIGURATION only. Installing a unit file does
 # not enable or start it, and this stage must never create the
-# multi-user.target.wants symlink or call systemctl enable/start/reload.
+# multi-user.target.wants symlink or enable, start or reload anything.
 # Replacement hardware may require paths, ALSA state, or processor settings
 # to be adjusted before an operator deliberately activates it.
 #

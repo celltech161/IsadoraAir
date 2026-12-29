@@ -9,6 +9,11 @@ from pathlib import Path
 
 from django.test import SimpleTestCase
 
+from isadoraair.tests import station_shell
+
+setUpModule = station_shell.enter
+
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DEPLOY_DIR = REPO_ROOT / "deploy"
 SCRIPT_PATH = DEPLOY_DIR / "verify_backup_roundtrip.sh"

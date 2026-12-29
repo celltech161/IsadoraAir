@@ -34,6 +34,11 @@ from django.test import SimpleTestCase
 
 from isadoraair.tests.test_restore_tooling import RESTORE_DIR, Stage30RealPostgreSQLTestCase
 
+from isadoraair.tests import station_shell
+
+setUpModule = station_shell.enter
+
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 LEDGER_HELPER = RESTORE_DIR / "restore_ledger.py"
 
@@ -307,7 +312,7 @@ class WeatherDataDirDjangoImportRegressionTests(SimpleTestCase):
             "DB_PASSWORD": "unused", "DB_HOST": "127.0.0.1", "DB_PORT": "65534",
         }
         result = subprocess.run(
-            [str(REPO_ROOT / "venv" / "bin" / "python"), "-c",
+            [sys.executable, "-c",
              "import django, os\n"
              "os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'isadoraair.settings')\n"
              "django.setup()\n"
@@ -467,7 +472,7 @@ class Stage20ResumeVerifyTests(SimpleTestCase):
         subprocess.run(["git", "-C", str(target), "checkout", "-q", "-b", "tmp-branch"], check=True)
         (target / "new-file.txt").write_text("drift\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(target), "add", "-A"], check=True)
-        subprocess.run(["git", "-C", str(target), "commit", "-q", "-m", "drift"], check=True)
+        subprocess.run(["git", "-C", str(target), "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "drift"], check=True)
 
         result = self._run(archive, "--resume")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)

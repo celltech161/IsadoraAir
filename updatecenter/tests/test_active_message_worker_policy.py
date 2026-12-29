@@ -102,6 +102,10 @@ def _keypair(directory: Path, name: str):
 GENERATION_14 = parse_policy_dict(json.loads(_git("show", f"{R0115}:{POLICY_PATH}")), label="generation 14")
 CANDIDATE_RAW = (PROJECT_ROOT / POLICY_PATH).read_bytes()
 CANDIDATE = parse_policy_dict(json.loads(CANDIDATE_RAW), label="candidate policy source")
+# What generation 15 published. A later generation may authorize more; that does not change what r0116 did.
+PUBLISHED_RAW = _git("show", f"{_r0116()}:{POLICY_PATH}")
+PUBLISHED = parse_policy_dict(json.loads(PUBLISHED_RAW), label="generation 15")
+RECORDER = "isadoraair-manual-aircheck.service"             # added by generation 16
 
 
 class PolicySourceTests(SimpleTestCase):
@@ -111,10 +115,13 @@ class PolicySourceTests(SimpleTestCase):
         self.assertNotIn(WORKER, GENERATION_14.as_mapping())
 
     def test_exactly_one_entry_is_added(self):
-        before, after = GENERATION_14.as_mapping(), CANDIDATE.as_mapping()
+        before, after = GENERATION_14.as_mapping(), PUBLISHED.as_mapping()
         self.assertEqual(set(after) - set(before), {WORKER})
         self.assertEqual(after[WORKER], "ENABLE_NOW")
         self.assertEqual({unit: policy for unit, policy in after.items() if unit != WORKER}, before)
+
+    def test_later_generations_keep_it_and_added_only_the_recorder(self):
+        self.assertEqual(CANDIDATE.as_mapping(), {**PUBLISHED.as_mapping(), RECORDER: "INSTALL_ONLY"})
 
     def test_canonical_and_every_entry_has_a_template(self):
         value = json.loads(CANDIDATE_RAW)
@@ -134,9 +141,8 @@ class PolicySourceTests(SimpleTestCase):
         descriptor = json.loads(_git("show", f"{release}:{DESCRIPTOR_PATH}"))
         self.assertEqual((descriptor["generation"], descriptor["runtime_version"]), (15, 13))
         [entry] = [item for item in descriptor["files"] if item["path"] == "protected-policy.json"]
-        self.assertEqual(entry["sha256"], hashlib.sha256(CANDIDATE_RAW).hexdigest())
+        self.assertEqual(entry["sha256"], hashlib.sha256(PUBLISHED_RAW).hexdigest())
         self.assertNotEqual(entry["sha256"], GENERATION_14_POLICY_SHA256)
-        self.assertEqual(_git("show", f"{release}:{POLICY_PATH}"), CANDIDATE_RAW)
         manifest = json.loads(_git("show", f"{release}:deploy/releases/r0116.json"))
         self.assertEqual(manifest["protected_runtime"]["attestations"],
                          ["deploy/updater_attestations/r0116-primary.json"])
@@ -414,4 +420,4 @@ class ActivationTests(Station):
     def test_no_broadcast_unit_is_in_its_authority(self):
         for unit in CANDIDATE.as_mapping():
             self.assertFalse(unit.startswith(("ogremote", "syndicated-")), unit)
-        self.assertEqual(set(CANDIDATE.as_mapping()) - set(GENERATION_14.as_mapping()), {WORKER})
+        self.assertEqual(set(CANDIDATE.as_mapping()) - set(GENERATION_14.as_mapping()), {WORKER, RECORDER})

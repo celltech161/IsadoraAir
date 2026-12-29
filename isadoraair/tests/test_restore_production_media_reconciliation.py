@@ -46,6 +46,11 @@ from isadoraair.tests.test_restore_content_root_safety import (
     crs,
 )
 
+from isadoraair.tests import station_shell
+
+setUpModule = station_shell.enter
+
+
 POLICY = REPO_ROOT / "production" / "root_policy.py"
 PM_FILE = "./srv-content/production-media/media/ab/ab" + "0" * 30
 PM_ARCHIVE = {

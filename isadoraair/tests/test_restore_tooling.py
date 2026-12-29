@@ -31,30 +31,12 @@ from pathlib import Path
 
 from django.test import SimpleTestCase
 
+from isadoraair.tests import station_shell
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 RESTORE_DIR = REPO_ROOT / "deploy" / "restore"
 
-_HOST_TOOL_SHIMS = None
-
-
-def setUpModule():
-    """90-system-config.sh lints the units it installs with ``systemd-analyze verify``
-    (informational only). The real tool writes /run/systemd/systemd-units-load when it
-    can; in the test sandbox that lands in the private /run, which the isolation proof
-    then rightly reports. Every stage run in this module finds a silent stand-in first."""
-    global _HOST_TOOL_SHIMS
-    _HOST_TOOL_SHIMS = tempfile.TemporaryDirectory(prefix="isadoraair-restore-shims-")
-    shim = Path(_HOST_TOOL_SHIMS.name) / "systemd-analyze"
-    shim.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    shim.chmod(0o755)
-    os.environ["PATH"] = f"{_HOST_TOOL_SHIMS.name}{os.pathsep}{os.environ['PATH']}"
-
-
-def tearDownModule():
-    prefix = f"{_HOST_TOOL_SHIMS.name}{os.pathsep}"
-    if os.environ["PATH"].startswith(prefix):
-        os.environ["PATH"] = os.environ["PATH"][len(prefix):]
-    _HOST_TOOL_SHIMS.cleanup()
+setUpModule = station_shell.enter
 STAGE_SCRIPTS = sorted(RESTORE_DIR.glob("*.sh"))
 
 

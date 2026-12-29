@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
+import tempfile
 from pathlib import Path
 
 from django.core.management import call_command
@@ -35,7 +37,6 @@ from updatecenter import migration_authorization, planner
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 R0123_RELEASE = "1a7c5b113a31f619ab20a7361be3eecf2f285559"
 R0123_COMPANION = "e9e182d9a21b2d52d72ac2b0042cff51d2bb95bd"
-ACCEPTED = "b3a24fec4dc0c3cee7e846f3a5b826c98fb51ac5"
 ACCEPTED_TREE = "b52272cd3ef6cf87fb0bc40720a60b44493f2d0b"
 INTEGRATION = "f2de333ffede03fc398f84584988bf5a4d3513d7"
 INTEGRATION_TREE = "d736a9a1611f33dc3a42487f6ebf1cf1cf994c8e"
@@ -159,11 +160,15 @@ class R0124IntegrationTests(SimpleTestCase):
     def test_replay_is_linear_and_preserves_the_accepted_tree_plus_companion(self):
         self.assertEqual(_git("rev-list", "--reverse", f"{R0123_COMPANION}..{INTEGRATION}").split(),
                          REPLAYED)
-        self.assertEqual(_git("rev-parse", f"{ACCEPTED}^{{tree}}"), ACCEPTED_TREE)
         self.assertEqual(_git("rev-parse", f"{INTEGRATION}^{{tree}}"), INTEGRATION_TREE)
-        self.assertEqual(_changed(ACCEPTED, INTEGRATION), {INHERITED_COMPANION})
-        self.assertEqual(_git("diff", "--name-only", ACCEPTED, INTEGRATION, "--", ".",
-                              f":(exclude){INHERITED_COMPANION}"), "")
+        # The accepted commit was never published, so its tree is computed: the integrated one without the companion.
+        with tempfile.TemporaryDirectory() as folder:
+            environment = {**os.environ, "GIT_INDEX_FILE": f"{folder}/index", "GIT_OBJECT_DIRECTORY": folder,
+                           "GIT_ALTERNATE_OBJECT_DIRECTORIES": str((PROJECT_ROOT / _git("rev-parse", "--git-path", "objects")).resolve())}
+            for command in (["read-tree", INTEGRATION], ["update-index", "--force-remove", INHERITED_COMPANION], ["write-tree"]):
+                tree = subprocess.run(["git", "-C", str(PROJECT_ROOT), *command], check=True, capture_output=True,
+                                      text=True, env=environment).stdout.strip()
+        self.assertEqual(tree, ACCEPTED_TREE)
 
     def test_no_migration_or_release_covenant_surface_changed(self):
         self.assertEqual(_changed(R0123_RELEASE, INTEGRATION, "--", "*/migrations/*"), set())

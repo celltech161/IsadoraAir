@@ -241,8 +241,8 @@ class R0167ReleaseContractTests(SimpleTestCase):
                     and not name.startswith("test_")):
                 changed.append((package, name[:-3]))
         self.assertGreaterEqual(len(changed), 14)
-        files = [path for path in git("ls-files", "*.py").splitlines()
-                 if not path.startswith(("weather/", "weather_ingest/", "deploy/", "docs/"))
+        files = [path for path in git("ls-tree", "-r", "--name-only", self.release).splitlines()
+                 if path.endswith(".py") and not path.startswith(("weather/", "weather_ingest/", "deploy/", "docs/"))
                  and "/tests/" not in path and not path.rpartition("/")[2].startswith("test_")
                  and "/migrations/" not in path and not path.startswith("isadoraair/wx_")]
         importers = set()

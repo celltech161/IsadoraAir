@@ -48,6 +48,11 @@ from isadoraair.runtime_recovery import (
 )
 
 
+from isadoraair.tests import station_shell
+
+setUpModule = station_shell.enter
+
+
 def _write_release_manifest(
     releases_dir: Path, *, release_id: str, previous_release_id: str | None,
     protected_runtime_generation: int | None = None,
