@@ -39,7 +39,58 @@ visible. A completed split keeps its links on the editor too, for someone who le
 No protected runtime file changes (generation 17 stays, nothing to sign, no payload refresh), no migration, dependency, static file, systemd or nginx change.
 Gunicorn is the only restart.
 
-RESULTS
+The trusted planner, given an example manifest in a throwaway clone, answers: r0191 to r0192, Gunicorn, no manual blocker. The readers of generations 16 and 17
+derive the same plan.
+
+## Reproduction
+
+On unmodified r0191 the new tests of A1 to A3 fail. The first restore rehearsal ran r0191's restore tools by mistake, on a complete archive: stage 30 ended
+without a word for both archives, exactly the defect.
+
+The rehearsal also found what the tests had not: stage 95 runs the check of the *restored* release, so A2 as first corrected did nothing for an archive made
+before r0192. `95-validate.sh` was corrected and the restores were done with that.
+
+## Rehearsals
+
+Disposable virtual machines with real systemd and PostgreSQL, the published r0190 and r0191 with their real signatures, generated music and an SFTP destination
+of their own. The updates to "r0192" are this branch with an example manifest. Logs and scripts are in the evidence folder.
+
+**Restore**, stages 00 to 95 without a workaround for A1 to A3; both archives have no `DB_PORT` line:
+
+| | Archive of generation 16 (r0190) | Archive of generation 17 (r0191) |
+|---|---|---|
+| Update listed as running in the archive | none | one, ended with its reason, history kept |
+| Stage 95 | passes | passes |
+| GstWebRTC removed; Gst damaged | refused, named | refused, named |
+| Units enabled or started, holds, jobs or locks brought along | none | none |
+| Bring-up, analyzer, interrupted publication | works, settled | works, settled |
+| Update afterwards | to the real r0191 (generation 17), then "r0192" | to "r0192" |
+
+Restore tools: `870323cd`. The "r0192" installed afterwards was built from `26298364`; the two differ in `95-validate.sh`, a test and documents.
+
+**An ordinary update under generation 17**, with a current recovery payload:
+
+- Nothing was stopped by hand. The update waited 112 s for a running D4-P analysis, which finished; in 178 samples of the protected interval no held work ran.
+  Requests that had been waiting were kept and done afterwards.
+- Watcher, timers and the station's own timer setting came back. A nightly backup that became due meanwhile ran once, afterwards.
+- The payload stayed current, and no refresh was asked for. The page says *Succeeded*.
+- Only Gunicorn was restarted; the engine unit (a stand-in), the updater and PostgreSQL kept their process.
+- From submission to the validated plan, on the emulated machine: **176.4 s under generation 16, 5.6 s under generation 17**. On this workstation the release chain
+  takes 17.9 s with the older reader and 0.12 s with the newer.
+- Steps of an update with nothing to wait for (emulated, slower than a station): quiet 10 s, database check 24 s, staging cleanup 25 s, final checks 22 s,
+  Gunicorn 0.7 s; 76 s from submission to success, before the cleanup.
+
+Limits of the rehearsals:
+
+- The machines are emulated, without sound hardware; the engine did not run.
+- After the restores no backup was made: the credential file is the operator's to put back. That a backup needs a valid payload was qualified with r0191 and the
+  backup script is unchanged.
+- A restored checkout is on no branch, as before. `git switch main` came before the first update.
+- `80-companions.sh` needs the companions' own repositories; empty stand-ins were used.
+
+## Tests
+
+TESTS
 
 ## Tests that still fail
 

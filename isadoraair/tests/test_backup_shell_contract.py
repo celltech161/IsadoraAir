@@ -349,6 +349,16 @@ class BackupShellContractTests(SimpleTestCase):
         self.assertIn("One-command restore:    no (no Git checkout of syndicated-ingest)", manifest)
         self.assertIn("(recover_from_backup.sh): NO -- code bundles missing", self._inspect(path))
 
+    def test_a_damaged_companion_does_not_cost_the_backup(self):
+        for name in ("syndicated-ingest", "ogremote-ingest"):
+            (self.home / name / ".git").mkdir(parents=True)          # not a repository Git can read
+        result = self._run_backup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        path, names, manifest = self._archive()
+        self.assertFalse([n for n in names if n.startswith("recovery/")])
+        self.assertIn("One-command restore:    no (the code bundles could not be made", manifest)
+        self.assertIn("station-state/state.json", names)
+
     def test_dirty_checkout_recorded_as_dirty_not_aborted(self):
         (self.project_dir / "untracked.txt").write_text("scratch\n", encoding="utf-8")
         result = self._run_backup()

@@ -345,11 +345,12 @@ class SecurityConfinementTests(SurfaceFixture):
     def test_apply_never_touches_real_host_canonical_paths(self):
         real_launcher = Path("/usr/local/bin/isadoraair-tts")
         real_runtime_root = Path("/opt/isadoraair-runtime")
-        self.assertFalse(real_launcher.exists())
-        self.assertFalse(real_runtime_root.exists())
+        # A station has them, a development machine does not: neither may be touched.
+        state = lambda: [(s.st_ino, s.st_mtime_ns, s.st_ctime_ns) if (s := p.exists() and p.stat()) else None
+                         for p in (real_launcher, real_runtime_root)]
+        before = state()
         self.manager().apply()
-        self.assertFalse(real_launcher.exists())
-        self.assertFalse(real_runtime_root.exists())
+        self.assertEqual(state(), before)
 
 
 class TmpfilesExecutionTests(SurfaceFixture):

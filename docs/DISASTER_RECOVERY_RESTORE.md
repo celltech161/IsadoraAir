@@ -1181,8 +1181,19 @@ the companions' histories and unit files that are absent, installs and selects t
 whether this machine can make a backup, and lists what is left: units the source had enabled, drop-ins and crontab
 lines that are missing, and files or disks that settings name but this machine lacks. It enables and starts nothing.
 
-An archive made by backup script 3.5.0 or later holds the code of all three repositories. For an older one, or if the
-manifest says `One-command restore: no`, run `deploy/make_recovery_ready_archive.sh` first. After decrypting,
+An archive made by backup script 3.5.0 or later holds the code of all three repositories, and the script that restores it:
+
+```bash
+tar -xzO -f ARCHIVE ./app.tar.gz | tar -xzO --wildcards '*/deploy/recover_from_backup.sh' > recover_from_backup.sh
+```
+
+```bash
+bash recover_from_backup.sh ARCHIVE
+```
+
+If it stops, correct the cause and run the same command again. For an older archive, or if the manifest says
+`One-command restore: no`, run `deploy/make_recovery_ready_archive.sh` first. An archive of a release before r0192 is
+restored with the script of a newer checkout, because the restore tools of those releases cannot finish. After decrypting,
 `recovery-credentials/companion_logins.cred.age` is a tar to unpack in the home folder.
 
 The controller is a Python source file invoked explicitly through

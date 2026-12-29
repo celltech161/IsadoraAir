@@ -120,10 +120,14 @@ def collect(args):
 
 def logins(args):
     for name in COMPANIONS:
-        if (args.home / name / ".git").exists():
-            for relative, _ in _untracked(args.home / name):
-                if _is_login(relative) and not SKIP_NAMES.search(relative.name):
-                    sys.stdout.buffer.write(os.fsencode(f"{name}/{relative}") + b"\0")
+        if not (args.home / name / ".git").exists():
+            continue
+        try:
+            found = [r for r, _ in _untracked(args.home / name) if _is_login(r) and not SKIP_NAMES.search(r.name)]
+        except (OSError, subprocess.TimeoutExpired) as exc:       # `collect` has recorded it in the archive
+            print(f"WARNING: login files of {name} are not in this backup: {exc}", file=sys.stderr); continue
+        for relative in found:
+            sys.stdout.buffer.write(os.fsencode(f"{name}/{relative}") + b"\0")
     return 0
 
 

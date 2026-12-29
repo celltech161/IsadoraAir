@@ -741,14 +741,15 @@ python3 "$SCRIPT_DIR/restore/station_state.py" collect "${STATION_STATE_ARGS[@]}
 
 CURRENT_STAGE="recovery_bundles"
 echo "Embedding the code for a one-command restore..."
-# A changed or missing companion checkout must not cost the night's backup:
+# A changed, missing or damaged repository must not cost the night's backup:
 # the archive is then still complete for a restore with network access, and says so.
 RECOVERY_BUNDLES_EXIT=0
 RECOVERY_BUNDLES_OUTPUT=$(PROJECT_DIR="$PROJECT_DIR" "$SCRIPT_DIR/embed_recovery_bundles.sh" "$WORKDIR/recovery") || RECOVERY_BUNDLES_EXIT=$?
 case "$RECOVERY_BUNDLES_EXIT" in
   0) RECOVERY_BUNDLES_LINE="yes" ;;
   3) RECOVERY_BUNDLES_LINE="no (${RECOVERY_BUNDLES_OUTPUT#REASON: })" ;;
-  *) echo "Error: the code bundles could not be made -- aborting before upload." >&2; exit 1 ;;
+  *) RECOVERY_BUNDLES_LINE="no (the code bundles could not be made, exit $RECOVERY_BUNDLES_EXIT)"
+     echo "  WARNING: Git could not bundle one of the repositories; its message is above." >&2 ;;
 esac
 echo "  one-command restore: ${RECOVERY_BUNDLES_LINE}"
 

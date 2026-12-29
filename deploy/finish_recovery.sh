@@ -54,7 +54,9 @@ command -v sshpass >/dev/null || todo "sudo apt install sshpass"
 
 echo
 echo "=== Settings that name another machine's files or disks ==="
-"${MANAGE[@]}" check_restored_paths
+# By this script's own checkout: a restored older release does not have the command.
+python3 "$HERE/restore_manage.py" --repo-root "$HERE/../.." --target-root "$ROOT" -- check_restored_paths \
+  || todo "the files and disks named in Django Admin could not be checked; look at them by hand"
 
 echo
 echo "=== Compared with the source ==="

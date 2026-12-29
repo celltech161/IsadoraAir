@@ -30,6 +30,7 @@ import tempfile
 import types
 
 from django.db import connection
+from django.contrib.auth.models import Group
 from django.db.migrations.executor import MigrationExecutor
 from django.test import TransactionTestCase
 
@@ -117,9 +118,10 @@ class Gen7HeterogeneousProbeCompatibilityTests(TransactionTestCase):
         self.leaf_targets = self.migration_executor.loader.graph.leaf_nodes()
         # Roll the real DB back to exactly pre-r0089, same technique as
         # test_r0089_migration_approval_acceptance.py.
-        # In two steps: undone together with authz, library.0092 gets a Group and a GroupAccess from two different states.
-        self.migration_executor.migrate([("library", "0084_alter_uitheme_logo_alter_uitheme_station_logo")])
-        MigrationExecutor(connection).migrate([
+        # Undoing library.0092 can meet a Group and a GroupAccess from two different migration states, depending on what ran
+        # before in this process. It does nothing without the remote_dj group, which this test has no use for.
+        Group.objects.filter(name="remote_dj").delete()
+        self.migration_executor.migrate([
             ("authz", None),
             ("library", "0084_alter_uitheme_logo_alter_uitheme_station_logo"),
         ])

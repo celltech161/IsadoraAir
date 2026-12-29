@@ -140,6 +140,8 @@ seed_checkout() {
   local bundle="$1" target="$2" label="$3"
   if [ -d "$target/.git" ]; then
     echo "$label checkout already exists at $target; preserving it for resume."
+    # An earlier run may have left the GitHub address, which needs a login this machine may not have.
+    git -C "$target" remote set-url origin "$bundle"
     return 0
   fi
   if [ -e "$target" ] && [ -n "$(ls -A "$target" 2>/dev/null)" ]; then
@@ -152,6 +154,7 @@ seed_checkout() {
 
 if [ -d /opt/isadoraair/.git ]; then
   echo "IsadoraAir checkout already exists at /opt/isadoraair; preserving it for resume."
+  git -C /opt/isadoraair remote set-url origin "$RECOVERY_ROOT/IsadoraAir.bundle"
 elif [ -e /opt/isadoraair ] && [ -n "$(ls -A /opt/isadoraair 2>/dev/null)" ]; then
   fail "/opt/isadoraair already exists with non-Git content; refusing to overwrite it"
   exit 1
@@ -170,12 +173,24 @@ if ! git -C /opt/isadoraair cat-file -e "${EXPECTED_APP_SHA}^{commit}" 2>/dev/nu
 fi
 git -C /opt/isadoraair checkout --detach "$EXPECTED_APP_SHA"
 
+# The restore tools are those of the backed-up release. Releases before r0192 cannot finish on their
+# own (docs/DISASTER_RECOVERY_RESTORE.md), so for them this script must come from a newer checkout.
+TOOLS=/opt/isadoraair/deploy
+if [ ! -f "$TOOLS/finish_recovery.sh" ]; then
+  TOOLS="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+  if [ ! -f "$TOOLS/finish_recovery.sh" ] || [ ! -f "$TOOLS/restore/bare_metal_restore.sh" ]; then
+    fail "this backup is of a release whose own restore tools cannot finish. Clone https://github.com/celltech161/IsadoraAir.git and run deploy/recover_from_backup.sh from that checkout, with the same archive."
+    exit 1
+  fi
+  echo "The backed-up release has older restore tools; using those in $TOOLS."
+fi
+
 seed_checkout "$RECOVERY_ROOT/syndicated-ingest.bundle" "$HOME/syndicated-ingest" "syndicated-ingest"
 seed_checkout "$RECOVERY_ROOT/ogremote-ingest.bundle" "$HOME/ogremote-ingest" "ogremote-ingest"
 
 echo
 echo "Installing IsadoraAir OS prerequisites from online Ubuntu/Snap sources..."
-/opt/isadoraair/deploy/restore/10-packages.sh \
+"$TOOLS/restore/10-packages.sh" \
   --archive "$ARCHIVE" \
   --apply \
   --force-production-target \
@@ -184,7 +199,7 @@ echo "Installing IsadoraAir OS prerequisites from online Ubuntu/Snap sources..."
 echo
 echo "Starting canonical bare-metal restore..."
 RESTORE_EXIT=0
-/opt/isadoraair/deploy/restore/bare_metal_restore.sh \
+"$TOOLS/restore/bare_metal_restore.sh" \
   --archive "$ARCHIVE" \
   --apply \
   --force-production-target \
@@ -218,7 +233,7 @@ if [ "$RESTORE_EXIT" -ne 0 ]; then
 fi
 
 echo
-/opt/isadoraair/deploy/finish_recovery.sh "$ARCHIVE"
+"$TOOLS/finish_recovery.sh" "$ARCHIVE"
 
 echo
 echo "Archive-only bare-metal recovery PASS."

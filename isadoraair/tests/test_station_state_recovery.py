@@ -54,6 +54,12 @@ class StationStateTests(Base):
         self.assertEqual(self.state("logins").stdout, "syndicated-ingest/social/session.txt\0")
         self.assertIn("social/session.txt: login file", (self.out / "state.json").read_text())
 
+    def test_a_damaged_companion_is_recorded_and_stops_nothing(self):
+        (self.home / "ogremote-ingest/.git").mkdir(parents=True); self.collect()
+        self.assertIn("histories of ogremote-ingest", (self.out / "state.json").read_text())
+        done = self.state("logins"); self.assertEqual((done.returncode, done.stdout), (0, "syndicated-ingest/social/session.txt\0"))
+        self.assertIn("ogremote-ingest", done.stderr)
+
     def test_restore_adds_what_is_absent_and_overwrites_nothing(self):
         self.collect(); r = self.home / "syndicated-ingest"
         (r / "show/state.json").unlink(); (r / "show/downloaded.json").write_text("newer")

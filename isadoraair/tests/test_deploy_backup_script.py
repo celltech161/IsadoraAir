@@ -43,6 +43,10 @@ from pathlib import Path
 
 from django.test import SimpleTestCase
 
+from isadoraair.tests import station_shell
+
+setUpModule = station_shell.enter
+
 DEPLOY_DIR = Path(__file__).resolve().parent.parent.parent / "deploy"
 SCRIPT_PATH = DEPLOY_DIR / "backup_isadoraair.sh"
 SERVICE_PATH = DEPLOY_DIR / "isadoraair-backup.service"

@@ -795,10 +795,10 @@ class ArchiveOnlyRecoveryBootstrapContractTests(SimpleTestCase):
         ).read_text(encoding="utf-8")
 
         package_start = script.index(
-            "/opt/isadoraair/deploy/restore/10-packages.sh"
+            '"$TOOLS/restore/10-packages.sh"'
         )
         restore_start = script.index(
-            "/opt/isadoraair/deploy/restore/bare_metal_restore.sh",
+            '"$TOOLS/restore/bare_metal_restore.sh" \\',
             package_start,
         )
 
@@ -825,6 +825,22 @@ class ArchiveOnlyRecoveryBootstrapContractTests(SimpleTestCase):
             invocation.index("--non-interactive"),
         )
 
+    def test_a_rerun_needs_no_login_at_github(self):
+        """A failed run leaves the GitHub addresses; stage 80 fetches from whatever origin it finds."""
+        script = (REPO_ROOT / "deploy" / "recover_from_backup.sh").read_text(encoding="utf-8")
+        function = script[script.index("seed_checkout() {"):script.index("\n}\n", script.index("seed_checkout() {")) + 3]
+        with tempfile.TemporaryDirectory() as raw:
+            folder = Path(raw)
+            git = lambda *a, cwd=folder: subprocess.run(
+                ["git", "-c", "user.name=T", "-c", "user.email=t@example.invalid", *a], cwd=cwd, check=True, capture_output=True, text=True).stdout
+            git("init", "-q", "-b", "main", "source"); git("commit", "-q", "--allow-empty", "-m", "c", cwd=folder / "source")
+            git("bundle", "create", "-q", str(folder / "x.bundle"), "HEAD", "main", cwd=folder / "source")
+            run = lambda: subprocess.run(["bash", "-c", f'set -euo pipefail\n{function}seed_checkout "$1" "$2" x', "_", str(folder / "x.bundle"), str(folder / "target")],
+                                         check=True, capture_output=True)
+            run(); git("remote", "set-url", "origin", "git@invalid.example:x.git", cwd=folder / "target"); run()
+            self.assertEqual(git("remote", "get-url", "origin", cwd=folder / "target").strip(), str(folder / "x.bundle"))
+            git("fetch", "-q", "--all", cwd=folder / "target")
+
     def test_archive_bootstrap_runs_stage10_before_canonical_restore(self):
         """Protect the premise that makes --resume mandatory."""
         script = (
@@ -832,10 +848,10 @@ class ArchiveOnlyRecoveryBootstrapContractTests(SimpleTestCase):
         ).read_text(encoding="utf-8")
 
         package_start = script.index(
-            "/opt/isadoraair/deploy/restore/10-packages.sh"
+            '"$TOOLS/restore/10-packages.sh"'
         )
         restore_start = script.index(
-            "/opt/isadoraair/deploy/restore/bare_metal_restore.sh"
+            '"$TOOLS/restore/bare_metal_restore.sh" \\'
         )
 
         self.assertLess(package_start, restore_start)
