@@ -436,6 +436,20 @@ class Stage20ResumeVerifyTests(SimpleTestCase):
         self.assertIn("does not yet record this stage complete", result.stdout)
         self.assertTrue((self.staging / "opt" / "isadoraair" / ".git").is_dir())
 
+    def test_a_run_cut_off_after_it_wrote_env_can_be_resumed(self):
+        archive = self._build_archive()
+        self.assertEqual(self._run(archive).returncode, 0)
+        shutil.rmtree(self.ledger_root)                      # the stage never got to record that it was done
+        target = self.staging / "opt" / "isadoraair"
+        self.assertNotEqual(self._run(archive).returncode, 0)                    # a new restore is still refused
+        result = self._run(archive, "--resume")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((target / ".env").read_text(), "SECRET_KEY=test\n")
+        self.assertEqual((target / ".env").stat().st_mode & 0o777, 0o600)
+        self.assertEqual([p.name for p in target.glob(".env.*")], [])
+        shutil.rmtree(self.ledger_root); (target / ".env").write_text("SECRET_KEY=changed\n")
+        self.assertNotEqual(self._run(archive, "--resume").returncode, 0)        # any other .env still is
+
     def test_resume_with_a_different_archive_fails_closed(self):
         archive1 = self._build_archive()
         first = self._run(archive1)

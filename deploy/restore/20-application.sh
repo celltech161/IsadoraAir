@@ -267,11 +267,21 @@ log_info "app.tar.gz top-level directory: $APP_TOPDIR"
 #      -- belt and suspenders, since inspect_backup.sh already warns if
 #      they somehow made it into an archive anyway). --------------------
 ENV_TARGET="$RESTORE_TARGET_ROOT/.env"
-if [ "$RESTORE_MODE" = "apply" ]; then
-  guard_env_overwrite "$ENV_TARGET"
-fi
 if grep -qE "^${APP_TOPDIR}/\.env\$" <<< "$APP_LISTING"; then
-  do_or_plan bash -c "tar -xzO -f '$RESTORE_ARCHIVE' ./app.tar.gz | tar -xz -O '${APP_TOPDIR}/.env' > '$ENV_TARGET' && chmod 0600 '$ENV_TARGET'"
+  if [ "$RESTORE_MODE" = "apply" ]; then
+    # Written in one step, so an interrupted run leaves no half file; and the archive's own .env,
+    # already in place from such a run, is no reason to refuse a run that resumes it.
+    ENV_NEW="$(mktemp "$RESTORE_TARGET_ROOT/.env.restore.XXXXXX")"
+    trap 'rm -f "$ENV_NEW"' EXIT
+    tar -xzO -f "$RESTORE_ARCHIVE" ./app.tar.gz | tar -xz -O "${APP_TOPDIR}/.env" > "$ENV_NEW"
+    if [ "$RESTORE_RESUME" -ne 1 ] || ! cmp -s "$ENV_NEW" "$ENV_TARGET"; then
+      guard_env_overwrite "$ENV_TARGET"
+      log_apply "install the archive's .env as $ENV_TARGET"
+      sync "$ENV_NEW"
+      mv -f "$ENV_NEW" "$ENV_TARGET"
+    fi
+    chmod 0600 "$ENV_TARGET"
+  fi
   log_info ".env: $( [ "$RESTORE_MODE" = apply ] && echo "restored to $ENV_TARGET (mode 0600)" || echo "would be restored to $ENV_TARGET (mode 0600)" ) -- value NOT logged"
 else
   log_error "app.tar.gz does not contain ${APP_TOPDIR}/.env -- cannot proceed without it (DB_PASSWORD, SECRET_KEY, etc. all live there)."

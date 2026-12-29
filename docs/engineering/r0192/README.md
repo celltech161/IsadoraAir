@@ -16,6 +16,8 @@ Baseline: r0191, `f8bf4b4c8830f8d51ac995813bef99da90fd115d`. Not a release: no n
 | 3 | `GENERATION17.md` named the updater's Git store wrongly. | It says where the name is set, and the usual one. | document only |
 | 5 | Tests of the updater, restore and backup suites that failed on r0190 as well. | Repaired, except those under "Tests that still fail". | tests only |
 
+| R | An archive could not rebuild a station alone: it lacked the companions' code, their histories and the station's own units, and the restore ended on no branch. | One archive, one command. See "One-command restore". | `deploy/backup_isadoraair.sh` (3.5.0), `deploy/recover_from_backup.sh`, `deploy/finish_recovery.sh` and their helpers |
+
 ### A1: what is touched, and what is not
 
 One row of the page's own table, only while a restore loads or adopts a database, and only the row that holds `active_lock = 1`. A job that this
@@ -34,10 +36,32 @@ The return address is accepted only if it is a path of this site that resolves t
 completion page only reads: it redirects for a completed split of that Track and shows anything else on the editor, where failures and pending work stay
 visible. A completed split keeps its links on the editor too, for someone who left early; a new split has to be asked for with its own button.
 
+### One-command restore
+
+- **The backup** also holds the code of all three repositories as Git bundles, the station's own units, drop-ins, list of enabled units and crontab, and the
+  companions' histories. Files of theirs that hold logins go only into the encrypted part.
+- **The restore** ends on `main`, puts back ignored runtime files, histories and missing units, installs the archive's recovery payload, and lists what is left
+  for the operator. It enables and starts nothing and overwrites nothing that is there.
+- **`sshpass`** is added to the package list; the backup already used it. It matters to a restore only.
+
+Corrected in review, each with a test:
+
+- A companion that Git cannot read ended the nightly backup. The backup now goes on and says `One-command restore: no`, with the reason.
+- After a failed run the checkouts pointed at GitHub, so the promised second run would have needed a login there. A rerun points them at the archive again.
+- A run cut off inside a stage could not be resumed: after `.env` was written, or during the load of the database, the next run refused what it found. The
+  file is now put in place in one step and accepted if it is the archive's own; the database is loaded in one transaction; an unfinished Python environment
+  is made again.
+- The restore used the tools of the archive's release. Those before r0192 cannot finish, so the tools of the script's own checkout are used for them; a lone
+  script says so before it changes anything further.
+- The document did not say how to get the script out of an archive.
+
 ## Scope of a release
 
 No protected runtime file changes (generation 17 stays, nothing to sign, no payload refresh), no migration, dependency, static file, systemd or nginx change.
 Gunicorn is the only restart.
+
+The list of Ubuntu packages gains `sshpass`. An update does not read that list, and a station that makes backups has the package already, so
+`apt_packages_new` stays empty and the plan has no manual blocker.
 
 The trusted planner, given an example manifest in a throwaway clone, answers: r0191 to r0192, Gunicorn, no manual blocker. The readers of generations 16 and 17
 derive the same plan.

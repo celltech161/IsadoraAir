@@ -192,7 +192,7 @@ for repo in "${REPOS[@]}"; do
   fi
 
   VENV_DIR="$TARGET/venv"
-  if [ -d "$VENV_DIR" ]; then
+  if [ -x "$VENV_DIR/bin/pip" ]; then
     log_info "$VENV_DIR already exists -- skipping recreation."
   else
     do_or_plan python3 -m venv "$VENV_DIR"

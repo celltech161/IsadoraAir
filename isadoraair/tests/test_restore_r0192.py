@@ -134,6 +134,16 @@ class DatabasePortTests(Stage30):
         self.assertNotEqual(code, 0)
         self.assertIn("FAILED while loading the dump with pg_restore", output)
 
+    def test_a_load_that_was_cut_off_can_be_resumed(self):
+        archive = self.archive("CREATE TABLE early (x text); INSERT INTO early SELECT md5(i::text) FROM generate_series(1, 20000) i;")
+        whole = (self.tmp / "root/database.dump").read_bytes()
+        for content, wanted in ((whole[:len(whole) // 2], False), (whole, True)):
+            (self.tmp / "root/database.dump").write_bytes(content)
+            with tarfile.open(archive, "w:gz") as tf:
+                tf.add(self.tmp / "root", arcname=".")
+            code, output = self.stage30(archive, "")
+            self.assertEqual(code == 0, wanted, output)
+
 
 class InheritedUpdateJobTests(Stage30):
     def test_a_job_listed_as_running_is_ended_and_nothing_else_changes(self):

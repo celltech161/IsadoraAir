@@ -59,7 +59,7 @@ VENV_DIR="$RESTORE_TARGET_ROOT/venv"
 PY_VERSION=$(python3 --version 2>&1)
 log_info "System Python: $PY_VERSION"
 
-if [ -d "$VENV_DIR" ]; then
+if [ -x "$VENV_DIR/bin/pip" ]; then
   log_info "$VENV_DIR already exists -- verifying rather than recreating (idempotent). Delete it manually first if a from-scratch rebuild is actually what's wanted."
 else
   do_or_plan python3 -m venv "$VENV_DIR" --system-site-packages
@@ -118,7 +118,7 @@ if restore_target_has_intree_weather "$RESTORE_TARGET_ROOT"; then
   WEATHER_VENV_DIR="$WEATHER_ROOT/venv"
   log_info "In-tree weather source detected ($WEATHER_ROOT) -- provisioning its isolated venv."
 
-  if [ -d "$WEATHER_VENV_DIR" ]; then
+  if [ -x "$WEATHER_VENV_DIR/bin/pip" ]; then
     log_info "$WEATHER_VENV_DIR already exists -- verifying rather than recreating (idempotent). Delete it manually first if a from-scratch rebuild is actually what's wanted."
   else
     do_or_plan python3 -m venv "$WEATHER_VENV_DIR"

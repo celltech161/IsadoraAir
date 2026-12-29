@@ -357,8 +357,9 @@ if [ "$RESTORE_MODE" = "apply" ]; then
   log_apply "extracting database.dump to $TMPDIR_DUMP (temporary, removed on exit)"
   tar -xzO -f "$RESTORE_ARCHIVE" ./database.dump > "$TMPDIR_DUMP/database.dump"
   OPERATION="loading the dump with pg_restore over $DB_HOST:$DB_PORT"
-  log_apply "pg_restore -h $DB_HOST -p $DB_PORT -U $DB_USER -d $RESTORE_DB_NAME --no-owner $TMPDIR_DUMP/database.dump"
-  pg_restore -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$RESTORE_DB_NAME" --no-owner "$TMPDIR_DUMP/database.dump"
+  # In one transaction: a load that is cut off leaves an empty database, which the next run accepts.
+  log_apply "pg_restore -h $DB_HOST -p $DB_PORT -U $DB_USER -d $RESTORE_DB_NAME --no-owner --single-transaction $TMPDIR_DUMP/database.dump"
+  pg_restore -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$RESTORE_DB_NAME" --no-owner --single-transaction "$TMPDIR_DUMP/database.dump"
   log_info "pg_restore completed."
 
   # ---- 6. Verification (direct DB inspection -- the Python venv doesn't
