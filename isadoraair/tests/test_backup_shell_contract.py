@@ -170,6 +170,7 @@ class BackupShellContractTests(SimpleTestCase):
             ["git", "rev-parse", "HEAD"], cwd=self.project_dir,
             capture_output=True, text=True, check=True,
         ).stdout.strip()
+        _run_git(self.project_dir, "update-ref", "refs/remotes/origin/main", "HEAD")
         self.git_branch = subprocess.run(
             ["git", "symbolic-ref", "--short", "HEAD"], cwd=self.project_dir,
             capture_output=True, text=True, check=True,
@@ -331,6 +332,7 @@ class BackupShellContractTests(SimpleTestCase):
             (repo / "code.py").write_text("x\n")
             _run_git(repo, "add", "code.py")
             _run_git(repo, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "c")
+            _run_git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
         (self.home / "syndicated-ingest/state.json").write_text("{}")
         (self.home / "syndicated-ingest/session.txt").write_text("login-marker")
         result = self._run_backup()

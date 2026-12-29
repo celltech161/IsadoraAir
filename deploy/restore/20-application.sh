@@ -302,10 +302,17 @@ else
 fi
 
 # ---- Runtime files that Git ignores (a station's own sounds, for example):
-#      put back if absent. Everything else that is neither in Git nor put back is
-#      named, so that nothing is lost silently.
+#      put back if absent, or if an interrupted run of this restore left them
+#      damaged. One that differs and is not known to be ours ends the stage.
+#      Everything else that is neither in Git nor put back is named, so that
+#      nothing is lost silently.
 if [ "$RESTORE_MODE" = "apply" ]; then
-  tar -xzO -f "$RESTORE_ARCHIVE" ./app.tar.gz | python3 "$SCRIPT_DIR/ignored_runtime_files.py" "$RESTORE_TARGET_ROOT"
+  ARCHIVE_ID="$(sha256sum "$RESTORE_ARCHIVE" | cut -d' ' -f1)"
+  if ! tar -xzO -f "$RESTORE_ARCHIVE" ./app.tar.gz | python3 "$SCRIPT_DIR/ignored_runtime_files.py" "$RESTORE_TARGET_ROOT" \
+      --archive-id "$ARCHIVE_ID" --journal "${RESTORE_FILES_JOURNAL:-$HOME/.local/state/isadoraair/restored-files.jsonl}"; then
+    log_error "Runtime files of the archive that Git ignores could not be put back; see the lines above."
+    exit 1
+  fi
 else
   log_plan "restore runtime files of app.tar.gz that Git ignores and that are absent in $RESTORE_TARGET_ROOT"
 fi

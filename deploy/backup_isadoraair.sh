@@ -735,7 +735,10 @@ done
 
 CURRENT_STAGE="station_state"
 echo "Collecting units, schedules and companion histories..."
+export PROJECT_DIR                        # the same for the encrypted part, below
 STATION_STATE_ARGS=(--output "$WORKDIR/station-state" --home "$HOME")
+# What may hold a login is only in the encrypted part, written below. Without one it is left out, and named.
+[ -z "${BACKUP_RECOVERY_AGE_RECIPIENT:-}${BACKUP_RECOVERY_AGE_RECIPIENT_FILE:-}" ] || STATION_STATE_ARGS+=(--encryption on)
 [ "$DRY_RUN" = "1" ] || STATION_STATE_ARGS+=(--backup-host "$BAK_HOST" --backup-port "$BAK_PORT")
 python3 "$SCRIPT_DIR/restore/station_state.py" collect "${STATION_STATE_ARGS[@]}"
 
@@ -1045,7 +1048,7 @@ Contents of this archive:
   etc-live/isadoraair-*.service          live systemd units, 5 core services
   etc-live/stereotool.service            live StereoTool supervision unit (if present)
   recovery/*.bundle                      code of IsadoraAir and the companions, for recover_from_backup.sh
-  station-state/                         own units and drop-ins, enabled and active lists, crontab, companions' histories
+  station-state/                         own units and drop-ins, enabled and active lists, crontab, companions' histories; what may hold a login is named in state.json, not stored
   stereotool/*.sts                       StereoTool processing profile(s) (${STS_COUNT} found)
   stereotool/provenance.json            non-secret external runtime identity; binary/runtime state are NOT bundled
   srv-content/carts/                     FX Cart audio (operator-uploaded)

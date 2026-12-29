@@ -849,7 +849,7 @@ class ArchiveOnlyRecoveryBootstrapContractTests(SimpleTestCase):
                 ["git", "-c", "user.name=T", "-c", "user.email=t@example.invalid", *a], cwd=cwd, check=True, capture_output=True, text=True).stdout
             git("init", "-q", "-b", "main", "source"); git("commit", "-q", "--allow-empty", "-m", "c", cwd=folder / "source")
             git("bundle", "create", "-q", str(folder / "x.bundle"), "HEAD", "main", cwd=folder / "source")
-            run = lambda: subprocess.run(["bash", "-c", f'set -euo pipefail\n{function}seed_checkout "$1" "$2" x', "_", str(folder / "x.bundle"), str(folder / "target")],
+            run = lambda: subprocess.run(["bash", "-c", f'set -euo pipefail\n{function}seed_checkout "$1" "$2" x "$(git bundle list-heads "$1" HEAD | cut -d" " -f1)"', "_", str(folder / "x.bundle"), str(folder / "target")],
                                          check=True, capture_output=True)
             run(); git("remote", "set-url", "origin", "git@invalid.example:x.git", cwd=folder / "target"); run()
             self.assertEqual(git("remote", "get-url", "origin", cwd=folder / "target").strip(), str(folder / "x.bundle"))

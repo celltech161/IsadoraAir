@@ -38,12 +38,30 @@ visible. A completed split keeps its links on the editor too, for someone who le
 ### One-command restore
 
 - **The backup** also holds the code of all three repositories as Git bundles, the station's own units, drop-ins, list of enabled units and crontab, and the
-  companions' histories. Files of theirs that hold logins go only into the encrypted part.
+  companions' histories. What may hold a login goes only into the encrypted part (B1 of the review, below).
 - **The restore** ends on `main`, puts back ignored runtime files, histories and missing units, installs the archive's recovery payload, and lists what is left
   for the operator. It enables and starts nothing and overwrites nothing that is there.
 - **`sshpass`** is added to the package list; the backup already used it. It matters to a restore only.
 
-Corrected in review and rehearsal; the code changes have tests:
+**Corrected after the independent review of `20bd9b30`.** Its findings were reproduced first, with invented data:
+
+- **B1, logins in the plain part.** A companion's `login.json` and a unit with a token in `Environment=` were stored in plain, because only file names were
+  looked at. Now a file is plain only if it is known to be harmless (`deploy/restore/plain_contents.py`): a unit or crontab in which every setting and command
+  is understood, a unit file IsadoraAir itself publishes, a history of a known name whose contents were looked at. The rest is encrypted, or without
+  encryption not stored; either way it is named. A comment or description in doubt is left out of the plain copy, so it does not cost the unit.
+- **B1, bundles.** They are made only of commits that are part of the published `main`, without tags. Otherwise the backup succeeds and says why it has none.
+- **B2, half files.** A file that stopped in the middle was taken for restored. Files are now written beside their place, flushed, noted in a journal and only
+  then named (`deploy/restore/whole_files.py`). A file of this restore that is damaged is put back whole; one the station has gone on with is left alone;
+  one that differs and is not known to be ours is a conflict: named, not touched, and not a success. The payload is flushed before it has its name, too.
+- **B3, the result.** A payload that could not be selected or validated was a `TO DO` followed by PASS. A payload is now judged before it is selected, also
+  against the installed updater. `FAILED` lines end in `recovery INCOMPLETE`, status 4. An archive that never had a payload says so and is not called PASS.
+- **B3, companions.** A checkout that is there already must be at the archive's commit and unchanged, or the restore ends before it changes anything.
+
+What this policy cannot do: a secret that is used as a name (of a file, a user, a page) or stands alone under a neutral name in a history looks like
+any other name; so does a lower-case word without digits, as an argument of a command, or a plain number. Inline shell, unknown variables, unknown values of
+known variables, values of one-letter options and arguments that mix letters and digits are always sealed.
+
+Corrected in review and rehearsal before that; the code changes have tests:
 
 - A companion that Git cannot read ended the nightly backup. The backup now goes on and says `One-command restore: no`, with the reason.
 - After a failed run the checkouts pointed at GitHub, so the promised second run would have needed a login there. A rerun points them at the archive again.

@@ -4,9 +4,11 @@
 #
 # Usage: embed_recovery_bundles.sh OUTPUT_DIR      (OUTPUT_DIR must not exist)
 #
-# Each bundle holds the checked-out commit, main and the tags: not other local branches.
-# Exit status 3: a repository is missing or its tracked files are changed, so no bundle could
-# reconstruct the running code. The reason is printed and nothing is left behind.
+# Each bundle holds the checked-out commit and main, and only if both are part of the published main
+# (origin/main): work that nobody has published may hold anything, so it never enters a backup.
+# Exit status 3: a repository is missing, its tracked files are changed, or it is not on published
+# commits, so no bundle may or could reconstruct the running code. The reason is printed and
+# nothing is left behind.
 set -euo pipefail
 OUTPUT="${1:?Usage: embed_recovery_bundles.sh OUTPUT_DIR}"
 PROJECT_DIR="${PROJECT_DIR:-/opt/isadoraair}"
@@ -21,6 +23,12 @@ for i in 0 1 2; do
   [ -e "${DIRS[$i]}/.git" ] || { echo "REASON: no Git checkout of ${NAMES[$i]}"; exit 3; }
   changes="$(git -C "${DIRS[$i]}" status --porcelain --untracked-files=no)"
   [ -z "$changes" ] || { echo "REASON: tracked files of ${NAMES[$i]} are changed"; exit 3; }
+  for ref in HEAD refs/heads/main; do
+    [ "$ref" = HEAD ] || git -C "${DIRS[$i]}" show-ref --verify -q "$ref" || continue
+    git -C "${DIRS[$i]}" show-ref --verify -q refs/remotes/origin/main \
+      && git -C "${DIRS[$i]}" merge-base --is-ancestor "$ref" refs/remotes/origin/main \
+      || { echo "REASON: ${ref#refs/heads/} of ${NAMES[$i]} is not part of its published main"; exit 3; }
+  done
 done
 
 done_ok=0
@@ -29,7 +37,7 @@ mkdir -p "$OUTPUT"
 git init --bare -q "$OUTPUT/.verify"
 COMMITS=()
 for i in 0 1 2; do
-  refs=(HEAD --tags)
+  refs=(HEAD)
   git -C "${DIRS[$i]}" show-ref --verify -q refs/heads/main && refs+=(refs/heads/main)
   git -C "${DIRS[$i]}" bundle create -q "$OUTPUT/${NAMES[$i]}.bundle" "${refs[@]}"
   git -C "$OUTPUT/.verify" bundle verify -q "$OUTPUT/${NAMES[$i]}.bundle"

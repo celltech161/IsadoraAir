@@ -1181,6 +1181,20 @@ the companions' histories and unit files that are absent, installs and selects t
 whether this machine can make a backup, and lists what is left: units the source had enabled, drop-ins and crontab
 lines that are missing, and files or disks that settings name but this machine lacks. It enables and starts nothing.
 
+How it ends:
+
+| Last words | Exit status | Meaning |
+|---|---|---|
+| `recovery PASS` | 0 | Everything the archive holds is in place and checked. Lines marked `TO DO` are commissioning: logins, certificate, sound cards. |
+| `restored, WITHOUT a recovery payload` | 0 (`finish_recovery.sh`: 5) | The archive never had one. Prepare one (`docs/RUNTIME_BACKUP_PAYLOAD.md`) before the first backup. |
+| `recovery INCOMPLETE` | 4 | Something the archive holds could not be put back or is not valid. Each is a line marked `FAILED`. Correct it and run the same command again. |
+
+- **A payload** is selected only after it was found whole, of the checkout's release and of the installed updater. One that is already selected is
+  kept if that is true of it, and otherwise reported, never replaced.
+- **A file** gets its name only when it is complete and on the disk. If one is there that differs from the archive's, and it is not known to come from this
+  restore, it is a `CONFLICT` and is left alone: compare the two, move yours away, and run the command again.
+- **A companion checkout** that is already there must be at the archive's commit and unchanged. Otherwise the restore ends before it changes anything.
+
 An archive made by backup script 3.5.0 or later holds the code of all three repositories, and the script that restores it:
 
 ```bash
@@ -1193,8 +1207,21 @@ bash recover_from_backup.sh ARCHIVE
 
 If it stops, correct the cause and run the same command again. For an older archive, or if the manifest says
 `One-command restore: no`, run `deploy/make_recovery_ready_archive.sh` first. An archive of a release before r0192 is
-restored with the script of a newer checkout, because the restore tools of those releases cannot finish. After decrypting,
-`recovery-credentials/companion_logins.cred.age` is a tar to unpack in the home folder.
+restored with the script of a newer checkout, because the restore tools of those releases cannot finish.
+
+What may hold a login is not in the plain part of an archive. It is in `recovery-credentials/station_private.cred.age`, if the
+station has encryption set up (`BACKUP_RECOVERY_AGE_RECIPIENT_FILE`); otherwise it is not in the backup at all, and the backup and
+`station-state/state.json` name it. Kept in plain are only
+
+- units, drop-ins and a crontab in which every setting and command is understood and none can hold a login, and unit files that IsadoraAir itself publishes
+  (a comment or description in doubt is left out);
+- the companions' histories with a known file name, if nothing in them looks like a login.
+
+After decrypting, that file is a tar to unpack in the home folder. It puts the companions' files in their places, and units and crontab in
+`~/station-private`; run `deploy/finish_recovery.sh ARCHIVE` again to install those units. Look at the crontab and install it by hand.
+
+The code bundles are made only from commits that are part of the published `main` of each repository. With unpublished work checked out, the
+backup succeeds and says `One-command restore: no`.
 
 The controller is a Python source file invoked explicitly through
 `/usr/bin/python3`; it does **not** need to have its executable bit set.

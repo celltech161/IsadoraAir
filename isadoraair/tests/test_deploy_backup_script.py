@@ -963,7 +963,7 @@ class EncryptRecoveryCredentialsScriptTests(SimpleTestCase):
         self.assertEqual(decrypt.stdout, "BAK_HOST=example.test\nBAK_PASS=fake-test-value\n")
 
     @unittest.skipUnless(AGE_INSTALLED, "age is not installed on this test machine")
-    def test_companion_logins_are_one_encrypted_tar(self):
+    def test_what_may_hold_a_login_is_one_encrypted_tar(self):
         recipient, identity = self._make_keypair()
         env = self._base_env(BACKUP_RECOVERY_AGE_RECIPIENT=recipient)
         repo = Path(env["HOME"]) / "syndicated-ingest"
@@ -972,8 +972,8 @@ class EncryptRecoveryCredentialsScriptTests(SimpleTestCase):
         (repo / "session.txt").write_text("login-marker")
         result = self._run(env)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("CRED companion_logins included", result.stdout)
-        sealed = self.output_dir / "companion_logins.cred.age"
+        self.assertIn("CRED station_private included", result.stdout)
+        sealed = self.output_dir / "station_private.cred.age"
         self.assertNotIn(b"login-marker", sealed.read_bytes())
         plain = subprocess.run(["age", "--decrypt", "-i", str(identity), str(sealed)], capture_output=True, check=True).stdout
         listing = subprocess.run(["tar", "-xO", "syndicated-ingest/session.txt"], input=plain, capture_output=True, check=True)

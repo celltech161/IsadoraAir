@@ -136,10 +136,35 @@ if ! git bundle list-heads "$RECOVERY_ROOT/IsadoraAir.bundle" | grep -q "^$EXPEC
   exit 1
 fi
 
+# The bundle's checked-out commit, and what the manifest beside it says it is.
+intended_commit() {
+  local label="$1" advertised recorded
+  advertised="$(git bundle list-heads "$RECOVERY_ROOT/$label.bundle" HEAD | cut -d' ' -f1)"
+  recorded="$advertised"
+  if [ -f "$RECOVERY_ROOT/recovery-manifest.json" ]; then
+    recorded="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["repositories"][sys.argv[2]]["commit"])' "$RECOVERY_ROOT/recovery-manifest.json" "$label")"
+  fi
+  if ! [[ "$advertised" =~ ^[0-9a-f]{40}$ ]] || [ "$advertised" != "$recorded" ]; then
+    fail "the archive contradicts itself about the commit of $label: bundle ${advertised:-none}, manifest ${recorded:-none}"
+    return 1
+  fi
+  printf '%s\n' "$advertised"
+}
+
 seed_checkout() {
-  local bundle="$1" target="$2" label="$3"
+  local bundle="$1" target="$2" label="$3" commit="$4" present
   if [ -d "$target/.git" ]; then
-    echo "$label checkout already exists at $target; preserving it for resume."
+    # Only the archive's own commit, unchanged, is this restore's work or as good as it.
+    present="$(git -C "$target" rev-parse -q --verify 'HEAD^{commit}' || echo none)"
+    if [ "$present" != "$commit" ]; then
+      fail "$label at $target is at commit $present, but the archive's is $commit. It was not touched. Move it away, or check that commit out, and run the same command again."
+      return 1
+    fi
+    if [ -n "$(git -C "$target" status --porcelain --untracked-files=no)" ]; then
+      fail "$label at $target is at the archive's commit, but its tracked files are changed. It was not touched. Undo the changes or move it away, and run the same command again."
+      return 1
+    fi
+    echo "$label checkout already exists at $target, at the archive's commit; preserving it for resume."
     # An earlier run may have left the GitHub address, which needs a login this machine may not have.
     git -C "$target" remote set-url origin "$bundle"
     return 0
@@ -152,10 +177,20 @@ seed_checkout() {
   # Complete and on the disk before it has its name: a run that is cut off leaves no half checkout.
   rm -rf "$target.restoring"
   git clone "$bundle" "$target.restoring"
+  if [ "$(git -C "$target.restoring" rev-parse HEAD)" != "$commit" ]; then
+    fail "the clone of $label is not at the archive's commit $commit"
+    return 1
+  fi
   sync
   [ ! -d "$target" ] || rmdir "$target"
   mv "$target.restoring" "$target"
 }
+
+# First, because a checkout that does not belong to this archive ends the restore before it changes anything.
+for name in syndicated-ingest ogremote-ingest; do
+  commit="$(intended_commit "$name")"
+  seed_checkout "$RECOVERY_ROOT/$name.bundle" "$HOME/$name" "$name" "$commit"
+done
 
 if [ -d /opt/isadoraair/.git ]; then
   echo "IsadoraAir checkout already exists at /opt/isadoraair; preserving it for resume."
@@ -193,9 +228,6 @@ if [ ! -f "$TOOLS/finish_recovery.sh" ]; then
   fi
   echo "The backed-up release has older restore tools; using those in $TOOLS."
 fi
-
-seed_checkout "$RECOVERY_ROOT/syndicated-ingest.bundle" "$HOME/syndicated-ingest" "syndicated-ingest"
-seed_checkout "$RECOVERY_ROOT/ogremote-ingest.bundle" "$HOME/ogremote-ingest" "ogremote-ingest"
 
 echo
 echo "Installing IsadoraAir OS prerequisites from online Ubuntu/Snap sources..."
@@ -242,8 +274,19 @@ if [ "$RESTORE_EXIT" -ne 0 ]; then
 fi
 
 echo
-"$TOOLS/finish_recovery.sh" "$ARCHIVE"
+FINISH_EXIT=0
+"$TOOLS/finish_recovery.sh" "$ARCHIVE" || FINISH_EXIT=$?
 
 echo
-echo "Archive-only bare-metal recovery PASS."
+case "$FINISH_EXIT" in
+  0)
+    echo "Archive-only bare-metal recovery PASS."
+    echo "Everything the archive holds was put back and checked. What is listed as TO DO above is for you." ;;
+  5)
+    echo "Archive restored, WITHOUT a recovery payload: this archive has none."
+    echo "This is not a full recovery. Prepare a payload before the first backup (docs/RUNTIME_BACKUP_PAYLOAD.md)." ;;
+  *)
+    fail "recovery INCOMPLETE: something the archive holds could not be put back or checked (see FAILED above). After correcting the cause, run the same command again: it resumes." || true
+    exit 4 ;;
+esac
 echo "Services remain under the restore framework's controlled bring-up boundary."

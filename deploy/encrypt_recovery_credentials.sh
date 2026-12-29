@@ -78,7 +78,7 @@
 #   CRED syndicated_ingest absent
 #   CRED ogremote_ingest included
 #   CRED stereotool_state included
-#   CRED companion_logins included
+#   CRED station_private included
 #
 # Exit codes: 0 = success (whether disabled, or enabled and fully
 # succeeded). 1 = explicitly configured but failed closed -- caller must
@@ -197,20 +197,19 @@ for entry in "${CRED_ENTRIES[@]}"; do
   echo "CRED ${name} included"
 done
 
-# The companions' own login files (sessions and the like), as one tar. Named by
-# station_state.py, which leaves exactly these out of the plain archive. The tar
-# goes straight into age: no plaintext copy.
-LOGIN_LIST="$(mktemp)"
-trap 'rm -f "$LOGIN_LIST"' EXIT
-python3 "$(dirname "${BASH_SOURCE[0]}")/restore/station_state.py" logins --home "$HOME" > "$LOGIN_LIST"
-if [ -s "$LOGIN_LIST" ]; then
-  dest="$OUTPUT_DIR/companion_logins.cred.age"
-  if ! tar -c -C "$HOME" --null -T "$LOGIN_LIST" | age -r "$BACKUP_RECOVERY_AGE_RECIPIENT" -o "$dest" || [ ! -s "$dest" ]; then
-    echo "Error: age encryption failed for companion_logins." >&2
+# What the backup must not store in plain and cannot judge to be harmless: units, crontab and files of the
+# companions, as one tar. station_state.py decides, and its `collect` leaves exactly these out of the plain
+# archive. The tar goes straight into age: no plaintext copy.
+sealed() { python3 "$(dirname "${BASH_SOURCE[0]}")/restore/station_state.py" sealed --home "$HOME"; }
+SEALED_BYTES="$(sealed | wc -c)"
+if [ "$SEALED_BYTES" -gt 0 ]; then
+  dest="$OUTPUT_DIR/station_private.cred.age"
+  if ! sealed 2>/dev/null | age -r "$BACKUP_RECOVERY_AGE_RECIPIENT" -o "$dest" || [ ! -s "$dest" ]; then
+    echo "Error: age encryption failed for station_private." >&2
     exit 1
   fi
   chmod 600 "$dest"
-  echo "CRED companion_logins included"
+  echo "CRED station_private included"
 else
-  echo "CRED companion_logins absent"
+  echo "CRED station_private absent"
 fi

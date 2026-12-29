@@ -3,54 +3,137 @@
 # Called by recover_from_backup.sh; safe to run again. Never enables or starts a station service.
 #
 # Usage: finish_recovery.sh ARCHIVE
+#
+# Two kinds of lines matter:
+#   FAILED   something this archive holds could not be put back, or is not valid
+#   TO DO    commissioning: what no archive holds (logins, certificate, sound cards)
+#
+# Exit status: 0  everything the archive holds is in place and checked
+#              4  incomplete: at least one FAILED
+#              5  in place, but this archive has no recovery payload; one must be prepared by hand
+#              other: this script was interrupted; run it again
 set -euo pipefail
 ARCHIVE="$(readlink -f "${1:?Usage: finish_recovery.sh ARCHIVE}")"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/restore" && pwd)"
 ROOT="${ISA_ROOT:-/opt/isadoraair}"
 PAYLOADS="${RECOVERY_PAYLOAD_ROOT:-/var/lib/isadoraair/runtime-recovery}"
-KEEP="$HOME/.local/state/isadoraair/station-state"
+UPDATER_STATE="${UPDATER_RUNTIME_STATE:-/var/lib/isadoraair-updater-bootstrap/runtime-state.json}"
+MEMORY="$HOME/.local/state/isadoraair"
+KEEP="$MEMORY/station-state"
 MANAGE=("$ROOT/venv/bin/python" -B "$ROOT/manage.py")
-TODO=0
+TODO=0 FAILED=0 NO_PAYLOAD=0
 todo() { TODO=$((TODO + 1)); echo "  TO DO: $*"; }
+failed() { FAILED=$((FAILED + 1)); echo "  FAILED: $*"; }
+
+ARCHIVE_ID="$(sha256sum "$ARCHIVE" | cut -d' ' -f1)"
+LISTING="$(tar -tzf "$ARCHIVE")"
 
 echo "=== Units, schedules and histories ==="
-LISTING="$(tar -tzf "$ARCHIVE")"
 if grep -qE '^(\./)?station-state/state\.json$' <<< "$LISTING"; then
   MEMBER=station-state; grep -q '^\./station-state/' <<< "$LISTING" && MEMBER=./station-state
+  # Under its name only when it is complete and on the disk.
   rm -rf "$KEEP.new"; mkdir -p -m 700 "$KEEP.new"
   tar -xzf "$ARCHIVE" -C "$KEEP.new" --strip-components="$([ "$MEMBER" = station-state ] && echo 1 || echo 2)" --no-same-owner "$MEMBER"
+  sync
   rm -rf "$KEEP"; mv "$KEEP.new" "$KEEP"
-  python3 "$HERE/station_state.py" restore --state "$KEEP" --sudo
-  sudo systemctl daemon-reload
+  python3 "$HERE/station_state.py" restore --state "$KEEP" --archive-id "$ARCHIVE_ID" --journal "$MEMORY/restored-files.jsonl" \
+    || failed "the companions' histories are not all in place; see above"
+  sudo python3 "$HERE/station_state.py" units --state "$KEEP" --home "$HOME" --archive-id "$ARCHIVE_ID" --journal "$MEMORY/restored-units.jsonl" \
+    || failed "the station's own unit files are not all in place; see above"
+  sudo systemctl daemon-reload || failed "systemd did not reload its units"
 else
   todo "this archive is older than script version 3.5.0: compare units, drop-ins, crontab and the companions' histories with the source by hand"
 fi
 
+# Is this payload whole, does it fit the checkout's release and this station's needs? The reason if not.
+payload_problem() {
+  local out
+  out="$("${MANAGE[@]}" validate_runtime_recovery_payload "$@" --json --require-current-station-policy 2>&1 >/dev/null)" && return 1
+  echo "${out:-no reason given}" | tail -n 1 | cut -c1-400
+}
+
+# The generation and descriptor of the updater in a payload against those of the updater installed here.
+updater_problem() {
+  sudo python3 -I - "$1/protected-updater/restore-manifest.json" "$UPDATER_STATE" <<'PY' && return 1
+import json, sys
+try:
+    kept = json.load(open(sys.argv[1]))["active"]
+    here = json.load(open(sys.argv[2]))
+    kept, here = (kept["generation"], kept["descriptor_sha256"]), (here["active_generation"], here["active_descriptor_sha256"])
+except (OSError, ValueError, KeyError, TypeError) as exc:
+    print(f"it cannot be compared with the installed updater: {type(exc).__name__}: {exc}"); sys.exit(1)
+if kept != here:
+    print(f"it holds updater generation {kept[0]}, installed is generation {here[0]}" + (" of another build" if kept[0] == here[0] else "")); sys.exit(1)
+PY
+  return 0
+}
+
+install_payload() {
+  local id="$1" place="$PAYLOADS/payloads/$1" problem
+  if ! sudo test -e "$place" && ! sudo test -L "$place"; then
+    # Whole and flushed before it has its name, so an interruption leaves nothing that looks installed.
+    sudo install -d -m 755 -o root -g root "$PAYLOADS" "$PAYLOADS/payloads" || return 1
+    sudo rm -rf "$PAYLOADS/payloads/.incoming-$id" || return 1
+    if ! sudo sh -c 'umask 022; exec python3 -B "$@"' sh "$HERE/runtime_recovery_archive.py" extract --archive "$ARCHIVE" --destination "$PAYLOADS/payloads/.incoming-$id" >/dev/null; then
+      failed "the archive's recovery payload could not be unpacked"; return 1
+    fi
+    sync
+    sudo mv -T "$PAYLOADS/payloads/.incoming-$id" "$place" || return 1
+    sync
+  fi
+  # Judged before it is selected: a payload that does not fit is never in force.
+  if problem="$(payload_problem "$place")" || problem="$(updater_problem "$place")"; then
+    failed "the archive's recovery payload $id is not usable here and was not selected: $problem"; return 1
+  fi
+  if ! sudo env PYTHONDONTWRITEBYTECODE=1 "${MANAGE[@]}" prepare_runtime_recovery_payload --activate --base-root "$PAYLOADS" --payload-id "$id"; then
+    failed "the archive's recovery payload $id could not be selected"; return 1
+  fi
+}
+
 echo
 echo "=== Recovery payload, needed by the backups of this machine ==="
-if [ -e "$PAYLOADS/current" ]; then
-  echo "  one is already selected; left alone"
-elif PAYLOAD_JSON="$(python3 "$HERE/runtime_recovery_archive.py" inspect --archive "$ARCHIVE")" \
-  && PAYLOAD_ID="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("payload_id") or "")' "$PAYLOAD_JSON")" && [ -n "$PAYLOAD_ID" ]; then
-  [[ "$PAYLOAD_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "ERROR: unusable payload id" >&2; exit 1; }
-  sudo install -d -m 755 -o root -g root "$PAYLOADS" "$PAYLOADS/payloads"
-  if ! sudo test -e "$PAYLOADS/payloads/$PAYLOAD_ID"; then
-    sudo sh -c 'umask 022; exec python3 "$@"' sh "$HERE/runtime_recovery_archive.py" extract --archive "$ARCHIVE" --destination "$PAYLOADS/payloads/$PAYLOAD_ID"
+INSPECT_EXIT=0 PAYLOAD_ID="" PAYLOAD_CLASS=""
+PAYLOAD_JSON="$(python3 -B "$HERE/runtime_recovery_archive.py" inspect --archive "$ARCHIVE" 2>&1)" || INSPECT_EXIT=$?
+if [ "$INSPECT_EXIT" = 0 ]; then
+  read -r PAYLOAD_CLASS PAYLOAD_ID < <(python3 -c 'import json,sys; v=json.loads(sys.argv[1]); print(v["recovery_class"], v["payload_id"] or "")' "$PAYLOAD_JSON") || true
+fi
+HOLDS_FILES=0; grep -qE '^(\./)?runtime-recovery/.' <<< "$LISTING" && HOLDS_FILES=1
+
+if sudo test -e "$PAYLOADS/current" || sudo test -L "$PAYLOADS/current"; then
+  if PROBLEM="$(payload_problem --base-root "$PAYLOADS" --current)" || PROBLEM="$(updater_problem "$PAYLOADS/current")"; then
+    failed "another recovery payload is selected here and is not usable; it was not replaced: $PROBLEM (docs/RUNTIME_BACKUP_PAYLOAD.md)"
+  else
+    echo "  one is already selected, valid and of the installed updater; left alone"
   fi
-  sudo env PYTHONDONTWRITEBYTECODE=1 "${MANAGE[@]}" prepare_runtime_recovery_payload --activate --base-root "$PAYLOADS" --payload-id "$PAYLOAD_ID" \
-    || todo "the archive's payload could not be selected; see docs/RUNTIME_BACKUP_PAYLOAD.md"
+elif [ "$INSPECT_EXIT" != 0 ] && [ "$INSPECT_EXIT" != 2 ]; then
+  failed "the archive's description of its recovery payload is damaged: $PAYLOAD_JSON"
+elif [ "$PAYLOAD_CLASS" = self_contained_v3 ]; then
+  if install_payload "$PAYLOAD_ID"; then
+    if PROBLEM="$(payload_problem --base-root "$PAYLOADS" --current)" || PROBLEM="$(updater_problem "$PAYLOADS/current")"; then
+      failed "the selected recovery payload is not valid: $PROBLEM"
+    else
+      echo "  the archive's payload $PAYLOAD_ID is installed, valid and of the installed updater"
+    fi
+  elif [ "$FAILED" = 0 ]; then
+    failed "the archive's recovery payload could not be put in place"
+  fi
+elif [ "$HOLDS_FILES" = 1 ] && [ -z "$PAYLOAD_ID" ]; then
+  failed "the archive holds payload files, but does not describe them"
 else
-  todo "the archive has no recovery payload; prepare one (docs/RUNTIME_BACKUP_PAYLOAD.md) before the first backup"
+  NO_PAYLOAD=1
+  if [ -n "$PAYLOAD_ID" ]; then WHY="the archive's payload did not meet its station's needs when the backup was made"; else WHY="this archive has no recovery payload"; fi
+  todo "$WHY: prepare one before the first backup (docs/RUNTIME_BACKUP_PAYLOAD.md)"
 fi
 
 echo
 echo "=== Can this machine make a backup? ==="
+BEFORE=$TODO
 command -v sshpass >/dev/null || todo "sudo apt install sshpass"
 [ -f "$HOME/.iasboxbu.cred" ] || todo "put back ~/.iasboxbu.cred, the backup server's login"
 [ -s "$HOME/.ssh/known_hosts" ] || todo "accept the backup server's host key once"
-"${MANAGE[@]}" validate_runtime_recovery_payload --base-root "$PAYLOADS" --current --json --require-current-station-policy >/dev/null \
-  || todo "the selected recovery payload does not satisfy this station's needs"
-[ "$TODO" -gt 0 ] || echo "  yes"
+if [ "$FAILED" -gt 0 ]; then echo "  not before what is FAILED above is corrected"
+elif [ "$NO_PAYLOAD" = 1 ]; then echo "  not before a recovery payload is prepared"
+elif [ "$TODO" = "$BEFORE" ]; then echo "  yes"; fi
 
 echo
 echo "=== Settings that name another machine's files or disks ==="
@@ -60,10 +143,17 @@ python3 "$HERE/restore_manage.py" --repo-root "$HERE/../.." --target-root "$ROOT
 
 echo
 echo "=== Compared with the source ==="
-[ ! -f "$KEEP/state.json" ] || python3 "$HERE/station_state.py" report --state "$KEEP" || [ $? -eq 3 ]
+if [ -f "$KEEP/state.json" ] && grep -qE '^(\./)?station-state/state\.json$' <<< "$LISTING"; then
+  python3 "$HERE/station_state.py" report --state "$KEEP" || [ $? -eq 3 ] || failed "the comparison with the source could not be made"
+fi
 
 echo
 echo "=== Never in the archive ==="
 echo "  the StereoTool program (without it the station cannot air), the web certificate and its renewal,"
 echo "  SSH keys. Logins are there only encrypted. Sound cards: check every binding in Django Admin."
 echo "  This database still names the live streams and mail recipients: never run both machines as the station."
+
+echo
+echo "=== Result: $([ "$FAILED" = 0 ] && echo complete || echo INCOMPLETE), $FAILED failed, $TODO to do ==="
+[ "$FAILED" = 0 ] || exit 4
+[ "$NO_PAYLOAD" = 0 ] || exit 5
