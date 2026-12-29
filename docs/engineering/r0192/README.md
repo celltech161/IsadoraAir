@@ -172,6 +172,19 @@ Restore tools: `870323cd`, before the one-command restore was added; that one is
 - A companion at another commit was refused by name and not touched.
 - The recovered machines recognized their release, made a verified backup of their own and installed a later update through the Update Center's updater.
 
+**Repeated after the corrections of C1 to C3**, on the corrected code (`f2e141ac`), again with one archive and nothing else:
+
+| Rehearsal | Machine | Checks |
+|---|---|---|
+| A station whose release is a published ancestor of its `main` makes the archive | Ubuntu with the packages | 26 of 26 |
+| Recovery from that archive, the operator's part, a backup, an update, `finish_recovery.sh` again | bare Ubuntu | 31 of 31 |
+
+- The command ended with PASS and the application on `main` at the archive's release; the archive's later `main` is known as `origin/main`. The Update Center's
+  updater then installed a later update.
+- The decrypted units and companion files were readable by their owner only, and systemd ran the private unit.
+- Unpacking and restoring private files that was cut off is covered by the tests of the helpers, not by a power cut on a machine. The rehearsals with power
+  cuts and with an older archive were not repeated.
+
 Limits of the rehearsals:
 
 - The machines are emulated, without sound hardware; the engine did not run.
@@ -182,11 +195,13 @@ Limits of the rehearsals:
 
 ## Tests
 
-Guarded test runner. The group the corrections touch was repeated on the corrected code (`1417c1de`); the others are unchanged since `ca779562`.
+Guarded test runner. What the last corrections touch was repeated on `f2e141ac`; `78a7206f` after it changes one test only. The others are from `ca779562`.
 
 | Group | Commit | Tests | Result |
 |---|---|---|---|
-| Restore, backup, recovery payload, runtime | `1417c1de` | 1364 | 3 failures, listed below; 7 skipped |
+| Restore, backup, recovery payload, runtime | `f2e141ac` | 1377 | 2 failures, listed below; 1 error, a test that expected the old folder; 7 skipped |
+| The module of that test, corrected | `78a7206f` | 94 | pass |
+| Update Center modules that mention the changed files | `f2e141ac` | 188 | pass, 2 skipped |
 | Update Center, protected updater, release contracts | `ca779562` | 1676 | pass, 2 skipped |
 | Track splitting, upload history, hidden tracks, media integrity | `ca779562` | 360 | pass |
 | Browser: split, uploads, hidden tracks, remediation, Update Center | `ca779562` | 31 | pass |
