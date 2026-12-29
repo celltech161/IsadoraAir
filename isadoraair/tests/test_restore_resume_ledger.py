@@ -807,7 +807,7 @@ class ArchiveOnlyRecoveryBootstrapContractTests(SimpleTestCase):
         # attached to the actual handoff rather than accepting an
         # unrelated --resume anywhere else in the wrapper.
         remote_reset = script.index(
-            "git -C /opt/isadoraair remote set-url origin",
+            "adopt_remote()",
             restore_start,
         )
         invocation = script[restore_start:remote_reset]

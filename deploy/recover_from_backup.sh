@@ -101,7 +101,9 @@ with tarfile.open(archive, "r:gz") as tf:
         member.name = name
         selected.append(member)
     if not selected:
-        raise SystemExit("backup does not contain recovery/ payload")
+        raise SystemExit("this backup has no recovery/ code bundles, so one command cannot restore it. "
+                         "Add them with deploy/make_recovery_ready_archive.sh on a machine that has "
+                         "IsadoraAir at the backup's commit and both companion repositories.")
     tf.extractall(out, members=selected, filter="data")
 PY
 
@@ -181,6 +183,7 @@ echo "Installing IsadoraAir OS prerequisites from online Ubuntu/Snap sources..."
 
 echo
 echo "Starting canonical bare-metal restore..."
+RESTORE_EXIT=0
 /opt/isadoraair/deploy/restore/bare_metal_restore.sh \
   --archive "$ARCHIVE" \
   --apply \
@@ -188,15 +191,34 @@ echo "Starting canonical bare-metal restore..."
   --owner "$ISA_USER:$ISA_GROUP" \
   --isa-user "$ISA_USER" \
   --resume \
-  --non-interactive
+  --non-interactive || RESTORE_EXIT=$?
 
-git -C /opt/isadoraair remote set-url origin https://github.com/celltech161/IsadoraAir.git
-if [ -d "$HOME/syndicated-ingest/.git" ]; then
-  git -C "$HOME/syndicated-ingest" remote set-url origin git@github.com:celltech161/syndicated-ingest.git
+# Also after a failed validation: otherwise the checkouts keep a temporary bundle as their
+# origin, and a detached HEAD, which the Update Center refuses.
+adopt_remote() {
+  local repo="$1" url="$2" commit
+  [ -d "$repo/.git" ] || return 0
+  git -C "$repo" remote set-url origin "$url"
+  commit="$(git -C "$repo" rev-parse HEAD)"
+  if ! git -C "$repo" symbolic-ref -q HEAD >/dev/null; then
+    if [ "$(git -C "$repo" rev-parse -q --verify refs/remotes/origin/main || true)" = "$commit" ]; then
+      git -C "$repo" checkout -q -B main --track origin/main
+    else
+      echo "NOTE: $repo is at $commit, which was not the tip of main. It stays detached; the Update Center needs main."
+    fi
+  fi
+}
+adopt_remote /opt/isadoraair https://github.com/celltech161/IsadoraAir.git
+adopt_remote "$HOME/syndicated-ingest" git@github.com:celltech161/syndicated-ingest.git
+adopt_remote "$HOME/ogremote-ingest" git@github.com:celltech161/ogremote-ingest.git
+
+if [ "$RESTORE_EXIT" -ne 0 ]; then
+  fail "the restore stopped (see above). After correcting the cause, run the same command again: it resumes."
+  exit "$RESTORE_EXIT"
 fi
-if [ -d "$HOME/ogremote-ingest/.git" ]; then
-  git -C "$HOME/ogremote-ingest" remote set-url origin git@github.com:celltech161/ogremote-ingest.git
-fi
+
+echo
+/opt/isadoraair/deploy/finish_recovery.sh "$ARCHIVE"
 
 echo
 echo "Archive-only bare-metal recovery PASS."

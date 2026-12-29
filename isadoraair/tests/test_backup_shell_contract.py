@@ -314,6 +314,41 @@ class BackupShellContractTests(SimpleTestCase):
         ):
             self.assertNotIn("fakepass", receipt_text)
 
+    def _archive(self):
+        (path,) = self.remote_dir.glob("isadoraair-backup-*.tar.gz")
+        with tarfile.open(path) as outer:
+            names = {m.name.removeprefix("./") for m in outer.getmembers()}
+            return path, names, outer.extractfile("./MANIFEST.txt").read().decode()
+
+    def _inspect(self, path):
+        return subprocess.run(["bash", str(REPO_ROOT / "deploy/restore/inspect_backup.sh"), str(path)], capture_output=True, text=True).stdout
+
+    def test_archive_is_enough_for_one_command(self):
+        for name in ("syndicated-ingest", "ogremote-ingest"):
+            repo = self.home / name
+            repo.mkdir()
+            _run_git(repo, "init", "-q", "-b", "main")
+            (repo / "code.py").write_text("x\n")
+            _run_git(repo, "add", "code.py")
+            _run_git(repo, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "c")
+        (self.home / "syndicated-ingest/state.json").write_text("{}")
+        (self.home / "syndicated-ingest/session.txt").write_text("login-marker")
+        result = self._run_backup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        path, names, manifest = self._archive()
+        self.assertLessEqual({"recovery/IsadoraAir.bundle", "recovery/SHA256SUMS", "station-state/state.json",
+                              "station-state/companions/syndicated-ingest/state.json"}, names)
+        self.assertFalse([n for n in names if "session" in n])
+        self.assertIn("One-command restore:    yes", manifest)
+        self.assertIn("(recover_from_backup.sh): YES", self._inspect(path))
+
+    def test_without_companions_the_backup_succeeds_and_says_what_is_missing(self):
+        self.assertEqual(self._run_backup().returncode, 0)
+        path, names, manifest = self._archive()
+        self.assertFalse([n for n in names if n.startswith("recovery/")])
+        self.assertIn("One-command restore:    no (no Git checkout of syndicated-ingest)", manifest)
+        self.assertIn("(recover_from_backup.sh): NO -- code bundles missing", self._inspect(path))
+
     def test_dirty_checkout_recorded_as_dirty_not_aborted(self):
         (self.project_dir / "untracked.txt").write_text("scratch\n", encoding="utf-8")
         result = self._run_backup()

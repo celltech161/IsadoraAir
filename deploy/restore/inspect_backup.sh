@@ -229,6 +229,7 @@ check_optional_dir "StereoTool unit (etc-live)"    'etc-live/stereotool\.service
 check_optional_dir "StereoTool profile (.sts)"     'stereotool/.*\.sts$'
 check_optional_dir "Station content (srv-content)" 'srv-content/'
 check_optional_dir "iPortal production media"      'srv-content/production-media/media/'
+check_optional_dir "Units, schedules, histories"  'station-state/state\.json$'
 check_optional_dir "Reports"                       'reports/'
 
 
@@ -385,3 +386,12 @@ if [ "$FAIL" -ne 0 ]; then
   exit 1
 fi
 echo "OVERALL: PASS -- archive structure is valid. Required content present."
+MISSING_BUNDLES=""
+for bundle in IsadoraAir syndicated-ingest ogremote-ingest; do
+  has_entry "recovery/${bundle}\\.bundle\$" || MISSING_BUNDLES="$MISSING_BUNDLES $bundle"
+done
+if [ -z "$MISSING_BUNDLES" ] && has_entry 'recovery/SHA256SUMS$'; then
+  echo "ONE-COMMAND RESTORE (recover_from_backup.sh): YES"
+else
+  echo "ONE-COMMAND RESTORE (recover_from_backup.sh): NO -- code bundles missing:${MISSING_BUNDLES:- checksums}. deploy/make_recovery_ready_archive.sh can add them on a machine with all three repositories."
+fi

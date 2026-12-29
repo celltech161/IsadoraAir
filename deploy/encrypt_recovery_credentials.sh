@@ -78,6 +78,7 @@
 #   CRED syndicated_ingest absent
 #   CRED ogremote_ingest included
 #   CRED stereotool_state included
+#   CRED companion_logins included
 #
 # Exit codes: 0 = success (whether disabled, or enabled and fully
 # succeeded). 1 = explicitly configured but failed closed -- caller must
@@ -195,3 +196,21 @@ for entry in "${CRED_ENTRIES[@]}"; do
   chmod 600 "$dest"
   echo "CRED ${name} included"
 done
+
+# The companions' own login files (sessions and the like), as one tar. Named by
+# station_state.py, which leaves exactly these out of the plain archive. The tar
+# goes straight into age: no plaintext copy.
+LOGIN_LIST="$(mktemp)"
+trap 'rm -f "$LOGIN_LIST"' EXIT
+python3 "$(dirname "${BASH_SOURCE[0]}")/restore/station_state.py" logins --home "$HOME" > "$LOGIN_LIST"
+if [ -s "$LOGIN_LIST" ]; then
+  dest="$OUTPUT_DIR/companion_logins.cred.age"
+  if ! tar -c -C "$HOME" --null -T "$LOGIN_LIST" | age -r "$BACKUP_RECOVERY_AGE_RECIPIENT" -o "$dest" || [ ! -s "$dest" ]; then
+    echo "Error: age encryption failed for companion_logins." >&2
+    exit 1
+  fi
+  chmod 600 "$dest"
+  echo "CRED companion_logins included"
+else
+  echo "CRED companion_logins absent"
+fi

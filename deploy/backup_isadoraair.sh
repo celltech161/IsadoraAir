@@ -253,7 +253,9 @@ ASSURANCE_MODULE="$SCRIPT_DIR/../isadoraair/backup_assurance.py"
 # 3.4.0 (DR-11/DR-12): preserves secret-bearing ~/.stereo_tool.rc through
 # the existing public-key age recovery pipeline. Plaintext remains forbidden;
 # only recovery-credentials/stereotool_state.cred.age may enter the archive.
-SCRIPT_VERSION="3.4.0"
+# 3.5.0: recovery/ (code bundles, one-command restore) and station-state/
+# (own units, enabled list, crontab, companions' histories).
+SCRIPT_VERSION="3.5.0"
 
 # See the DRY_RUN note in the header comment above.
 DRY_RUN="${DRY_RUN:-0}"
@@ -731,6 +733,25 @@ for svc in isadoraair-gunicorn isadoraair-engine isadoraair-encoders isadoraair-
   [ -r "$unit" ] && cp "$unit" "$WORKDIR/etc-live/"
 done
 
+CURRENT_STAGE="station_state"
+echo "Collecting units, schedules and companion histories..."
+STATION_STATE_ARGS=(--output "$WORKDIR/station-state" --home "$HOME")
+[ "$DRY_RUN" = "1" ] || STATION_STATE_ARGS+=(--backup-host "$BAK_HOST" --backup-port "$BAK_PORT")
+python3 "$SCRIPT_DIR/restore/station_state.py" collect "${STATION_STATE_ARGS[@]}"
+
+CURRENT_STAGE="recovery_bundles"
+echo "Embedding the code for a one-command restore..."
+# A changed or missing companion checkout must not cost the night's backup:
+# the archive is then still complete for a restore with network access, and says so.
+RECOVERY_BUNDLES_EXIT=0
+RECOVERY_BUNDLES_OUTPUT=$(PROJECT_DIR="$PROJECT_DIR" "$SCRIPT_DIR/embed_recovery_bundles.sh" "$WORKDIR/recovery") || RECOVERY_BUNDLES_EXIT=$?
+case "$RECOVERY_BUNDLES_EXIT" in
+  0) RECOVERY_BUNDLES_LINE="yes" ;;
+  3) RECOVERY_BUNDLES_LINE="no (${RECOVERY_BUNDLES_OUTPUT#REASON: })" ;;
+  *) echo "Error: the code bundles could not be made -- aborting before upload." >&2; exit 1 ;;
+esac
+echo "  one-command restore: ${RECOVERY_BUNDLES_LINE}"
+
 CURRENT_STAGE="stereotool"
 echo "Copying StereoTool processing profile (.sts), if present..."
 mkdir -p "$WORKDIR/stereotool"
@@ -1013,6 +1034,7 @@ IsadoraAir Git Dirty:   ${GIT_DIRTY_DISPLAY}
 ${GIT_DIRTY_MANIFEST_NOTE}
 Database catalog check (pg_restore --list): ok
 Database name:          ${DB_NAME}
+One-command restore:    ${RECOVERY_BUNDLES_LINE}
 
 Contents of this archive:
   database.dump                          pg_dump -Fc of the database
@@ -1021,6 +1043,8 @@ Contents of this archive:
   etc-live/isadoraair-locations.conf     live shared nginx location-block snippet
   etc-live/isadoraair-*.service          live systemd units, 5 core services
   etc-live/stereotool.service            live StereoTool supervision unit (if present)
+  recovery/*.bundle                      code of IsadoraAir and the companions, for recover_from_backup.sh
+  station-state/                         own units and drop-ins, enabled and active lists, crontab, companions' histories
   stereotool/*.sts                       StereoTool processing profile(s) (${STS_COUNT} found)
   stereotool/provenance.json            non-secret external runtime identity; binary/runtime state are NOT bundled
   srv-content/carts/                     FX Cart audio (operator-uploaded)

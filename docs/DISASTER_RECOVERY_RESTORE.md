@@ -1176,8 +1176,14 @@ for job in UpdateJob.objects.filter(active_lock=1):
 '
 ```
 
-A restored machine has no recovery payload yet. Prepare one
-(`docs/RUNTIME_BACKUP_PAYLOAD.md`) before the first backup.
+`recover_from_backup.sh` ends with `deploy/finish_recovery.sh`, which can be run again at any time. It puts back
+the companions' histories and unit files that are absent, installs and selects the archive's recovery payload, says
+whether this machine can make a backup, and lists what is left: units the source had enabled, drop-ins and crontab
+lines that are missing, and files or disks that settings name but this machine lacks. It enables and starts nothing.
+
+An archive made by backup script 3.5.0 or later holds the code of all three repositories. For an older one, or if the
+manifest says `One-command restore: no`, run `deploy/make_recovery_ready_archive.sh` first. After decrypting,
+`recovery-credentials/companion_logins.cred.age` is a tar to unpack in the home folder.
 
 The controller is a Python source file invoked explicitly through
 `/usr/bin/python3`; it does **not** need to have its executable bit set.

@@ -3,10 +3,10 @@
 #
 # This is deliberately a packaging helper, not a second backup implementation:
 # it leaves the supplied archive untouched and emits a new recovery-ready copy.
-# Long-term, backup_isadoraair.sh can call the same logic before final archive
-# creation. For physical acceptance this lets us prove the final operator UX
-# (one archive + one command) without reworking the mature backup pipeline first.
+# Backups of script version 3.5.0 and later hold recovery/ already. This is for
+# older archives, and for a night on which the bundles could not be made.
 set -euo pipefail
+umask 022   # the restore refuses an archive whose payload folders are not 0755
 
 usage() {
   echo "Usage: $0 SOURCE_BACKUP.tar.gz OUTPUT_RECOVERY_READY.tar.gz" >&2
@@ -60,56 +60,15 @@ mkdir -p "$WORKDIR/archive"
 tar -xzf "$SOURCE" -C "$WORKDIR/archive"
 
 if [ -e "$WORKDIR/archive/recovery" ]; then
-  fail "source archive already contains recovery/; refusing to overwrite embedded recovery authority"
+  fail "this archive already contains recovery/ -- use it as it is"
   exit 1
 fi
-mkdir -p "$WORKDIR/archive/recovery"
-
 APP_SHA="$CURRENT_APP_SHA"
 SYNDICATED_SHA="$(git -C "$SYNDICATED_DIR" rev-parse HEAD)"
 OGREMOTE_SHA="$(git -C "$OGREMOTE_DIR" rev-parse HEAD)"
-
 echo "Creating embedded Git bundles..."
-git -C "$PROJECT_DIR" bundle create "$WORKDIR/archive/recovery/IsadoraAir.bundle" --all
-git -C "$SYNDICATED_DIR" bundle create "$WORKDIR/archive/recovery/syndicated-ingest.bundle" --all
-git -C "$OGREMOTE_DIR" bundle create "$WORKDIR/archive/recovery/ogremote-ingest.bundle" --all
-
-# `git bundle verify` requires repository context even for a bundle with no
-# prerequisites. Use one disposable bare repository solely as that context;
-# nothing is fetched into it and the source checkouts/bundles remain untouched.
-VERIFY_REPO="$WORKDIR/bundle-verify.git"
-git init --bare -q "$VERIFY_REPO"
-for bundle in IsadoraAir.bundle syndicated-ingest.bundle ogremote-ingest.bundle; do
-  git -C "$VERIFY_REPO" bundle verify "$WORKDIR/archive/recovery/$bundle" >/dev/null
-  echo "  $bundle: verified"
-done
-
-python3 - "$WORKDIR/archive/recovery/recovery-manifest.json" "$APP_SHA" "$SYNDICATED_SHA" "$OGREMOTE_SHA" <<'PY'
-import datetime, json, pathlib, sys
-out = pathlib.Path(sys.argv[1])
-payload = {
-    "schema_version": 1,
-    "created_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-    "mode": "archive_only_online_dependencies",
-    "repositories": {
-        "IsadoraAir": {"commit": sys.argv[2], "bundle": "IsadoraAir.bundle"},
-        "syndicated-ingest": {"commit": sys.argv[3], "bundle": "syndicated-ingest.bundle"},
-        "ogremote-ingest": {"commit": sys.argv[4], "bundle": "ogremote-ingest.bundle"},
-    },
-}
-out.write_text(json.dumps(payload, sort_keys=True, indent=2) + "\n", encoding="utf-8")
-PY
-
-(
-  cd "$WORKDIR/archive/recovery"
-  sha256sum \
-    IsadoraAir.bundle \
-    syndicated-ingest.bundle \
-    ogremote-ingest.bundle \
-    recovery-manifest.json \
-    > SHA256SUMS
-  sha256sum -c SHA256SUMS
-)
+PROJECT_DIR="$PROJECT_DIR" SYNDICATED_DIR="$SYNDICATED_DIR" OGREMOTE_DIR="$OGREMOTE_DIR" \
+  "$(dirname "${BASH_SOURCE[0]}")/embed_recovery_bundles.sh" "$WORKDIR/archive/recovery"
 
 echo "Building recovery-ready archive..."
 tar czf "$OUTPUT" -C "$WORKDIR/archive" .

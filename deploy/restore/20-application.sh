@@ -291,7 +291,16 @@ else
   log_warn "app.tar.gz has no media/ subtree -- nothing to restore there (may be legitimate for a station with no UI Theme uploads)."
 fi
 
-log_info "Nothing else was extracted from app.tar.gz -- code comes from the Git checkout above, not the tarball. See deploy/restore/README.md."
+# ---- Runtime files that Git ignores (a station's own sounds, for example):
+#      put back if absent. Everything else that is neither in Git nor put back is
+#      named, so that nothing is lost silently.
+if [ "$RESTORE_MODE" = "apply" ]; then
+  tar -xzO -f "$RESTORE_ARCHIVE" ./app.tar.gz | python3 "$SCRIPT_DIR/ignored_runtime_files.py" "$RESTORE_TARGET_ROOT"
+else
+  log_plan "restore runtime files of app.tar.gz that Git ignores and that are absent in $RESTORE_TARGET_ROOT"
+fi
+
+log_info "Code comes from the Git checkout above, not the tarball. See deploy/restore/README.md."
 if [ "$RESTORE_MODE" = "apply" ]; then
   restore_ledger_record "20-application" --git-sha "$GIT_SHA"
 fi

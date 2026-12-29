@@ -36,6 +36,7 @@
 # Left out here as "not a direct requirement" per this file's own
 # stated policy; harmless to also install if you'd rather match
 # README.md's slightly more conservative list.
+# sshpass: the nightly backup logs in to its server with it.
 CORE=(
   python3
   python3-venv
@@ -44,6 +45,7 @@ CORE=(
   git
   nginx
   postgresql
+  sshpass
 )
 
 # ---- audio / GStreamer (playback engine + Remote DJ WebRTC) ----------
