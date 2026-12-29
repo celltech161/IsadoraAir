@@ -43,7 +43,7 @@ visible. A completed split keeps its links on the editor too, for someone who le
   for the operator. It enables and starts nothing and overwrites nothing that is there.
 - **`sshpass`** is added to the package list; the backup already used it. It matters to a restore only.
 
-Corrected in review, each with a test:
+Corrected in review and rehearsal; the code changes have tests:
 
 - A companion that Git cannot read ended the nightly backup. The backup now goes on and says `One-command restore: no`, with the reason.
 - After a failed run the checkouts pointed at GitHub, so the promised second run would have needed a login there. A rerun points them at the archive again.
@@ -104,9 +104,24 @@ Restore tools: `870323cd`, before the one-command restore was added; that one is
 - The payload stayed current, and no refresh was asked for. The page says *Succeeded*.
 - Only Gunicorn was restarted; the engine unit (a stand-in), the updater and PostgreSQL kept their process.
 - From submission to the validated plan, on the emulated machine: **176.4 s under generation 16, 5.6 s under generation 17**. On this workstation the release chain
-  takes 17.9 s with the older reader and 0.12 s with the newer.
+  takes about 17 s with the older reader and 0.12 s with the newer.
 - Steps of an update with nothing to wait for (emulated, slower than a station): quiet 10 s, database check 24 s, staging cleanup 25 s, final checks 22 s,
   Gunicorn 0.7 s; 76 s from submission to success, before the cleanup.
+
+**One-command restore**, `recover_from_backup.sh` with nothing but one archive on the machine and no way to reach the station:
+
+| Rehearsal | Machine | Checks | Tools |
+|---|---|---|---|
+| One run | bare Ubuntu | 26 of 26 | `9d650d49` |
+| Power cut in stages 20, 30 and 60, run killed in stage 50, a GStreamer file missing; then the same command | bare Ubuntu | 18 of 18 | `ca779562` |
+| Archive made before script 3.5.0, completed with `make_recovery_ready_archive.sh`, script from a newer checkout | Ubuntu with the packages | 22 of 22 | `ca779562` |
+
+- Each ends in PASS, on `main` at the archive's release, with the recovery payload installed by root and valid, and nothing of the station enabled.
+- After the documented bring-up of the first and third machine, the Update Center recognized the release, a backup to a test destination passed its independent
+  verification, and a later update installed.
+- Backups with a companion checkout missing, changed or unreadable succeed and say `One-command restore: no`, with the reason.
+- The interruptions found two of the corrections above. A power cut while Ubuntu's own package tool installs was not tried; that tool may then ask for
+  `sudo dpkg --configure -a`.
 
 Limits of the rehearsals:
 
@@ -118,7 +133,16 @@ Limits of the rehearsals:
 
 ## Tests
 
-TESTS
+Guarded test runner, on the last code commit (`ca779562`); only this document changed afterwards.
+
+| Group | Tests | Result |
+|---|---|---|
+| Update Center, protected updater, release contracts | 1676 | pass, 2 skipped |
+| Restore, backup, recovery payload, runtime | 1249 | 2 failures, listed below; 7 skipped |
+| Track splitting, upload history, hidden tracks, media integrity | 360 | pass |
+| Browser: split, uploads, hidden tracks, remediation, Update Center | 31 | pass |
+
+The tests of all releases and the full repository suite were not run.
 
 ## Tests that still fail
 
