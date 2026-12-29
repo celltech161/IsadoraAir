@@ -52,6 +52,9 @@ Corrected in review, each with a test:
   is made again.
 - After a power cut the ledger could call a stage complete whose files had not reached the disk. Everything is now flushed before an entry is made, and a
   checkout or Python environment that was cut off is recognized and made again.
+- A restore from an archive without speech engines could not be resumed after stage 70: the stage was complete, but the
+  resume looked for the receipt of a component the archive does not hold. A missing receipt for an engine the archive does
+  declare is still refused.
 - The restore used the tools of the archive's release. Those before r0192 cannot finish, so the tools of the script's own checkout are used for them; a lone
   script says so before it changes anything further.
 - The document did not say how to get the script out of an archive.

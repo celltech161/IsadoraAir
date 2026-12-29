@@ -343,3 +343,42 @@ class PowerCutTests(SimpleTestCase):
             at = -1
             for step in steps:
                 at = script.index(step, at + 1)
+
+
+class SpeechStageResumeTests(SimpleTestCase):
+    """Stage 70 is complete without a receipt when the archive holds no speech engine."""
+
+    def resume(self, components):
+        tmp = Path(tempfile.mkdtemp(prefix="isadoraair-r0192-tts-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        stages = tmp / "deploy" / "restore"
+        shutil.copytree(RESTORE_DIR, stages)
+        with (stages / "lib.sh").open("a", encoding="utf-8") as lib:
+            lib.write(
+                "\nrestore_ledger_stage_state() { echo complete; }\n"
+                "restore_ledger_record() { echo \"recorded $1\"; }\n"
+                f"restore_archive_recovery_metadata() {{ echo '{{\"included_components\": {components}}}'; }}\n"
+                "restore_verify_component_receipt() { return 1; }\n"
+                "restore_locate_recovery_payload() { mkdir -p \"$1\"; RESTORE_RECOVERY_PAYLOAD_FOUND=1; }\n"
+                "restore_manage() { echo '{}'; }\n"
+            )
+        target = tmp / "staging" / "opt" / "isadoraair"
+        target.mkdir(parents=True)
+        (target / "manage.py").touch()
+        archive = tmp / "archive.tar.gz"
+        archive.touch()
+        return subprocess.run(
+            ["bash", str(stages / "70-tts.sh"), "--archive", str(archive), "--staging-root",
+             str(tmp / "staging"), "--resume", "--apply"],
+            capture_output=True, text=True, timeout=60,
+        )
+
+    def test_an_archive_without_speech_engines_can_be_resumed(self):
+        result = self.resume('["protected_updater"]')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("recorded 70-tts", result.stdout)
+
+    def test_a_missing_receipt_for_a_declared_engine_is_still_refused(self):
+        result = self.resume('["kokoro"]')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("resume verification FAILED", result.stdout + result.stderr)

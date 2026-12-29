@@ -183,7 +183,7 @@ if [ "$USE_RECOVERY_PAYLOAD" -eq 1 ]; then
       DECLARED_TTS_COMPONENTS=()
       if [ -n "$ARCHIVE_METADATA_JSON" ]; then
         mapfile -t DECLARED_TTS_COMPONENTS < <(
-          python3 -c 'import json,sys; data=json.loads(sys.argv[1]); print("\n".join(c for c in data.get("included_components", []) if c in ("kokoro","piper")))' "$ARCHIVE_METADATA_JSON"
+          python3 -c 'import json,sys; data=json.loads(sys.argv[1]); [print(c) for c in data.get("included_components", []) if c in ("kokoro","piper")]' "$ARCHIVE_METADATA_JSON"
         )
         if [ "${#DECLARED_TTS_COMPONENTS[@]}" -gt 0 ]; then
           TTS_RESUME_OK=1
@@ -206,11 +206,17 @@ if [ "$USE_RECOVERY_PAYLOAD" -eq 1 ]; then
         fi
         exit 0
       fi
-      if [ "$LEDGER_STAGE_STATE" = "complete" ]; then
+      if [ "$LEDGER_STAGE_STATE" = "complete" ] && [ -n "$ARCHIVE_METADATA_JSON" ] && [ "${#DECLARED_TTS_COMPONENTS[@]}" -eq 0 ]; then
+        # Completed because there was nothing to recover, so no receipt can
+        # exist. The payload itself is looked at again below.
+        log_info "70-tts: this archive declares no TTS component -- no receipt is expected."
+      elif [ "$LEDGER_STAGE_STATE" = "complete" ]; then
         log_error "70-tts: resume verification FAILED -- the ledger records this stage already complete, but the runtime-recovery receipt no longer proves every declared TTS component was recovered from this exact archive/payload. Ledger and receipt disagree -- refusing to guess which is authoritative; investigate manually (or remove the stale ledger entry at $(restore_ledger_path)) before retrying."
         exit 1
       fi
-      log_info "70-tts: adoption not provable from the existing receipt (or none exists, or the archive declares no TTS component) -- proceeding with the normal restore below (which itself refuses to overwrite any real pre-existing destination content)."
+      if [ "$LEDGER_STAGE_STATE" = "absent" ]; then
+        log_info "70-tts: adoption not provable from the existing receipt (or none exists, or the archive declares no TTS component) -- proceeding with the normal restore below (which itself refuses to overwrite any real pre-existing destination content)."
+      fi
     fi
   fi
 
@@ -261,7 +267,7 @@ if [ "$USE_RECOVERY_PAYLOAD" -eq 1 ]; then
   "${RESTORE_MANAGE_CMD[@]}"
 
   mapfile -t RECOVERED_TTS_COMPONENTS < <(
-    python3 -c 'import json,sys; print("\n".join(json.loads(sys.argv[1]).get("tts_components", [])))' "$RECOVERY_EVIDENCE_JSON"
+    python3 -c 'import json,sys; [print(c) for c in json.loads(sys.argv[1]).get("tts_components", [])]' "$RECOVERY_EVIDENCE_JSON"
   )
   if [ "${#RECOVERED_TTS_COMPONENTS[@]}" -eq 0 ]; then
     log_error "validated TTS payload did not report any recoverable TTS components"
