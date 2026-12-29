@@ -284,13 +284,16 @@ env -u ISADORAAIR_SANDBOX_EVIDENCE -u ISADORAAIR_PREFLIGHT_COPY \
      denied`), so every real validation is `unreadable_container`. Tests that need a valid
      upload cannot pass here.
   2. *Runner umask.* The runner's `umask 077` (for its scratch) is inherited by the test
-     process, so files tests create are 0600/0700 where tests expect 0644/0750.
+     process, so files tests create are 0600/0700 where tests expect 0644/0750. Modules that run the
+     restore and backup scripts use `isadoraair/tests/station_shell.py`, which gives them
+     a station's umask (022) until the module ends.
   3. *Read-only checkout.* Tests that write into the checkout (`media/`, `__pycache__`) fail.
   4. *Attestation cascade.* A test that runs the real `systemd-analyze` leaves
      `/run/systemd/systemd-units-load` in the sandbox's private `/run`; every later
      isolation proof in that process then (correctly) refuses. Found in
      `active_messages.tests.test_managed_worker` and
-     `isadoraair.tests.test_restore_resume_ledger` (fixed in `test_restore_tooling`).
+     `isadoraair.tests.test_restore_resume_ledger` (the restore modules now use the stand-in of
+     `station_shell.py`).
 * **Python-layer residuals, covered only by the sandbox:**
   * writes through a descriptor that was already writable before the guard saw it
     (`os.write`, `sendfile` and `copy_file_range` have no audit event);

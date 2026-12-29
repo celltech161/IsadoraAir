@@ -487,6 +487,11 @@ obvious rather than pretending the whole restore is unattended:
 | Confirm sound hardware | A staging VM or spare host may not have the Topping D10s / studio card / Mixcast / transmitter path — see "Software-complete vs. audio-hardware-ready" below. |
 | Confirm transmitter/output path | Physical RF chain, entirely outside this repo's scope. |
 
+`95-validate.sh` runs the baseline check of the release that was restored.
+Before that it loads GStreamer's Python namespaces, because the check of
+releases before r0192 calls installed ones missing otherwise. One that cannot
+be loaded is named with the reason, and the stage fails.
+
 `30-postgresql.sh` reads `DB_HOST` and `DB_PORT` from the restored `.env`,
 as the application does: without a `DB_PORT` line it is 5432. The port is
 that of this machine's own cluster (`pg_lsclusters`), also for the commands

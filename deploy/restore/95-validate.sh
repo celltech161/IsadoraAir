@@ -235,7 +235,28 @@ log_info "--- manage.py check_deploy_baseline ---"
 # evidence can actually resolve rather than reporting unresolved. A real
 # host normally never needs --isa-uid/--isa-gid: its own /etc/passwd
 # already resolves --isa-user, exactly as before.
-if "$VENV_PY" manage.py check_deploy_baseline "${CHECK_BASELINE_IDENTITY_ARGS[@]}"; then
+#
+# The check is the RESTORED release's own. Releases before r0192 look up
+# GStreamer's Python namespaces as attributes of gi.repository, which
+# PyGObject 3.56 creates only once a namespace has been imported, so they
+# call an installed namespace missing. The namespaces are therefore
+# imported first, in the same process and by the same interpreter. Nothing
+# is waved through: one that cannot be imported gets no attribute either,
+# the release's check still reports it, and the reason is printed here.
+GI_THEN_MANAGE='
+import runpy, sys
+sys.path[0] = "."
+for name in ("Gst", "GstBase", "GstSdp", "GstWebRTC"):
+    try:
+        import gi
+        gi.require_version(name, "1.0")
+        __import__("gi.repository." + name)
+    except Exception as exc:
+        print(f"GStreamer namespace {name} cannot be loaded by {sys.executable}: {type(exc).__name__}: {exc}", file=sys.stderr)
+sys.argv = ["manage.py"] + sys.argv[1:]
+runpy.run_path("manage.py", run_name="__main__")
+'
+if "$VENV_PY" -c "$GI_THEN_MANAGE" check_deploy_baseline "${CHECK_BASELINE_IDENTITY_ARGS[@]}"; then
   log_info "check_deploy_baseline: PASS"
 else
   log_error "check_deploy_baseline: reported MISSING component(s) -- see output above."

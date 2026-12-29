@@ -229,6 +229,9 @@ The two tables are part of the ordinary database backup. A row holds no audio; a
 
 ## Installing
 
+**Up to updater generation 16 only.** From generation 17 (r0191) on the updater holds the analyzer by itself and gives it back; do not
+stop anything by hand.
+
 This release changes the analysis worker, and a worker that is running keeps the older code. So the analyzer is held still
 for the installation. The engine is **not** restarted; Update Center restarts Gunicorn only.
 

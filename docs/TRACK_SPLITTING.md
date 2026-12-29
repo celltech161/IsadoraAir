@@ -146,6 +146,8 @@ Track*. The kept Track is not new music and is not in **Music Adds**; the new Tr
 
 ## Installing
 
+(r0190, updater generation 16. From generation 17 on the updater holds the analyzer by itself; do not stop anything.)
+
 One additive migration (`library.0120_track_split`) and a Gunicorn restart. The audio engine is not restarted. The background
 analyzer changes, so stop its watcher and timer before the Update Center job, confirm the service is inactive, and start them
 again afterwards.

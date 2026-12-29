@@ -252,3 +252,52 @@ class GStreamerNamespaceTests(SimpleTestCase):
         found = self.ask("sys.modules['gi'] = None;")
         self.assertEqual({state for state, *_ in found.values()}, {deploy_baseline.LEGACY_MISSING})
         self.assertIn("PyGObject unavailable", found["Gst"][1])
+
+
+class OlderReleaseBaselineTests(SimpleTestCase):
+    """Stage 95 runs the restored release's own check; r0191's and older ones need the namespaces imported first."""
+
+    OLD_CHECK = """
+import sys
+assert sys.argv[1:] == ["check_deploy_baseline", "--isa-user", "isa"], sys.argv
+import gi
+from gi import repository
+missing = []
+for name in ("Gst", "GstBase", "GstSdp", "GstWebRTC"):
+    try:
+        gi.require_version(name, "1.0")
+        getattr(repository, name)
+    except Exception:
+        missing.append(name)
+print("MISSING" if missing else "PASS", *missing)
+sys.exit(bool(missing))
+"""
+
+    def run_check(self, *, preload=True, spoil=None):
+        with tempfile.TemporaryDirectory() as raw:
+            folder = Path(raw)
+            (folder / "manage.py").write_text(self.OLD_CHECK)
+            package = folder / "gi"
+            (package / "repository").mkdir(parents=True)
+            (package / "__init__.py").write_text("def require_version(name, version): pass\n")
+            (package / "repository" / "__init__.py").write_text("")
+            for name in ("Gst", "GstBase", "GstSdp", "GstWebRTC"):
+                if name != spoil:
+                    (package / "repository" / f"{name}.py").write_text("")
+            text = (RESTORE_DIR / "95-validate.sh").read_text()
+            code = text.split("GI_THEN_MANAGE='", 1)[1].split("\n'\n", 1)[0]
+            command = ["-c", code] if preload else ["manage.py"]
+            return subprocess.run([sys.executable, *command, "check_deploy_baseline", "--isa-user", "isa"], cwd=folder,
+                                  capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    def test_the_old_check_alone_is_wrong(self):
+        self.assertEqual(self.run_check(preload=False).stdout.split(), ["MISSING", "Gst", "GstBase", "GstSdp", "GstWebRTC"])
+
+    def test_a_sound_machine_passes(self):
+        result = self.run_check()
+        self.assertEqual((result.returncode, result.stdout.split(), result.stderr), (0, ["PASS"], ""))
+
+    def test_a_missing_namespace_still_fails_and_is_explained(self):
+        result = self.run_check(spoil="GstWebRTC")
+        self.assertEqual((result.returncode, result.stdout.split()), (1, ["MISSING", "GstWebRTC"]))
+        self.assertIn("GStreamer namespace GstWebRTC cannot be loaded", result.stderr)
