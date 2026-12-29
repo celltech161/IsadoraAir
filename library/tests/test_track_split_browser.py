@@ -47,6 +47,37 @@ class TrackSplitChromiumTests(RestoresOverContentTypes, ReviewBrowser):
             self.shot(page, f"{name}-{size}")
         page.set_viewport_size({"width": 1366, "height": 900})
 
+    def notice_links(self, page, *tracks):
+        self.assertIn("Split completed.", page.inner_text("#splitNotice"))
+        self.assertEqual([link.get_attribute("href") for link in page.locator("#splitNotice li a").all()],
+                         [f"/track/{pk}/" for pk in tracks])
+
+    def split_through(self, page, keep="a"):
+        """From the editor to the published split; leaves the page to find out for itself."""
+        self.editor(page)
+        page.fill("#ts-a-title", "First Song")
+        page.fill("#ts-b-title", "Hidden Song")
+        page.check(f'[name="keep"][value="{keep}"]')
+        page.click("#tsStage")
+        page.get_by_text("Preparing a candidate").wait_for()
+        self.worker()
+        page.get_by_text("Check both parts, then apply").wait_for()
+        self.assertIn("/split/", page.url)                                          # prepared is not finished
+        page.get_by_role("button", name="Apply Split…").click()
+        page.get_by_role("button", name="Yes, apply").click()
+        page.get_by_text("Waiting to be applied").first.wait_for()
+        self.assertIn("/split/", page.url)
+        self.worker()
+        op = MediaRemediation.objects.first()
+        self.assertEqual(op.state, "completed", op.detail)
+        return op
+
+    def listed(self):
+        session = upload_history.register(self.operator, [("combined.flac", 10)])
+        upload_history.imported(session.items.get(), self.track, size=10)
+        upload_history.settle(session)
+        upload_history.qualify(self.track.pk)
+
     def editor(self, page):
         try:
             page.wait_for_function("document.getElementById('tsEndA') && document.getElementById('tsEndA').value !== ''")
@@ -67,7 +98,7 @@ class TrackSplitChromiumTests(RestoresOverContentTypes, ReviewBrowser):
     def test_from_track_detail_through_to_the_finished_split(self):
         page = self.open(f"/track/{self.track.pk}/")
         page.get_by_role("button", name="Split Track…").first.click()
-        page.wait_for_url("**/split/")
+        page.wait_for_url("**/split/*")
         self.editor(page)
         end_a, start_b = self.times(page)
         self.assertAlmostEqual(end_a, 70, delta=0.3)
@@ -147,13 +178,14 @@ class TrackSplitChromiumTests(RestoresOverContentTypes, ReviewBrowser):
         page.get_by_role("button", name="Yes, apply").click()
         page.get_by_text("Waiting to be applied").first.wait_for()
         self.worker()
-        page.get_by_text("Split applied").wait_for()
+        page.locator("#splitNotice").wait_for()                                    # back where the split was started
         self.pictures(page, "6-applied")
         op = MediaRemediation.objects.get()
         self.assertEqual(op.result["tracks"]["a"], self.track.pk)
         second = Track.objects.get(pk=op.result["tracks"]["b"])
         self.assertEqual((second.title, second.artist.name, second.year, second.ready2air), ("Hidden Song", "Guest", 1999, False))
-        page.get_by_role("link", name=f"Open first part: Track {self.track.pk}").click()
+        self.assertEqual(page.url, f"{self.live_server_url}/track/{self.track.pk}/?split_done={op.pk}")
+        self.notice_links(page, self.track.pk, second.pk)
         page.get_by_text("Split: ").first.wait_for()
         self.assertIn(f"Track {second.pk}", page.inner_text("#reviewDesk") + page.content())
         self.assertEqual(self.errors, [])
@@ -189,7 +221,8 @@ class TrackSplitChromiumTests(RestoresOverContentTypes, ReviewBrowser):
         page.get_by_role("button", name="Yes, apply").click()
         page.get_by_text("Waiting to be applied").first.wait_for()
         self.worker()
-        page.get_by_text("Split applied").wait_for()
+        page.locator("#splitNotice").wait_for()                                    # opened by hand: no origin is known
+        self.assertIn(f"/track/{self.track.pk}/?split_done=", page.url)
         self.assertEqual(self.errors, [])
 
     def test_the_other_ways_in_and_a_choice_that_is_blocked(self):
@@ -205,7 +238,7 @@ class TrackSplitChromiumTests(RestoresOverContentTypes, ReviewBrowser):
         page.locator("#uhRows tr.uh-file").first.wait_for()
         page.get_by_role("button", name="Review", exact=True).click()
         page.get_by_role("link", name="Split Track…").click()
-        page.wait_for_url(f"**/track/{self.track.pk}/split/")
+        page.wait_for_url(f"**/track/{self.track.pk}/split/*")
         self.editor(page)
         self.assertIn("playlists Evening", page.inner_text("#tsUses"))
         page.check('[name="keep"][value="new"]')
@@ -217,9 +250,124 @@ class TrackSplitChromiumTests(RestoresOverContentTypes, ReviewBrowser):
         page.locator(".rpt-tab", has_text="Hidden").click()
         page.click("#htScanBtn")
         page.locator("#htResultsPanel a", has_text="Split").first.click()
-        page.wait_for_url(f"**/track/{self.track.pk}/split/")
+        page.wait_for_url(f"**/track/{self.track.pk}/split/*")
         self.editor(page)
         self.assertEqual(self.errors, [])
+
+    def test_the_headings_are_inside_their_cards(self):
+        page = self.open(f"/track/{self.track.pk}/split/")
+        self.editor(page)
+        for size, (width, height) in SIZES.items():
+            page.set_viewport_size({"width": width, "height": height})
+            page.wait_for_timeout(100)
+            boxes = page.evaluate("""() => [...document.querySelectorAll('#tsForm [data-part]')].map(card => {
+              const c = card.getBoundingClientRect(), h = card.querySelector('h2').getBoundingClientRect(),
+                    f = card.querySelector('.ts-fields').getBoundingClientRect();
+              return {inside: h.top > c.top + 4 && h.left > c.left + 4 && h.right < c.right && h.bottom <= f.top,
+                      aligned: Math.abs(h.left - f.left) < 1, left: c.left, top: c.top, bottom: c.bottom}; })""")
+            self.assertEqual([(b["inside"], b["aligned"]) for b in boxes], [(True, True)] * 2, size)
+            stacked = boxes[1]["top"] >= boxes[0]["bottom"]
+            self.assertEqual(stacked, size != "desktop", size)
+            self.assertLessEqual(page.evaluate(OVERFLOW), 0, size)
+            page.locator(".ts-parts").scroll_into_view_if_needed()
+            page.evaluate("window.scrollBy(0, document.querySelector('.ts-parts').getBoundingClientRect().top - 60)")
+            self.shot(page, f"cards-{size}")
+        for name in ("First part (A)", "Second part (B)"):                          # the grouping a screen reader announces
+            group = page.get_by_role("group", name=name)
+            self.assertEqual(group.count(), 1)
+            self.assertEqual(group.get_by_label("Title").count(), 1)
+        self.assertEqual(self.errors, [])
+
+    def test_back_to_the_upload_report_as_it_was(self):
+        self.listed()
+        page = self.open("/reports/uploads/?date_from=&date_to=")
+        page.locator("#uhRows tr.uh-file").first.wait_for()
+        page.click("#uhMoreBtn")
+        page.select_option("#fHidden", "found")
+        page.select_option("#fCategory", index=1)
+        category = page.input_value("#fCategory")
+        page.click('[data-sort="title"]')
+        page.wait_for_function("location.search.includes('sort=title')")
+        page.locator("#uhRows tr.uh-file").first.wait_for()
+        page.get_by_role("button", name="Review", exact=True).click()
+        page.get_by_role("link", name="Split Track…").click()
+        page.wait_for_url("**/split/*")
+        self.assertIn("Media Upload History", page.inner_text(".ts-row >> nth=0"))
+        op = self.split_through(page)
+        page.locator("#splitNotice").wait_for()
+        self.assertIn("/reports/uploads/?", page.url)
+        self.notice_links(page, *(op.result["tracks"][part] for part in "ab"))
+        page.wait_for_function("document.querySelectorAll('#fCategory option').length > 1 && !document.querySelector('[data-early]')")
+        self.assertEqual((page.input_value("#fHidden"), page.input_value("#fCategory"), page.input_value("#uhSort"),
+                          page.input_value("#fFrom")), ("found", category, "title", ""))
+        self.assertTrue(page.is_visible("#uhMore"))
+        self.pictures(page, "9-back-to-uploads")
+
+        # Again and again: a reload, Back, and the old address of the split. Nothing is split a second time.
+        page.reload()
+        page.locator("#splitNotice").wait_for()
+        page.go_back()
+        page.goto(f"{self.live_server_url}/track/{self.track.pk}/split/{op.pk}/done/")
+        page.locator("#splitNotice").wait_for()
+        page.goto(f"{self.live_server_url}/track/{self.track.pk}/split/")
+        page.get_by_text("Split completed").wait_for()
+        self.assertFalse(page.is_visible("#tsForm"))
+        self.worker()
+        self.assertEqual((MediaRemediation.objects.count(), Track.objects.count()), (1, 2))
+        page.get_by_role("button", name=f"Split Track {self.track.pk} again…").click()
+        self.editor(page)
+        self.assertTrue(page.is_visible("#tsForm"))
+        self.assertEqual(self.errors, [])
+
+    def test_back_to_the_hidden_track_results_without_another_scan(self):
+        page = self.open("/reports/")
+        scans = []
+        page.on("request", lambda request: scans.append(request.url) if "hidden" in request.url and request.method == "POST" else None)
+        page.locator(".rpt-tab", has_text="Hidden").click()
+        page.fill("#ht_min_silence_seconds", "7")
+        page.click("#htScanBtn")
+        page.locator("#htResultsPanel a", has_text="Split").first.click()
+        page.wait_for_url("**/split/*")
+        before = len(scans)
+        self.assertGreater(before, 0)
+        op = self.split_through(page, keep="b")
+        page.locator("#splitNotice").wait_for()
+        self.assertIn("/reports/?scan=kept", page.url)
+        self.notice_links(page, *(op.result["tracks"][part] for part in "ab"))
+        self.assertTrue(page.is_visible("#htResultsPanel"))
+        self.assertIn("Not scanned again since", page.inner_text("#htStatus"))
+        self.assertIn("split since this scan", page.inner_text("#htResultsPanel"))
+        self.assertEqual(page.input_value("#ht_min_silence_seconds"), "7")
+        self.assertEqual(len(scans), before)
+        self.pictures(page, "10-back-to-hidden")
+        self.assertEqual(self.errors, [])
+
+    def test_two_new_tracks_lead_to_the_first_of_them(self):
+        page = self.open(f"/track/{self.track.pk}/")
+        page.get_by_role("button", name="Split Track…").first.click()
+        page.wait_for_url("**/split/*")
+        op = self.split_through(page, keep="new")
+        page.locator("#splitNotice").wait_for()
+        made = [op.result["tracks"][part] for part in "ab"]
+        self.assertNotIn(self.track.pk, made)
+        self.assertIn(f"/track/{made[0]}/?split_done=", page.url)
+        self.notice_links(page, *made)
+        self.assertIn("keeps the whole recording", page.inner_text("#splitNotice"))
+        self.assertEqual(self.errors, [])
+
+    def test_a_failed_split_stays_on_its_page_and_says_why(self):
+        page = self.open(f"/track/{self.track.pk}/split/?return=/reports/uploads/")
+        self.editor(page)
+        page.fill("#ts-a-title", "First Song")
+        page.fill("#ts-b-title", "Hidden Song")
+        with patch("library.services.track_split.prepare", side_effect=RuntimeError("made to fail")):
+            page.click("#tsStage")
+            page.get_by_text("Preparing a candidate").wait_for()
+            self.worker()
+            self.worker()
+        page.get_by_text("The split was not made").wait_for()
+        self.assertIn("/split/", page.url)
+        self.assertEqual(Track.objects.count(), 1)
 
     def test_a_reader_gets_no_way_in(self):
         from django.contrib.auth.models import User

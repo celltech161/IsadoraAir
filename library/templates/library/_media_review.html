@@ -68,6 +68,8 @@ function mrCookie(name) {
 // options: onData(data) after every answer, onDecision(data) after a recorded decision, showIntegrity (Track Detail shows it itself),
 // page (Track Detail: the page around the panel follows the checks and shows Ready to Air), player: false where the page has
 // its own preview player (Media Upload History)
+// The Split page, told where to come back to: this page as it is now, with its filters.
+const mrSplitUrl = id => `/track/${id}/split/?return=${encodeURIComponent(location.pathname + location.search + location.hash)}`;
 class MediaReviewPanel {
   constructor(root, trackId, options = {}) {
     this.root = root; this.id = trackId; this.options = options; this.generation = 0; this.timer = null; this.data = null;
@@ -228,7 +230,7 @@ class MediaReviewPanel {
     if (d.can_release) add('Release hold…', () => this.open('release'));
     if (d.remediation.can_repair) add('Prepare repair', () => this.operate({action: 'repair'}));
     if (d.remediation.can_replace) add('Replace file…', () => this.openReplace());
-    if (d.remediation.can_split) add('Split Track…', () => { location.href = `/track/${d.track_id}/split/`; });
+    if (d.remediation.can_split) add('Split Track…', () => { location.href = mrSplitUrl(d.track_id); });
     return buttons;
   }
   showActions() {
@@ -338,7 +340,7 @@ class MediaReviewPanel {
     if (!split && op.state === 'completed') this.describeResult(op, box);
     if (split && op.state === 'completed') this.describeSplit(op, box);
     const row = mrEl('div', null, 'mr-row');
-    if (split && op.state === 'ready') row.append(mrButton('Listen and apply…', () => { location.href = `/track/${this.data.track_id}/split/`; }));
+    if (split && op.state === 'ready') row.append(mrButton('Listen and apply…', () => { location.href = mrSplitUrl(this.data.track_id); }));
     if (!split && op.state === 'ready') {
       row.append(mrButton(op.kind === 'repair' ? 'Apply repair' : 'Replace the Track\'s file', b => {
         b.disabled = true;

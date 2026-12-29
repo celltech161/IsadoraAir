@@ -90,6 +90,7 @@
 {% endblock %}
 
 {% block content %}
+{% include "library/_split_notice.html" %}
 <div class="uh-tabs" role="navigation" aria-label="Reports">
   <a href="{% url 'library:reports' %}#royalty">Royalty Reporting</a>
   <a href="{% url 'library:reports' %}#hidden">Hidden Track Detection</a>
@@ -245,16 +246,39 @@
     field.value = field.value === value ? '' : value;
     changed();
   }
-  // What a reload should show again. Both dates are written, also empty ones: a cleared date stays cleared.
+  // What a reload, or coming back from the Split page, should show again. Both dates are written, also empty ones: a
+  // cleared date stays cleared.
   function remember() {
-    const params = new URLSearchParams({date_from: form.elements.date_from.value, date_to: form.elements.date_to.value});
-    if (state.session) params.set('session', state.session);
+    const params = filters();
+    for (const name of ['date_from', 'date_to']) params.set(name, form.elements[name].value);
+    if (state.sort !== '-uploaded') params.set('sort', state.sort);
+    if (state.page > 1) params.set('page', state.page);
+    if (state.sessionPage > 1) params.set('session_page', state.sessionPage);
     history.replaceState(history.state, '', '?' + params);
   }
+  function recall() {
+    const params = new URLSearchParams(location.search);
+    for (const field of form.elements) {
+      const value = field.name && !field.name.startsWith('date_') && params.get(field.name);
+      if (!value) continue;
+      if (field.tagName === 'SELECT' && ![...field.options].some(o => o.value === value)) {
+        const early = el('option', value);         // its choices are read from the server later (fillOptions)
+        early.value = value;
+        early.dataset.early = '1';
+        field.append(early);
+      }
+      field.value = value;
+      if (field.closest('#uhMore')) { $('uhMore').hidden = false; $('uhMoreBtn').setAttribute('aria-expanded', 'true'); }
+    }
+    state.session = params.get('session') || '';
+    if (/^-?[a-z]+$/.test(params.get('sort') || '')) state.sort = params.get('sort');
+    state.page = Math.max(1, parseInt(params.get('page'), 10) || 1);
+    state.sessionPage = Math.max(1, parseInt(params.get('session_page'), 10) || 1);
+  }
   function changed() {
-    remember();
     state.page = 1;
     state.sessionPage = 1;
+    remember();
     state.selected.clear();
     state.open.forEach(entry => entry.panel && entry.panel.close());
     state.open.clear();
@@ -301,7 +325,8 @@
   }
   function fillOptions(options) {
     const add = (id, values) => {
-      const select = $(id), kept = select.value;
+      const select = $(id), kept = select.value, early = select.querySelector('[data-early]');
+      if (early && values.some(([value]) => value === early.value)) early.remove();
       values.forEach(([value, label]) => { const o = el('option', label); o.value = value; select.append(o); });
       select.value = kept;
     };
@@ -378,7 +403,7 @@
     }));
     if (!sessions.rows.length) $('uhSessions').replaceChildren(el('p', 'No upload is recorded for this period.', 'uh-small'));
     offerDelete();
-    pager($('uhSessionPager'), sessions, (n) => { state.sessionPage = n; load(); });
+    pager($('uhSessionPager'), sessions, (n) => { state.sessionPage = n; remember(); load(); });
   }
   function sessionNote() {
     $('uhSessionNote').hidden = !state.session;
@@ -477,7 +502,8 @@
       links.append(link);
       if (canSplit && row.format === 'flac' && (row.hidden === 'found' || row.hidden_spans.length)) {
         const split = el('a', 'Split Track…', 'uh-btn');
-        split.href = `/track/${row.track_id}/split/`;
+        split.href = mrSplitUrl(row.track_id);
+        split.addEventListener('click', () => { split.href = mrSplitUrl(row.track_id); });   // the page as it is by then
         links.append(split);
       }
       td.append(links);
@@ -522,7 +548,7 @@
       b.parentElement.setAttribute('aria-sort', on ? (state.sort.startsWith('-') ? 'descending' : 'ascending') : 'none');
     });
     $('uhSort').value = [...$('uhSort').options].some(o => o.value === state.sort) ? state.sort : '';
-    pager($('uhPager'), data, (n) => { state.page = n; load(); });
+    pager($('uhPager'), data, (n) => { state.page = n; remember(); load(); });
     selectionChanged();
   }
   function selectionChanged() {
@@ -585,9 +611,10 @@
     state.sort = state.sort === b.dataset.sort ? '-' + b.dataset.sort : b.dataset.sort;
     state.page = 1;
     state.open.clear();
+    remember();
     load();
   }));
-  $('uhSort').addEventListener('change', (event) => { state.sort = event.target.value; state.page = 1; state.open.clear(); load(); });
+  $('uhSort').addEventListener('change', (event) => { state.sort = event.target.value; state.page = 1; state.open.clear(); remember(); load(); });
   $('uhAll').addEventListener('change', () => {
     rowsEl.querySelectorAll('.col-select input:not(:disabled)').forEach(box => {
       if (box.checked !== $('uhAll').checked) box.click();
@@ -626,7 +653,7 @@
   });
   {% endif %}
 
-  state.session = new URLSearchParams(location.search).get('session') || '';
+  recall();
   sessionNote();
   load();
 })();

@@ -147,6 +147,7 @@
 {% endblock %}
 
 {% block content %}
+{% include "library/_split_notice.html" %}
 <div class="rpt-tabs">
   <button type="button" class="rpt-tab active" id="tabBtnRoyalty" onclick="switchReportTab('royalty')">Royalty Reporting</button>
   <button type="button" class="rpt-tab" id="tabBtnHidden" onclick="switchReportTab('hidden')">Hidden Track Detection</button>
@@ -622,6 +623,7 @@ async function runHiddenTrackScan() {
         ? ` Not covered reliably: ${mergedSummary.skipped_total} skipped, ${mergedSummary.unverified_total} with an unverified waveform (listed below).`
         : '');
     renderHiddenTrackResults({ results: allResults, summary: mergedSummary });
+    keepHiddenTrackScan({ results: allResults, summary: mergedSummary, form: baseParams, at: Date.now(), split: [] });
   } catch (e) {
     status.className = 'rpt-status err';
     status.textContent = 'Network error: ' + e.message;
@@ -629,6 +631,37 @@ async function runHiddenTrackScan() {
     btn.disabled = false;
     btn.textContent = originalLabel;
   }
+}
+
+// The last scan's results stay in this browser tab, so that coming back from the Split page shows them again without
+// another scan of the library. Nothing here is asked of the server.
+const HT_KEPT = 'isadoraair-hidden-scan-{{ request.user.pk }}';
+const HT_BACK = "{% url 'library:reports' %}?scan=kept#hidden";
+
+function keepHiddenTrackScan(scan) {
+  const s = scan.summary;
+  try {
+    sessionStorage.setItem(HT_KEPT, JSON.stringify({ ...scan, summary: { ...s, attention: s.attention.slice(0, HT_ATTENTION_SHOWN),
+      attention_total: s.attention_total || s.attention.length } }));
+  } catch (e) { sessionStorage.removeItem(HT_KEPT); }          // too large to keep: the operator scans again
+}
+
+function showKeptHiddenTrackScan() {
+  let scan = null;
+  try { scan = JSON.parse(sessionStorage.getItem(HT_KEPT)); } catch (e) { /* none */ }
+  const status = document.getElementById('htStatus');
+  status.style.display = 'block';
+  if (!scan) {
+    status.className = 'rpt-status';
+    status.textContent = 'The earlier results are no longer in this browser tab. Scan again to see them.';
+    return;
+  }
+  for (const [name, value] of Object.entries(scan.form)) document.getElementById('ht_' + name).value = value;
+  const notice = document.getElementById('splitNotice'), done = notice && Number(notice.dataset.track);
+  if (done && !scan.split.includes(done)) { scan.split.push(done); keepHiddenTrackScan(scan); }
+  status.className = 'rpt-status ok';
+  status.textContent = `Results of the scan at ${new Date(scan.at).toLocaleString()}. Not scanned again since.`;
+  renderHiddenTrackResults(scan);
 }
 
 function renderHiddenTrackResults(data) {
@@ -663,7 +696,9 @@ function renderHiddenTrackResults(data) {
         <td><span class="rpt-strength ${r.strength}">${r.strength}</span>${r.verified ? '' :
           ` <span class="rpt-strength unverified" title="${escapeAttr(r.unverified_reason)}">unverified</span>`}</td>
         <td><a href="${r.track_url}">${escapeHtml(r.artist || 'Unknown Artist')} — ${escapeHtml(r.title || '(untitled)')}</a>${r.split_url
-          ? ` <a class="rpt-hint" href="${r.split_url}">Split…</a>` : ''}</td>
+          && !(data.split || []).includes(r.track_id)
+          ? ` <a class="rpt-hint" href="${r.split_url}?return=${encodeURIComponent(HT_BACK)}">Split…</a>` : ''}${
+          (data.split || []).includes(r.track_id) ? ' <span class="rpt-hint">split since this scan</span>' : ''}</td>
         <td>${escapeHtml(r.album || '—')}</td>
         <td class="num">${fmtTime(r.duration_seconds)}</td>
         <td class="num">${fmtTime(r.silence_start)}</td>
@@ -694,7 +729,7 @@ function renderHiddenTrackResults(data) {
       </table>
     `;
   }
-  tableWrap.insertAdjacentHTML('beforeend', hiddenTrackAttention(s.attention));
+  tableWrap.insertAdjacentHTML('beforeend', hiddenTrackAttention(s.attention, s.attention_total));
   panel.style.display = 'block';
 }
 
@@ -702,15 +737,16 @@ function renderHiddenTrackResults(data) {
 // waveform that is not known to be that of the Track's current audio.
 const HT_ATTENTION_SHOWN = 200;
 
-function hiddenTrackAttention(tracks) {
+function hiddenTrackAttention(tracks, all) {
   if (!tracks.length) return '';
+  const total = all || tracks.length;
   const items = tracks.slice(0, HT_ATTENTION_SHOWN).map(t => `
     <li><a href="${t.track_url}">${escapeHtml(t.artist || 'Unknown Artist')} — ${escapeHtml(t.title || '(untitled)')}</a>:
       ${t.scanned ? 'unverified' : 'skipped'}, ${escapeHtml(t.reason)}</li>`).join('');
-  const rest = tracks.length - HT_ATTENTION_SHOWN;
+  const rest = total - HT_ATTENTION_SHOWN;
   return `
     <details id="htAttention" style="margin-top:1rem;">
-      <summary>${tracks.length} track(s) not covered reliably</summary>
+      <summary>${total} track(s) not covered reliably</summary>
       <div class="rpt-hint">Reanalyze Track, on the Track's own page, makes a new waveform where the audio file is in order.</div>
       <ul style="margin:0.5rem 0 0 1.2rem; padding:0; font-size:0.9rem;">${items}</ul>
       ${rest > 0 ? `<div class="rpt-hint">and ${rest} more</div>` : ''}
@@ -977,5 +1013,6 @@ window.addEventListener('resize', () => {
 
 // Media Upload History is its own page; its tab bar links back to a tab here.
 if (REPORT_TABS.includes(location.hash.slice(1))) switchReportTab(location.hash.slice(1));
+if (new URLSearchParams(location.search).get('scan') === 'kept') showKeptHiddenTrackScan();
 </script>
 {% endblock %}

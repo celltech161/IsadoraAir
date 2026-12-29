@@ -105,6 +105,7 @@ urlpatterns = [
     path('api/tracks/<int:pk>/blocked-slots/toggle-column/', views.api_track_blocked_slot_toggle_column, name='api-track-blocked-slot-toggle-column'),
     path('track/<int:pk>/', views.track_detail_page, name='track-detail'),
     path('track/<int:pk>/split/', views_split.track_split_page, name='track-split'),
+    path('track/<int:pk>/split/<int:operation>/done/', views_split.track_split_done, name='track-split-done'),
     path('api/tracks/<int:pk>/split/', views_split.api_track_split, name='api-track-split'),
     path('api/tracks/<int:pk>/split/<int:operation>/<str:part>/audio/', views_split.api_track_split_audio,
          name='api-track-split-audio'),

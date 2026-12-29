@@ -28,6 +28,7 @@
   #tsAudio { width: 100%; height: 2.2rem; }
   .ts-parts { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
   .ts-parts .ts-panel { margin-bottom: 0; min-width: 0; }
+  .ts-parts .ts-panel h2 { overflow-wrap: anywhere; }
   .ts-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.45rem 0.6rem; }
   .ts-fields label { display: block; font-size: 0.72rem; color: var(--text-muted); margin-bottom: 0.1rem; }
   .ts-fields .ts-input { width: 100%; box-sizing: border-box; }
@@ -47,7 +48,7 @@
 
 {% block content %}
 <div class="ts-row">
-  <a class="ts-btn" href="{% url 'library:track-detail' track.pk %}">&larr; Track Detail</a>
+  <a class="ts-btn" href="{{ back }}">&larr; {{ back_label }}</a>
   <strong>Split Track {{ track.pk }}</strong>
   <span class="ts-muted">{{ track.artist.name }} &ndash; {{ track.title }}</span>
 </div>
@@ -119,22 +120,24 @@
   </div>
 
   <div class="ts-parts">
-    <fieldset class="ts-panel" data-part="a"><legend>First part (A)</legend><p class="ts-muted" data-role></p><div class="ts-fields"></div></fieldset>
-    <fieldset class="ts-panel" data-part="b"><legend>Second part (B)</legend><p class="ts-muted" data-role></p><div class="ts-fields"></div></fieldset>
+    <div class="ts-panel" role="group" aria-labelledby="tsPartA" data-part="a"><h2 id="tsPartA">First part (A)</h2><p class="ts-muted" data-role></p><div class="ts-fields"></div></div>
+    <div class="ts-panel" role="group" aria-labelledby="tsPartB" data-part="b"><h2 id="tsPartB">Second part (B)</h2><p class="ts-muted" data-role></p><div class="ts-fields"></div></div>
   </div>
 
   <div class="ts-row" style="margin-top:1rem">
     <button type="submit" class="ts-btn primary" id="tsStage">Make the two parts</button>
-    <a class="ts-btn" href="{% url 'library:track-detail' track.pk %}">Cancel</a>
+    <a class="ts-btn" href="{{ back }}">Cancel</a>
     <span class="ts-muted">Nothing in the Library changes until you apply the split.</span>
   </div>
 </form>
 
 {{ categories|json_script:"tsCategories" }}
+{{ origin|json_script:"tsOrigin" }}
 <script src="{% static 'production/iportal/audio_core.js' %}"></script>
 <script>
 (() => {
   const TRACK = {{ track.pk }};
+  const ORIGIN = JSON.parse(document.getElementById('tsOrigin').textContent);     // checked by the server
   const API = `/api/tracks/${TRACK}/split/`;
   const CATEGORIES = JSON.parse(document.getElementById('tsCategories').textContent);
   const FIELDS = [['title', 'Title', 'text', true], ['artist', 'Artist', 'text', true], ['album', 'Album', 'text'],
@@ -146,7 +149,7 @@
   const audio = $('tsAudio'), canvas = $('tsCanvas'), form = $('tsForm');
   const own = p => ({a: 'first', b: 'second'}[p]);
   let state = null, waveform = null, view = null, total = 0, endA = 0, startB = 0, stopAt = null, dragging = null;
-  let formLoaded = false, timer = null, shown = '';
+  let formLoaded = false, timer = null, shown = '', watched = null, again = false;
 
   const el = (tag, text, cls) => {
     const node = document.createElement(tag);
@@ -519,15 +522,23 @@
   function show(data) {
     state = data;
     const op = data.operation, moving = op && ['pending', 'preparing', 'approved', 'applying'].includes(op.state);
-    const editing = !data.cannot && (!op || ['failed', 'cancelled', 'completed'].includes(op.state));
+    const completed = !!op && op.state === 'completed';
+    // This page saw the split under way and it is now published: back to where the operator came from, with the result.
+    // The address only shows it; nothing can be applied by opening it again.
+    if (completed && watched === op.id) {
+      location.replace(`/track/${TRACK}/split/${op.id}/done/` + (ORIGIN ? '?return=' + encodeURIComponent(ORIGIN) : ''));
+      return;
+    }
+    const editing = !data.cannot && (!op || ['failed', 'cancelled'].includes(op.state) || (completed && again));
     const staging = op && ['pending', 'preparing', 'ready', 'approved', 'applying'].includes(op.state);
-    const next = JSON.stringify([op && [op.id, op.state, op.detail, op.changes], data.cannot, data.revision]);
+    if (staging) { watched = op.id; again = false; }
+    const next = JSON.stringify([again, op && [op.id, op.state, op.detail, op.changes], data.cannot, data.revision]);
     const changed = next !== shown;
     shown = next;
     if (changed) {
       const box = $('tsStatus');
       box.replaceChildren();
-      if (data.cannot) box.append(el('p', data.cannot, 'ts-error'));
+      if (data.cannot && !completed) box.append(el('p', data.cannot, 'ts-error'));
       if (moving) {
         box.append(el('h2', op.stage), el('p', ['pending', 'preparing'].includes(op.state)
           ? 'The background analyzer is making and analyzing both parts. The Track is unchanged. You can leave this page.'
@@ -535,13 +546,14 @@
         if (['pending', 'preparing', 'approved'].includes(op.state)) box.append(button('Cancel this split', '', b => act({action: 'cancel', operation: op.id}, b)));
       } else if (op && op.state === 'ready') staged(op, box);
       else if (op && op.state === 'failed') box.append(el('p', 'The split was not made: ' + op.detail, 'ts-error'));
-      else if (op && op.state === 'completed') {
-        box.append(el('h2', 'Split applied'));
+      else if (completed) {
+        box.append(el('h2', 'Split completed', 'ts-ok'));
         if (op.detail) box.append(el('p', op.detail, 'ts-warn'));
         const row = el('div', null, 'ts-row');
         for (const [part, id] of Object.entries(op.result.tracks).sort()) row.append(link(`Open ${part === 'a' ? 'first' : 'second'} part: Track ${id}`, `/track/${id}/`));
         box.append(row);
         if (op.original_kept) box.append(el('p', 'The whole recording is under Kept originals on Track Detail. Putting it back restores this Track only; the other Track stays.', 'ts-muted'));
+        if (!data.cannot && !again) box.append(button(`Split Track ${TRACK} again…`, '', () => { again = true; formLoaded = false; show(state); }));
       }
       box.hidden = !box.childElementCount;
     }

@@ -1,0 +1,15 @@
+{% comment %}A finished split, on the page the operator started it from (views_split.notice). Needs ``split_notice``.{% endcomment %}
+{% if split_notice %}
+<style>#splitNotice a { color: var(--accent); }</style>
+<div id="splitNotice" role="status" data-track="{{ split_notice.operation.track_id }}" style="background:var(--panel-bg); border:1px solid #22c55e; border-radius:10px;
+  padding:0.8rem 1rem; margin-bottom:1rem; font-size:0.88rem; overflow-wrap:anywhere;">
+  <strong style="color:#22c55e;">Split completed.</strong>
+  {% if split_notice.both_new %}Two new Tracks were made. <a href="{% url 'library:track-detail' split_notice.operation.track_id %}">Track {{ split_notice.operation.track_id }}</a>
+    keeps the whole recording, is not Ready to Air and is on hold.{% else %}Track {{ split_notice.operation.track_id }} is now two Tracks.{% endif %}
+  <ul style="margin:0.4rem 0 0; padding-left:1.2rem;">
+    {% for part in split_notice.parts %}<li>{{ part.label }}: {% if part.track %}<a href="{% url 'library:track-detail' part.id %}">Track {{ part.id }}, {{ part.track.artist.name }} &ndash; {{ part.track.title }}</a>{% else %}Track {{ part.id }}, deleted since{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% if split_notice.operation.detail %}<p style="margin:0.4rem 0 0; color:#f59e0b;">{{ split_notice.operation.detail }}</p>{% endif %}
+</div>
+{% endif %}

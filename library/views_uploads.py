@@ -13,6 +13,7 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_http_methods
 
 from authz.evaluator import authorize
+from library import views_split
 from library.services import bulk_remediation, upload_history, upload_report
 from library.views import _reports_permission_check, _require_track_manager
 
@@ -32,7 +33,8 @@ def _number(value) -> int:
 @require_http_methods(["GET"])
 def upload_history_page(request):
     return _reports_permission_check(request) or render(request, "library/upload_history.html", {
-        "can_manage_tracks": bool(authorize(request.user, "library.manage_tracks")), "opening": _opening_dates(request.GET)})
+        "can_manage_tracks": bool(authorize(request.user, "library.manage_tracks")), "opening": _opening_dates(request.GET),
+        "split_notice": views_split.notice(request)})
 
 
 def _opening_dates(params) -> dict:

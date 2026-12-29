@@ -1804,6 +1804,11 @@ def library_page(request):
 
 # ---- Library reconciliation (roadmap 3.11 Phase B; docs/LIBRARY_RECONCILIATION.md) ----------------------
 
+def split_notice(request):
+    from library.views_split import notice            # imports this module
+    return notice(request)
+
+
 def _require_track_manager(request):
     result = authorize(request.user, "library.manage_tracks")
     if not result:
@@ -1821,6 +1826,7 @@ def library_reconciliation_page(request):
     from library.services import library_reconciliation as reconciliation
     from library.services import media_review
     return render(request, "library/reconciliation.html", {
+        "split_notice": split_notice(request),
         "finding_types": reconciliation.TYPES, "review_states": media_review.STATES, "review_sorts": media_review.SORTS,
         "review_findings": [(media_review.CONFIRMED, "Confirmed damaged (any of the damage findings)")]
         + [(code, f"{label}: {text}") for code, (label, text, _tone, _adverse) in media_review.FINDINGS.items()
@@ -2681,6 +2687,7 @@ def track_detail_page(request, pk):
     }
     from library.services import audio_identity, media_review
     return render(request, "library/track_detail.html", {
+        "split_notice": split_notice(request),
         "track": track,
         "track_source_folder": str(Path(track.filepath).parent) if track.filepath else "",
         "audio_revision": media_review.revision_token(audio_identity.stat_source(track.filepath)),
@@ -6005,6 +6012,7 @@ def reports_page(request):
     from .forms import HiddenTrackDetectionForm
 
     return render(request, "library/reports.html", {
+        "split_notice": split_notice(request),
         "reports": reports,
         "default_month": default_month,
         "format_choices": [(k, GENERATORS[k].__doc__.strip().split(chr(10))[0] if GENERATORS[k].__doc__ else k)

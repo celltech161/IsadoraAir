@@ -27,6 +27,13 @@ Needs `library.manage_tracks`. FLAC only (16 or 24 bit, mono or stereo).
    played it to its end. Listen, then *Apply Split…* and confirm. To change anything, cancel and make the parts again; the
    form keeps what you chose.
 
+6. **Back to where you started.** When both Tracks are published, the page leads back by itself: to Media Upload History with
+   its filters, sort order and page, to the Hidden Track Detection results (they are kept in the browser tab; nothing is
+   scanned again), or to Track Detail. *Split completed* and links to both Tracks stand at the top. With *Neither*, or if the
+   page was opened directly, it is the Track that was kept, or the first of the two new ones. A split that fails stays on its
+   own page and says why. If you left while it was being applied, the Split page shows the result when you open it again;
+   opening or reloading any of these pages never splits anything. *Split Track … again* starts another split of the kept Track.
+
 ## Boundaries, exactly
 
 A time becomes a sample number: time × sample rate, rounded to the nearest sample, halves upwards. The first part is samples

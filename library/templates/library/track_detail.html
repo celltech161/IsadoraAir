@@ -500,6 +500,7 @@
 {% endblock %}
 
 {% block content %}
+{% include "library/_split_notice.html" %}
 <div class="detail-header">
   <a href="{% url 'library:library' %}" class="back">&larr;</a>
   <h1>{{ track.title }} <span class="track-artist">— {{ track.artist.name }}</span></h1>
