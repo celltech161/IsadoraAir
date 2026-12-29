@@ -70,8 +70,13 @@ class Files:
         self.known[str(target)] = entry
 
     def put(self, target, blocks, mode):
-        """blocks: the file's contents in pieces. Returns one of the words above; CHANGED and CONFLICT leave the file alone."""
+        """blocks: the file's contents in pieces. Returns one of the words above; CHANGED and CONFLICT leave the file alone.
+        A file that is put back whole never becomes readable by more people than it was."""
         target = Path(target); make_folder(target.parent)
+        try:
+            mode &= stat.S_IMODE(target.lstat().st_mode) | 0o600
+        except FileNotFoundError:
+            pass
         beside, digest, size = _write_beside(target, blocks, mode)
         try:
             if not os.path.lexists(target):

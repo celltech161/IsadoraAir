@@ -4,14 +4,15 @@
 collect   (backup)  own systemd units and drop-ins, what is enabled and active, the crontab, the
                     backup server's host key, and the companions' download and posting histories
 sealed    (backup)  a tar, for the encrypted part only, of what `collect` did not store in full
-restore   (restore) puts back the histories and the host key
+restore   (restore) puts back the companions' files and the host key
 units     (restore) puts back unit files that are absent; as root
 report    (restore) what the source had that this machine lacks; exit status 3 if there is any
 
 A file goes into the plain part only if it is known to be harmless: a unit or crontab in which every line is
 understood (plain_contents.py) or that is a published file of IsadoraAir; of the companions' files the histories
-listed in HISTORIES, if their contents are. Everything else is sealed, or, without encryption, not stored. Either
-way it is printed and recorded. `restore` and `units` never overwrite what is not theirs, and nothing here enables
+named in HISTORIES, if they hold nothing but episode numbers and dates. Everything else is sealed, or, without
+encryption, not stored. Either way it is printed and recorded. The operator unpacks the sealed tar in the home folder; all
+of it goes to ~/station-private, from where `restore` and `units` put it in place, readable by its owner only. `restore` and `units` never overwrite what is not theirs, and nothing here enables
 or starts anything. Exit status 4 of `restore` and `units`: something could not be put back. Standard library only."""
 import argparse, hashlib, io, json, os, re, subprocess, sys, tarfile
 from pathlib import Path
@@ -24,12 +25,13 @@ UNIT_DIR = Path(os.environ.get("STATION_UNIT_DIR") or "/etc/systemd/system")
 UNIT_TYPES = {".service", ".timer", ".path", ".socket", ".mount", ".target", ".slice", ".automount"}
 TEMPORARY = {"05-update-hold.conf"}        # the updater's own, only while it holds work
 COMPANIONS = ("syndicated-ingest", "ogremote-ingest")
-HISTORIES = re.compile(r"(state|state_[a-z0-9]{1,12}|[a-z_]{1,24}_state|downloaded|manifest|last_batch)\.json")
+HISTORIES = re.compile(r"state(_[a-z]{1,12})?\.json")
 LARGEST = 5 * 1024 * 1024
 SKIP_DIRS = {"venv", ".venv", "__pycache__", "node_modules", ".git"}
 SKIP_NAMES = re.compile(r"(\.log(\.\d+)?(\.gz)?|\.lock|\.tmp|\.partial|\.pyc|\.isadoraair-restoring)$", re.I)
 MEDIA = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".webm", ".zip"}
-PRIVATE = "station-private"                # folder of the sealed units and crontab, beside the companions'
+PRIVATE = "station-private"                # folder of everything sealed
+CONTENTS = "contents.json"                 # in it, and first in the tar: the SHA-256 of each file
 SCHEMA = 2
 
 
@@ -109,7 +111,7 @@ def _survey(args):
             if known and plain_contents.history(data.decode(errors="replace")):
                 yield "companion", label, data, data, ""
             else:
-                yield "companion", label, data, None, "may hold a login" if known else "not a known history"
+                yield "companion", label, data, None, "holds more than episode numbers and dates" if known else "not a known history"
         if logs or media:
             yield "companion", name, None, None, f"{media} media files, {logs} logs, locks and temporary files, NOT in this backup"
 
@@ -169,19 +171,43 @@ def collect(args):
 
 def sealed(args):
     """Writes nothing if there is nothing. The caller encrypts the stream; no copy is made here."""
-    archive = None
+    files = {}
     for kind, name, data, plain, reason in _survey(args):
         if kind == "problem":
             print(f"WARNING: {name}: {reason}", file=sys.stderr)       # `collect` has recorded it in the archive
         if data is None or not reason:
             continue
-        archive = archive or tarfile.open(fileobj=sys.stdout.buffer, mode="w|")
-        member = tarfile.TarInfo({"unit": f"{PRIVATE}/units/{name}", "crontab": f"{PRIVATE}/{name}", "companion": name}[kind])
-        member.size, member.mode = len(data), 0o600
-        archive.addfile(member, io.BytesIO(data))
-    if archive:
-        archive.close()
+        files[{"unit": f"units/{name}", "crontab": name, "companion": f"companions/{name}"}[kind]] = data
+    if not files:
+        return 0
+    contents = json.dumps({name: hashlib.sha256(data).hexdigest() for name, data in files.items()}, indent=1).encode()
+    with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
+        folder = tarfile.TarInfo(PRIVATE); folder.type, folder.mode = tarfile.DIRTYPE, 0o700
+        archive.addfile(folder)
+        for name, data in {CONTENTS: contents, **files}.items():
+            member = tarfile.TarInfo(f"{PRIVATE}/{name}")
+            member.size, member.mode = len(data), 0o600
+            archive.addfile(member, io.BytesIO(data))
     return 0
+
+
+def _private(args, part):
+    """The decrypted files of one part, or None if unpacking stopped in the middle: then none of them is used."""
+    folder = args.home / PRIVATE
+    if (folder / CONTENTS).is_file():
+        try:
+            wrong = [name for name, digest in json.loads((folder / CONTENTS).read_text()).items()
+                     if not (folder / name).is_file() or hashlib.sha256((folder / name).read_bytes()).hexdigest() != digest]
+        except (OSError, ValueError, AttributeError):
+            wrong = [CONTENTS]
+        if wrong:
+            print(f"~/{PRIVATE} is not as it was sealed, nothing of it was used: {', '.join(wrong)}. Decrypt and unpack it again.")
+            return None
+    return {relative: folder / part / relative for relative in _tree(folder / part)}
+
+
+def _open_to_others(target):
+    return target.is_file() and target.stat().st_mode & 0o077
 
 
 def _tree(root):
@@ -191,19 +217,24 @@ def _tree(root):
 def restore(args):
     state, files, trouble = args.state, whole_files.Files(args.journal, args.archive_id), 0
     for name in COMPANIONS:
-        home, stored = args.home / name, _tree(args.state / "companions" / name)
+        home, private = args.home / name, _private(args, f"companions/{name}")
+        trouble += private is None
+        stored = {relative: (state / "companions" / name / relative, 0o644) for relative in _tree(state / "companions" / name)}
+        stored.update({relative: (source, 0o600) for relative, source in (private or {}).items()})
         if not (home / ".git").exists():
             if stored:
-                trouble += 1; print(f"{name}: NOT PUT BACK, there is no checkout here: {len(stored)} history files")
+                trouble += 1; print(f"{name}: NOT PUT BACK, there is no checkout here: {len(stored)} files")
             continue
         found = {}
-        for relative in stored:
+        for relative, (source, mode) in stored.items():
             target = home / relative
             inside = not any(p.is_symlink() for p in target.parents if home in p.parents)
-            verdict = files.put(target, [(state / "companions" / name / relative).read_bytes()], 0o644) if inside else whole_files.CONFLICT
+            verdict = files.put(target, [source.read_bytes()], mode) if inside else whole_files.CONFLICT
+            if mode == 0o600 and inside and _open_to_others(target):
+                print(f"  {name}/{relative}: may hold a login and was here already, readable by others; look at its permissions")
             found.setdefault(verdict, []).append(relative)
         count = lambda word: len(found.get(word, ()))
-        print(f"{name}: {count('restored')} history files put back, {count('complete')} already there and complete")
+        print(f"{name}: {count('restored')} files put back, {count('complete')} already there and complete")
         for word, text in ((whole_files.REPAIRED, "was incomplete, put back whole"), (whole_files.CHANGED, "changed since it was put back, left alone"),
                            (whole_files.CONFLICT, "CONFLICT: differs from the archive's and is not from this restore; left alone")):
             for relative in found.get(word, ()):
@@ -221,30 +252,34 @@ def restore(args):
 
 
 def units(args):
-    """As root. Units decrypted into ~/station-private come first: they are the complete ones."""
+    """As root. A unit from ~/station-private may hold a login, so only root can read it here. One that is in the plain part
+    too lacks a comment there and nothing else; that one is installed."""
     info, files, trouble = json.loads((args.state / "state.json").read_text()), whole_files.Files(args.journal, args.archive_id), 0
     if info["home"] != str(args.home):
         print(f"unit files not installed: they name {info['home']}, this account's folder is {args.home}")
         return 0
-    seen = set()
-    for source in (args.home / PRIVATE / "units", args.state / "units"):
-        for unit in _tree(source):
-            target = args.unit_dir / unit
-            if unit in seen:
-                continue
-            seen.add(unit)
-            data = (source / unit).read_bytes()
-            if os.path.lexists(target) and str(target) not in files.known:
-                # Units also come with packages and earlier stages: `report` lists the differences. Only a file that
-                # stops in the middle is no other version.
-                if target.is_file() and not target.is_symlink() and len(have := target.read_bytes()) < len(data) and data.startswith(have) and source.parent == args.state:
-                    trouble += 1; print(f"CONFLICT: {unit} is incomplete here and not from this restore; left alone")
-                continue
-            verdict = files.put(target, [data], 0o644)
+    private = _private(args, "units")
+    trouble += private is None
+    stored = {unit: (source, 0o600) for unit, source in (private or {}).items()}
+    stored.update({unit: (args.state / "units" / unit, 0o644) for unit in _tree(args.state / "units")})
+    for unit, (source, mode) in sorted(stored.items()):
+        target, data = args.unit_dir / unit, source.read_bytes()
+        if os.path.lexists(target) and str(target) not in files.known:
+            # Units also come with packages and earlier stages: `report` lists the differences. Only a file that
+            # stops in the middle is no other version.
+            have = target.read_bytes() if target.is_file() and not target.is_symlink() else None
+            if have is not None and len(have) < len(data) and data.startswith(have):
+                trouble += 1; print(f"CONFLICT: {unit} is incomplete here and not from this restore; left alone")
+            elif mode == 0o600 and have != data:
+                print(f"differs from the decrypted one, left alone: {unit}")
+        else:
+            verdict = files.put(target, [data], mode)
             if verdict != whole_files.COMPLETE:
                 print({whole_files.RESTORED: "installed, not enabled", whole_files.REPAIRED: "was incomplete, put back whole",
                        whole_files.CHANGED: "changed since it was installed, left alone"}.get(verdict, "CONFLICT, left alone") + f": {unit}")
             trouble += verdict == whole_files.CONFLICT
+        if mode == 0o600 and _open_to_others(target):
+            print(f"may hold a login and is readable by others; look at its permissions: {unit}")
     return 4 if trouble else 0
 
 

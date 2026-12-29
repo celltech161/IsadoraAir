@@ -47,7 +47,7 @@ visible. A completed split keeps its links on the editor too, for someone who le
 
 - **B1, logins in the plain part.** A companion's `login.json` and a unit with a token in `Environment=` were stored in plain, because only file names were
   looked at. Now a file is plain only if it is known to be harmless (`deploy/restore/plain_contents.py`): a unit or crontab in which every setting and command
-  is understood, a unit file IsadoraAir itself publishes, a history of a known name whose contents were looked at. The rest is encrypted, or without
+  is understood, a unit file IsadoraAir itself publishes, a history that holds nothing but episode numbers and dates. The rest is encrypted, or without
   encryption not stored; either way it is named. A comment or description in doubt is left out of the plain copy, so it does not cost the unit.
 - **B1, bundles.** They are made only of commits that are part of the published `main`, without tags. Otherwise the backup succeeds and says why it has none.
 - **B2, half files.** A file that stopped in the middle was taken for restored. Files are now written beside their place, flushed, noted in a journal and only
@@ -57,8 +57,22 @@ visible. A completed split keeps its links on the editor too, for someone who le
   against the installed updater. `FAILED` lines end in `recovery INCOMPLETE`, status 4. An archive that never had a payload says so and is not called PASS.
 - **B3, companions.** A checkout that is there already must be at the archive's commit and unchanged, or the restore ends before it changes anything.
 
-What this policy cannot do: a secret that is used as a name (of a file, a user, a page) or stands alone under a neutral name in a history looks like
-any other name; so does a lower-case word without digits, as an argument of a command, or a plain number. Inline shell, unknown variables, unknown values of
+**Corrected after the targeted review of `cdf22dfc`,** again reproduced first, with invented data:
+
+- **C1, permissions.** A decrypted unit with a login was installed readable by everyone. What comes from the encrypted part is now readable by its owner
+  only, from the first byte on. A damaged file that is put back whole never gets wider permissions than it had. The encrypted part unpacks into one folder,
+  `~/station-private`, with a list of checksums at its start, so unpacking that was cut off is noticed; the companions' files go from there to their places
+  as whole files, like the units.
+- **C2, histories.** An address with a secret in its path passed for harmless. A history is now plain only if every field is one of four known ones and
+  every value an episode number or a date. All others, also `downloaded.json` and `manifest.json`, are encrypted, or without encryption named and not stored.
+- **C3, the branch.** An archive made while `main` was further on than the running release left the application on no branch, with PASS. A new checkout now
+  gets its `main` at the archive's release. An existing `main` elsewhere is never moved: the restore ends before it changes anything. At the end the
+  branch, commit and tracked files are looked at; if the Update Center could not work with them the result is `INCOMPLETE`.
+
+A unit that only root can read is not in the restored machine's next backup, which runs without root; the backup names it. The restore document says how to
+let the backup's account read it.
+
+What this policy cannot do: a secret that is used as a name (of a file, a user) looks like any other name; so does a lower-case word without digits, as an argument of a command, or a plain number. Inline shell, unknown variables, unknown values of
 known variables, values of one-letter options and arguments that mix letters and digits are always sealed.
 
 Corrected in review and rehearsal before that; the code changes have tests:

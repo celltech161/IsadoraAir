@@ -842,7 +842,7 @@ class ArchiveOnlyRecoveryBootstrapContractTests(SimpleTestCase):
     def test_a_rerun_needs_no_login_at_github(self):
         """A failed run leaves the GitHub addresses; stage 80 fetches from whatever origin it finds."""
         script = (REPO_ROOT / "deploy" / "recover_from_backup.sh").read_text(encoding="utf-8")
-        function = script[script.index("seed_checkout() {"):script.index("\n}\n", script.index("seed_checkout() {")) + 3]
+        function = "".join(script[script.index(f"{name}() {{"):script.index("\n}\n", script.index(f"{name}() {{")) + 3] for name in ("seat_on_main", "seed_checkout"))
         with tempfile.TemporaryDirectory() as raw:
             folder = Path(raw)
             git = lambda *a, cwd=folder: subprocess.run(

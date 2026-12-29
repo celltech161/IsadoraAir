@@ -151,6 +151,17 @@ intended_commit() {
   printf '%s\n' "$advertised"
 }
 
+# A checkout this script has just cloned: main at the archive's commit, also if the bundle's main was further on. That
+# main is known as origin/main. A commit that is not part of it stays detached.
+seat_on_main() {
+  local repo="$1" commit="$2"
+  git -C "$repo" show-ref --verify -q refs/remotes/origin/main || git -C "$repo" update-ref refs/remotes/origin/main "$commit"
+  if git -C "$repo" merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
+    git -C "$repo" checkout -q -B main "$commit"
+    git -C "$repo" branch -q --set-upstream-to=origin/main main
+  fi
+}
+
 seed_checkout() {
   local bundle="$1" target="$2" label="$3" commit="$4" present
   if [ -d "$target/.git" ]; then
@@ -181,12 +192,18 @@ seed_checkout() {
     fail "the clone of $label is not at the archive's commit $commit"
     return 1
   fi
+  seat_on_main "$target.restoring" "$commit"
   sync
   [ ! -d "$target" ] || rmdir "$target"
   mv "$target.restoring" "$target"
 }
 
 # First, because a checkout that does not belong to this archive ends the restore before it changes anything.
+# The application must end on main at the archive's commit, and this script never moves a main it did not make.
+if [ -d /opt/isadoraair/.git ] && PRESENT="$(git -C /opt/isadoraair rev-parse -q --verify refs/heads/main)" && [ "$PRESENT" != "$EXPECTED_APP_SHA" ]; then
+  fail "main of the checkout at /opt/isadoraair is at commit $PRESENT, but the archive's release is $EXPECTED_APP_SHA. It was not touched. Move the checkout away, and run the same command again."
+  exit 1
+fi
 for name in syndicated-ingest ogremote-ingest; do
   commit="$(intended_commit "$name")"
   seed_checkout "$RECOVERY_ROOT/$name.bundle" "$HOME/$name" "$name" "$commit"
@@ -202,6 +219,7 @@ else
   APP_SEED="$STATE_ROOT/IsadoraAir-seed"
   rm -rf "$APP_SEED"
   git clone "$RECOVERY_ROOT/IsadoraAir.bundle" "$APP_SEED"
+  seat_on_main "$APP_SEED" "$EXPECTED_APP_SHA"
   sudo rm -rf /opt/isadoraair.restoring
   sudo mkdir -p /opt/isadoraair.restoring
   sudo chown "$ISA_USER:$ISA_GROUP" /opt/isadoraair.restoring
@@ -252,15 +270,19 @@ RESTORE_EXIT=0
 # Also after a failed validation: otherwise the checkouts keep a temporary bundle as their
 # origin, and a detached HEAD, which the Update Center refuses.
 adopt_remote() {
-  local repo="$1" url="$2" commit
+  local repo="$1" url="$2" commit main
   [ -d "$repo/.git" ] || return 0
   git -C "$repo" remote set-url origin "$url"
   commit="$(git -C "$repo" rev-parse HEAD)"
   if ! git -C "$repo" symbolic-ref -q HEAD >/dev/null; then
-    if [ "$(git -C "$repo" rev-parse -q --verify refs/remotes/origin/main || true)" = "$commit" ]; then
-      git -C "$repo" checkout -q -B main --track origin/main
+    main="$(git -C "$repo" rev-parse -q --verify refs/heads/main || true)"
+    if [ "$main" = "$commit" ]; then
+      git -C "$repo" checkout -q main
+    elif [ -z "$main" ] && git -C "$repo" merge-base --is-ancestor "$commit" refs/remotes/origin/main 2>/dev/null; then
+      git -C "$repo" checkout -q -b main "$commit"
+      git -C "$repo" branch -q --set-upstream-to=origin/main main
     else
-      echo "NOTE: $repo is at $commit, which was not the tip of main. It stays detached; the Update Center needs main."
+      echo "NOTE: $repo is at $commit and stays detached: main here is ${main:-absent, and that commit is not known to be published}. It was not moved."
     fi
   fi
 }
@@ -273,11 +295,27 @@ if [ "$RESTORE_EXIT" -ne 0 ]; then
   exit "$RESTORE_EXIT"
 fi
 
+# What the Update Center needs of the checkout. The reason if it does not have it.
+off_main() {
+  local repo="$1" commit="$2" branch head
+  branch="$(git -C "$repo" symbolic-ref -q --short HEAD || true)"
+  head="$(git -C "$repo" rev-parse -q --verify HEAD || true)"
+  if [ "$branch" != main ]; then echo "$repo is ${branch:+on branch $branch, }not on main"
+  elif [ "$head" != "$commit" ]; then echo "main of $repo is at ${head:-no commit}, the archive's release is $commit"
+  elif [ -n "$(git -C "$repo" status --porcelain --untracked-files=no 2>&1)" ]; then echo "tracked files of $repo are changed"
+  else return 1; fi
+}
+APP_PROBLEM="$(off_main /opt/isadoraair "$EXPECTED_APP_SHA")" || APP_PROBLEM=""
+
 echo
 FINISH_EXIT=0
 "$TOOLS/finish_recovery.sh" "$ARCHIVE" || FINISH_EXIT=$?
 
 echo
+if [ -n "${APP_PROBLEM:-}" ]; then
+  echo "  FAILED: the Update Center cannot install updates: $APP_PROBLEM. Put main at the archive's release by hand, then check it out."
+  FINISH_EXIT=4
+fi
 case "$FINISH_EXIT" in
   0)
     echo "Archive-only bare-metal recovery PASS."

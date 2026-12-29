@@ -41,6 +41,9 @@ if grep -qE '^(\./)?station-state/state\.json$' <<< "$LISTING"; then
   sudo python3 "$HERE/station_state.py" units --state "$KEEP" --home "$HOME" --archive-id "$ARCHIVE_ID" --journal "$MEMORY/restored-units.jsonl" \
     || failed "the station's own unit files are not all in place; see above"
   sudo systemctl daemon-reload || failed "systemd did not reload its units"
+  if grep -qE '(^|/)recovery-credentials/station_private\.cred\.age$' <<< "$LISTING" && [ ! -d "$HOME/station-private" ]; then
+    todo "decrypt recovery-credentials/station_private.cred.age, unpack it in the home folder and run this script again: it holds units, a crontab or companion files that may hold a login (docs/DISASTER_RECOVERY_RESTORE.md)"
+  fi
 else
   todo "this archive is older than script version 3.5.0: compare units, drop-ins, crontab and the companions' histories with the source by hand"
 fi

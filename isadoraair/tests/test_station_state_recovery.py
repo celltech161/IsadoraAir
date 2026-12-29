@@ -43,7 +43,7 @@ class StationStateTests(Base):
     def collect(self, *more):
         r = self.repo(self.home / "syndicated-ingest")
         for name in ("show/state.json", "show/downloaded.json"):
-            self.write(r / name, json.dumps({"last_episode": name}))
+            self.write(r / name, json.dumps({"last_episode": 7, "history": {"7": "2026-01-02"}} if "state" in name else {"latest_filename": name}))
         for name in ("show/get.log", "show/old.bak", "venv/x.json", "social/session.txt", "birds/The-Secret-Life.mp3"):
             self.write(r / name, name)
         self.write(self.units / "odd-name-poll.timer", "[Timer]\n"); self.write(self.units / "a.timer.d/20-mine.conf", "[Timer]\nOnCalendar=hourly\n")
@@ -59,7 +59,8 @@ class StationStateTests(Base):
         if not done.stdout:
             return {}
         with tarfile.open(fileobj=io.BytesIO(done.stdout)) as t:
-            return {m.name: t.extractfile(m).read().decode() for m in t.getmembers()}
+            self.assertEqual({(m.name.split("/")[0], m.mode) for m in t.getmembers()}, {("station-private", 0o600), ("station-private", 0o700)})
+            return {m.name.removeprefix("station-private/"): t.extractfile(m).read().decode() for m in t.getmembers() if m.isfile() and not m.name.endswith("/contents.json")}
 
     def assertNoSecretInPlain(self):
         for path in self.out.rglob("*"):
@@ -68,8 +69,8 @@ class StationStateTests(Base):
 
     def test_collects_units_of_any_name_and_histories(self):
         got = self.collect()
-        self.assertLessEqual({"units/odd-name-poll.timer", "units/a.timer.d/20-mine.conf", "companions/syndicated-ingest/show/state.json",
-                              "companions/syndicated-ingest/show/downloaded.json"}, got)
+        self.assertLessEqual({"units/odd-name-poll.timer", "units/a.timer.d/20-mine.conf", "companions/syndicated-ingest/show/state.json"}, got)
+        self.assertNotIn("companions/syndicated-ingest/show/downloaded.json", got)
         self.assertFalse([n for n in got if any(w in n for w in ("hold", "linked", ".log", ".bak", "venv", "session", ".mp3"))])
 
     def test_a_harmless_name_or_a_misleading_one_does_not_decide(self):
@@ -79,14 +80,14 @@ class StationStateTests(Base):
         self.write(r / "show/state.json", json.dumps({"history": [{"deep": {"api_token": MARK}}]}))
         self.write(r / "a/state.json", json.dumps({"url": f"https://user:{MARK}@example.invalid/x"}))
         self.write(r / "b/state.json", json.dumps({"url": f"https://example.invalid/x?sig={MARK}"}))
-        self.write(r / "c/state.json", "{broken " + MARK); self.write(r / "data/last_batch.json", '{"count": 3}')
+        self.write(r / "c/state.json", "{broken " + MARK); self.write(r / "d/state_x.json", '{"last_episode": 3}')
         got = self.collected("--encryption", "on"); self.assertNoSecretInPlain()
-        self.assertEqual({n for n in got if n.startswith("companions/")}, {"companions/ogremote-ingest/data/last_batch.json"})
+        self.assertEqual({n for n in got if n.startswith("companions/")}, {"companions/ogremote-ingest/d/state_x.json"})
         kept = self.sealed()
-        self.assertEqual({n for n, text in kept.items() if MARK in text}, {f"ogremote-ingest/{n}" for n in (
+        self.assertEqual({n for n, text in kept.items() if MARK in text}, {f"companions/ogremote-ingest/{n}" for n in (
             "login.json", "notes.txt", "helper.py", "private/data.txt", "credentials/state.json", "show/more.json", "show/state.json",
             "a/state.json", "b/state.json", "c/state.json")})
-        self.assertNotIn("ogremote-ingest/data/last_batch.json", kept)
+        self.assertNotIn("companions/ogremote-ingest/d/state_x.json", kept)
         self.assertIn("ogremote-ingest/login.json: not a known history; encrypted part only", (self.out / "state.json").read_text())
 
     def test_units_that_may_hold_a_secret_are_sealed_whole(self):
@@ -102,13 +103,32 @@ class StationStateTests(Base):
         self.write(self.units / "fine.service", fine)
         got = self.collected("--encryption", "on"); self.assertNoSecretInPlain()
         self.assertEqual({n for n in got if n.startswith("units/")}, {"units/fine.service"}); self.assertEqual((self.out / "units/fine.service").read_text(), fine)
-        self.assertEqual(self.sealed(), {f"station-private/units/{n}": t for n, t in bad.items()})
+        self.assertEqual(self.sealed(), {f"units/{n}": t for n, t in bad.items()})
+
+    def test_a_history_is_plain_only_if_every_field_is_known(self):
+        sys.path.insert(0, str(STATE.parent)); self.addCleanup(sys.path.remove, str(STATE.parent)); from plain_contents import history
+        for fine in ({"last_episode": 7, "last_published_episode": 6}, {"last_episode": "0123", "history": {"0123": "2026-01-02T03:04:05.123456+00:00"}},
+                     {"last_episode": "2026-01-02", "history": {"2026-01-02": "2026-01-03T04:05:06Z"}, "sequence_high": 9}, {"last_episode": None, "history": {}}, {}):
+            self.assertTrue(history(json.dumps(fine)), fine)
+        for bad in ({"last_episode_url": f"https://example.invalid/feed/{MARK}/7.mp3"}, {"last_episode": "https://example.invalid/swordfish/x"}, {"last_episode": "swordfish"},
+                    {"last_episode": 12345678901234}, {"last_episode": 1.5}, {"last_episode": True}, {"last_episode": ["7"]}, {"last_episode": "2026-99-99"}, {"last_episode": "\u0661"},
+                    {"title": 7}, {"swordfish": 7}, {"history": {"swordfish": "2026-01-02"}}, {"history": {"7": "swordfish"}}, {"history": {"7": {"at": "2026-01-02"}}}, {"history": ["2026-01-02"]}, [7], "7", 7):
+            self.assertFalse(history(json.dumps(bad)), bad)
+        self.assertFalse(history('{"last_episode": "swordfish", "last_episode": 7}'))          # json keeps only the last one
+        self.assertFalse(history('{"history": {"7": "swordfish", "7": "2026-01-02"}}')); self.assertFalse(history('{"last_episode": 7} swordfish'))
+
+    def test_an_address_in_a_history_is_never_plain(self):
+        r = self.repo(self.home / "syndicated-ingest"); text = json.dumps({"last_episode_url": f"https://example.invalid/feed/{MARK}/7.mp3"})
+        for name in ("a/state.json", "b/downloaded.json", "c/manifest.json"): self.write(r / name, text)
+        got = self.collected("--encryption", "on"); self.assertNoSecretInPlain(); self.assertFalse([n for n in got if n.startswith("companions/")])
+        self.assertEqual(self.sealed(), {f"companions/syndicated-ingest/{n}": text for n in ("a/state.json", "b/downloaded.json", "c/manifest.json")})
+        self.collected(); self.assertNoSecretInPlain(); self.assertIn("a/state.json: holds more than episode numbers and dates; NOT in this backup: encryption is not set up", self.said)
 
     def test_a_doubtful_comment_costs_the_comment_not_the_unit(self):
         text = f"[Unit]\nDescription=Show, login {MARK}\n[Service]\n# password is {MARK}\n# runs nightly\nExecStart=/usr/bin/true\n"
         self.write(self.units / "a.service", text); self.collected("--encryption", "on"); self.assertNoSecretInPlain()
         self.assertEqual((self.out / "units/a.service").read_text(), "[Unit]\n[Service]\n# runs nightly\nExecStart=/usr/bin/true\n")
-        self.assertEqual(self.sealed(), {"station-private/units/a.service": text}); self.assertIn('"abridged": [\n  "a.service"', (self.out / "state.json").read_text())
+        self.assertEqual(self.sealed(), {"units/a.service": text}); self.assertIn('"abridged": [\n  "a.service"', (self.out / "state.json").read_text())
 
     def test_a_published_file_of_isadoraair_is_plain_a_private_one_is_not(self):
         app = self.repo(self.tmp / "app"); text = "[Service]\nExecStart=/bin/sh -c 'published'\n"
@@ -125,14 +145,13 @@ class StationStateTests(Base):
         for line in ("Environment=HOME=Zq7x9Secr", "Environment=PATH=/bin:Zq7x9Secr", "ExecStart=/x HOME=Zq7x9Secr", "ExecStart=/x --passes swordfish"):
             self.assertIsNone(plain_contents.unit(f"[Service]\n{line}\n"), line)
         self.assertEqual(plain_contents.unit("[Unit]\n# Zq7x9Secr\nDescription=Zq7x9Secr\n"), "[Unit]\n")
-        self.assertFalse(plain_contents.history('{"sid": "x"}'))
         self.assertEqual(plain_contents.crontab(f"# token {MARK}\n@daily /a/run\n"), "@daily /a/run\n")
 
     def test_a_secret_bearing_crontab_is_sealed(self):
         tools = self.tmp / "bin"; crontab = self.write(tools / "crontab", f"#!/bin/sh\necho '1 * * * * TOKEN={MARK} /a/run'\n"); crontab.chmod(0o755)
         before = os.environ["PATH"]; os.environ["PATH"] = f"{tools}:{before}"; self.addCleanup(os.environ.__setitem__, "PATH", before)
         self.assertNotIn("crontab.txt", self.collected("--encryption", "on")); self.assertNoSecretInPlain()
-        self.assertEqual(self.sealed(), {"station-private/crontab.txt": f"1 * * * * TOKEN={MARK} /a/run\n"})
+        self.assertEqual(self.sealed(), {"crontab.txt": f"1 * * * * TOKEN={MARK} /a/run\n"})
 
     def test_without_encryption_what_is_not_kept_is_said(self):
         self.collect(); line = "syndicated-ingest/social/session.txt: not a known history; NOT in this backup: encryption is not set up"
@@ -141,13 +160,13 @@ class StationStateTests(Base):
     def test_a_damaged_companion_is_recorded_and_stops_nothing(self):
         (self.home / "ogremote-ingest/.git").mkdir(parents=True); self.collect()
         self.assertIn("histories of ogremote-ingest", (self.out / "state.json").read_text())
-        self.assertEqual(set(self.sealed()), {"syndicated-ingest/social/session.txt", "syndicated-ingest/show/old.bak"}); self.assertIn("ogremote-ingest", self.complaint)
+        self.assertEqual(set(self.sealed()), {f"companions/syndicated-ingest/{n}" for n in ("social/session.txt", "show/old.bak", "show/downloaded.json")}); self.assertIn("ogremote-ingest", self.complaint)
 
     def test_restore_adds_what_is_absent_and_overwrites_nothing(self):
         self.collect(); r = self.home / "syndicated-ingest"; whole = (r / "show/state.json").read_text()
         (r / "show/state.json").unlink(); (self.units / "odd-name-poll.timer").unlink(); (self.units / "a.timer.d/20-mine.conf").write_text("mine")
         done = self.state("restore", "--state", str(self.out)); self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual((r / "show/state.json").read_text(), whole); self.assertIn("1 history files put back, 1 already there and complete", done.stdout)
+        self.assertEqual((r / "show/state.json").read_text(), whole); self.assertIn("1 files put back, 0 already there and complete", done.stdout)
         done = self.state("units", "--state", str(self.out)); self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertTrue((self.units / "odd-name-poll.timer").is_file())
         self.assertEqual((self.units / "a.timer.d/20-mine.conf").read_text(), "mine")
@@ -181,6 +200,53 @@ class StationStateTests(Base):
         text = "[Service]\nExecStart=/bin/sh -c 'x'\n"; self.write(self.units / "s.service", text); self.collected()
         (self.units / "s.service").unlink(); self.write(self.home / "station-private/units/s.service", text)
         self.assertEqual(self.state("units", "--state", str(self.out)).returncode, 0); self.assertEqual((self.units / "s.service").read_text(), text)
+
+    def unpack(self):
+        """What an operator does: sealed | age | tar -x, here without age."""
+        done = self.state("sealed"); self.assertEqual(done.returncode, 0)
+        subprocess.run(["tar", "-x", "-C", str(self.home)], input=done.stdout, check=True)
+
+    def private_station(self):
+        unit = self.write(self.units / "s.service", f"[Service]\nEnvironment=API_TOKEN={MARK}\n"); drop = self.write(self.units / "x.service.d/10-a.conf", f"[Service]\nEnvironment=PW={MARK}\n")
+        plain = self.write(self.units / "p.timer", "[Timer]\nOnCalendar=hourly\n"); r = self.repo(self.home / "syndicated-ingest")
+        login = self.write(r / "social/session.txt", MARK); history = self.write(r / "show/downloaded.json", '{"latest_filename": "x"}')
+        for p in (unit, drop, login, history): p.chmod(0o644)
+        self.collected("--encryption", "on"); return unit, drop, login, history, plain
+
+    def put_back(self):
+        done = [self.state(c, "--state", str(self.out)) for c in ("restore", "units")]; self.said = "".join(d.stdout + d.stderr for d in done); return [d.returncode for d in done]
+
+    def test_what_was_sealed_comes_back_readable_by_its_owner_only(self):
+        *private, plain = self.private_station(); whole = {p: p.read_text() for p in private}; self.unpack(); mode = lambda p: p.stat().st_mode & 0o777
+        self.assertEqual(mode(self.home / "station-private"), 0o700)
+        for p in (*private, plain): p.unlink()
+        for _ in range(2):
+            self.assertEqual(self.put_back(), [0, 0], self.said)
+            self.assertEqual({p: (p.read_text(), mode(p)) for p in private}, {p: (t, 0o600) for p, t in whole.items()}); self.assertEqual(mode(plain), 0o644)
+        for p in private: p.write_text(whole[p][:5])                                                    # damaged, known to be ours
+        self.assertEqual(self.put_back(), [0, 0], self.said); self.assertEqual({p: (p.read_text(), mode(p)) for p in private}, {p: (t, 0o600) for p, t in whole.items()})
+
+    def test_unpacking_that_was_cut_off_is_not_used(self):
+        *private, plain = self.private_station(); done = self.state("sealed").stdout; whole = private[0].read_text()
+        for p in (*private, plain): p.unlink()
+        with tarfile.open(fileobj=io.BytesIO(done)) as t: first, last = t.getmembers()[2], t.getmembers()[-1]
+        for cut in (first.offset, first.offset_data + 5, last.offset_data + 5):
+            shutil.rmtree(self.home / "station-private", ignore_errors=True); subprocess.run(["tar", "-x", "-C", str(self.home)], input=done[:cut], capture_output=True)
+            self.assertEqual(self.put_back(), [4, 4], (cut, self.said)); self.assertIn("nothing of it was used", self.said); self.assertFalse(any(p.exists() for p in private))
+        subprocess.run(["tar", "-x", "-C", str(self.home)], input=done, check=True); self.assertEqual(self.put_back(), [0, 0], self.said); self.assertEqual(private[0].read_text(), whole)
+
+    def test_files_that_are_there_keep_their_permissions(self):
+        *private, plain = self.private_station(); self.unpack(); unit, drop, login, history = private
+        unit.write_text("mine"); unit.chmod(0o600); login.write_text("mine"); login.chmod(0o600); drop.chmod(0o640)
+        self.assertEqual(self.put_back(), [4, 0], self.said)                                            # the login differs: a conflict
+        self.assertEqual([(p.read_text(), p.stat().st_mode & 0o777) for p in (unit, login)], [("mine", 0o600)] * 2); self.assertEqual(drop.stat().st_mode & 0o777, 0o640)
+        self.assertIn("differs from the decrypted one, left alone: s.service", self.said); self.assertIn("readable by others; look at its permissions: x.service.d/10-a.conf", self.said)
+        plain.unlink(); self.assertEqual(self.put_back()[1], 0); plain.write_text("[Ti"); plain.chmod(0o600)      # ours, damaged, narrowed by the operator
+        self.assertEqual(self.put_back()[1], 0); self.assertEqual((plain.read_text(), plain.stat().st_mode & 0o777), ("[Timer]\nOnCalendar=hourly\n", 0o600))
+
+    def test_a_unit_without_its_comment_is_no_conflict_after_decryption(self):
+        unit = self.write(self.units / "a.service", f"[Service]\n# password is {MARK}\nExecStart=/usr/bin/true\n"); self.collected("--encryption", "on"); self.unpack(); unit.unlink()
+        for _ in range(2): self.assertEqual(self.put_back()[1], 0, self.said); self.assertEqual(unit.read_text(), "[Service]\nExecStart=/usr/bin/true\n")
 
     def test_units_naming_another_home_are_not_installed(self):
         self.collect(); (self.units / "odd-name-poll.timer").unlink()
@@ -375,6 +441,26 @@ class FinishRecoveryTests(Base):
                     self.assertTrue(not path.exists() if point != "just-named" else path.read_text() == whole[path])
                     self.assertEqual(self.finish(), 0, self.said); self.assertEqual(path.read_text(), whole[path]); self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
 
+    def test_interrupted_while_it_puts_private_files_back(self):
+        unit = self.write(self.units / "s.service", f"[Service]\nEnvironment=API_TOKEN={MARK}\n"); login = self.write(self.home / "syndicated-ingest/social/session.txt", MARK); self.archive()
+        whole = {p: p.read_text() for p in (login, unit)}; subprocess.run(["tar", "-x", "-C", str(self.home)], input=self.state("sealed").stdout, check=True)
+        for kind, path in (("restore", login), ("units", unit)):
+            for point in POINTS:
+                with self.subTest(kind=kind, point=point):
+                    shutil.rmtree(self.home / ".local", ignore_errors=True); path.unlink(missing_ok=True)
+                    self.assertEqual(self.finish(KILL_AT=point, KILL_IN=kind), -signal.SIGKILL, self.said)
+                    for left in path.parent.iterdir():
+                        if left.name.startswith("."): self.assertEqual(left.stat().st_mode & 0o077, 0, left)
+                    self.assertEqual(path.exists(), point == "just-named")
+                    self.assertEqual(self.finish(), 0, self.said); self.assertEqual((path.read_text(), path.stat().st_mode & 0o777), (whole[path], 0o600))
+                    self.assertFalse([p.name for p in path.parent.iterdir() if p.name.startswith(".")])
+
+    def test_an_encrypted_part_that_was_not_unpacked_is_a_step_to_do(self):
+        self.archive(); a = self.tmp / "a"; self.write(a / "recovery-credentials/station_private.cred.age")
+        with tarfile.open(self.backup, "w:gz") as t: t.add(a, ".")
+        self.assertEqual(self.finish(), 0, self.said); self.assertIn("TO DO: decrypt recovery-credentials/station_private.cred.age", self.said)
+        (self.home / "station-private").mkdir(); self.assertEqual(self.finish(), 0, self.said); self.assertNotIn("TO DO: decrypt", self.said)
+
     def test_interrupted_while_it_installs_the_payload(self):
         self.archive()
         for at, spoil in (("payloads/.incoming-p1", ""), ("mv -T", ""), ("mv -T", str(self.payloads)), ("--activate", "")):
@@ -413,12 +499,14 @@ class FinishRecoveryTests(Base):
             self.write(self.tmp / "tools/finish_recovery.sh", f"#!/bin/sh\nexit {code}\n").chmod(0o755)
             done = subprocess.run(["bash", "-c", f"set -euo pipefail\n{fail}\nTOOLS={self.tmp}/tools ARCHIVE=x\n{end}"], capture_output=True, text=True); said = done.stdout + done.stderr
             self.assertEqual(done.returncode, status, said); self.assertIn(words, said); self.assertEqual("PASS" in said, code == 0)
+            done = subprocess.run(["bash", "-c", f"set -euo pipefail\n{fail}\nTOOLS={self.tmp}/tools ARCHIVE=x APP_PROBLEM='x is not on main'\n{end}"], capture_output=True, text=True); said = done.stdout + done.stderr
+            self.assertEqual(done.returncode, 4, said); self.assertIn("cannot install updates: x is not on main", said); self.assertNotIn("PASS", said)
 
 
 class CompanionCheckoutTests(Base):
     def setUp(self):
         super().setUp(); script = (REPO / "deploy/recover_from_backup.sh").read_text(); cut = lambda name: script[script.index(f"{name}() {{"):script.index("\n}\n", script.index(f"{name}() {{")) + 3]
-        self.functions = "set -euo pipefail\n" + cut("fail") + cut("intended_commit") + cut("seed_checkout")
+        self.functions = "set -euo pipefail\n" + cut("fail") + cut("intended_commit") + cut("seat_on_main") + cut("seed_checkout") + cut("adopt_remote") + cut("off_main"); self.script = script
         self.source = self.repo(self.tmp / "source"); self.kit = self.tmp / "recovery"; self.kit.mkdir(); git(self.source, "bundle", "create", "-q", str(self.kit / "x.bundle"), "HEAD", "main")
         self.commit = git(self.source, "rev-parse", "HEAD"); self.target = self.home / "x"; self.say(self.commit)
 
@@ -437,3 +525,50 @@ class CompanionCheckoutTests(Base):
 
     def test_an_archive_that_contradicts_itself_is_refused(self):
         self.say("0" * 40); done = self.seed(); self.assertEqual(done.returncode, 1); self.assertIn("contradicts itself", done.stderr); self.assertFalse(self.target.exists())
+
+    def behind(self):
+        """An archive made on a commit that main has left behind."""
+        git(self.source, "commit", "-q", "--allow-empty", "-m", "later"); self.tip = git(self.source, "rev-parse", "HEAD"); git(self.source, "checkout", "-q", "--detach", self.commit)
+        git(self.source, "bundle", "create", "-q", str(self.kit / "x.bundle"), "HEAD", "main")
+
+    def bash(self, text):
+        return subprocess.run(["bash", "-c", f'{self.functions}t="$1" c="$2"\n{text}', "_", str(self.target), self.commit], capture_output=True, text=True)
+
+    def adopt(self):
+        """As the script does: detached during the stages, then given back its branch, then looked at."""
+        done = self.bash('git -C "$t" checkout -q --detach "$c"; adopt_remote "$t" https://example.invalid/x.git; if p="$(off_main "$t" "$c")"; then echo "PROBLEM $p"; fi')
+        self.assertEqual(done.returncode, 0, done.stderr); return done.stdout
+
+    def test_a_commit_behind_main_ends_on_main_at_that_commit(self):
+        self.behind(); branch = lambda: git(self.target, "symbolic-ref", "--short", "HEAD")
+        for _ in range(2):                                                          # and again, as a resumed run does
+            done = self.seed(); self.assertEqual(done.returncode, 0, done.stderr); self.assertEqual(self.adopt(), "")
+            self.assertEqual((branch(), git(self.target, "rev-parse", "HEAD"), git(self.target, "rev-parse", "origin/main")), ("main", self.commit, self.tip))
+            self.assertEqual(git(self.target, "rev-parse", "--abbrev-ref", "main@{upstream}"), "origin/main")
+        git(self.target, "merge", "-q", "--ff-only", "origin/main"); self.assertEqual(git(self.target, "rev-parse", "HEAD"), self.tip)      # an update
+
+    def test_a_bundle_without_main(self):
+        git(self.source, "checkout", "-q", "--detach"); git(self.source, "bundle", "create", "-q", str(self.kit / "x.bundle"), "HEAD")
+        done = self.seed(); self.assertEqual(done.returncode, 0, done.stderr); self.assertEqual(self.adopt(), ""); self.assertEqual(git(self.target, "symbolic-ref", "--short", "HEAD"), "main")
+
+    def test_a_main_of_the_operator_is_never_moved(self):
+        self.behind(); git(self.tmp, "clone", "-q", str(self.kit / "x.bundle"), str(self.target)); git(self.target, "checkout", "-q", "-b", "main", self.tip)
+        for own in (False, True):
+            if own: git(self.target, "checkout", "-q", "main"); git(self.target, "commit", "-q", "--allow-empty", "-m", "own")
+            git(self.target, "branch", "-f", "work", "main"); before = git(self.target, "rev-parse", "main"); said = self.adopt()
+            self.assertIn("It was not moved", said); self.assertIn("PROBLEM", said); self.assertIn("not on main", said)
+            self.assertEqual((git(self.target, "rev-parse", "main"), git(self.target, "rev-parse", "work")), (before, before))
+        git(self.target, "checkout", "-q", "work"); self.assertIn("is on branch work, not on main", self.bash('off_main "$t" "$c"').stdout)
+        git(self.target, "checkout", "-q", "main"); self.assertIn("the archive's release is", self.bash('off_main "$t" "$c"').stdout)
+
+    def test_an_unpublished_commit_stays_detached_and_is_said(self):
+        git(self.source, "checkout", "-q", "--detach"); git(self.source, "commit", "-q", "--allow-empty", "-m", "unpublished"); self.commit = git(self.source, "rev-parse", "HEAD"); self.say(self.commit)
+        git(self.source, "bundle", "create", "-q", str(self.kit / "x.bundle"), "HEAD", "main"); self.assertEqual(self.seed().returncode, 0); self.assertIn("PROBLEM", self.adopt())
+
+    def test_an_application_whose_main_is_elsewhere_ends_the_restore_before_anything(self):
+        self.behind(); script = self.script; i = script.index("if [ -d /opt/isadoraair/.git ] && PRESENT"); j = script.index("\nfi\n", i) + 4
+        self.assertLess(i, script.index("for name in syndicated-ingest ogremote-ingest; do")); check = script[i:j].replace("/opt/isadoraair", str(self.target))
+        run = lambda: self.bash(f'EXPECTED_APP_SHA="$c"\n{check}echo goes on')
+        self.assertIn("goes on", run().stdout); self.assertEqual(self.seed().returncode, 0); self.assertIn("goes on", run().stdout)
+        git(self.target, "merge", "-q", "--ff-only", "origin/main"); done = run(); self.assertEqual(done.returncode, 1); self.assertIn("It was not touched", done.stderr)
+        self.assertEqual(git(self.target, "rev-parse", "main"), self.tip)

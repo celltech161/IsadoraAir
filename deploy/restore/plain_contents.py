@@ -3,7 +3,7 @@
 The answer is yes only for what is recognized as harmless. Anything else is for the encrypted part. That a harmless
 file is sealed now and then costs one step in a restore; the opposite cannot be undone. Comments and descriptions,
 which do nothing, are left out of the plain copy when in doubt, so that they do not cost a unit. Standard library only."""
-import json, re, shlex
+import datetime, json, re, shlex
 
 # Variables of units and crontabs whose values are known to be harmless.
 SAFE_VARIABLES = {"PATH", "HOME", "SHELL", "LANG", "LC_ALL", "TZ", "MAILTO", "PYTHONUNBUFFERED", "PYTHONDONTWRITEBYTECODE", "ISADORAAIR_DIR",
@@ -123,17 +123,48 @@ def crontab(text):
     return text if kept == text.splitlines() else "\n".join(kept) + "\n"
 
 
-def history(text):
-    """JSON of a companion: no name in it, at any depth, speaks of a login, and no value looks like one."""
-    def walk(value):
-        if isinstance(value, dict):
-            return all(not SECRET_WORD.search(k) and not re.fullmatch(r"key|sid|code|jwt|otp|nonce|salt|user|pw", k, re.I) and not RANDOM.fullmatch(k) and walk(v) for k, v in value.items())
-        if isinstance(value, list):
-            return all(map(walk, value))
-        return not isinstance(value, str) or not (re.search(r"\b(bearer|basic) \S{8}|-----BEGIN|AGE-SECRET|://[^/\s]*@", value, re.I)
-                                                  or re.search(r"[?&][\w.-]*(token|sig|key|auth|secret|pass|expires|session)[\w.-]*=", value, re.I)
-                                                  or re.fullmatch(r"(?=.*\d)(?=.*[A-Za-z])[A-Za-z0-9+/=_-]{32,}", value))
+NUMBER = re.compile(r"[0-9]{1,6}")
+DATE = re.compile(r"20\d\d-?\d\d-?\d\d(T\d\d:\d\d(:\d\d(\.\d{1,6})?)?(Z|[+-]\d\d:\d\d)?)?", re.A)
+EPISODE_FIELDS = {"last_episode", "last_published_episode", "sequence_high"}
+
+
+def _episode(value):
+    """An episode's number, or the date that serves as one."""
+    if isinstance(value, str):
+        return bool(NUMBER.fullmatch(value)) or _date(value)
+    return type(value) is int and 0 <= value < 10 ** 6
+
+
+def _date(value):
+    if not isinstance(value, str) or not DATE.fullmatch(value):
+        return False
     try:
-        return walk(json.loads(text))
+        return bool(datetime.datetime.fromisoformat(value))
+    except ValueError:
+        return False
+
+
+def _once(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("a name twice: only the last would be looked at")
+    return fields
+
+
+def history(text):
+    """JSON of a companion that says which episode was fetched last, and when each was. This is the whole of what it may
+    hold: every field is known, every value a number or a date. An address, a file name or a title may hold anything, so
+    a history with one is not stored in plain, however harmless it looks."""
+    try:
+        found = json.loads(text, object_pairs_hook=_once)
     except (ValueError, RecursionError):
         return False
+    if not isinstance(found, dict):
+        return False
+    for name, value in found.items():
+        if name == "history":
+            if not isinstance(value, dict) or not all(_episode(k) and _date(v) for k, v in value.items()):
+                return False
+        elif name not in EPISODE_FIELDS or not (value is None or _episode(value)):
+            return False
+    return True

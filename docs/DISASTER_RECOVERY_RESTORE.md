@@ -1215,10 +1215,24 @@ station has encryption set up (`BACKUP_RECOVERY_AGE_RECIPIENT_FILE`); otherwise 
 
 - units, drop-ins and a crontab in which every setting and command is understood and none can hold a login, and unit files that IsadoraAir itself publishes
   (a comment or description in doubt is left out);
-- the companions' histories with a known file name, if nothing in them looks like a login.
+- the companions' `state.json` and `state_….json`, if they hold nothing but episode numbers and dates. Histories with addresses, file names or titles are in
+  the encrypted part.
 
-After decrypting, that file is a tar to unpack in the home folder. It puts the companions' files in their places, and units and crontab in
-`~/station-private`; run `deploy/finish_recovery.sh ARCHIVE` again to install those units. Look at the crontab and install it by hand.
+After decrypting, that file is a tar. Unpack it in the home folder; everything goes to `~/station-private`:
+
+```bash
+age --decrypt -i /path/to/recovery-private-key.txt recovery-credentials/station_private.cred.age | tar -x -C ~
+```
+
+Run `deploy/finish_recovery.sh ARCHIVE` again. It puts the units and the companions' files in place, readable by their owner only (units: root), and
+overwrites nothing that is there. If unpacking was cut off it says so and uses none of it: unpack again. Look at the crontab and install it by hand.
+Then delete `~/station-private`.
+
+A unit that only root can read is not in this machine's next backup, which runs without root; the backup names it as `cannot be read`. To have it
+in the encrypted part again, let the backup's account read it: `sudo chgrp` to a group of that account alone, and `sudo chmod 640`.
+
+The restore ends with the application on `main` at the archive's release, also if the archive's `main` was further on. An existing checkout whose `main` is
+elsewhere is not touched: the restore ends before it changes anything. If the application is not on `main` at the end, the result is `INCOMPLETE`.
 
 The code bundles are made only from commits that are part of the published `main` of each repository. With unpublished work checked out, the
 backup succeeds and says `One-command restore: no`.
