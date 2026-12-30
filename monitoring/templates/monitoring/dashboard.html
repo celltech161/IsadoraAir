@@ -424,7 +424,7 @@
 
 {% block content %}
 <div id="monStaleBanner" class="mon-stale-banner">Monitoring data hasn't updated recently — the monitoring service may be down.</div>
-<div id="monRelease" class="mon-release-line"></div>
+{% include "monitoring/gap_header.html" %}
 
 <div id="monGroups"></div>
 
@@ -508,6 +508,7 @@
   </div>
 </div>
 
+{% include "monitoring/gap_history.html" %}
 <div class="mon-group">
   <h2>Recent Failed Logins</h2>
   <table class="mon-logins-table" id="monLoginsTable">
@@ -1393,4 +1394,5 @@ setInterval(pollRbdsStatus, 500);
 setInterval(loadRecentEvents, 15000);
 setInterval(pollAircheck, 3000);
 </script>
+{% include "monitoring/gap_script.html" %}
 {% endblock %}

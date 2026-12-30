@@ -1,0 +1,200 @@
+<script>
+(() => {
+  const base = "{% url 'monitoring:gap-status' %}";
+  const SOURCES = { fm: "FM", hd: "HD stream", sd: "SD stream", studio: "Studio monitor", other: "Other or unspecified" };
+  const STATES = { collecting: "Collecting", complete: "Complete", partial: "Partly complete", failed: "Failed" };
+  const byId = id => document.getElementById(id);
+  const button = byId("gapCapture"), note = byId("gapCaptureNote"), panel = byId("gapPanel");
+  const selected = new Set(), open = new Map();     // both survive the redraw of a poll
+  let current = null, pending = false, timer = null, lastDrawn = "", noteUntil = 0;
+
+  const make = (tag, className, text) => {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text;     // never markup: notes are free text
+    return el;
+  };
+  const clock = at => new Date(at * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" });
+  const size = bytes => bytes == null ? "" : `${(bytes / 1048576).toFixed(1)} MB`;
+  const options = select => { [["", "Not given"], ...Object.entries(SOURCES)].forEach(([value, label]) => select.add(new Option(label, value))); };
+
+  async function call(path, body) {
+    const request = body === undefined ? {} : { method: "POST", body: JSON.stringify(body),
+      headers: { "X-CSRFToken": getCookie("csrftoken"), "Content-Type": "application/json" } };
+    let response, data = {};
+    try { response = await fetch(base + path, request); } catch (e) { throw new Error("The station did not answer."); }
+    try { data = await response.json(); } catch (e) { /* an error page */ }
+    if (!response.ok) throw new Error(data.error || `The request failed (${response.status}).`);
+    return data;
+  }
+  function say(el, text, bad) { el.textContent = text; el.classList.toggle("bad", !!bad); }
+
+  function stateText(c) {
+    if (c.state === "collecting") return `History saved. Collecting until ${new Date(c.collect_until * 1000).toLocaleTimeString()}; you may leave this page.`;
+    if (c.state === "complete") return "Complete.";
+    return `${STATES[c.state] || c.state}. Missing: ${(c.unavailable || []).map(i => i.item).join(", ") || "see the details"}.`;
+  }
+  function drawPanel(c) {
+    if (!c) return;
+    byId("gapPanelTitle").textContent = `Audio gap captured ${clock(c.presses[c.presses.length - 1] || c.requested_at)}`;
+    byId("gapPanelState").textContent = stateText(c);
+  }
+
+  button.addEventListener("click", async () => {
+    if (pending) return;
+    pending = true;
+    button.disabled = true;
+    say(note, "Saving the diagnostic history…");
+    try {
+      const data = await call("capture/", {});
+      current = data.capture;
+      byId("gapPanelSource").value = current.source || "";
+      byId("gapPanelNotes").value = current.notes || "";
+      say(byId("gapPanelNote"), data.created ? "" : "A capture was already collecting: this press was added to it.");
+      drawPanel(current);
+      panel.hidden = false;
+      say(note, "Saved.");
+      noteUntil = Date.now() + 8000;
+    } catch (e) {
+      say(note, e.message, true);
+      noteUntil = Date.now() + 20000;
+    }
+    pending = false;
+    refresh(true);
+  });
+
+  async function saveNotes(id, source, notes, target) {
+    say(target, "Saving…");
+    try {
+      await call(`${id}/notes/`, { source, notes });
+      say(target, "Notes saved.");
+      refresh(true);
+      return true;
+    } catch (e) { say(target, e.message, true); return false; }
+  }
+  byId("gapPanelSave").addEventListener("click", () =>
+    current && saveNotes(current.id, byId("gapPanelSource").value, byId("gapPanelNotes").value, byId("gapPanelNote")));
+  byId("gapPanelClose").addEventListener("click", () => { panel.hidden = true; current = null; });
+
+  async function remove(ids) {
+    if (!confirm(ids.length === 1 ? "Delete this capture?" : `Delete ${ids.length} captures?`)) return;
+    try {
+      const data = await call("delete/", { ids });
+      data.deleted.forEach(id => { selected.delete(id); open.delete(id); });
+      if (current && data.deleted.includes(current.id)) { panel.hidden = true; current = null; }
+      say(byId("gapHistoryNote"), data.busy.length ? `${data.busy.length} still in use and not deleted.` : "Deleted.", data.busy.length > 0);
+    } catch (e) { say(byId("gapHistoryNote"), e.message, true); }
+    refresh(true);
+  }
+  byId("gapDeleteSelected").addEventListener("click", () => remove([...selected]));
+
+  async function toggle(id, mode) {
+    if (open.get(id)?.mode === mode) { open.delete(id); refresh(true); return; }
+    open.set(id, { mode });
+    if (mode === "details") {
+      try { open.set(id, { mode, ...(await call(`${id}/`)) }); } catch (e) { open.set(id, { mode, summary: e.message }); }
+    }
+    refresh(true);
+  }
+
+  function row(c) {
+    const el = make("div", "mon-card gap-row");
+    const box = make("input");
+    box.type = "checkbox";
+    box.checked = selected.has(c.id);
+    box.disabled = c.state === "collecting";
+    box.setAttribute("aria-label", `Select the capture of ${clock(c.requested_at)}`);
+    box.addEventListener("change", () => { box.checked ? selected.add(c.id) : selected.delete(c.id); byId("gapDeleteSelected").disabled = !selected.size; });
+    const main = make("div"), top = make("div", "gap-row-top");
+    top.append(make("strong", "", clock(c.requested_at)),
+      make("span", `mon-pill ${{ complete: "ok", partial: "warning", failed: "critical" }[c.state] || "unknown"}`, STATES[c.state] || c.state),
+      make("span", "", c.kind === "automatic" ? "Automatic" : "Manual"));
+    if (c.source_label) top.append(make("span", "", c.source_label));
+    top.append(make("span", "gap-note", size(c.bytes)));
+    main.append(top);
+    if (c.reason) main.append(make("div", "gap-row-text", c.reason));
+    if (c.presses.length > 1) main.append(make("div", "gap-row-text", `Pressed again: ${c.presses.slice(1).map(at => new Date(at * 1000).toLocaleTimeString()).join(", ")}`));
+    if (c.notes) main.append(make("div", "gap-row-text", c.notes));
+    const actions = make("div", "gap-actions"), shown = open.get(c.id);
+    for (const [mode, label] of [["details", "Details"], ["edit", c.notes || c.source ? "Edit notes" : "Add notes"]]) {
+      const b = make("button", "gap-btn", label);
+      b.type = "button";
+      b.setAttribute("aria-expanded", String(shown?.mode === mode));
+      b.addEventListener("click", () => toggle(c.id, mode));
+      actions.append(b);
+    }
+    if (c.state !== "collecting") {
+      const link = make("a", "gap-btn", "Download");
+      link.href = `${base}${c.id}/download/`;
+      const del = make("button", "gap-btn danger", "Delete");
+      del.type = "button";
+      del.addEventListener("click", () => remove([c.id]));
+      actions.append(link, del);
+    }
+    main.append(actions);
+    if (shown?.mode === "details") {
+      const box2 = make("div", "gap-details");
+      if (c.history_from) box2.append(make("div", "gap-row-text", `History: ${clock(c.history_from)} to ${clock(c.history_to)}`));
+      (c.unavailable || []).forEach(i => box2.append(make("div", "gap-row-text", `Not available: ${i.item} (${i.reason})`)));
+      box2.append(make("pre", "", shown.summary || (c.state === "collecting" ? "The summary follows when collection ends." : "No summary.")));
+      main.append(box2);
+    } else if (shown?.mode === "edit") {
+      const edit = make("div", "gap-edit"), source = make("select"), notes = make("textarea"), result = make("span", "gap-note");
+      const l1 = make("label", "", "Where was it heard?"), l2 = make("label", "", "Notes");
+      source.id = `gapSource-${c.id}`; notes.id = `gapNotes-${c.id}`;
+      l1.htmlFor = source.id; l2.htmlFor = notes.id;
+      options(source);
+      source.value = c.source || "";
+      notes.maxLength = 2000;
+      notes.value = c.notes || "";
+      const save = make("button", "gap-btn", "Save notes"), line = make("div", "gap-actions");
+      save.type = "button";
+      save.addEventListener("click", async () => {
+        if (await saveNotes(c.id, source.value, notes.value, result)) { open.delete(c.id); refresh(true); }
+      });
+      line.append(save, result);
+      edit.append(l1, source, l2, notes, line);
+      main.append(edit);
+    }
+    el.append(box, main);
+    return el;
+  }
+
+  function draw(data, force) {
+    button.hidden = !data.visible;
+    if (!pending) button.disabled = !data.ready;
+    if (!data.visible) say(note, "");
+    else if (!data.ready) say(note, data.message);
+    else if (Date.now() > noteUntil) {
+      const minutes = Math.floor((data.history_seconds || 0) / 60);
+      say(note, `${minutes < 1 ? "Under a minute" : minutes === 1 ? "The last minute" : `The last ${minutes} minutes`} on record${data.encoders === "reporting" ? "" : `; encoders: ${data.encoders}`}`);
+    }
+    if (current) drawPanel(data.captures.find(c => c.id === current.id) || current);
+    byId("gapHistory").hidden = !data.visible && !data.captures.length;
+    const text = JSON.stringify(data.captures);
+    // An open editor is never redrawn by a poll: it would lose what is being typed.
+    if (text === lastDrawn && !force || !force && [...open.values()].some(o => o.mode === "edit")) return;
+    lastDrawn = text;
+    [...selected].forEach(id => data.captures.some(c => c.id === id) || selected.delete(id));
+    byId("gapRows").replaceChildren(...data.captures.map(row));
+    byId("gapEmpty").hidden = data.captures.length > 0;
+    byId("gapDeleteSelected").disabled = !selected.size;
+  }
+
+  async function refresh(force) {
+    clearTimeout(timer);
+    let busy = false;
+    try {
+      const data = await call("");
+      busy = data.captures.some(c => c.state === "collecting");
+      draw(data, force);
+    } catch (e) {
+      if (!button.hidden) { button.disabled = true; say(note, e.message, true); lastDrawn = ""; }
+    }
+    clearTimeout(timer);
+    timer = setTimeout(refresh, busy ? 5000 : 15000);
+  }
+  options(byId("gapPanelSource"));
+  refresh();
+})();
+</script>

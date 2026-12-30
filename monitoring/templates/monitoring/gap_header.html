@@ -1,0 +1,54 @@
+{# Capture Audio Gap, beside the release line. Shown only while diagnostics are switched on and the account may use it. #}
+<style>
+  .mon-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem 0.9rem; margin-bottom: 0.6rem; }
+  .mon-head .mon-release-line { margin-bottom: 0; }
+  .gap-capture-btn {
+    background: #f59e0b; color: #1a1204; border: 1px solid #f59e0b; border-radius: 6px; padding: 0.4rem 0.85rem;
+    font: inherit; font-size: 0.82rem; font-weight: 700; cursor: pointer; min-height: 2.1rem;
+  }
+  .gap-capture-btn:hover { background: #fbbf24; border-color: #fbbf24; }
+  .gap-capture-btn:focus-visible { outline: 2px solid var(--text-main); outline-offset: 2px; }
+  .gap-capture-btn:disabled { background: transparent; color: var(--text-muted); border-color: var(--border-subtle); cursor: not-allowed; }
+  .gap-note { font-size: 0.75rem; color: var(--text-muted); }
+  .gap-note.bad { color: var(--danger); }
+  .gap-panel { border-left: 3px solid #f59e0b; margin-bottom: 0.95rem; max-width: 46rem; }
+  .gap-panel label, .gap-edit label { display: block; font-size: 0.75rem; color: var(--text-muted); margin: 0.45rem 0 0.2rem; }
+  .gap-panel select, .gap-panel textarea, .gap-edit select, .gap-edit textarea {
+    width: 100%; background: var(--bg-darker); color: var(--text-main); border: 1px solid var(--border-subtle); border-radius: 6px;
+    padding: 0.4rem 0.5rem; font: inherit; font-size: 0.85rem;
+  }
+  .gap-panel textarea, .gap-edit textarea { min-height: 3.6rem; resize: vertical; }
+  .gap-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.55rem; align-items: center; }
+  .gap-btn {
+    background: transparent; color: var(--text-main); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 0.3rem 0.65rem;
+    font: inherit; font-size: 0.75rem; cursor: pointer; text-decoration: none; display: inline-block;
+  }
+  .gap-btn:hover { border-color: var(--text-main); }
+  .gap-btn.danger:hover { border-color: var(--danger); color: var(--danger); }
+  .gap-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .gap-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.2rem 0.6rem; margin-bottom: 0.45rem; }
+  .gap-row > input { margin-top: 0.25rem; align-self: start; }
+  .gap-row-top { display: flex; flex-wrap: wrap; gap: 0.2rem 0.75rem; align-items: baseline; font-size: 0.85rem; }
+  .gap-row-top strong { font-variant-numeric: tabular-nums; }
+  .gap-row-text { font-size: 0.78rem; color: var(--text-muted); overflow-wrap: anywhere; white-space: pre-line; }
+  .gap-details pre { max-height: 22rem; overflow: auto; font-size: 0.7rem; background: var(--bg-darker); padding: 0.6rem; border-radius: 6px; margin-top: 0.4rem; }
+  @media (max-width: 560px) { .gap-capture-btn { width: 100%; min-height: 2.75rem; font-size: 0.95rem; } }
+</style>
+<div class="mon-head">
+  <div id="monRelease" class="mon-release-line"></div>
+  <button type="button" id="gapCapture" class="gap-capture-btn" aria-describedby="gapCaptureNote" hidden>Capture Audio Gap</button>
+  <span id="gapCaptureNote" class="gap-note" role="status" aria-live="polite"></span>
+</div>
+<section id="gapPanel" class="mon-card gap-panel" aria-labelledby="gapPanelTitle" hidden>
+  <div class="mon-card-name" id="gapPanelTitle"></div>
+  <div class="mon-card-detail" id="gapPanelState" role="status"></div>
+  <label for="gapPanelSource">Where did you hear it? (optional)</label>
+  <select id="gapPanelSource"></select>
+  <label for="gapPanelNotes">Notes (optional)</label>
+  <textarea id="gapPanelNotes" maxlength="2000" placeholder="What you heard, and how long before you pressed the button"></textarea>
+  <div class="gap-actions">
+    <button type="button" class="gap-btn" id="gapPanelSave">Save notes</button>
+    <button type="button" class="gap-btn" id="gapPanelClose">Close</button>
+    <span class="gap-note" id="gapPanelNote" role="status"></span>
+  </div>
+</section>
