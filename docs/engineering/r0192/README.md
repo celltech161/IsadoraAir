@@ -69,8 +69,26 @@ visible. A completed split keeps its links on the editor too, for someone who le
   gets its `main` at the archive's release. An existing `main` elsewhere is never moved: the restore ends before it changes anything. At the end the
   branch, commit and tracked files are looked at; if the Update Center could not work with them the result is `INCOMPLETE`.
 
+**Corrected after the targeted review of `be39a591`,** reproduced first, with invented data. There, a private folder without its list, with a unit too many
+or of another archive was installed and called complete; so was an empty folder, or none:
+
+- **The private part belongs to its archive.** The backup seals it with a list of all its files and their checksums, and records that list's own checksum in
+  the archive's plain part. A restore compares the whole folder with it before it uses any of it. Without the list, or with a file missing, damaged, added,
+  a link, a pipe or an unsafe name, or with the private part of another archive, nothing of it is used and the result is `INCOMPLETE`, status 4.
+- **Still encrypted is not done.** Until the private part has been decrypted the command ends with `PRIVATE PART PENDING`, status 6, without PASS. An empty
+  folder counts as not decrypted.
+- **Again afterwards.** A finished restore is recorded, so `~/station-private` can be deleted and a later run is still complete, also when the station has gone
+  on with its files. If one of the restored files is gone or empty, the private part is asked for again.
+- **A private unit that is there already and differs** is left alone and named as a `TO DO`, because an earlier stage may have installed it. A companion's
+  file that differs is still a conflict and `INCOMPLETE`.
+- **Archives made before script 3.5.0** have no private part. They take a path of their own: nothing is asked for, and a private folder that happens to be
+  there is not used.
+
 A unit that only root can read is not in the restored machine's next backup, which runs without root; the backup names it. The restore document says how to
 let the backup's account read it.
+
+The older plain copies in `etc-live/` are not covered by this policy: the web server's configuration and the units of the five core services and StereoTool are
+stored there as they are, if the backup's account can read them. A login must not be written into those units themselves; a drop-in goes through the policy.
 
 What this policy cannot do: a secret that is used as a name (of a file, a user) looks like any other name; so does a lower-case word without digits, as an argument of a command, or a plain number. Inline shell, unknown variables, unknown values of
 known variables, values of one-letter options and arguments that mix letters and digits are always sealed.
@@ -185,6 +203,20 @@ Restore tools: `870323cd`, before the one-command restore was added; that one is
 - Unpacking and restoring private files that was cut off is covered by the tests of the helpers, not by a power cut on a machine. The rehearsals with power
   cuts and with an older archive were not repeated.
 
+**Repeated after the correction of the private part**, on the corrected code (`91fbd210`), again with one archive and nothing else:
+
+| Rehearsal | Machine | Checks |
+|---|---|---|
+| A station with invented logins in its companions and units makes the archive | Ubuntu with the packages | 26 of 26 |
+| Recovery, the private part, two backups, an update, `finish_recovery.sh` again | bare Ubuntu | 52 of 52 |
+
+- The first run ended with `PRIVATE PART PENDING`, status 6, and no private file in place. After decryption, a missing list and a unit too many each gave
+  `INCOMPLETE` with nothing used, and an empty folder stayed pending. With the right contents the same command ended with PASS; the private files were
+  readable by their owner only, and the result stayed complete after the decrypted folder was deleted.
+- The machine's next backup named the private unit and its drop-in as unreadable. After the documented remedy a second archive passed its independent
+  verification, held both in its encrypted part, and no invented login anywhere in plain. Its private part was refused for the first archive.
+- An update installed in between, and `finish_recovery.sh` after it overwrote nothing.
+
 Limits of the rehearsals:
 
 - The machines are emulated, without sound hardware; the engine did not run.
@@ -195,13 +227,13 @@ Limits of the rehearsals:
 
 ## Tests
 
-Guarded test runner. What the last corrections touch was repeated on `f2e141ac`; `78a7206f` after it changes one test only. The others are from `ca779562`.
+Guarded test runner. What the last corrections touch was repeated on `91fbd210`; `682cf1c7` after it changes one test only. The others are from `ca779562`.
 
 | Group | Commit | Tests | Result |
 |---|---|---|---|
-| Restore, backup, recovery payload, runtime | `f2e141ac` | 1377 | 2 failures, listed below; 1 error, a test that expected the old folder; 7 skipped |
-| The module of that test, corrected | `78a7206f` | 94 | pass |
-| Update Center modules that mention the changed files | `f2e141ac` | 188 | pass, 2 skipped |
+| Restore, backup, recovery payload, runtime | `91fbd210` | 1390 | 2 failures, listed below; 1 failure, a test that expected the old text of a call; 7 skipped |
+| The module of that test, corrected | `682cf1c7` | 94 | pass |
+| Update Center modules that mention the changed files | `91fbd210` | 188 | pass, 2 skipped |
 | Update Center, protected updater, release contracts | `ca779562` | 1676 | pass, 2 skipped |
 | Track splitting, upload history, hidden tracks, media integrity | `ca779562` | 360 | pass |
 | Browser: split, uploads, hidden tracks, remediation, Update Center | `ca779562` | 31 | pass |
