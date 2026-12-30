@@ -218,6 +218,179 @@ class StoreTests(CaptureCase):
         self.assertEqual(list(self.captures.glob(".[nd]*")), [])
 
 
+MB = 1024 * 1024
+
+
+class StorageLimitTests(CaptureCase):
+    """Room is established before a capture exists, and nothing is counted as freed that is still there."""
+
+    def ids(self):
+        return {capture["id"] for capture in gap_captures.listing()}
+
+    def used(self):
+        return sum(path.stat().st_size for path in self.captures.rglob("*") if path.is_file())
+
+    make = StoreTests.make
+
+    def refused(self, text):
+        before = self.ids()
+        with self.assertRaisesRegex(gap_captures.CaptureRefused, text):
+            gap_captures.start()
+        self.assertEqual(self.ids(), before)
+        self.assertEqual(list(self.captures.glob(".new-*")), [])
+
+    def test_room_is_made_before_the_capture_exists(self):
+        self.settings(audio_gap_capture_storage_mb=100)
+        old = [self.make(i, size=30 * MB) for i in (1, 2, 3)]
+        seen = []
+        real = gap_captures.copy_history
+        with mock.patch.object(gap_captures, "copy_history", side_effect=lambda *a, **k: (seen.append(self.ids()), real(*a, **k))[1]):
+            new = gap_captures.start()[0]["id"]
+        self.assertEqual(seen, [set(old[1:])])
+        self.assertEqual(self.ids(), {*old[1:], new})
+
+    def test_captures_in_use_cannot_be_evicted_so_the_new_one_is_refused(self):
+        self.settings(audio_gap_capture_storage_mb=100)
+        used, idle = self.make(1, size=85 * MB), self.make(2, "automatic", size=1 * MB)
+        with gap_captures._flock(self.captures / used / ".busy", fcntl.LOCK_SH):       # a download
+            self.refused("storage for captures is full")
+        self.assertIn(idle, self.ids())                                                # nothing given up for nothing
+        self.assertTrue(gap_captures.start()[1])
+
+    def test_a_running_capture_counts_with_its_whole_allotment(self):
+        self.settings(audio_gap_capture_storage_mb=100)
+        now = time.time()
+        for i in range(4):
+            capture = self.make(now - 1, state="collecting", capture_id=f"20260101-00000{i}-0000000{i}")
+            gap_captures.update(self.captures / capture, lambda value: value.update(collect_until=now - 0.5, allotted_bytes=24 * MB))
+        self.refused("storage for captures is full")
+
+    def test_running_captures_also_reserve_disk_space(self):
+        now = time.time()
+        capture = self.make(now, state="collecting", capture_id="20260101-000000-00000001")
+        gap_captures.update(self.captures / capture, lambda value: value.update(collect_until=now - 0.5, allotted_bytes=50 * MB))
+        with mock.patch.object(gap_captures, "MIN_FREE_BYTES", 2048 * MB), \
+                mock.patch.object(gap_captures.shutil, "disk_usage", return_value=mock.Mock(free=2100 * MB)) as disk:
+            self.refused("disk is almost full")
+            disk.return_value.free = 2200 * MB
+            self.assertTrue(gap_captures.start()[1])
+
+    def test_a_failed_deletion_frees_nothing(self):
+        self.settings(audio_gap_capture_storage_mb=100)
+        old = [self.make(i, size=45 * MB) for i in (1, 2)]
+        with mock.patch.object(gap_captures.shutil, "rmtree"):
+            with self.assertRaisesRegex(gap_captures.CaptureRefused, "storage for captures is full"):
+                gap_captures.start()
+        self.assertGreater(self.used(), 80 * MB)
+        self.assertGreater(gap_captures.stored_bytes(), 80 * MB)                       # still told, though in no list
+        self.assertTrue(gap_captures.start()[1])                                       # deletion works again
+        self.assertEqual(list(self.captures.glob(".deleting-*")), [])
+        self.assertFalse(self.ids() & set(old))
+
+    def test_a_deletion_that_is_not_permitted_leaves_the_limit_in_force(self):
+        self.settings(audio_gap_capture_storage_mb=100)
+        self.make(1, size=90 * MB)
+        with mock.patch.object(gap_captures.os, "rename", side_effect=PermissionError(1, "not permitted")):
+            self.refused("storage for captures is full")
+
+    def test_unreadable_folders_count_and_go_first(self):
+        self.settings(audio_gap_capture_storage_mb=100)
+        good, broken = self.make(1, "automatic", size=20 * MB), self.make(2, size=70 * MB)
+        (self.captures / broken / "capture.json").write_text("{")
+        self.assertTrue(gap_captures.start()[1])
+        self.assertIn(good, self.ids())
+        self.assertFalse((self.captures / broken).exists())
+
+    def test_no_capture_when_the_store_cannot_be_measured(self):
+        self.make(1)
+        with mock.patch.object(gap_captures.os, "lstat", side_effect=PermissionError(13, "Permission denied")):
+            self.refused("Permission denied")
+            self.assertIsNone(gap_captures.stored_bytes())
+
+    def test_the_hundredth_and_the_next(self):
+        self.settings(audio_gap_capture_storage_mb=10000)
+        old = [self.make(i, "automatic" if i == 50 else "manual", size=10) for i in range(1, 101)]
+        new = gap_captures.start()[0]["id"]
+        self.assertEqual(self.ids(), {*old, new} - {old[49]})
+        self.assertEqual(len(self.ids()), 100)
+        locks = [gap_captures._flock(self.captures / capture / ".busy", fcntl.LOCK_SH) for capture in self.ids()]
+        for lock in locks:
+            self.enterContext(lock)
+        gap_captures.update(self.captures / new, lambda value: value.update(state="complete"))
+        self.refused("storage for captures is full")
+
+    def test_nothing_touches_a_capture_between_admission_and_its_collector(self):
+        capture = gap_captures.start()[0]["id"]
+        self.assertEqual(gap_captures.delete([capture]), ([], [capture]))
+        with self.assertRaises(BlockingIOError):
+            gap_captures.package(capture)
+        with mock.patch.object(gap_captures, "_storage_limit", return_value=1):
+            gap_captures.prune()
+        self.assertEqual(self.collect(capture)["state"], "complete")
+
+    def test_a_passing_check_of_the_lock_does_not_cost_the_collector(self):
+        capture = gap_captures.start()[0]["id"]
+        lock = gap_captures._flock(self.captures / capture / ".busy", fcntl.LOCK_SH)
+        lock.__enter__()
+        timer = threading.Timer(0.3, lambda: lock.__exit__(None, None, None))
+        timer.start()
+        self.addCleanup(timer.join)
+        with gap_captures.collector_lock(capture):
+            pass
+
+    def test_collection_stays_within_its_allotment_and_says_what_is_missing(self):
+        capture = gap_captures.start()[0]["id"]
+        folder = self.captures / capture
+        gap_captures.update(folder, lambda value: value.update(allotted_bytes=gap_captures._size(folder) + 40000))
+        with mock.patch.object(collect_audio_gap.Command, "host", return_value="a line\n" * 400000):
+            value = self.collect(capture)
+        self.assertEqual(value["state"], "partial")
+        self.assertIn({"item": "host.txt", "reason": "RuntimeError: no storage left for it"}, value["unavailable"])
+        self.assertFalse((folder / "host.txt").exists())
+        self.assertTrue(audio_gap_history.read_records(folder / "history"))
+        self.assertIn("state-at-press/engine.json", value["files"])
+
+    def test_a_disk_that_fills_up_during_collection_leaves_a_partial_capture(self):
+        capture = gap_captures.start()[0]["id"]
+        with mock.patch.object(gap_captures.shutil, "disk_usage", return_value=mock.Mock(free=-1)):
+            value = self.collect(capture)
+        self.assertEqual(value["state"], "partial")
+        self.assertIn("history-after", {item["item"] for item in value["unavailable"]})
+        self.assertTrue(audio_gap_history.read_records(self.captures / capture / "history"))
+
+    def test_half_a_file_is_not_kept(self):
+        capture = gap_captures.start()[0]["id"]
+        real = Path.write_bytes
+
+        def full(path, data):
+            if path.name == "host.txt":
+                real(path, data[:3])
+                raise OSError(28, "No space left on device")
+            return real(path, data)
+        with mock.patch.object(Path, "write_bytes", full):
+            value = self.collect(capture)
+        self.assertEqual(value["state"], "partial")
+        self.assertFalse((self.captures / capture / "host.txt").exists())
+
+    def test_an_interrupted_capture_is_shown_as_partial_even_when_the_disk_is_full(self):
+        capture = gap_captures.start()[0]
+        with mock.patch.object(gap_captures, "_write_json", side_effect=OSError(28, "No space left on device")):
+            value = gap_captures.load(capture["id"], capture["collect_until"] + gap_captures.OVERDUE_S + 1)
+        self.assertEqual(value["state"], "partial")
+
+    def test_a_download_needs_room_too(self):
+        capture = self.make(1)
+        with mock.patch.object(gap_captures.shutil, "disk_usage", return_value=mock.Mock(free=-1)), \
+                self.assertRaisesRegex(gap_captures.CaptureRefused, "too full"):
+            gap_captures.package(capture)
+
+    def test_old_encoder_instrumentation_and_missing_telemetry_are_told_apart(self):
+        self.assertIn("restart the encoders", gap_captures.encoder_state())            # a record without the new mark
+        gap_captures.POST_AUDIO_PATH.write_text('{"frame_count": 9, "probe": 2}')
+        self.assertEqual(gap_captures.encoder_state(), "reporting")
+        self.assertIn("says nothing about the streams", gap_captures.encoder_state(time.time() + 60))
+
+
 class CollectorTests(CaptureCase):
     def test_a_complete_package(self):
         capture, _ = gap_captures.start()
@@ -274,6 +447,12 @@ class CollectorTests(CaptureCase):
             self.assertNotIn(gone, text)
         for kept in ("127.0.0.1", "12:34:56.789", "delay=1.2.3", "Track 32719"):
             self.assertIn(kept, text)
+
+    def test_one_very_long_word_does_not_keep_the_collector_busy(self):
+        started = time.process_time()
+        for word in ("x", "a.", "1", "ab:", "://x"):
+            collect_audio_gap.clean(word * (collect_audio_gap.TEXT_MAX // len(word)), [])
+        self.assertLess(time.process_time() - started, 60)
 
     def test_automatic_capture_obeys_the_switch(self):
         with mock.patch.object(collect_audio_gap.time, "sleep"), mock.patch.object(collect_audio_gap.os, "nice"), \
@@ -397,6 +576,7 @@ class ViewTests(CaptureCase):
         from library.models import PlayEvent, Track
         from monitoring.models import SystemEvent
         capture_id = gap_captures.start()[0]["id"]
+        self.collect(capture_id)
         before = (Track.objects.count(), PlayEvent.objects.count())
         self.post("gap-delete", {"ids": [capture_id]})
         self.assertEqual((Track.objects.count(), PlayEvent.objects.count()), before)

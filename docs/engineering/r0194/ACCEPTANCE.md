@@ -1,10 +1,10 @@
 # r0194: proposed station acceptance
 
-After the update (web and engine restart; choose a quiet moment):
+After the update (web, engine and encoder restart: the program and the streams each stop for some seconds; choose a quiet moment):
 
 1. Monitoring shows **Capture Audio Gap** beside the release, if diagnostics are on. After 20 minutes the text beside it
-   says 20 minutes. If it says that the encoders are not reporting, they were not restarted since diagnostics were
-   switched on.
+   says 20 minutes. "Encoders: no telemetry" means that they were not restarted since diagnostics were switched
+   on; it says nothing about the streams.
 2. The history is in RAM and bounded:
 
    ```bash
@@ -13,6 +13,9 @@ After the update (web and engine restart; choose a quiet moment):
 
 3. Press the button once, from a phone if possible. The capture is listed at once, and complete after about a minute.
    Add a note, download it, open `summary.txt`, delete it.
+   **Then the streams, with diagnostics on and the encoders started since:** listen to the HD and to the SD stream for ten
+   minutes each, in continuous music, and to FM for comparison. Any repeated skipping: switch diagnostics off, restart the
+   encoders, report it. Press the button once while listening to a stream; it must not be audible.
 4. Listen to an hour with short announcements, jingles and hour change, or compare an Aircheck: transitions are those of
    r0193.
 5. Look at the silences that hour:

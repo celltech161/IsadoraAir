@@ -59,7 +59,7 @@ def status(request):
         "visible": state != "hidden", "ready": state == "ready", "message": message,
         "history_seconds": history["history_s"] if history and state == "ready" else None,
         "encoders": gap_captures.encoder_state() if state == "ready" else None, "collect_seconds": gap_captures.AFTER_S,
-        "captures": captures, "storage_bytes": sum(capture["bytes"] or 0 for capture in captures),
+        "captures": captures, "storage_bytes": gap_captures.stored_bytes(),
     })
 
 
@@ -106,6 +106,8 @@ def download(request, capture_id):
         content = gap_captures.package(capture_id)
     except BlockingIOError:
         return JsonResponse({"error": "This capture is still collecting. Try again in a minute."}, status=409)
+    except gap_captures.CaptureRefused as exc:
+        return JsonResponse({"error": str(exc)}, status=409)
     return FileResponse(content, as_attachment=True, filename=f"audio-gap-{capture_id}.zip", content_type="application/zip",
                         headers={"Cache-Control": "no-store"})
 

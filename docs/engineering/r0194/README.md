@@ -12,8 +12,21 @@ Based on r0193. Playout is unchanged; everything new in the engine exists only w
 | Settings | four fields on Audio Pipeline (`hardware/0014`, additive) |
 | Unavailable page, backup Git reads (own commit) | `isadoraair/web_release.py`, `isadoraair/backup_assurance.py` |
 
-Read: [AUDIT](AUDIT.md), [BENCHMARKS](BENCHMARKS.md), [UNAVAILABLE_PAGE](UNAVAILABLE_PAGE.md), [ACCEPTANCE](ACCEPTANCE.md), and for
+Read: [AUDIT](AUDIT.md), [BENCHMARKS](BENCHMARKS.md), [UNAVAILABLE_PAGE](UNAVAILABLE_PAGE.md), [ACCEPTANCE](ACCEPTANCE.md), and [ENCODER_CONTINUITY](ENCODER_CONTINUITY.md), and for
 operators [audio-gap-diagnostics.md](../../audio-gap-diagnostics.md).
+
+## Corrections after the first review
+
+- **Streams skipped with diagnostics on.** Cause: `source.time()` in the encoder's diagnostic writer, in r0193 and earlier.
+  Reproduced, corrected, measured: [ENCODER_CONTINUITY](ENCODER_CONTINUITY.md). A last-known-good script saved with the fault
+  is launched with that one query neutralized. The encoder configuration format is 9.
+- **Storage for captures.** Room is established before a capture exists, for its whole allotment, counting leftovers, failed
+  deletions, unreadable folders and running captures; otherwise it is refused and nothing is deleted. The collector stops at its
+  allotment or at the disk's minimum and says what is missing. A capture that is collecting cannot be deleted or packaged,
+  also before its collector has started. The filter for mail addresses is bounded: one very long word could keep a collector
+  busy for hours.
+- **Restarts:** web, engine **and encoders**. The encoder restart ends the faulty instrumentation wherever it still runs; the
+  streams drop for some seconds.
 
 ## Decisions to review
 

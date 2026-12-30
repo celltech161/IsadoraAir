@@ -76,9 +76,11 @@ A, B, C, and D are read through procfs only.
   this is boundary evidence.
 - **Arrival jitter**: wall-clock callback or sampler lateness. It is scheduler
   context only and is not, by itself, evidence of an audible artifact.
-- **Liquidsoap `source.time()`**: progression of the source's assigned media
-  clock, sampled independently of normal `source.on_frame` batching. It is
-  useful clock context, not a PCM checksum.
+- **Encoder `source_time`**: the audio the encoder process has read, counted in
+  frames by its own audio thread. It advances in blocks of up to about a
+  second. Until r0193 it came from Liquidsoap's `source.time()`; see
+  *Encoder instrumentation* below. It is advisory: it says that audio arrived,
+  not that the streams carried it.
 
 ### D / dsnoop limitation
 
@@ -136,10 +138,30 @@ StereoTool does not require a restart. The other settings on that page:
 
 When disabled at startup, the Engine creates no diagnostic daemon thread, no
 200 Hz procfs sampler, no 20 Hz JSON writer, and no diagnostic pad probe.
-Generated Liquidsoap omits the diagnostic callback, `source.time()` sampling,
-and recurrent diagnostic writer. The renderer state is included in the LKG
+Generated Liquidsoap omits the diagnostic callback and the recurrent diagnostic
+writer. The renderer state is included in the LKG
 fingerprint. Thus disabled mode retains only passive imported code and has
 effectively zero active diagnostic CPU, I/O, polling, timer, or thread cost.
+
+### Encoder instrumentation
+
+Through r0193, diagnostics made the HD and SD streams skip like a scratched
+record, while FM was clean. The diagnostic writer asked `source.time()` twenty
+times a second. In Liquidsoap 2.4.0 that method, outside the audio thread, does
+not just read a clock: it fetches the next piece of audio, which the encoders
+then miss. Since r0194 the writer reads stored values only, four times a
+second, and drops a sample when it is late.
+
+- A running encoder process keeps the script it was started with. If
+  diagnostics were on under r0193 or earlier, the skips end with the first
+  encoder restart under r0194, or with diagnostics off and an encoder restart.
+- Beside the button the page says what the encoders report. **No telemetry**
+  means only that: it starts with an encoder restart, and the streams may be
+  perfectly well without it. **Old instrumentation** asks for a restart.
+- For whoever changes the script: nothing that runs beside the audio thread may
+  call a source method that can produce audio (`time`, `get_frame` and the
+  like). `encoders/tests/test_encoder_manager.py` holds the reviewed list, and
+  `docs/engineering/r0194/ENCODER_CONTINUITY.md` the way to measure it.
 
 ## When you hear a gap: Capture Audio Gap
 
@@ -171,9 +193,13 @@ network and mail addresses are removed from the texts, and it contains no audio,
 but it does name titles, services and times: treat it as internal.
 
 **Limits.** All captures together use at most the storage set above, and there
-are at most 100. Beyond that the oldest are deleted, automatic ones first. No
-capture starts when the disk would keep less than 2 GB free. A capture that is
-collecting or being downloaded is never deleted. Nightly backups do not
+are at most 100. Room is made before a capture is accepted, for all it may ever
+take (the history as it is, plus 24 MB): the oldest are deleted, automatic ones
+first. If that is not enough, nothing is deleted and the button says why it was
+refused. The same holds when the disk would keep less than 2 GB free. What a
+failed deletion leaves behind still counts and is tried again. A capture that is
+collecting or being downloaded is never deleted; one that runs out of room
+keeps what it has and becomes **partly complete**. Nightly backups do not
 include captures.
 
 On the command line, for the running history or an unpacked download:

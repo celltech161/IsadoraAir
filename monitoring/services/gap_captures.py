@@ -6,9 +6,14 @@ the press. Nothing here runs in the engine. docs/audio-gap-diagnostics.md descri
 
 Two locks, both flock, so the end of a process always frees them:
   .admission      one capture starts, or old ones are pruned, at a time
-  <id>/.busy      exclusive while the collector works, shared while a package is downloaded; pruning skips a busy capture
+  <id>/.busy      exclusive while the collector works, shared while a package is built; pruning skips a busy capture
+
+A capture is admitted only when its whole allotment (the history as it is, plus COLLECT_BYTES) fits below the storage limit
+and leaves the disk its minimum. While its state is "collecting" it is neither deleted nor packaged, whether its collector
+has taken the lock yet or not; one that never reports back becomes "partial" (load).
 """
 import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -36,7 +41,8 @@ AFTER_S = 45                    # history collected after the press
 AFTER_MAX_S = 150               # and at most this long when the button is pressed again meanwhile
 OVERDUE_S = 90                  # a collector that is gone this long after its end did not finish
 MAX_CAPTURES = 100
-RESERVE_BYTES = 40 * 1024 * 1024            # room one capture may need; checked before it starts
+COLLECT_BYTES = 24 * 1024 * 1024            # what the collector may add to the copied history
+LOCK_WAIT_S = 10
 MIN_FREE_BYTES = 2 * 1024 * 1024 * 1024     # and the disk keeps at least this much
 NOTES_MAX = 2000
 SOURCES = {"fm": "FM", "hd": "HD stream", "sd": "SD stream", "studio": "Studio monitor", "other": "Other or unspecified"}
@@ -89,12 +95,17 @@ def availability(now=None):
 
 
 def encoder_state(now=None):
-    """Whether the encoder side reports too: it needs its own restart after diagnostics are switched on."""
+    """Whether the encoder side reports too: "reporting", or a sentence. Neither says how the streams sound."""
     try:
         age = (time.time() if now is None else now) - POST_AUDIO_PATH.stat().st_mtime
-    except OSError:
-        return "not reporting (encoders restarted since diagnostics were switched on?)"
-    return "reporting" if age < 10 else "stopped reporting"
+        outdated = not json.loads(POST_AUDIO_PATH.read_text(encoding="utf-8")).get("probe")
+    except (OSError, ValueError, AttributeError):
+        age, outdated = None, False
+    if age is None or age >= 10:
+        return "no telemetry (it starts with an encoder restart); this says nothing about the streams"
+    if outdated:
+        return "old instrumentation that can make the streams skip: restart the encoders"
+    return "reporting"
 
 
 def _folder(capture_id):
@@ -106,13 +117,19 @@ def _folder(capture_id):
     return folder
 
 
-def _size(folder):
+def _size(folder, strict=False):
+    """Bytes on disk. strict: OSError when a part cannot be read, instead of a sum that is too small."""
+    def unreadable(exc):
+        if strict and not isinstance(exc, FileNotFoundError):
+            raise exc
     total = 0
-    for path in folder.rglob("*"):
-        try:
-            total += path.lstat().st_size
-        except OSError:
-            pass
+    for parent, _folders, names in os.walk(folder, onerror=unreadable):
+        for name in names:
+            try:
+                status = os.lstat(os.path.join(parent, name))
+                total += max(status.st_size, status.st_blocks * 512)
+            except OSError as exc:
+                unreadable(exc)
     return total
 
 
@@ -145,7 +162,10 @@ def load(capture_id, now=None):
             if current["state"] == ACTIVE:
                 current.update(state=PARTIAL, finished_at=now)
                 current["unavailable"].append({"item": "later evidence", "reason": "collection was interrupted (web or engine restart?)"})
-        value = update(folder, interrupted)
+        try:
+            value = update(folder, interrupted)
+        except OSError:                 # a full disk: say it all the same, and write it another time
+            interrupted(value)
     return {**value, "bytes": _size(folder)}
 
 
@@ -163,7 +183,11 @@ def _storage_limit():
 
 
 def _remove(folder):
-    """False when a collector or a download uses it. Renamed first: a half-deleted capture never shows in the list."""
+    """False when it is still collecting or a download uses it. Renamed first: a half-deleted capture never shows in the
+    list; what could not be deleted stays as .deleting-*, counts as occupied and is tried again."""
+    with contextlib.suppress(FileNotFoundError, KeyError):
+        if load(folder.name)["state"] == ACTIVE:        # it never becomes active again, so asking before the lock is enough
+            return False
     try:
         with _flock(folder / ".busy", fcntl.LOCK_EX | fcntl.LOCK_NB):
             doomed = folder.with_name(f".deleting-{folder.name}")
@@ -174,27 +198,74 @@ def _remove(folder):
         return False
 
 
-def _prune_locked(reserve=0):
-    """Oldest first, automatic captures nobody pressed the button for before the operator's own."""
-    for left in CAPTURES_DIR.glob(".deleting-*"):
-        shutil.rmtree(left, ignore_errors=True)
-    for left in CAPTURES_DIR.glob(".new-*"):
-        shutil.rmtree(left, ignore_errors=True)
-    captures = listing()
-    total, count, limit = sum(c["bytes"] for c in captures), len(captures), _storage_limit()
-    operators = lambda c: c["kind"] == "manual" or bool(c["presses"][1:])  # noqa: E731
-    for capture in sorted(captures, key=lambda c: (operators(c), c["requested_at"])):
-        if total + reserve <= limit and count <= MAX_CAPTURES:
-            return True
-        if capture["state"] != ACTIVE and _remove(CAPTURES_DIR / capture["id"]):
-            total, count = total - capture["bytes"], count - 1
-    return total + reserve <= limit and count <= MAX_CAPTURES
+def _operators(capture):
+    return capture["kind"] == "manual" or bool(capture["presses"][1:])
+
+
+def _measure():
+    """Every folder in the store, also leftovers and unreadable ones: (path, capture or None, bytes on disk, bytes that count).
+
+    A capture that is still collecting counts with everything it was allotted. Raises OSError when that cannot be told."""
+    entries = []
+    for path in sorted(CAPTURES_DIR.iterdir()):
+        if path.is_symlink() or not path.is_dir():
+            continue
+        try:
+            capture = load(path.name)
+        except (FileNotFoundError, KeyError):
+            capture = None
+        size = _size(path, strict=True)
+        active = capture is not None and capture["state"] == ACTIVE
+        entries.append((path, capture, size, max(size, capture.get("allotted_bytes") or COLLECT_BYTES) if active else size))
+    return entries
+
+
+def _make_room(need=0, slots=0):
+    """Whether `need` bytes and `slots` captures fit below the limits, after deleting old captures if necessary.
+
+    What cannot be read goes first, then automatic captures nobody pressed the button for, then the operator's own, oldest
+    first. A new capture that would not fit even so costs no old one. Only what is really gone counts as freed."""
+    for pattern in (".deleting-*", ".new-*"):       # the admission lock is held: nobody is working on these
+        for left in CAPTURES_DIR.glob(pattern):
+            shutil.rmtree(left, ignore_errors=True)
+    entries, limit = _measure(), _storage_limit()
+    total, count = sum(entry[3] for entry in entries), len(entries)
+    fits = lambda: total + need <= limit and count + slots <= MAX_CAPTURES  # noqa: E731
+    if fits():
+        return True
+    old = [entry for entry in entries if not entry[0].name.startswith(".") and (entry[1] is None or entry[1]["state"] != ACTIVE)
+           and not _busy(entry[0])]
+    old.sort(key=lambda entry: (0, 0) if entry[1] is None else (1 + _operators(entry[1]), entry[1]["requested_at"]))
+    if slots and (total + need - sum(entry[2] for entry in old) > limit or count + slots - len(old) > MAX_CAPTURES):
+        return False
+    for path, _capture, size, _counted in old:
+        if fits():
+            break
+        if _remove(path):
+            left = path.with_name(f".deleting-{path.name}")
+            remains = left.exists()
+            total, count = total - size + (_size(left, strict=True) if remains else 0), count - (not remains)
+    return fits()
+
+
+def _disk_room(need):
+    """Whether the disk keeps its minimum after `need` more bytes and all that running captures may still write."""
+    pending = sum(counted - size for _path, _capture, size, counted in _measure())
+    return shutil.disk_usage(CAPTURES_DIR).free - pending - need >= MIN_FREE_BYTES
+
+
+def stored_bytes():
+    """All the store occupies, with what a failed deletion left behind; None when it cannot be told."""
+    try:
+        return sum(entry[2] for entry in _measure()) if CAPTURES_DIR.is_dir() else 0
+    except OSError:
+        return None
 
 
 def prune():
     if CAPTURES_DIR.is_dir():
         with _flock(CAPTURES_DIR / ".admission", fcntl.LOCK_EX):
-            _prune_locked()
+            _make_room()
 
 
 def delete(ids):
@@ -209,14 +280,23 @@ def delete(ids):
     return deleted, busy
 
 
-def copy_history(target, since=None):
-    """The RAM history as it is now, gzip as it lies there. Segments that expire meanwhile are simply missing."""
+def copy_history(target, since=None, room=None):
+    """The RAM history as it is now, gzip as it lies there. Segments that expire meanwhile are simply missing.
+
+    `room(bytes)` is asked before each segment; without room it stops with OSError and keeps what it has."""
     target.mkdir(parents=True, exist_ok=True)
     copied = []
     for path in audio_gap_history.segments():
         with contextlib.suppress(FileNotFoundError):
-            if since is None or path.stat().st_mtime >= since:
-                shutil.copyfile(path, target / path.name)
+            status = path.stat()
+            if since is None or status.st_mtime >= since:
+                if room is not None and not room(status.st_size):
+                    raise OSError(errno.ENOSPC, "No room left for this capture")
+                try:
+                    shutil.copyfile(path, target / path.name)
+                except BaseException:
+                    (target / path.name).unlink(missing_ok=True)
+                    raise
                 copied.append(path)
     return copied
 
@@ -240,21 +320,29 @@ def start(*, kind="manual", reason="", at=None, launch=True):
                             value["presses"].append({"at": pressed, "kind": kind})
                         value["collect_until"] = max(value["collect_until"], min(pressed + AFTER_S, value["presses"][0]["at"] + AFTER_MAX_S))
                     return update(CAPTURES_DIR / current["id"], join), False
-            if shutil.disk_usage(CAPTURES_DIR).free < MIN_FREE_BYTES + RESERVE_BYTES:
+            # Room first, for all this capture may ever take; only then does it exist.
+            allotted = COLLECT_BYTES
+            for segment in audio_gap_history.segments():
+                with contextlib.suppress(FileNotFoundError):
+                    allotted += segment.stat().st_size
+            if not _disk_room(allotted):
                 raise CaptureRefused("Not saved: the disk is almost full.")
+            if not _make_room(allotted, slots=1):
+                raise CaptureRefused("Not saved: the storage for captures is full and nothing in it can be deleted now. Delete captures, "
+                                     "or raise their limit under Audio Pipeline.")
             incident = pressed if at is None else float(at)
             local = datetime.fromtimestamp(incident).astimezone(timezone.get_default_timezone())
             capture_id = f"{local:%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:8]}"
             value = {"schema": 1, "id": capture_id, "kind": kind, "reason": reason[:300], "requested_at": incident,
                      "requested_local": local.isoformat(timespec="milliseconds"), "timezone": str(timezone.get_default_timezone()),
                      "presses": [{"at": pressed, "kind": kind}], "source": "", "notes": "", "state": ACTIVE,
-                     "collect_until": pressed + AFTER_S, "finished_at": None, "unavailable": [],
+                     "collect_until": pressed + AFTER_S, "finished_at": None, "unavailable": [], "allotted_bytes": allotted,
                      "history": {"from": status["oldest"], "to": status["updated"], "session": status["session"]}}
             # The evidence first: it is what expires. It appears under its name only when it is complete.
             folder = CAPTURES_DIR / f".new-{capture_id}"
             folder.mkdir()
             try:
-                if not copy_history(folder / "history"):
+                if not copy_history(folder / "history", room=lambda size: _size(folder) + size <= allotted):
                     raise CaptureRefused("Not saved: there is no diagnostic history yet.")
                 value["history"]["saved_ms"] = round((time.time() - pressed) * 1000)
                 _write_json(folder / "capture.json", value)
@@ -262,7 +350,6 @@ def start(*, kind="manual", reason="", at=None, launch=True):
             except BaseException:
                 shutil.rmtree(folder, ignore_errors=True)
                 raise
-            _prune_locked(RESERVE_BYTES)
     except OSError as exc:
         raise CaptureRefused(f"Not saved: {exc.strerror or 'storage error'}.") from exc
     if launch:
@@ -274,7 +361,10 @@ def start(*, kind="manual", reason="", at=None, launch=True):
             def failed(current):
                 current.update(state=PARTIAL, finished_at=time.time())
                 current["unavailable"].append({"item": "later evidence", "reason": f"collection did not start: {exc.strerror}"})
-            value = update(CAPTURES_DIR / capture_id, failed)
+            try:
+                value = update(CAPTURES_DIR / capture_id, failed)
+            except OSError:
+                failed(value)
     return value, True
 
 
@@ -294,14 +384,39 @@ def annotate(capture_id, *, source=None, notes=None):
     return update(folder, change)
 
 
+@contextlib.contextmanager
 def collector_lock(capture_id):
-    return _flock(_folder(capture_id) / ".busy", fcntl.LOCK_EX | fcntl.LOCK_NB)
+    """Waits a little: a check of the same lock by the page or by pruning must not cost a capture its collector."""
+    deadline = time.monotonic() + LOCK_WAIT_S
+    while True:
+        lock = _flock(_folder(capture_id) / ".busy", fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            lock.__enter__()
+            break
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.1)
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
+
+
+def collector_room(folder, allotted, size):
+    """Whether a running capture may write `size` more bytes: within its allotment, and with the disk's minimum kept."""
+    return _size(folder, strict=True) + size <= allotted and shutil.disk_usage(folder).free - size >= MIN_FREE_BYTES
 
 
 def package(capture_id):
     """An open temporary zip of one capture, with its notes as they are now. Built while a shared lock keeps it."""
     folder = _folder(capture_id)
-    output = tempfile.TemporaryFile()
+    value = load(capture_id)
+    if value["state"] == ACTIVE:
+        raise BlockingIOError(errno.EAGAIN, "still collecting")
+    if shutil.disk_usage(CAPTURES_DIR).free - value["bytes"] < MIN_FREE_BYTES:
+        raise CaptureRefused("The disk is too full to build the download.")
+    output = tempfile.TemporaryFile(dir=CAPTURES_DIR)
     try:
         with _flock(folder / ".busy", fcntl.LOCK_SH | fcntl.LOCK_NB), zipfile.ZipFile(output, "w") as archive:
             for path in sorted(folder.rglob("*")):

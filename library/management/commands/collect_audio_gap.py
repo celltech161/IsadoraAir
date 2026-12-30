@@ -37,7 +37,8 @@ _PATTERNS = (
     (re.compile(r"""(?i)((?:secret|passw(?:or)?d|token|api[_-]?key|credential|authorization)[a-z0-9_-]{0,32}["']?\s*[=:]\s*["']?)[^\s"',;]+"""),
      r"\1[removed]"),
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9+/=._~-]{8,}"), r"\1 [removed]"),
-    (re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"), "[mail address]"),
+    # Bounded (64 is the longest local part): without a bound one very long word takes hours.
+    (re.compile(r"[\w.+-]{1,64}@[\w-]{1,255}\.[\w.-]+"), "[mail address]"),
     (re.compile(r"\b(?!127\.)\d{1,3}(?:\.\d{1,3}){3}\b"), "[address]"),
     (re.compile(r"(?i)(?<![\w:])(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{0,4}(?::[0-9a-f]{1,4})*(?![\w:])"), "[address]"),
 )
@@ -108,6 +109,7 @@ class Command(BaseCommand):
         capture = json.loads((folder / "capture.json").read_text(encoding="utf-8"))
         if capture["state"] != gap_captures.ACTIVE:
             return
+        self.allotted = capture.get("allotted_bytes") or gap_captures.COLLECT_BYTES
         self.at = capture["requested_at"]
         self.since = min(capture["history"]["from"] or self.at, self.at) - 5
         # What changes from second to second first.
@@ -125,7 +127,7 @@ class Command(BaseCommand):
             time.sleep(min(left, 1.0))
         self.until = time.time()
         try:
-            if not gap_captures.copy_history(folder / "history-after", since=self.at - 1):
+            if not gap_captures.copy_history(folder / "history-after", since=self.at - 1, room=self.room):
                 self.missing.append({"item": "history-after", "reason": "the engine recorded nothing after the press"})
         except OSError as exc:
             self.missing.append({"item": "history-after", "reason": str(exc)[:200]})
@@ -139,7 +141,7 @@ class Command(BaseCommand):
         self.keep("jobs.json", self.jobs)
         self.keep("events.json", self.events)
         self.keep("summary.txt", self.summary)
-        (folder / "README.txt").write_text(README, encoding="utf-8")
+        self.keep("README.txt", lambda: README)
 
         def finish(value):
             value["unavailable"] += self.missing
@@ -147,15 +149,25 @@ class Command(BaseCommand):
             value["history"]["covered_until"] = records[-1]["wall_ts"] if records else None
         gap_captures.update(folder, finish)
 
+    def room(self, size):
+        return gap_captures.collector_room(self.folder, self.allotted, size)
+
     def keep(self, name, gather):
         try:
             value = gather()
             text = value if isinstance(value, str) else json.dumps(value, indent=1, default=str, ensure_ascii=False)
             if not isinstance(value, str) and len(text) > TEXT_MAX:
                 raise RuntimeError("larger than its limit")
+            data = clean(text, self.secrets).encode("utf-8", "replace")
+            if not self.room(len(data)):
+                raise RuntimeError("no storage left for it")
             path = self.folder / name
             path.parent.mkdir(exist_ok=True)
-            path.write_text(clean(text, self.secrets), encoding="utf-8")
+            try:
+                path.write_bytes(data)
+            except OSError:
+                path.unlink(missing_ok=True)        # half a file would look like evidence
+                raise
             self.files.append(name)
         except Exception as exc:        # one missing item must not cost the others
             self.missing.append({"item": name, "reason": clean(f"{type(exc).__name__}: {exc}", self.secrets)[:200]})
