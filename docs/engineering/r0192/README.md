@@ -246,7 +246,7 @@ Guarded test runner. What the last correction touches was repeated on `80e6605a`
 | Group | Commit | Tests | Result |
 |---|---|---|---|
 | Restore, backup, recovery payload, runtime | `80e6605a` | 1397 | 2 failures, listed below; 7 skipped |
-| Update Center modules that mention the changed files | `80e6605a` | 188 | pass, 2 skipped |
+| Update Center modules that mention the changed files | `80e6605a`, again on `f7605a25` | 188 | first run 1 error, a race in a test, listed below; second run pass; 2 skipped |
 | Update Center, protected updater, release contracts | `ca779562` | 1676 | pass, 2 skipped |
 | Track splitting, upload history, hidden tracks, media integrity | `ca779562` | 360 | pass |
 | Browser: split, uploads, hidden tracks, remediation, Update Center | `ca779562` | 31 | pass |
@@ -263,6 +263,8 @@ They fail on r0190 and r0191 as well and are not counted as passing.
 - **`WeatherDataDirDjangoImportRegressionTests`** (2): they need a child process with settings that the test-safety guard refuses.
 - **`test_explicit_media_root_is_deterministic_non_tty`** (1, now and then): it compares two outputs including their time of day, and fails if the second
   changes between them. r0191 fails the same way.
+- **`SupervisorIPCDefaultAuthorizationTests`** (1, seen once): it connects as soon as the socket's file exists, which is a moment before the server listens.
+  Neither the test nor the updater differs from r0191.
 
 ## Left for later
 
