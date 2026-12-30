@@ -228,6 +228,9 @@ Restore tools: `870323cd`, before the one-command restore was added; that one is
   verification, held both in its encrypted part, and no invented login anywhere in plain. Its private part was refused for the first archive.
 - An update installed in between, and `finish_recovery.sh` after it overwrote nothing.
 
+The last correction, of private units that differ, came after these rehearsals. It is covered by tests of the real scripts and helpers, in which `sudo` is a
+stand-in; no machine was recovered with it.
+
 Limits of the rehearsals:
 
 - The machines are emulated, without sound hardware; the engine did not run.
@@ -238,13 +241,12 @@ Limits of the rehearsals:
 
 ## Tests
 
-Guarded test runner. What the last corrections touch was repeated on `91fbd210`; `682cf1c7` after it changes one test only. The others are from `ca779562`.
+Guarded test runner. What the last correction touches was repeated on `80e6605a`; what follows it changes this document only. The others are from `ca779562`.
 
 | Group | Commit | Tests | Result |
 |---|---|---|---|
-| Restore, backup, recovery payload, runtime | `91fbd210` | 1390 | 2 failures, listed below; 1 failure, a test that expected the old text of a call; 7 skipped |
-| The module of that test, corrected | `682cf1c7` | 94 | pass |
-| Update Center modules that mention the changed files | `91fbd210` | 188 | pass, 2 skipped |
+| Restore, backup, recovery payload, runtime | `80e6605a` | 1397 | 2 failures, listed below; 7 skipped |
+| Update Center modules that mention the changed files | `80e6605a` | 188 | pass, 2 skipped |
 | Update Center, protected updater, release contracts | `ca779562` | 1676 | pass, 2 skipped |
 | Track splitting, upload history, hidden tracks, media integrity | `ca779562` | 360 | pass |
 | Browser: split, uploads, hidden tracks, remediation, Update Center | `ca779562` | 31 | pass |
