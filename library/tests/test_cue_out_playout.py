@@ -156,7 +156,7 @@ class PlayoutTransitionTests(_Playout):
     @ON
     def test_cue_out_and_end_of_file_almost_together_complete_once(self):
         self.run_queue(self.song(1, 3, 0.02, cue_out=0.0), self.song(2, 3, 0.02, NEXT, cue_out=0.0),
-                       self.song(3, 5, 0, LATE, cue_out=None), until=lambda: 3 in self.starts(), seconds=0.5)
+                       self.song(3, 5, 0, LATE, cue_out=None), until=lambda: 3 in self.starts(), seconds=1.5)     # r0193 opens item 3 before item 2 ends
         self.assertEqual(self.starts(), [1, 2, 3])
         self.assertEqual([self.terminal(1), self.terminal(2)], [1, 1])
 

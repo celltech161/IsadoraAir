@@ -8,13 +8,21 @@ from django.test import SimpleTestCase, override_settings
 
 import library.services.engine as eng_module
 from library.services import playout_end
+from library.tests._transport_harness import start_next_command
 from library.tests._vt_b0_lab import pump, wait_until
-from library.tests._vt_integration_lab import IntegrationLab, report
+from library.tests._vt_integration_lab import IntegrationLab as _Lab, POLL_STUBS, report
 from unittest.mock import patch
 
 SONG, TEMP, JINGLE, NEXT, FIFTH = 400, 1200, 1500, 700, 900
 QUIET = 0.002                # full scale; the tones are at 0.4
-CONTINUOUS_S = 0.060         # a hand-over with a free deck leaves no more silence than this
+CONTINUOUS_S = 0.010         # a hand-over with a free deck leaves no more silence than this
+
+
+class IntegrationLab(_Lab):
+    def poll_stubs(self):
+        """The position poll may be called, but no timer calls it."""
+        for name in POLL_STUBS:
+            setattr(self.engine, name, lambda *_args, **_kwargs: None)
 
 
 def silences(trace, start, end, shortest=0.005):
@@ -97,6 +105,16 @@ class FreeDeckTests(ShortItems):
     def test_an_item_that_sounds_to_its_last_sample(self):
         self.check("no_tail", self.tone(1, 9, SONG, next_start=None), self.tone(2, 9, TEMP), self.tone(3, 5, NEXT),
                    last=3)
+        trace = self.i.trace()
+        start, end = trace.onset(TEMP), trace.end(TEMP, trace.onset(TEMP) + 0.3)
+        # Heard to the last sample (r0192 cut about 80 ms), and the next item neither early nor late.
+        self.assertAlmostEqual(end - start, 9.0, delta=0.005)
+        self.assertAlmostEqual(trace.onset(NEXT), end, delta=0.005)
+
+    def test_a_short_marked_overlap_is_kept(self):
+        # Next Start 0.4 s before the end: heard 0.3 s after it, as on r0192, so 0.1 s of overlap.
+        trace = self.play(self.tone(1, 6, SONG, next_start=-0.4), self.tone(2, 5, TEMP), last=2)
+        self.assertAlmostEqual(trace.end(SONG, trace.onset(SONG) + 1) - trace.onset(TEMP), 0.1, delta=0.01)
 
     def test_a_quiet_head_starts_under_a_short_item(self):
         self.check("cue_in", self.tone(1, 6, SONG), self.tone(2, 5.5, JINGLE, next_start=-0.1),
@@ -119,7 +137,8 @@ class OccupiedDeckTests(ShortItems):
         report("occupied", wait_ms=round(1000 * wait, 1))
         # (The lab clips up to 0.1 s of the very first item's start, on r0192 as well.)
         self.assertAlmostEqual(trace.end(SONG, trace.onset(SONG) + 3) - trace.onset(SONG), 11.5, delta=0.1)
-        self.assertLess(wait, 0.40)
+        # What it takes to free a deck and open the next: the mixer's margin (0.1 s), the primer (0.3 s), the opening.
+        self.assertLess(wait, 0.50)
 
     def test_a_tail_that_ends_during_the_short_item_frees_its_deck(self):
         trace, wait = self.after_the_short_item(self.tone(1, 8.0, SONG, next_start=-1.5), self.tone(2, 3.9, TEMP),
@@ -172,16 +191,29 @@ class GuardTests(ShortItems):
         def point(end, next_start, cue_in, cue_out=None):
             a, b = self.tone(1, 0.2, SONG), self.tone(2, 0.2, NEXT)
             a.track.duration_seconds, a.track.next_start_seconds, b.track.cue_in_seconds = end, next_start, cue_in
-            return round(eng_module._transition_point(_deck(a, 0, cue_out), b), 3)
+            position, advance = eng_module._transition_point(_deck(a, 0, cue_out), b)
+            self.assertTrue(0 <= advance <= eng_module.HANDOVER_LEAD_SECONDS)
+            return round(position, 3)
         lead = eng_module.HANDOVER_LEAD_SECONDS
-        self.assertEqual(point(200, 195.0, 0.5), 194.5)                     # as r0192
-        self.assertEqual(point(200, 195.0, None), 195.0)
-        self.assertEqual(point(200, 200 - lead, 0.0), round(200 - lead, 3))
-        self.assertEqual(point(200, None, 0.0), round(200 - lead, 3))       # only what would be silence
-        self.assertEqual(point(200, 199.9, 0.0), round(199.9 - lead + 0.1, 3))
-        self.assertEqual(point(200, None, 0.0, cue_out=190.0), round(190 - lead, 3))
+        # With sound left after Next Start: r0192's rule, whatever the markers are.
+        for end, next_start, cue_in in (
+            (200, 195.0, 0.5), (200, 195.0, None), (200, 195.0, 180.0), (200, 195.0, 190.0), (200, 195.0, 195.0),
+            (200, 195.0, 400.0), (200, 0.0, 0.0), (200, 0.2, 5.0), (200, 11.0, 0.5), (200, 11.0, 5.0),
+            (3600, 3590.0, 3585.0), (7200, 7100.0, 30.0), (12, 11.0, 2.0), (10, 9.0, 1.0),
+        ):
+            with self.subTest(end=end, next_start=next_start, cue_in=cue_in):
+                old = next_start - (cue_in or 0.0)
+                self.assertEqual(point(end, next_start, cue_in), round(old if old >= 10.0 else next_start, 3))
+        # Without: earlier by what would be silence.
+        self.assertEqual(point(200, 200 - lead, 0.0), 200 - lead)
+        self.assertEqual(point(200, None, 0.0), 200 - lead)
+        self.assertEqual(point(200, 199.9, 0.0), round(200 - lead, 3))
+        self.assertEqual(point(200, None, 0.0, cue_out=190.0), 190 - lead)
+        # Short items: Cue In counts from the guard on, and a marker before the guard is not believed.
         self.assertEqual(point(5.5, 5.0, 0.4), 4.6)
-        self.assertEqual(point(5.5, 5.0, 4.0), 2.75)                        # never before the guard
+        self.assertEqual(point(5.5, 5.0, 4.0), 5.0)
+        self.assertEqual(point(4.0, 0.2, 0.0), 4.0 - lead)
+        self.assertEqual(point(9.9, 9.0, 8.0), 9.0)
 
     def test_poll_timer_and_deck_end_together_start_one_item(self):
         self.i.queue(self.tone(1, 3.0, SONG), self.tone(2, 3.0, TEMP), self.tone(3, 5, NEXT))
@@ -209,7 +241,7 @@ class GuardTests(ShortItems):
 
 
 class OperatorTests(ShortItems):
-    def test_manual_holds_after_a_short_item_and_auto_releases_it_once(self):
+    def test_manual_holds_after_a_short_item_and_auto_starts_it_once(self):
         self.i.queue(self.tone(1, 3.0, SONG), self.tone(2, 5, NEXT))
         self.i.poll()
         self.i.play()
@@ -218,6 +250,9 @@ class OperatorTests(ShortItems):
         self.assertTrue(wait_until(lambda: self.closed, 8))
         pump(0.6)
         self.assertEqual((self.i.claims, self.engine._manual_hold_pending), ([1], True))
+        self.engine._set_manual_mode(False)
+        pump(0.8)
+        self.assertEqual((self.i.claims, self.engine._manual_hold_pending), ([1, 2], False))
 
     def test_the_last_short_item_of_the_hour_hands_over_without_a_gap(self):
         nexts, rolled = [self.tone(5, 5, NEXT)], []
@@ -242,6 +277,160 @@ class OperatorTests(ShortItems):
         self.assertTrue(wait_until(lambda: 3 in self.starts(), 25))
         pump(0.8)
         self.assertEqual([self.i.claims.count(n) for n in (2, 3)], [1, 1])
+
+
+class TimerTests(ShortItems):
+    """What can happen between arming the timer and its firing. The poll itself is off, so the timer is what acts."""
+
+    def armed(self, *items, position=5.9):
+        """Item 1 (6.3 s, Next Start 6.0) on deck A with the timer for its transition pending."""
+        self.i.queue(*(items or (self.tone(1, 6.3, SONG, next_start=-0.3), self.tone(2, 6, NEXT), self.tone(3, 6, TEMP))))
+        self.i.poll_stubs()
+        self.i.play()
+        self.i.start("A")
+        deck = self.engine.decks["A"]
+        point, _advance = eng_module._transition_point(deck, self.engine._peek_playable_at_cursor())
+        self.assertTrue(wait_until(lambda: self.engine._get_deck_position(deck) >= point - 0.15, 12))
+        self.engine._poll_position()
+        self.assertIs(self.engine._transition_timer_deck, deck)
+        self.assertEqual(self.i.claims, [1])
+        return deck
+
+    def test_the_timer_alone_starts_the_next_item(self):
+        self.armed()
+        pump(0.4)
+        self.assertEqual(self.i.claims, [1, 2])
+
+    def test_a_queued_manual_command_is_obeyed_first(self):
+        self.armed()
+        self.engine._check_commands = lambda: self.engine._set_manual_mode(True)     # queued since the last poll
+        pump(0.5)
+        self.assertEqual((self.i.claims, self.engine._manual_hold_pending), ([1], True))
+        self.engine._check_commands = lambda: None
+        self.engine._set_manual_mode(False)
+        self.engine._set_manual_mode(False)
+        pump(0.5)
+        self.assertEqual(self.i.claims, [1, 2])
+
+    def test_start_next_takes_over(self):
+        self.armed()
+        self.engine._dispatch_engine_command(start_next_command(self.engine))
+        self.assertIsNotNone(self.engine._start_next_active)
+        pump(1.5)
+        self.assertEqual(self.i.claims, [1, 2])
+
+    def test_fade_to_stop_starts_nothing(self):
+        self.armed()
+        with patch.object(self.engine, "_fade_to_stop_active", new=lambda: object()), \
+                patch.object(self.engine, "_fade_to_stop_recovery_tick", new=lambda _stop: None):
+            pump(0.4)
+            self.assertEqual(self.i.claims, [1])
+
+    def test_pause_keeps_the_next_item_back_and_resume_starts_it_once(self):
+        self.armed()
+        self.engine._pause_deck("A")
+        pump(0.6)
+        self.assertEqual(self.i.claims, [1])
+        self.i.poll()
+        self.engine._resume_deck("A")
+        self.assertTrue(wait_until(lambda: 2 in self.i.claims, 8))
+        pump(0.6)
+        self.assertEqual(self.i.claims.count(2), 1)
+
+    def test_a_seek_back_leaves_the_old_timer_without_effect(self):
+        deck = self.armed()
+        self.engine._seek_deck("A", 1.0)
+        pump(0.8)
+        self.assertEqual(self.starts(), [1])
+        self.assertIsNot(self.engine.decks["A"], deck)
+        self.i.poll()
+        self.assertTrue(wait_until(lambda: 2 in self.i.claims, 10))
+        self.assertEqual(self.i.claims.count(2), 1)
+
+    def test_a_retired_deck_has_no_timer(self):
+        deck = self.armed()
+        polls = []
+        self.engine._poll_position = lambda: polls.append(1)
+        self.engine.decks["A"] = None
+        pump(0.4)
+        self.assertEqual((polls, self.i.claims), ([], [1]))
+        self.engine.decks["A"] = deck
+
+    def test_an_engine_that_stopped_does_not_look(self):
+        self.armed()
+        self.engine.running = False
+        pump(0.4)
+        self.assertEqual(self.i.claims, [1])
+
+    def test_a_changed_queue_is_read_before_the_start(self):
+        self.armed()
+        inserted = self.tone(9, 5, FIFTH)
+
+        def reload():
+            if inserted not in self.engine.log_items:
+                self.engine.log_items.insert(self.engine._queue_cursor, inserted)
+        self.engine._reload_queue_if_changed = reload
+        pump(0.4)
+        self.assertEqual(self.i.claims, [1, 9])
+
+    def test_a_voicetrack_transition_keeps_and_releases_the_start(self):
+        self.armed()
+        owns = [True]
+        with patch.object(self.engine, "_vtt_owns_next_start", new=lambda: owns[0]):
+            pump(0.3)
+            self.assertEqual(self.i.claims, [1])
+            owns[0] = False
+            self.engine._poll_position()
+            self.engine._poll_position()
+            pump(0.2)
+        self.assertEqual(self.i.claims, [1, 2])
+
+    def test_the_hour_changes_between_timer_and_start(self):
+        self.armed(self.tone(1, 6.3, SONG, next_start=-0.3), self.tone(2, 6, NEXT))
+        successor = [self.tone(20, 6, FIFTH)]
+
+        def reload():
+            self.engine.log_items, self.engine._queue_cursor = successor, 0
+            self.engine._reload_queue_if_changed = lambda: None
+        self.engine._reload_queue_if_changed = reload
+        pump(0.5)
+        self.assertEqual(self.i.claims, [1, 20])
+
+
+class ShortRemainderTests(ShortItems):
+    """A long file with little left to play."""
+
+    def after(self, position, seconds=20):
+        self.i.queue(self.tone(1, seconds, SONG), self.tone(2, 5, NEXT))
+        self.i.poll()
+        self.i.play()
+        self.i.start("A")
+        pump(1.0)
+        self.engine._seek_deck("A", position)
+        self.assertTrue(wait_until(lambda: 2 in self.starts(), 25))
+        pump(0.9)
+        trace = self.i.trace()
+        self.assertEqual(self.i.claims.count(2), 1)
+        return trace.onset(NEXT) - trace.end(SONG, trace.onset(NEXT) - 1.2)
+
+    def test_a_seek_two_seconds_before_the_end(self):
+        gap = self.after(18.0)
+        report("seek_2s", gap_ms=round(1000 * gap, 1))
+        self.assertLess(gap, CONTINUOUS_S)
+
+    def test_a_short_cue_out_range_in_a_long_file(self):
+        first = self.tone(1, 5.5, SONG)
+        second = self.tone(2, 3.0, TEMP, tail=20, next_start=None, cue_out=0.0)
+        gaps = self.gaps("short_range", self.play(first, second, self.tone(3, 5, NEXT), last=3))
+        self.assertEqual(self.starts(), [1, 2, 3])
+        self.assertLess(max(gaps, default=0), CONTINUOUS_S)
+
+    def test_a_late_cue_in_is_no_short_item(self):
+        # A deck plays its file from the start; Cue In only places it under the item before.
+        late = self.tone(2, 3.0, TEMP, head=6.0)
+        self.play(self.tone(1, 5.5, SONG), late, self.tone(3, 5, NEXT), last=3, timeout=30)
+        trace = self.i.trace()
+        self.assertAlmostEqual(trace.end(TEMP, trace.onset(TEMP) + 0.3) - trace.onset(TEMP), 3.0, delta=0.02)
 
 
 def _deck(item, age, cue_out=None):

@@ -932,14 +932,16 @@ HOLDS_CONFIRMED_SECONDS = 1.0         # how long one reading of the held rows se
 CLAIM_CONTENTION_RETRY_MS = 300
 _TRANSIENT_LOCK_SQLSTATES = frozenset({"55P03", "40P01"})   # lock_not_available, deadlock_detected
 SILENCE_PRIME_SECONDS = 0.3
-# r0193: how long after its trigger a next item is first heard: the primer above plus opening the deck (1,003
-# starts on a station: median 0.068 s, p90 0.092 s). An outgoing item that sounds for less than this after its Next Start is
-# handed over that much earlier (_transition_point).
-HANDOVER_LEAD_SECONDS = SILENCE_PRIME_SECONDS + 0.1
+# r0193: the time allowed from a trigger to the first audio of the next item: the primer above plus opening the deck
+# (1,003 starts on a station: median 0.07 s, p99 0.12 s; its first log line p99 0.18 s). Only an outgoing item that
+# sounds for less than this after its Next Start is handed over earlier, and then the next item is not heard before
+# that sound ends (_transition_point, _handover_first_audio_ns).
+HANDOVER_LEAD_SECONDS = SILENCE_PRIME_SECONDS + 0.2
 # The position a deck must have passed before its transition can trigger: a marker or a position before it is not
 # believed (25c94cac: an unstarted deck reported 0 and the queue cascaded). Half of an item shorter than twice this.
 TRANSITION_GUARD_SECONDS = 5.0
-# 2.29 Cue Out: how long after the running time of a Cue Out the live deck mixer has certainly mixed everything before it.
+# 2.29 Cue Out: how long after the running time of a Cue Out (r0193: or of the end of a file) the live deck mixer has
+# certainly mixed everything before it.
 CUE_OUT_MIXED_NS = 100 * Gst.MSECOND
 # Roadmap 1.21-B1: a fresh ordinary primed deck generation opened by an unattended automatic start must
 # dispatch its first real post-primer buffer within this many seconds of opening (the interval includes
@@ -1884,20 +1886,25 @@ def _transition_guard(deck):
 
 
 def _transition_point(deck, next_item):
-    """The position of ``deck`` at which ``next_item`` is opened: its Cue In falls on the outgoing Next Start, and
-    earlier only by what would otherwise be silence between the outgoing item's end and the first audio."""
+    """(position of ``deck`` at which ``next_item`` is opened, how much of that is advance).
+
+    Cue In compensation: the incoming Cue In falls on the outgoing Next Start. Below ten seconds that is not believed
+    and Next Start itself counts (25c94cac), except in an item too short to reach ten seconds at all, where it counts
+    from the guard on. Advance: at most HANDOVER_LEAD_SECONDS, only by what would otherwise be silence between the end
+    of the outgoing item and the first audio of the next."""
     end = _deck_end_seconds(deck)
+    guard = _transition_guard(deck)
+    short = guard < TRANSITION_GUARD_SECONDS
     next_start = deck.track.next_start_seconds
-    if next_start is None:
-        next_start = end
-    cue_in = next_item.track.cue_in_seconds or 0.0
-    point = next_start - cue_in
-    if point < 10.0:
-        # Not before the guard, whatever the incoming Cue In is; a Next Start before it counts as it stands.
-        point = max(point, min(next_start, _transition_guard(deck)))
+    if next_start is None or (short and next_start < guard):
+        next_start = end                 # unset, or no plausible marker for so short an item
+    point = next_start - (next_item.track.cue_in_seconds or 0.0)
+    if point < (guard if short else 10.0):
+        point = next_start
+    advance = 0.0
     if end > 0:
-        point -= min(HANDOVER_LEAD_SECONDS, max(0.0, next_start + HANDOVER_LEAD_SECONDS - end))
-    return point
+        advance = min(HANDOVER_LEAD_SECONDS, max(0.0, next_start + HANDOVER_LEAD_SECONDS - end))
+    return point - advance, advance
 
 
 def _vtt_track_markers(track, cue_out=None):
@@ -2079,6 +2086,7 @@ class Deck:
         self.duration_confirmed_seconds = 0.0
         self.duration_persisted_seconds = 0.0
         self._duration_lock = threading.Lock()
+        self.program_end_pts = None      # end of the last buffer handed to the mixer (_mixer_holds_ns)
         # Per-generation, bounded EOS/resource diagnostics. Streaming threads
         # only update counters/timestamps; no buffer or event is logged here.
         self.created_monotonic = time.monotonic()
@@ -2215,6 +2223,7 @@ class Deck:
         if buffer is None:
             return
         duration_ns = buffer.duration
+        self.program_end_pts = None
         if (
             duration_ns is None
             or duration_ns == Gst.CLOCK_TIME_NONE
@@ -2222,6 +2231,8 @@ class Deck:
             or duration_ns > 60 * Gst.SECOND
         ):
             return
+        if buffer.pts != Gst.CLOCK_TIME_NONE:
+            self.program_end_pts = buffer.pts + duration_ns
         with self._duration_lock:
             if self.duration_segment_active:
                 self.duration_confirmed_seconds += duration_ns / Gst.SECOND
@@ -7802,6 +7813,19 @@ class PlaybackEngine(FadeToStopTransport):
         running_time = clock.get_time() - self.main_pipeline.get_base_time()
         deck_bin.get_static_pad("src").set_offset(running_time - internal_position_ns)
 
+    def _apply_handover_wait(self, deck_bin):
+        """Let a deck that was opened early (_check_transition) sound only when the outgoing item ends: its pad offset
+        moves later by the seconds returned, never by more than the lead. Consumed by the first deck opened."""
+        first_audio_ns = self.__dict__.pop("_handover_first_audio_ns", None)
+        if first_audio_ns is None:
+            return 0.0
+        pad = deck_bin.get_static_pad("src")
+        offset = pad.get_offset()
+        wait_ns = first_audio_ns - int(SILENCE_PRIME_SECONDS * Gst.SECOND) - offset
+        wait_ns = max(0, min(wait_ns, int(HANDOVER_LEAD_SECONDS * Gst.SECOND)))
+        pad.set_offset(offset + wait_ns)
+        return wait_ns / Gst.SECOND
+
     def _defer_contended_occurrence(self, log_item, is_forced, held_value):
         """Put an occurrence whose claim was CONTENDED back as the next item, exactly where it came from, and
         arm one bounded retry. False (the caller's existing failure path) when it cannot be put back -- an
@@ -9190,6 +9214,7 @@ class PlaybackEngine(FadeToStopTransport):
             deck_bin.get_static_pad("src").link(mixer_pad)
 
             self._apply_pad_offset(deck_bin, internal_position_ns=resume_position_ns or 0)
+        handover_wait = self._apply_handover_wait(deck_bin) if silence_primed and not scheduled else 0.0
         with self._lock:
             self._deck_generation_serial += 1
             generation = self._deck_generation_serial
@@ -9224,7 +9249,7 @@ class PlaybackEngine(FadeToStopTransport):
         # estimate (_get_deck_position) lines up with the real track's
         # own timeline (what next_start_seconds/duration_seconds are
         # computed against), not the silence-inclusive elapsed time.
-        silence_shift = SILENCE_PRIME_SECONDS if silence_primed else 0.0
+        silence_shift = SILENCE_PRIME_SECONDS + handover_wait if silence_primed else 0.0
         deck.started_at = time.time() - start_offset + silence_shift
         deck.generation_start_position = start_offset
         if scheduled:
@@ -19870,9 +19895,8 @@ class PlaybackEngine(FadeToStopTransport):
         return True
 
     def _check_transition(self, leading):
-        """Start the next item once ``leading`` reaches its transition point. Called by every poll, by the one-shot
-        timer that hits a point between two polls, and when the newer of two decks ends; ``_next_triggered`` and the
-        free other deck keep it to one start."""
+        """Start the next item once ``leading`` reaches its transition point. Part of the position poll only;
+        ``_next_triggered`` and the free other deck keep it to one start."""
         guard = _transition_guard(leading)
         if time.time() - (leading.started_at or time.time()) < guard:
             self._arm_transition_timer(leading, guard)
@@ -19917,7 +19941,7 @@ class PlaybackEngine(FadeToStopTransport):
         if next_item is None:
             return
 
-        trigger_point = _transition_point(leading, next_item)
+        trigger_point, advance = _transition_point(leading, next_item)
         if pos >= trigger_point - CACHE_WARM_LEAD_SECONDS:
             self._warm_track_cache(next_item)
         if pos < trigger_point:
@@ -19944,8 +19968,17 @@ class PlaybackEngine(FadeToStopTransport):
         print(f"  Trigger: pos={pos:.1f}s >= trigger={trigger_point:.1f}s, "
               f"starting next on deck {other_slot}; queued candidate {candidate}")
         self._next_triggered = True
-        with self._vtt_starting(vt_transition.StartKind.AUTOMATIC):
-            self._start_next_track(slot=other_slot)
+        if advance > 0:
+            # Opened early only to be ready: heard one primer after the point it would have been opened at, as ever, or
+            # when the outgoing item's sound ends, if that is sooner.
+            sound_left = HANDOVER_LEAD_SECONDS - advance
+            self._handover_first_audio_ns = self._vtt_running_for_media(
+                leading, trigger_point + advance + min(SILENCE_PRIME_SECONDS, sound_left))
+        try:
+            with self._vtt_starting(vt_transition.StartKind.AUTOMATIC):
+                self._start_next_track(slot=other_slot)
+        finally:
+            self._handover_first_audio_ns = None
 
     def _arm_transition_timer(self, deck, point):
         """Look again exactly at ``point`` if that is before the next poll. One timer per deck generation at a time."""
@@ -19957,13 +19990,15 @@ class PlaybackEngine(FadeToStopTransport):
 
     @_glib_safe(default_return=False)
     def _on_transition_timer(self, deck):
+        """One position poll ahead of its time, so commands, the queue, holds and VoiceTrack planning come first here
+        as well. A deck that was replaced, paused, finished or retired meanwhile has no use for it."""
         if getattr(self, "_transition_timer_deck", None) is deck:
             self._transition_timer_deck = None
         if (
-            getattr(self, "running", True) and self._leading_deck() is deck and not deck.finished
-            and getattr(self, "_start_next_active", None) is None and self._fade_to_stop_active() is None
+            getattr(self, "running", False) and self.decks.get(deck.slot) is deck
+            and not deck.finished and not deck.retirement_started and not deck.paused
         ):
-            self._check_transition(deck)
+            self._poll_position()
         return False
 
     def _read_cue_out_playout(self):
@@ -20027,6 +20062,21 @@ class PlaybackEngine(FadeToStopTransport):
         deck.mark_milestone("I_CUE_OUT_ACCEPTED")
         print(f"  [{deck.slot}] Cue Out at {deck.cue_out_seconds:.1f}s on {_deck_air_label(deck)} {_deck_identifiers(deck)}")
         self._handle_deck_finished(deck)
+
+    def _mixer_holds_ns(self, deck):
+        """How long until the mixer has passed the last buffer of ``deck`` (0 when done or unknown; at most a second)."""
+        end_pts = getattr(deck, "program_end_pts", None)
+        if not isinstance(end_pts, int):
+            return 0
+        try:
+            pad = deck.pipeline.get_static_pad("src")
+            end_ns = _segment_running_time_ns(pad, end_pts)
+            if end_ns is None:
+                return 0
+            left_ns = end_ns + pad.get_offset() + CUE_OUT_MIXED_NS - self._vt2_running_ns()
+        except Exception:
+            return 0
+        return min(left_ns, Gst.SECOND) if left_ns > 0 else 0
 
     @_glib_safe(default_return=False)
     def _on_deck_eos_probed(self, deck_bin, expected_deck=None):
@@ -20161,6 +20211,12 @@ class PlaybackEngine(FadeToStopTransport):
                             deck, deck.generation,
                         )
                     return
+
+        # r0193: the file has ended, but the mixer still holds its last sound; removing the deck now would cut that off.
+        left_ns = self._mixer_holds_ns(deck)
+        if left_ns > 0:
+            GLib.timeout_add(int(left_ns // Gst.MSECOND) + 1, self._on_deck_eos_probed, deck_bin, deck)
+            return
 
         if not deck.claim_completion("eos"):
             deck.mark_milestone("I_DUPLICATE_COMPLETION_IGNORED")
@@ -20377,8 +20433,8 @@ class PlaybackEngine(FadeToStopTransport):
                 # before this one finished, and that one is far from its own
                 # transition point. If it is past it (a short item ended under
                 # an older item's tail, or that tail held the deck a short item
-                # needed), start the next item now, not at the next poll.
-                self._on_transition_timer(other_deck)
+                # needed), look now, not at the next poll.
+                GLib.timeout_add(0, self._on_transition_timer, other_deck)
                 return
             if self.manual_mode:
                 # DJ is holding for a talk-over and the song ran out

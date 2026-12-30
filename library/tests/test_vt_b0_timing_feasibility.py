@@ -903,9 +903,10 @@ class E14RepeatedCycleTests(TransitionMixin, SimpleTestCase):
 
 class R0144DeckTailTests(SimpleTestCase):
     """F14b (B0): the same EOS-then-release pattern on the r0144 deck path
-    (_on_deck_eos_probed -> retirement) cuts the rendered end of a deck."""
+    (_on_deck_eos_probed -> retirement) cut the rendered end of a deck. Since
+    r0193 the retirement waits for the mixer, and nothing is cut."""
 
-    def test_r0144_deck_tail_is_cut(self):
+    def test_the_deck_tail_is_not_cut(self):
         lab = Lab(self)
         lab.play()
         cuts = []
@@ -923,6 +924,7 @@ class R0144DeckTailTests(SimpleTestCase):
                        tail_cut=start + 1.2 - end)
         s = stats(cuts)
         report("F14b summary", n=s["n"], min_cut=s["min"], max_cut=s["max"], mean_cut=s["mean"])
+        self.assertLess(s["max_abs"], 0.005)
 
 
 class E12cBoundedPreparationTests(TransitionMixin, SimpleTestCase):
