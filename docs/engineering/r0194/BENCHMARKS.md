@@ -34,5 +34,5 @@ Database use: none in the engine beyond the settings read at start; the page's p
 
 The encoder side was not measured here at first, and it had the fault described in [ENCODER_CONTINUITY](ENCODER_CONTINUITY.md).
 
-Not measured: a real station day, WRJE-class hardware (the quota above stands in for it), and analyzer or backup load
+Not measured: a real station day, older station hardware (the quota above stands in for it), and analyzer or backup load
 beside a capture; those run at low priority, as the collector does (nice 10).

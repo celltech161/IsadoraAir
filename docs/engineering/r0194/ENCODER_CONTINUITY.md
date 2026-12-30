@@ -32,7 +32,9 @@ A test holds the list of source methods the script may call. Playback with diagn
 Liquidsoap 2.4.0 as packaged for the stations, the script as rendered by the application with one HD (AAC) and one SD (MP3)
 output, in a sandbox without network or sound devices. A simulated ALSA capture device delivers a noise that never repeats,
 at the pace of the real one (periods of 16,384 frames). Two local receivers keep the encoded streams. They are decoded, and every 80 ms
-piece is searched in the original: its position must continue that of the piece before.
+piece is searched in the original: its position must continue that of the piece before. The search was checked with known
+defects: it finds a skip of 1 ms and a repeat of 20 ms. A swap inside one piece does not move the position but lowers the match
+(0.85): the weakest match of the corrected script is the same as with diagnostics off (HD 0.98, SD 0.93).
 
 | Script, one minute each | HD: skips / repeats | SD: skips / repeats |
 |---|---|---|
@@ -61,7 +63,8 @@ core without and 2.7 % with the corrected diagnostics, memory 461 and 463 MB; co
 - The laboratory fault is denser than the station's (about two skips a second against an estimated 19 lost frames a minute); the
   simulated device is not `snd-aloop` with `dsnoop`. The mechanism is the same, the rate is not claimed to be.
 - Continuity on a station with the corrected diagnostics has not been observed. That is step 3 of [ACCEPTANCE](ACCEPTANCE.md).
-- A skip shorter than about 10 ms, or damage that leaves the timing intact, could escape the search.
+- The reading of the diagnostic files and the compression by a capture were imitated by a constant load inside the sandbox; a
+  real capture has not been taken beside real streams. Step 3 of the acceptance does that.
 - `is_ready()` and `is_blank()` are still asked beside the audio thread, during the first seconds after an encoder start only, as
   in every earlier release. No effect was measured.
 - Rare overruns also occur with diagnostics off. They are a different matter and are not addressed here.
