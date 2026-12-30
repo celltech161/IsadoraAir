@@ -1,7 +1,7 @@
 # r0193 — Audio continuity and short items (engineering candidate)
 
 Baseline: r0192, `25a527843f087d5ae4c0ec6413182fe2ca5be4af`. Not a release: no number, manifest or guide is published by this branch.
-How future gaps can be traced is proposed in [DIAGNOSTICS.md](DIAGNOSTICS.md).
+How future gaps can be traced is proposed in [DIAGNOSTICS.md](DIAGNOSTICS.md); [ACCEPTANCE.md](ACCEPTANCE.md) is the procedure for a station.
 
 ## The faults
 
@@ -39,6 +39,9 @@ Further:
   one ordinary position poll early. Commands, the queue, holds and VoiceTrack planning come first there, and `_next_triggered` allows one start.
   A timer whose deck was paused, replaced, finished or retired does nothing.
 - **End of a file**: the deck is removed once the mixer has passed its last buffer, as Cue Out has done since 2.29 (`_mixer_holds_ns`).
+- **Operators meanwhile**: a deck paused while its end is pending stays paused. Resume plays what is left and then ends the item once. If nothing is left, or
+  the last fragment is too short for its seek to be confirmed, the item ends at once instead of being played again from the start. A seek, eject or Start Next
+  replaces the deck, and the old callback then does nothing. End of file and Cue Out still claim one completion between them.
 
 Cue Out, holds, VoiceTrack ownership, Manual, the primer and the two decks are unchanged.
 
@@ -63,6 +66,9 @@ Overlap is that of the item as it is on file. Generated speech itself has up to 
 
 - When both decks hold valid audio, the next item is heard about 0.4 s after one of them ends. This is the primer, the mixer's margin and the opening.
 - If opening a deck takes more than 0.2 s (p99 at a station 0.12–0.18 s), the difference is silence.
-- A seek or pause in the last half second before a hand-over meets a next deck that is already open.
+- For an item without a tail, the next one is committed up to 0.5 s before the end instead of at it. Manual, or a microphone, that comes within that time holds the
+  item after the next: the opened one still airs. A pause or seek in that time does not stop the opened deck either. Before it, both hold as they always did.
+- An item paused in about the last 0.1 s may lose up to that much on Resume.
+- Some gaps reported by an operator had no transition near them. This change does not explain or correct those.
 - A deck plays its file from the start; Cue In only places it. An item with a late Cue In is therefore not a short one.
 - The lab has no loopback or processor. Nothing after the mixer was measured.

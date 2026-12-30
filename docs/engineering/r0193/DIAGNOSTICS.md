@@ -20,7 +20,7 @@ The ring keeps under five minutes and lives in memory. A gap noticed later is lo
 2. Keep an Aircheck running in the hours in which gaps are heard. It is the only record of the sound itself.
 3. Report the time to the second, and FM or stream. Copy the ring at once: `analyze_audio_gap` reads it.
 
-## Step 2: small additions (separate work order)
+## Step 2: small additions (carried forward as separate roadmap work, not part of r0193)
 
 1. **Silence log in the engine.** The program probe already sees every buffer; note each stretch below −60 dBFS over 100 ms with running time, decks and items.
    One line per event. This alone separates "the engine sent silence" from "something later did".

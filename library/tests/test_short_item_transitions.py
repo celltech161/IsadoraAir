@@ -433,6 +433,198 @@ class ShortRemainderTests(ShortItems):
         self.assertAlmostEqual(trace.end(TEMP, trace.onset(TEMP) + 0.3) - trace.onset(TEMP), 3.0, delta=0.02)
 
 
+class DeferredEndTests(ShortItems):
+    """The file has been read to its end, but the mixer still holds its last sound: what operators can do meanwhile."""
+
+    def ending(self, seconds=3.0, *, past_end=False, poll=False, cue_out=None):
+        """Item 1 with its end pending: just after the decoder's end of file, or just after its last sound."""
+        self.i.queue(self.tone(1, seconds, SONG, cue_out=cue_out), self.tone(2, 4, NEXT), self.tone(3, 4, TEMP))
+        self.i.poll() if poll else self.i.poll_stubs()
+        self.i.play()
+        self.i.start("A")
+        deck = self.engine.decks["A"]
+        self.assertTrue(wait_until(lambda: deck.latest_milestone_time(("H_EOS_IDLE_CALLBACK_ENTERED",)) is not None, 9))
+        if past_end:
+            self.assertTrue(wait_until(lambda: self.engine._get_deck_position(deck) > seconds + 0.02, 1))
+        self.assertFalse(deck.completion_claimed or deck.finished)
+        return deck
+
+    def terminal(self, item_id):
+        return [bool(terminal) for item, _g, _r, terminal in self.closed if item == item_id].count(True)
+
+    def pause_and_resume(self, label, **kwargs):
+        deck = self.ending(**kwargs)
+        self.engine._pause_deck("A")
+        pump(0.8)
+        self.assertIs(self.engine.decks["A"], deck)
+        self.assertTrue(deck.paused)
+        self.assertFalse(deck.finished or deck.completion_claimed)
+        self.assertEqual((self.i.claims, self.terminal(1)), ([1], 0))
+        resumed = time.monotonic()
+        self.engine._resume_deck("A")
+        self.assertTrue(wait_until(lambda: 2 in self.i.claims, 9))
+        waited = time.monotonic() - resumed
+        pump(0.8)
+        self.assertEqual((self.i.claims.count(2), self.i.claims.count(3), self.terminal(1)), (1, 0, 1))
+        trace = self.i.trace()
+        heard = trace.present(SONG, 0, 1e9)
+        report(label, paused_at=deck.paused_position, heard=heard, next_after=waited)
+        self.assertAlmostEqual(heard, kwargs.get("seconds", 3.0), delta=0.15)       # not played again from the start
+        return waited
+
+    def test_a_pause_before_the_last_sound_waits_for_resume(self):
+        self.assertLess(self.pause_and_resume("pause_before_end"), 2.0)
+
+    def test_a_pause_just_after_the_last_sound_waits_for_resume(self):
+        self.assertLess(self.pause_and_resume("pause_after_end", past_end=True), 2.0)
+
+    def test_a_last_fragment_that_cannot_be_confirmed_ends_the_item(self):
+        deck = self.ending()
+        self.engine._pause_deck("A")
+        pump(0.3)
+        with patch.object(self.engine, "_dispatch_gated_seek_call",
+                          new=lambda d: d.gated_seek.update(result={"outcome": "accepted"})):       # no buffer follows
+            self.engine._resume_deck("A")
+            self.assertTrue(wait_until(lambda: 2 in self.i.claims, 3))
+        pump(0.8)
+        self.assertIsNot(self.engine.decks["A"], deck)
+        self.assertEqual((self.i.claims.count(2), self.i.claims.count(3), self.terminal(1)), (1, 0, 1))
+        self.assertAlmostEqual(self.i.trace().present(SONG, 0, 1e9), 3.0, delta=0.15)
+
+    def test_a_deck_paused_at_its_end_can_still_be_moved_back(self):
+        self.ending(6.0)
+        self.engine._pause_deck("A")
+        pump(0.3)
+        self.engine._seek_deck("A", 2.0)
+        pump(1.0)
+        self.assertEqual((self.starts(), self.terminal(1)), ([1], 0))
+        self.assertTrue(self.engine.decks["A"].paused)
+        self.engine._resume_deck("A")
+        self.assertTrue(wait_until(lambda: 2 in self.i.claims, 9))
+        pump(0.5)
+        self.assertEqual((self.i.claims.count(2), self.terminal(1)), (1, 1))
+
+    def test_resume_at_the_end_in_manual_holds_the_next_item(self):
+        self.ending(past_end=True)
+        self.engine._set_manual_mode(True)
+        self.engine._pause_deck("A")
+        pump(0.3)
+        self.engine._resume_deck("A")
+        pump(0.5)
+        self.assertEqual((self.i.claims, self.engine._manual_hold_pending, self.terminal(1)), ([1], True, 1))
+        self.engine._set_manual_mode(False)
+        pump(0.5)
+        self.assertEqual(self.i.claims, [1, 2])
+
+    def test_a_seek_back_is_not_ended_by_the_old_callback(self):
+        old = self.ending(8.0)
+        self.engine._seek_deck("A", 1.0)
+        pump(1.5)
+        new = self.engine.decks["A"]
+        self.assertIsNot(new, old)
+        self.assertFalse(new.finished or new.completion_claimed)
+        self.assertEqual((self.starts(), self.terminal(1)), ([1], 0))
+        self.assertTrue(wait_until(lambda: 2 in self.i.claims, 9))
+        pump(0.5)
+        self.assertEqual((self.i.claims.count(2), self.i.claims.count(3), self.terminal(1)), (1, 0, 1))
+
+    def test_an_eject_advances_once(self):
+        self.ending()
+        self.engine._eject_deck("A")
+        pump(0.8)
+        self.assertEqual((self.i.claims, self.terminal(1)), ([1, 2], 1))
+        self.assertFalse(self.i.deck_of(2).finished)
+
+    def test_a_start_next_advances_once(self):
+        self.ending()
+        self.engine._dispatch_engine_command(start_next_command(self.engine))
+        pump(1.5)
+        self.assertEqual((self.i.claims, self.terminal(1)), ([1, 2], 1))
+        self.assertFalse(self.i.deck_of(2).finished)
+
+    def test_end_of_file_and_cue_out_complete_one_occurrence(self):
+        handled, original = [], self.engine._handle_deck_finished
+        self.engine._handle_deck_finished = lambda deck: (handled.append(deck.log_item.id), original(deck))
+        deck = self.ending(cue_out=0.0)
+        self.engine._on_deck_cue_out(deck)
+        self.engine._on_deck_eos_probed(deck.pipeline, deck)
+        pump(0.8)
+        self.assertEqual((handled, self.i.claims, self.terminal(1)), ([1], [1, 2], 1))
+
+    def test_an_expired_callback_of_a_replaced_deck_does_nothing(self):
+        old = self.ending(8.0)
+        pipeline = old.pipeline
+        self.engine._seek_deck("A", 1.0)
+        pump(1.0)
+        new = self.engine.decks["A"]
+        self.engine._on_deck_eos_probed(pipeline, old)
+        self.engine._on_deck_cue_out(old)
+        self.assertIs(self.engine.decks["A"], new)
+        self.assertEqual((self.starts(), self.terminal(1)), ([1], 0))
+
+    def opened_early(self):
+        """Item 1 still sounds; item 2 has been opened for the hand-over and is not heard yet."""
+        self.i.queue(self.tone(1, 6, SONG), self.tone(2, 4, NEXT), self.tone(3, 4, TEMP))
+        self.i.poll()
+        self.i.play()
+        self.i.start("A")
+        self.assertTrue(wait_until(lambda: 2 in self.i.claims, 9))
+        self.assertLess(self.engine._get_deck_position(self.engine.decks["A"]), 6.0)
+
+    def held(self, hold, release):
+        self.opened_early()
+        hold()
+        self.assertTrue(self.engine.manual_mode)
+        self.assertTrue(wait_until(lambda: self.i.deck_of(2) is None, 9))      # the opened item airs in full
+        pump(0.8)
+        self.assertEqual((self.i.claims, self.engine._manual_hold_pending), ([1, 2], True))
+        release()
+        self.assertFalse(self.engine.manual_mode)
+        pump(0.8)
+        self.assertEqual((self.i.claims, self.engine._manual_hold_pending), ([1, 2, 3], False))
+        trace = self.i.trace()
+        self.assertAlmostEqual(trace.end(NEXT, trace.onset(NEXT) + 0.3) - trace.onset(NEXT), 4.0, delta=0.01)
+
+    def test_manual_after_the_early_opening_holds_the_item_after(self):
+        self.held(lambda: self.engine._set_manual_mode(True), lambda: self.engine._set_manual_mode(False))
+
+    def test_a_microphone_after_the_early_opening_holds_the_item_after(self):
+        self.held(lambda: self.i.mic(True), lambda: self.i.mic(False))
+
+    def manual_before(self, hold, release):
+        """The same just before the opening: nothing starts, and the release starts one item."""
+        self.i.queue(self.tone(1, 6, SONG), self.tone(2, 4, NEXT), self.tone(3, 4, TEMP))
+        self.i.poll()
+        self.i.play()
+        self.i.start("A")
+        deck = self.engine.decks["A"]
+        self.assertTrue(wait_until(lambda: self.engine._get_deck_position(deck) > 5.3, 9))
+        hold()
+        self.assertTrue(wait_until(lambda: self.engine.decks["A"] is None, 3))
+        pump(0.5)
+        self.assertEqual((self.i.claims, self.engine._manual_hold_pending), ([1], True))
+        release()
+        pump(0.8)
+        self.assertEqual((self.i.claims, self.engine._manual_hold_pending), ([1, 2], False))
+
+    def test_manual_before_the_early_opening_holds_the_next_item(self):
+        self.manual_before(lambda: self.engine._set_manual_mode(True), lambda: self.engine._set_manual_mode(False))
+
+    def test_a_microphone_before_the_early_opening_holds_the_next_item(self):
+        self.manual_before(lambda: self.i.mic(True), lambda: self.i.mic(False))
+
+    def test_a_pause_after_the_early_opening_starts_nothing_twice(self):
+        self.opened_early()
+        self.engine._pause_deck("A")
+        pump(1.0)
+        self.assertEqual(self.i.claims, [1, 2])
+        self.assertTrue(self.engine.decks["A"].paused)
+        self.engine._resume_deck("A")
+        self.assertTrue(wait_until(lambda: self.i.deck_of(1) is None, 6))
+        pump(0.3)
+        self.assertEqual((self.i.claims.count(2), self.i.claims.count(3), self.terminal(1)), (1, 0, 1))
+
+
 def _deck(item, age, cue_out=None):
     from types import SimpleNamespace
     return SimpleNamespace(track=item.track, log_item=item, slot="A", started_at=time.time() - age, paused=False,

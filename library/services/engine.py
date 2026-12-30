@@ -1090,6 +1090,7 @@ PLAYBACK_DURATION_CHECKPOINT_SECONDS = 5
 DECK_SEEK_PREROLL_TIMEOUT_SECONDS = 6.0
 DECK_SEEK_CALL_TIMEOUT_SECONDS = 6.0
 DECK_SEEK_POST_SEEK_CONFIRM_TIMEOUT_SECONDS = 4.0
+DECK_SEEK_END_CONFIRM_TIMEOUT_SECONDS = 0.5     # the same for the last fragment of a file (_finish_resumed_at_end)
 # A detached predecessor is already inaudible and consumes no mixer pad.  Keep
 # its hazardous asynchronous NULL transition out of the next decoder's startup
 # window; rapid subsequent seeks inherit the pending cleanup instead of racing
@@ -2087,6 +2088,7 @@ class Deck:
         self.duration_persisted_seconds = 0.0
         self._duration_lock = threading.Lock()
         self.program_end_pts = None      # end of the last buffer handed to the mixer (_mixer_holds_ns)
+        self.end_pending = False         # the file has ended; completion waits for the mixer (_on_deck_eos_probed)
         # Per-generation, bounded EOS/resource diagnostics. Streaming threads
         # only update counters/timestamps; no buffer or event is logged here.
         self.created_monotonic = time.monotonic()
@@ -18237,7 +18239,18 @@ class PlaybackEngine(FadeToStopTransport):
 
         resume_position = deck.paused_position
         log_item = deck.log_item
+        if getattr(deck, "end_pending", False) and resume_position * Gst.SECOND >= (deck.program_end_pts or 0):
+            # Paused after its last sound: there is nothing left to seek to.
+            self._finish_resumed_at_end(deck)
+            return
         self._begin_gated_seek(slot, log_item, resume_position, was_paused=False)
+
+    def _finish_resumed_at_end(self, deck):
+        """r0193: a deck paused while its end was pending is resumed with nothing left, or with a last fragment (about
+        0.1 s) too short for the seek to be confirmed. It has ended; the zero fallback would play it all again."""
+        if deck.claim_completion("eos"):
+            print(f"  [{deck.slot}] Resumed at its end: {_deck_air_label(deck)} {_deck_identifiers(deck)}")
+            self._handle_deck_finished(deck)
 
     def _seek_deck(self, slot, position):
         """A flushing seek on a deck bin that's already linked into the
@@ -18396,6 +18409,11 @@ class PlaybackEngine(FadeToStopTransport):
             # _retire_deck_respecting_gated_seek / _finish_deferred_retirement.
             "retire_callbacks": None,
             "continuation_reason": continuation_reason,
+            # Resume (not a seek elsewhere) of a deck paused while its end was pending: _finish_resumed_at_end.
+            "resumes_end": bool(
+                existing is not None and existing.paused and getattr(existing, "end_pending", False)
+                and target_seconds == existing.paused_position
+            ),
             # The paused predecessor remains linked until the successor's gate
             # has caught its first real decoded buffer.  A linked pad alone is
             # not enough: detaching before decoder readiness can still let the
@@ -18694,7 +18712,8 @@ class PlaybackEngine(FadeToStopTransport):
                 # _resolve_gated_seek uses it to finalize the pad offset
                 # BEFORE releasing the gate.
                 self._resolve_gated_seek(deck, outcome="accepted")
-            elif elapsed >= DECK_SEEK_POST_SEEK_CONFIRM_TIMEOUT_SECONDS:
+            elif elapsed >= (DECK_SEEK_END_CONFIRM_TIMEOUT_SECONDS if op.get("resumes_end")
+                             else DECK_SEEK_POST_SEEK_CONFIRM_TIMEOUT_SECONDS):
                 # seek_simple()/the pad-directed SEEK event already
                 # returned True by this point -- GStreamer's own
                 # contract is that the flushing seek's FLUSH_START/
@@ -18840,6 +18859,10 @@ class PlaybackEngine(FadeToStopTransport):
                     cb()
                 except Exception as exc:
                     print(f"  Deferred deck retirement callback failed (non-fatal): {exc}")
+            return
+
+        if outcome == "accepted_unconfirmed" and op.get("resumes_end"):
+            self._finish_resumed_at_end(deck)
             return
 
         if outcome == "accepted_unconfirmed":
@@ -20090,6 +20113,11 @@ class PlaybackEngine(FadeToStopTransport):
             return
         if expected_deck is None:
             deck.mark_milestone("H_EOS_IDLE_CALLBACK_ENTERED")
+        if getattr(deck, "paused", False):
+            # As for Cue Out: a pause that came first stays a pause. Resume opens a new generation at this position,
+            # which plays what is left and ends by itself.
+            deck.mark_milestone("I_EOS_IGNORED_PAUSED")
+            return
         if getattr(deck, "admission_state", None) in ("preparing", "scheduled"):
             # 2.25 B3/B4: a never-audible scheduled generation's decoder can
             # finish before its admission (a very short item): its buffers
@@ -20215,6 +20243,7 @@ class PlaybackEngine(FadeToStopTransport):
         # r0193: the file has ended, but the mixer still holds its last sound; removing the deck now would cut that off.
         left_ns = self._mixer_holds_ns(deck)
         if left_ns > 0:
+            deck.end_pending = True
             GLib.timeout_add(int(left_ns // Gst.MSECOND) + 1, self._on_deck_eos_probed, deck_bin, deck)
             return
 
