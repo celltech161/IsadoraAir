@@ -932,6 +932,13 @@ HOLDS_CONFIRMED_SECONDS = 1.0         # how long one reading of the held rows se
 CLAIM_CONTENTION_RETRY_MS = 300
 _TRANSIENT_LOCK_SQLSTATES = frozenset({"55P03", "40P01"})   # lock_not_available, deadlock_detected
 SILENCE_PRIME_SECONDS = 0.3
+# r0193: how long after its trigger a next item is first heard: the primer above plus opening the deck (1,003
+# starts on a station: median 0.068 s, p90 0.092 s). An outgoing item that sounds for less than this after its Next Start is
+# handed over that much earlier (_transition_point).
+HANDOVER_LEAD_SECONDS = SILENCE_PRIME_SECONDS + 0.1
+# The position a deck must have passed before its transition can trigger: a marker or a position before it is not
+# believed (25c94cac: an unstarted deck reported 0 and the queue cascaded). Half of an item shorter than twice this.
+TRANSITION_GUARD_SECONDS = 5.0
 # 2.29 Cue Out: how long after the running time of a Cue Out the live deck mixer has certainly mixed everything before it.
 CUE_OUT_MIXED_NS = 100 * Gst.MSECOND
 # Roadmap 1.21-B1: a fresh ordinary primed deck generation opened by an unattended automatic start must
@@ -1868,6 +1875,29 @@ def _deck_end_seconds(deck):
     """The media position where a deck ends: its Cue Out if it has one (2.29), else the stored length of the file."""
     end = _vtt_num(getattr(deck, "cue_out_seconds", None))
     return end if end is not None else (deck.track.duration_seconds or 0)
+
+
+def _transition_guard(deck):
+    """Seconds an item must have played, by the clock and by position, before its transition can trigger."""
+    end = _deck_end_seconds(deck)
+    return min(TRANSITION_GUARD_SECONDS, end / 2) if end > 0 else TRANSITION_GUARD_SECONDS
+
+
+def _transition_point(deck, next_item):
+    """The position of ``deck`` at which ``next_item`` is opened: its Cue In falls on the outgoing Next Start, and
+    earlier only by what would otherwise be silence between the outgoing item's end and the first audio."""
+    end = _deck_end_seconds(deck)
+    next_start = deck.track.next_start_seconds
+    if next_start is None:
+        next_start = end
+    cue_in = next_item.track.cue_in_seconds or 0.0
+    point = next_start - cue_in
+    if point < 10.0:
+        # Not before the guard, whatever the incoming Cue In is; a Next Start before it counts as it stands.
+        point = max(point, min(next_start, _transition_guard(deck)))
+    if end > 0:
+        point -= min(HANDOVER_LEAD_SECONDS, max(0.0, next_start + HANDOVER_LEAD_SECONDS - end))
+    return point
 
 
 def _vtt_track_markers(track, cue_out=None):
@@ -19835,92 +19865,106 @@ class PlaybackEngine(FadeToStopTransport):
         # never starts the ordinary path's next item itself.
         self._vtt_poll(leading)
 
-        # Don't check trigger until deck has been playing for at least 5 seconds
-        deck_age = time.time() - (leading.started_at or time.time())
-        if deck_age < 5.0:
-            self._write_state()
-            return True
-
-        pos = self._get_deck_position(leading)
-        track = leading.track
-
-        next_start = track.next_start_seconds
-        if next_start is None:
-            next_start = _deck_end_seconds(leading)
-
-        # Sanity: position must be reasonable (> 5s, < track duration + buffer)
-        max_pos = (track.duration_seconds or 3600) + 10
-        if pos <= 5.0 or pos > max_pos:
-            self._write_state()
-            return True
-
-        other_slot = self._other_slot(leading.slot)
-        other_occupied = self.decks[other_slot] is not None
-
-        if not other_occupied:
-            next_item = self._peek_playable_at_cursor()
-            if next_item is None:
-                # Current hour's queue is exhausted — peek at the next
-                # hour's already-approved log so the last track of the
-                # hour can still crossfade into the first track of the
-                # next, instead of always hard-cutting at top of hour.
-                peek = self._peek_next_hour()
-                if peek:
-                    _, next_hour_items = peek
-                    # First PLAYABLE item -- if next hour's first log
-                    # item is a deleted-track ghost, look past it so
-                    # the crossfade still triggers into something real.
-                    next_item = next(
-                        (it for it in next_hour_items if _log_item_playable(it)[0]),
-                        None,
-                    )
-                else:
-                    # Real next hour isn't built yet -- dispatch an
-                    # async live-fill (1.1 spec: the DB work no longer
-                    # runs inline on this thread, so nothing is
-                    # available to pick up THIS tick; _install_live_fill
-                    # extends self.log_items once the worker finishes,
-                    # which a later poll tick's _peek_playable_at_cursor
-                    # call picks up normally).
-                    self._try_extend_live_log_async()
-
-            if next_item is not None:
-                next_cue_in = next_item.track.cue_in_seconds or 0.0
-                trigger_point = next_start - next_cue_in
-
-                if trigger_point < 10.0:
-                    trigger_point = next_start
-
-                if pos >= trigger_point - CACHE_WARM_LEAD_SECONDS:
-                    self._warm_track_cache(next_item)
-
-                # Roadmap 2.25 B3/B4: the r0144 VT entry (gated on the
-                # OUTGOING's Outro Starts, F1) is retired. A planned VT
-                # transition owns the next start until it commits; otherwise
-                # the ordinary trigger below is r0144 unchanged, and the
-                # claim itself decides the claimed occurrence's intro VT.
-                if (
-                    not self._next_triggered and pos >= trigger_point
-                    and not self._vtt_owns_next_start()
-                ):
-                    if self.manual_mode:
-                        # DJ is holding for a talk-over -- remember the
-                        # handoff was due so _set_manual_mode can fire it
-                        # immediately once flipped back to Auto, instead
-                        # of cutting off the current track early.
-                        self._manual_hold_pending = True
-                    else:
-                        candidate = _playback_diagnostic(
-                            next_item, next_item.track, announcement=_cached_dedication_announcement(next_item),
-                        )
-                        print(f"  Trigger: pos={pos:.1f}s >= trigger={trigger_point:.1f}s, "
-                              f"starting next on deck {other_slot}; queued candidate {candidate}")
-                        self._next_triggered = True
-                        with self._vtt_starting(vt_transition.StartKind.AUTOMATIC):
-                            self._start_next_track(slot=other_slot)
-
+        self._check_transition(leading)
         self._write_state()
         return True
+
+    def _check_transition(self, leading):
+        """Start the next item once ``leading`` reaches its transition point. Called by every poll, by the one-shot
+        timer that hits a point between two polls, and when the newer of two decks ends; ``_next_triggered`` and the
+        free other deck keep it to one start."""
+        guard = _transition_guard(leading)
+        if time.time() - (leading.started_at or time.time()) < guard:
+            self._arm_transition_timer(leading, guard)
+            return
+
+        pos = self._get_deck_position(leading)
+
+        # Sanity: position must be reasonable (past the guard, < track duration + buffer)
+        max_pos = (leading.track.duration_seconds or 3600) + 10
+        if pos <= guard or pos > max_pos:
+            return
+
+        other_slot = self._other_slot(leading.slot)
+        if self.decks[other_slot] is not None:
+            return
+
+        next_item = self._peek_playable_at_cursor()
+        if next_item is None:
+            # Current hour's queue is exhausted — peek at the next
+            # hour's already-approved log so the last track of the
+            # hour can still crossfade into the first track of the
+            # next, instead of always hard-cutting at top of hour.
+            peek = self._peek_next_hour()
+            if peek:
+                _, next_hour_items = peek
+                # First PLAYABLE item -- if next hour's first log
+                # item is a deleted-track ghost, look past it so
+                # the crossfade still triggers into something real.
+                next_item = next(
+                    (it for it in next_hour_items if _log_item_playable(it)[0]),
+                    None,
+                )
+            else:
+                # Real next hour isn't built yet -- dispatch an
+                # async live-fill (1.1 spec: the DB work no longer
+                # runs inline on this thread, so nothing is
+                # available to pick up THIS tick; _install_live_fill
+                # extends self.log_items once the worker finishes,
+                # which a later poll tick's _peek_playable_at_cursor
+                # call picks up normally).
+                self._try_extend_live_log_async()
+        if next_item is None:
+            return
+
+        trigger_point = _transition_point(leading, next_item)
+        if pos >= trigger_point - CACHE_WARM_LEAD_SECONDS:
+            self._warm_track_cache(next_item)
+        if pos < trigger_point:
+            self._arm_transition_timer(leading, trigger_point)
+            return
+
+        # Roadmap 2.25 B3/B4: the r0144 VT entry (gated on the
+        # OUTGOING's Outro Starts, F1) is retired. A planned VT
+        # transition owns the next start until it commits; otherwise
+        # the ordinary trigger below is r0144 unchanged, and the
+        # claim itself decides the claimed occurrence's intro VT.
+        if self._next_triggered or self._vtt_owns_next_start():
+            return
+        if self.manual_mode:
+            # DJ is holding for a talk-over -- remember the
+            # handoff was due so _set_manual_mode can fire it
+            # immediately once flipped back to Auto, instead
+            # of cutting off the current track early.
+            self._manual_hold_pending = True
+            return
+        candidate = _playback_diagnostic(
+            next_item, next_item.track, announcement=_cached_dedication_announcement(next_item),
+        )
+        print(f"  Trigger: pos={pos:.1f}s >= trigger={trigger_point:.1f}s, "
+              f"starting next on deck {other_slot}; queued candidate {candidate}")
+        self._next_triggered = True
+        with self._vtt_starting(vt_transition.StartKind.AUTOMATIC):
+            self._start_next_track(slot=other_slot)
+
+    def _arm_transition_timer(self, deck, point):
+        """Look again exactly at ``point`` if that is before the next poll. One timer per deck generation at a time."""
+        left = point - self._get_deck_position(deck)
+        if not 0 < left < POSITION_POLL_MS / 1000 or getattr(self, "_transition_timer_deck", None) is deck:
+            return
+        self._transition_timer_deck = deck
+        GLib.timeout_add(int(left * 1000) + 1, self._on_transition_timer, deck)
+
+    @_glib_safe(default_return=False)
+    def _on_transition_timer(self, deck):
+        if getattr(self, "_transition_timer_deck", None) is deck:
+            self._transition_timer_deck = None
+        if (
+            getattr(self, "running", True) and self._leading_deck() is deck and not deck.finished
+            and getattr(self, "_start_next_active", None) is None and self._fade_to_stop_active() is None
+        ):
+            self._check_transition(deck)
+        return False
 
     def _read_cue_out_playout(self):
         """Whether Cue Outs count from now on (2.29; Analysis Configuration). If it cannot be read, as last known."""
@@ -20329,9 +20373,12 @@ class PlaybackEngine(FadeToStopTransport):
                 return
             other_deck = self.decks[self._other_slot(slot)]
             if other_deck is not None:
-                # The crossfade already handed off to the other slot
-                # before this one finished — nothing more to do, it's
-                # playing.
+                # Usually the crossfade already handed off to the other slot
+                # before this one finished, and that one is far from its own
+                # transition point. If it is past it (a short item ended under
+                # an older item's tail, or that tail held the deck a short item
+                # needed), start the next item now, not at the next poll.
+                self._on_transition_timer(other_deck)
                 return
             if self.manual_mode:
                 # DJ is holding for a talk-over and the song ran out
