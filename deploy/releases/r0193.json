@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "release_id": "r0193",
+  "previous_release_id": "r0192",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Audio continuity: the next item follows short announcements, jingles and items without a tail without a pause, the last sound of an item is no longer cut off, and an item paused at its very end is not played again. Restarts Gunicorn AND THE AUDIO ENGINE: the program stops for some seconds, so choose a quiet moment. No migration. Do NOT stop the analyzer. No recovery payload refresh. From r0192 only.",
+  "migrations_required": [],
+  "migration_compatibility": null,
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-engine"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0192",
+  "protected_runtime": null
+}
