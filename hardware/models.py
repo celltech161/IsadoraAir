@@ -1,3 +1,4 @@
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 from hardware import rates
@@ -54,6 +55,29 @@ class AudioPipeline(models.Model):
             "this setting requires a restart of the IsadoraAir Engine and encoder "
             "services to take effect."
         ),
+    )
+    # r0194: docs/audio-gap-diagnostics.md. History, memory and "on" of automatic capture are read by the engine at
+    # its start; the storage limit, and "off", apply at once.
+    audio_gap_history_minutes = models.PositiveSmallIntegerField(
+        default=20, validators=[MinValueValidator(5), MaxValueValidator(60)],
+        verbose_name="Diagnostic history (minutes)",
+        help_text="How far back the rolling history reaches. It is kept in memory only. Takes effect at the next engine start.",
+    )
+    audio_gap_memory_limit_mb = models.PositiveSmallIntegerField(
+        default=32, validators=[MinValueValidator(8), MaxValueValidator(256)],
+        verbose_name="Diagnostic memory limit (MB)",
+        help_text="The history never uses more memory than this, even if it then covers less time. 20 minutes need about 8 MB. "
+                  "Takes effect at the next engine start.",
+    )
+    audio_gap_auto_capture_enabled = models.BooleanField(
+        default=False, verbose_name="Capture confirmed interruptions automatically",
+        help_text="Save a capture when the audio transport itself was provably interrupted, at most one in 15 minutes and six a "
+                  "day. Silence never triggers one. Switching it on takes effect at the next engine start, off at once.",
+    )
+    audio_gap_capture_storage_mb = models.PositiveSmallIntegerField(
+        default=500, validators=[MinValueValidator(100), MaxValueValidator(10000)],
+        verbose_name="Storage for captures (MB)",
+        help_text="When captures exceed this, or number more than 100, the oldest are deleted: automatic ones first. Applies at once.",
     )
 
     class Meta:

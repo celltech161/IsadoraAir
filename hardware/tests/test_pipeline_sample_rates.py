@@ -86,7 +86,7 @@ class MigrationCompatibilityTests(TransactionTestCase):
                     executor.migrate([BEFORE])
                     old.objects.update_or_create(pk=1, defaults={"sample_rate": rate})
                     MigrationExecutor(connection).migrate([AFTER])
-                    self.assertEqual(AudioPipeline.objects.get(pk=1).sample_rate, rate)
+                    self.assertEqual(AudioPipeline.objects.values_list("sample_rate", flat=True).get(pk=1), rate)
         finally:
             MigrationExecutor(connection).migrate(MigrationExecutor(connection).loader.graph.leaf_nodes())
 
@@ -120,6 +120,9 @@ class AdminSampleRateTests(TestCase):
         ducking = DuckingConfig.load()
         data = {"sample_rate": self.pipeline.sample_rate, "program_gain_db": self.pipeline.program_gain_db,
                 "vu_meter_min_db": self.pipeline.vu_meter_min_db,
+                "audio_gap_history_minutes": self.pipeline.audio_gap_history_minutes,
+                "audio_gap_memory_limit_mb": self.pipeline.audio_gap_memory_limit_mb,
+                "audio_gap_capture_storage_mb": self.pipeline.audio_gap_capture_storage_mb,
                 "ducking_enabled": "on" if ducking.enabled else "", "duck_level_db": ducking.duck_level_db,
                 "ptt_auto_manual_enabled": "on" if ducking.ptt_auto_manual_enabled else "",
                 "remote_dj_gain_db": RemoteDJAudioInput.load().gain_db, "_save": "Save"}

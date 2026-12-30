@@ -2878,7 +2878,7 @@ class AudioGapDiagnosticTests(SimpleTestCase):
 
         with patch.object(
             eng_module, "AudioGapDiagnosticRing", return_value=ring,
-        ) as ring_class:
+        ) as ring_class, patch.object(obj, "_read_audio_gap_settings", return_value=(20, 32, False), create=True):
             self.assertEqual(obj._install_audio_gap_pre_probe(level), 42)
             obj._start_audio_gap_diagnostics()
 
@@ -2890,10 +2890,12 @@ class AudioGapDiagnosticTests(SimpleTestCase):
             obj._audio_gap_alsa_boundary_sampler,
             eng_module.AlsaBoundarySampler,
         )
-        ring_class.assert_called_once_with(
-            obj._audio_gap_diagnostic_snapshot,
-            fast_sample_fn=obj._audio_gap_alsa_boundary_sampler.sample,
-        )
+        ring_class.assert_called_once()
+        self.assertEqual(ring_class.call_args.args, (obj._audio_gap_diagnostic_snapshot,))
+        options = ring_class.call_args.kwargs
+        self.assertEqual(options["fast_sample_fn"], obj._audio_gap_alsa_boundary_sampler.sample)
+        # r0194: the bounds belong to the history in RAM (test_audio_gap_history.py).
+        self.assertEqual((options["history"].retention_s, options["history"].max_bytes), (1200, 32 * 1024 * 1024))
 
     def test_alsa_procfs_parser_retains_runway_and_pointer_fields(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -2978,26 +2980,6 @@ class AudioGapDiagnosticTests(SimpleTestCase):
         self.assertIsNone(snapshot["appl_ptr"])
         self.assertIsNone(snapshot["appl_ptr_delta"])
         self.assertIsNone(snapshot["appl_ptr_stall_max_ms"])
-
-    def test_ring_rotates_to_one_bounded_backup(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            path = Path(temp_dir) / "gap.jsonl"
-            ring = eng_module.AudioGapDiagnosticRing(
-                lambda _now: None, path=path, max_bytes=150, interval_s=0.05)
-            try:
-                for index in range(30):
-                    ring._append({"wall_ts": index, "payload": "x" * 35})
-            finally:
-                ring._close()
-
-            self.assertTrue(path.exists())
-            self.assertTrue(ring.backup_path.exists())
-            self.assertLessEqual(path.stat().st_size, 150)
-            self.assertLessEqual(ring.backup_path.stat().st_size, 150)
-            self.assertEqual(
-                sorted(p.name for p in Path(temp_dir).iterdir()),
-                ["gap.jsonl", "gap.jsonl.1"],
-            )
 
     def test_pre_stereotool_probe_records_timing_not_payload(self):
         obj = make_output_engine_stand_in()

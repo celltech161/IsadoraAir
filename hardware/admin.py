@@ -23,10 +23,13 @@ from updatecenter.backend_client import BackendError, UpdaterClient
 # Must match engine.py's STUDIO_MONITOR_NAME.
 STUDIO_MONITOR_NAME = "Studio Monitor"
 
+_GAP_SETTINGS = ("audio_gap_history_minutes", "audio_gap_memory_limit_mb", "audio_gap_auto_capture_enabled",
+                 "audio_gap_capture_storage_mb")
 _PIPELINE_AUDIT_FIELDS = (
     "sample_rate",
     "program_gain_db",
     "audio_gap_diagnostics_enabled",
+    *_GAP_SETTINGS,
     "ducking_enabled",
     "duck_level_db",
     "ptt_auto_manual_enabled",
@@ -36,6 +39,10 @@ _PIPELINE_APPLY_MODES = {
     "sample_rate": "engine_restart_required",
     "program_gain_db": "engine_restart_required",
     "audio_gap_diagnostics_enabled": "engine_and_encoders_restart_required",
+    "audio_gap_history_minutes": "next_engine_start",
+    "audio_gap_memory_limit_mb": "next_engine_start",
+    "audio_gap_auto_capture_enabled": "on_at_next_engine_start_off_at_once",
+    "audio_gap_capture_storage_mb": "immediate",
     "ducking_enabled": "next_ptt_transition",
     "duck_level_db": "next_ptt_transition",
     "ptt_auto_manual_enabled": "next_ptt_transition",
@@ -519,7 +526,8 @@ class AudioPipelineForm(forms.ModelForm):
         model = AudioPipeline
         fields = [
             "sample_rate", "program_gain_db", "vu_meter_min_db",
-            "audio_gap_diagnostics_enabled",
+            "audio_gap_diagnostics_enabled", "audio_gap_history_minutes", "audio_gap_memory_limit_mb",
+            "audio_gap_auto_capture_enabled", "audio_gap_capture_storage_mb",
         ]
 
     # Set by AudioPipelineAdmin.get_form so clean() can see the acting user.
@@ -588,14 +596,16 @@ class AudioPipelineAdmin(admin.ModelAdmin):
             ),
         }),
         ("Diagnostics", {
-            "fields": ("audio_gap_diagnostics_enabled",),
+            "fields": ("audio_gap_diagnostics_enabled", ("audio_gap_history_minutes", "audio_gap_memory_limit_mb"),
+                       "audio_gap_auto_capture_enabled", "audio_gap_capture_storage_mb"),
             "description": (
                 "Checked enables the bounded audio-artifact transport diagnostics; "
                 "unchecked disables all active diagnostic sampling, callbacks, and "
                 "writes. This is saved as the desired startup state. Restart "
                 "isadoraair-engine and isadoraair-encoders for a change to take "
                 "effect; saving this page does not restart either service and "
-                "StereoTool does not need a restart."
+                "StereoTool does not need a restart. Captures are made and managed on "
+                "the Monitoring page."
             ),
         }),
         ("PTT / Automation Mode", {
@@ -670,7 +680,7 @@ class AudioPipelineAdmin(admin.ModelAdmin):
                     messages.error(request, admission.message)
                 raise PermissionDenied(admission.message)
         old_pipeline = AudioPipeline.objects.filter(pk=obj.pk).values(
-            "sample_rate", "program_gain_db", "audio_gap_diagnostics_enabled"
+            "sample_rate", "program_gain_db", "audio_gap_diagnostics_enabled", *_GAP_SETTINGS
         ).first() if obj.pk else None
         old_ducking = DuckingConfig.objects.filter(pk=1).values(
             "enabled", "duck_level_db", "ptt_auto_manual_enabled"
@@ -683,6 +693,7 @@ class AudioPipelineAdmin(admin.ModelAdmin):
                 "program_gain_db": old_pipeline["program_gain_db"],
                 "audio_gap_diagnostics_enabled": old_pipeline[
                     "audio_gap_diagnostics_enabled"],
+                **{field: old_pipeline[field] for field in _GAP_SETTINGS},
                 "ducking_enabled": (
                     old_ducking["enabled"]
                     if old_ducking is not None
@@ -720,6 +731,7 @@ class AudioPipelineAdmin(admin.ModelAdmin):
             "sample_rate": obj.sample_rate,
             "program_gain_db": obj.program_gain_db,
             "audio_gap_diagnostics_enabled": obj.audio_gap_diagnostics_enabled,
+            **{field: getattr(obj, field) for field in _GAP_SETTINGS},
             "ducking_enabled": ducking.enabled,
             "duck_level_db": ducking.duck_level_db,
             "ptt_auto_manual_enabled": ducking.ptt_auto_manual_enabled,

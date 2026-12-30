@@ -1,6 +1,5 @@
 """Summarize the bounded audio-gap ring around an operator timestamp."""
 
-import json
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -9,7 +8,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from hardware.models import AudioPipeline
-from library.services.engine import AUDIO_GAP_DIAG_PATH
+from library.services import audio_gap_events, audio_gap_history
 
 
 def _nested(record, *keys):
@@ -23,24 +22,6 @@ def _nested(record, *keys):
 
 def _finite_numbers(values):
     return [value for value in values if isinstance(value, (int, float))]
-
-
-def _load_records(path):
-    records = []
-    for candidate in (Path(f"{path}.1"), Path(path)):
-        try:
-            lines = candidate.read_text(encoding="utf-8").splitlines()
-        except OSError:
-            continue
-        for line in lines:
-            try:
-                record = json.loads(line)
-                if isinstance(record, dict) and isinstance(record.get("wall_ts"), (int, float)):
-                    records.append(record)
-            except json.JSONDecodeError:
-                continue
-    records.sort(key=lambda item: item["wall_ts"])
-    return records
 
 
 def _maximum_zero_delta_run(records, *keys):
@@ -64,8 +45,8 @@ class Command(BaseCommand):
         )
         parser.add_argument("--window", type=float, default=15.0,
                             help="Seconds before/after timestamp (default: 15).")
-        parser.add_argument("--path", default=str(AUDIO_GAP_DIAG_PATH),
-                            help="Diagnostic JSONL path (normally leave unchanged).")
+        parser.add_argument("--path", default=str(audio_gap_history.HISTORY_DIR),
+                            help="History folder, one segment, the folder of an unpacked capture, or an r0193 JSONL file (normally leave unchanged).")
         parser.add_argument("--no-journal", action="store_true",
                             help="Do not print nearby journal activity.")
 
@@ -79,7 +60,9 @@ class Command(BaseCommand):
         target_epoch = target_dt.timestamp()
         window = max(0.1, float(options["window"]))
 
-        all_records = _load_records(Path(options["path"]))
+        everything = audio_gap_history.read_records(Path(options["path"]))
+        # Records of the audio chain have no kind; the others are session marks and the host's own readings.
+        all_records = [record for record in everything if "kind" not in record]
         try:
             diagnostics_enabled = bool(
                 AudioPipeline.objects.filter(pk=1).values_list(
@@ -108,9 +91,51 @@ class Command(BaseCommand):
             self.stdout.write(f"No diagnostic samples in window; retained coverage: {coverage}")
         else:
             self._summarize(records, target_epoch)
+        around = [record for record in everything if abs(record["wall_ts"] - target_epoch) <= window]
+        self._print_sessions(around)
+        self._print_host(around)
+        self._print_silences(target_epoch, window)
 
         if not options["no_journal"]:
             self._print_journal(target_dt, window)
+
+    @staticmethod
+    def _stamp(value):
+        return datetime.fromtimestamp(value).astimezone().isoformat(timespec="milliseconds")
+
+    def _print_sessions(self, records):
+        sessions = {record["session"]: record for record in records if record.get("kind") == "session"}
+        if len(sessions) > 1:
+            self.stdout.write("the engine started again inside this window; counters are not comparable across a start:")
+            for record in sessions.values():
+                self.stdout.write(f"  session {record['session']} started {self._stamp(record['session_started'])}")
+
+    def _print_host(self, records):
+        """The seconds in which the host was under most pressure. Context, not a cause."""
+        host = [record for record in records if record.get("kind") == "host"]
+        if not host:
+            return
+
+        def strain(record):
+            pressure = record.get("pressure_us") or {}
+            return max([(pressure.get(key) or 0) / 1000 for key in ("cpu_some", "io_full", "memory_some")]
+                       + [record.get("main_loop_late_ms") or 0, (record.get("engine") or {}).get("wait_ms_worst_thread") or 0])
+        self.stdout.write(f"host pressure ({len(host)} seconds; the 5 worst; coincidence is not a cause):")
+        for record in sorted(sorted(host, key=strain)[-5:], key=lambda item: item["wall_ts"]):
+            pressure, engine = record.get("pressure_us") or {}, record.get("engine") or {}
+            self.stdout.write(
+                f"  {self._stamp(record['wall_ts'])} cpu={pressure.get('cpu_some')}us io={pressure.get('io_full')}us "
+                f"memory={pressure.get('memory_some')}us busy={(record.get('cpu') or {}).get('busy_pct')}% "
+                f"engine_loop_late={record.get('main_loop_late_ms')}ms engine_worst_thread_wait={engine.get('wait_ms_worst_thread')}ms "
+                f"services={record.get('units_cpu_ms')}")
+
+    def _print_silences(self, target_epoch, window):
+        events = audio_gap_events.read_silence_events(start=target_epoch - window, end=target_epoch + window)
+        self.stdout.write(f"silences at the mixer output: {len(events) or 'none logged'}")
+        for event in events[-40:]:
+            titles = " -> ".join(dict.fromkeys(f"{deck['title']} @{deck['position']}s" for side in ("at_start", "at_end")
+                                               for deck in (event.get(side) or {}).get("decks", ())))
+            self.stdout.write(f"  {self._stamp(event['started'])} {event['duration_ms']} ms {event['circumstance']} {titles}")
 
     def _summarize(self, records, target_epoch):
         def values(*keys):

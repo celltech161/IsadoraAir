@@ -50,6 +50,9 @@ class AudioPipelineRestartSafetyTests(TestCase):
             "sample_rate": self.pipeline.sample_rate,
             "program_gain_db": self.pipeline.program_gain_db,
             "vu_meter_min_db": self.pipeline.vu_meter_min_db,
+            "audio_gap_history_minutes": self.pipeline.audio_gap_history_minutes,
+            "audio_gap_memory_limit_mb": self.pipeline.audio_gap_memory_limit_mb,
+            "audio_gap_capture_storage_mb": self.pipeline.audio_gap_capture_storage_mb,
             "ducking_enabled": "on" if ducking.enabled else "",
             "duck_level_db": ducking.duck_level_db,
             "ptt_auto_manual_enabled": "on" if ducking.ptt_auto_manual_enabled else "",
@@ -129,6 +132,17 @@ class AudioPipelineRestartSafetyTests(TestCase):
         self.restart.assert_not_called()
 
     # ------------------------------------------------------ blocked saves
+    def test_the_capture_settings_save_within_their_limits_and_restart_nothing(self):
+        self.post(self.superuser, audio_gap_history_minutes=30, audio_gap_memory_limit_mb=16, audio_gap_auto_capture_enabled="on",
+                  audio_gap_capture_storage_mb=200)
+        pipeline = AudioPipeline.objects.get(pk=self.pipeline.pk)
+        self.assertEqual((pipeline.audio_gap_history_minutes, pipeline.audio_gap_memory_limit_mb, pipeline.audio_gap_auto_capture_enabled,
+                          pipeline.audio_gap_capture_storage_mb), (30, 16, True, 200))
+        for field, value in (("audio_gap_history_minutes", 61), ("audio_gap_memory_limit_mb", 7), ("audio_gap_capture_storage_mb", 99)):
+            self.assertEqual(self.post(self.superuser, **{field: value}).status_code, 200, field)       # shown again, not saved
+        self.assertEqual(AudioPipeline.objects.get(pk=self.pipeline.pk).audio_gap_history_minutes, 30)
+        self.restart.assert_not_called()
+
     def test_studio_mic_live_refuses_a_restart_triggering_save_atomically(self):
         before = self.snapshot()
         self.state.write(mic_live=True)

@@ -6,6 +6,8 @@ import math
 import os
 import signal
 import socket
+import subprocess
+import sys
 import threading
 import dataclasses
 import time
@@ -28,6 +30,7 @@ django.setup()
 
 from contextlib import ExitStack, contextmanager
 
+from django.conf import settings
 from django.db import OperationalError, close_old_connections, connection, transaction
 from django.db.models import F, Min, Sum
 from django.db.utils import OperationalError
@@ -36,6 +39,7 @@ from hardware.models import AudioInput, AudioOutput, AudioPipeline, DuckingConfi
 from library.models import Category, FXBusConfig, FXCart, LogItem, PlayEvent, PlayEventSegment, PlaylistLog, RemoteDJConfig, Track, VoiceTrack, VoiceTrackConfig
 from monitoring.models import emit_event
 from webrequests.models import SongRequest
+from library.services import audio_gap_events, audio_gap_history
 from library.services.log_builder import (
     DURATION_FIT_MARGIN,
     LOCK_CONTENDED,
@@ -248,15 +252,11 @@ RBDS_CATEGORY_STATE_PATH = Path("/run/isadoraair/rbds_category_state.json")
 # Focused, always-bounded transport evidence for rare sub-second program-audio
 # artifacts (including blemishes/stutters that are not necessarily silence).
 # The sampler runs on its own daemon thread so procfs/tmpfs I/O can never
-# block a GStreamer streaming thread or the GLib main loop.  Two 4 MiB JSONL
-# files retain roughly 5-7 minutes at 20 Hz (record size varies slightly),
-# contain metrics only -- never PCM/program content -- and live on tmpfs.
-AUDIO_GAP_DIAG_PATH = Path("/run/isadoraair/audio_gap_diagnostics.jsonl")
-# Schema 4 adds three compact StereoTool-adjacent procfs summaries.  Eight MiB
-# per file preserves roughly the previous 4-5 minute two-file time horizon
-# while retaining the same hard two-file rotation bound (16 MiB total).
-AUDIO_GAP_DIAG_MAX_BYTES = 8 * 1024 * 1024
+# block a GStreamer streaming thread or the GLib main loop.  Records contain
+# metrics only -- never PCM/program content -- and go to a rolling history in
+# RAM, bounded by time and size: library/services/audio_gap_history.py.
 AUDIO_GAP_DIAG_INTERVAL_S = 0.05
+AUDIO_GAP_HOST_INTERVAL_S = 1.0
 # StereoTool's live capture/playback periods are 384 frames / 8.7ms.  The
 # ordinary 20Hz JSON writer can therefore miss a 10-20ms pointer/runway
 # excursion that begins and recovers between records.  Sample only procfs at
@@ -622,34 +622,26 @@ class AlsaBoundarySampler:
 
 
 class AudioGapDiagnosticRing:
-    """Low-overhead diagnostic sampler with a hard two-file retention bound.
+    """The one diagnostic thread: samples the audio chain and hands every record to the RAM history.
 
-    The optional metrics-only procfs callback and the 20 Hz snapshot callback
-    execute only on this daemon thread.  A failure to sample or write is
-    intentionally diagnostic-only: it is swallowed and retried on the next
-    cadence, never propagated into playout.  Rotation is current -> ``.1``;
-    at most 2 * max_bytes is retained.
+    The metrics-only procfs callback (200 Hz), the snapshot callback (20 Hz) and the housekeeping callback (1 Hz) all
+    run here. A failure to sample or write is diagnostic-only: it is swallowed and retried on the next cadence, never
+    propagated into playout. The bounds are the history's own (library/services/audio_gap_history.py).
     """
 
-    def __init__(self, snapshot_fn, *, fast_sample_fn=None,
+    def __init__(self, snapshot_fn, *, history, fast_sample_fn=None, slow_fn=None, record_fn=None,
                  fast_interval_s=AUDIO_GAP_ALSA_FAST_INTERVAL_S,
-                 path=AUDIO_GAP_DIAG_PATH,
-                 max_bytes=AUDIO_GAP_DIAG_MAX_BYTES,
-                 interval_s=AUDIO_GAP_DIAG_INTERVAL_S):
+                 interval_s=AUDIO_GAP_DIAG_INTERVAL_S, slow_interval_s=AUDIO_GAP_HOST_INTERVAL_S):
         self.snapshot_fn = snapshot_fn
+        self.history = history
         self.fast_sample_fn = fast_sample_fn
+        self.slow_fn = slow_fn
+        self.record_fn = record_fn
         self.fast_interval_s = float(fast_interval_s)
-        self.path = Path(path)
-        self.max_bytes = int(max_bytes)
         self.interval_s = float(interval_s)
+        self.slow_interval_s = float(slow_interval_s)
         self._stop = threading.Event()
         self._thread = None
-        self._fh = None
-        self._bytes_written = 0
-
-    @property
-    def backup_path(self):
-        return Path(f"{self.path}.1")
 
     def start(self):
         if self._thread is not None and self._thread.is_alive():
@@ -665,46 +657,15 @@ class AudioGapDiagnosticRing:
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=max(0.25, self.interval_s * 4))
         self._thread = None
-        self._close()
-
-    def _close(self):
-        fh = self._fh
-        self._fh = None
-        if fh is not None:
-            try:
-                fh.close()
-            except OSError:
-                pass
-
-    def _open(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        if self.path.exists() and self.path.stat().st_size >= self.max_bytes:
-            os.replace(self.path, self.backup_path)
-        self._fh = open(self.path, "a", encoding="utf-8", buffering=1)
-        self._bytes_written = self.path.stat().st_size
-
-    def _rotate(self):
-        self._close()
-        os.replace(self.path, self.backup_path)
-        self._fh = open(self.path, "w", encoding="utf-8", buffering=1)
-        self._bytes_written = 0
-
-    def _append(self, record):
-        line = json.dumps(record, separators=(",", ":"), ensure_ascii=True) + "\n"
-        encoded_size = len(line.encode("utf-8"))
-        if encoded_size > self.max_bytes:
-            return
-        if self._fh is None:
-            self._open()
-        if self._bytes_written + encoded_size > self.max_bytes:
-            self._rotate()
-        self._fh.write(line)
-        self._bytes_written += encoded_size
 
     def _run(self):
         next_sample = time.monotonic()
         next_fast_sample = next_sample
+        next_slow = next_sample + self.slow_interval_s
         try:
+            if not self.history.open():
+                # Silences at the mixer output are still logged; the history itself keeps nothing.
+                print(f"  Audio-gap history unavailable: {self.history.error}")
             while not self._stop.is_set():
                 deadline = (
                     min(next_sample, next_fast_sample)
@@ -727,15 +688,29 @@ class AudioGapDiagnosticRing:
                     try:
                         record = self.snapshot_fn(sampled_at)
                         if record is not None:
-                            self._append(record)
+                            self.history.append(record)
+                            if self.record_fn is not None:
+                                self.record_fn(record)
                     except Exception:
-                        self._close()
+                        pass
                     # Never burst/catch up after a delayed sample.  A long
                     # interval is itself retained evidence in the next record.
                     next_sample = max(next_sample + self.interval_s,
                                       sampled_at + self.interval_s)
+                if self.slow_fn is not None and sampled_at >= next_slow:
+                    try:
+                        self.slow_fn(self.history)
+                    except Exception:
+                        pass
+                    next_slow = max(next_slow + self.slow_interval_s,
+                                    sampled_at + self.slow_interval_s)
         finally:
-            self._close()
+            try:
+                if self.slow_fn is not None:
+                    self.slow_fn(self.history)      # silences that ended during shutdown
+            except Exception:
+                pass
+            self.history.close()
 
 
 def _close_remote_dj_pcm(session):
@@ -2560,6 +2535,8 @@ class PlaybackEngine(FadeToStopTransport):
         # checkbox is desired state only; a save never rewires a live graph.
         self._audio_gap_diagnostics_enabled = False
         self._audio_gap_diagnostics = None
+        self._audio_gap_monitor = None
+        self._silence_level = None
         self._audio_gap_alsa_boundary_sampler = None
 
     def start(self):
@@ -2597,6 +2574,8 @@ class PlaybackEngine(FadeToStopTransport):
         # With no StereoTool output configured there is no relevant bridge to
         # diagnose, so no sampler thread or diagnostic files are created.
         self._start_audio_gap_diagnostics()
+        if getattr(self, "_audio_gap_diagnostics", False) is None:
+            audio_gap_history.discard_history()
         self._load_current_hour_log()
         # The interrupted occurrence is installed as a DIRECT resume item and
         # the queue cursor is settled from the independently validated queue
@@ -2693,6 +2672,9 @@ class PlaybackEngine(FadeToStopTransport):
             runner.stop(join_seconds=0)
         diagnostics = getattr(self, "_audio_gap_diagnostics", None)
         if diagnostics is not None:
+            monitor = getattr(self, "_audio_gap_monitor", None)
+            if monitor is not None:
+                monitor.finish(getattr(self, "_audio_gap_wall_offset", 0.0))
             diagnostics.stop()
         # Roadmap 2.23: an in-flight Start Next ends with the process (its
         # GLib timers never fire again); record that in the final state.
@@ -3263,6 +3245,10 @@ class PlaybackEngine(FadeToStopTransport):
         element messages are ignored so this stays cheap."""
         structure = message.get_structure()
         if structure is None or structure.get_name() != "level":
+            return True
+        silence_level = getattr(self, "_silence_level", None)
+        if silence_level is not None and message.src is silence_level:
+            self._on_silence_level(structure)
             return True
 
         # Remote-DJ level meter -- log to diag file. Cheap, ~10Hz.
@@ -5329,11 +5315,93 @@ class PlaybackEngine(FadeToStopTransport):
         if self._stereotool_slot is None:
             return
         self._audio_gap_alsa_boundary_sampler = AlsaBoundarySampler()
+        minutes, max_mb, automatic = self._read_audio_gap_settings()
+        monitor = getattr(self, "_audio_gap_monitor", None)
+        if monitor is not None and automatic:
+            monitor.launch_fn = self._launch_audio_gap_capture
         self._audio_gap_diagnostics = AudioGapDiagnosticRing(
             self._audio_gap_diagnostic_snapshot,
+            history=audio_gap_history.RollingHistory(retention_s=minutes * 60, max_bytes=max_mb * 1024 * 1024),
             fast_sample_fn=self._audio_gap_alsa_boundary_sampler.sample,
+            slow_fn=monitor.housekeeping if monitor is not None else None,
+            record_fn=monitor.observe if monitor is not None else None,
         )
         self._audio_gap_diagnostics.start()
+        if monitor is not None:
+            self._audio_gap_loop_timer = GLib.timeout_add(monitor.LOOP_TICK_MS, monitor.on_loop_tick)
+
+    def _read_audio_gap_settings(self):
+        """(history minutes, memory limit in MB, automatic capture), read once at start; defaults if unreadable."""
+        try:
+            pipeline = AudioPipeline.load()
+            return (pipeline.audio_gap_history_minutes, pipeline.audio_gap_memory_limit_mb,
+                    bool(pipeline.audio_gap_auto_capture_enabled))
+        except Exception as exc:
+            print(f"  Failed to read audio-gap history settings ({exc}); using the defaults")
+            return audio_gap_history.DEFAULT_MINUTES, audio_gap_history.DEFAULT_MAX_MB, False
+
+    def _make_silence_meter(self):
+        """A second level element for silences at the mixer output, or None when diagnostics are off.
+
+        GStreamer measures; no Python runs on the streaming thread. It is separate from output_level because that
+        one's 50 ms interval, which the VU meters depend on, is too coarse for a silence of 100 ms."""
+        self._audio_gap_monitor = self._silence_level = None
+        self._audio_gap_heard_program = False
+        if not getattr(self, "_audio_gap_diagnostics_enabled", False):
+            return None
+        level = Gst.ElementFactory.make("level", "silence_level")
+        level.set_property("post-messages", True)
+        level.set_property("interval", audio_gap_events.SILENCE_WINDOW_MS * Gst.MSECOND)
+        self._audio_gap_monitor = audio_gap_events.AudioGapMonitor(
+            self._audio_gap_context, host_sampler=audio_gap_history.HostSampler())
+        self._silence_level = level
+        return level
+
+    def _on_silence_level(self, structure):
+        """Main loop, every 10 ms of program while diagnostics are on."""
+        try:
+            at = structure.get_value("running-time")
+            clock = self.main_pipeline.get_clock()
+            running = clock.get_time() - self.main_pipeline.get_base_time() if clock is not None else at
+            self._audio_gap_wall_offset = time.time() - running / Gst.SECOND
+            peaks = list(structure.get_value("peak"))
+            if not self._audio_gap_heard_program and max(peaks) >= audio_gap_events.SILENCE_THRESHOLD_DB:
+                self._audio_gap_heard_program = True
+            self._audio_gap_monitor.on_level(peaks, at / Gst.SECOND,
+                                             structure.get_value("duration") / Gst.SECOND, self._audio_gap_wall_offset)
+        except Exception:
+            pass        # diagnostic only
+
+    def _audio_gap_context(self):
+        """The operating state a silence is judged by: ids, positions and mode, no database access."""
+        decks = []
+        for slot, deck in tuple(self.decks.items()):
+            if deck is None or deck.retirement_started or not deck.started_at:
+                continue
+            position = self._get_deck_position(deck)
+            cue_out = getattr(deck, "cue_out_seconds", None)
+            decks.append({"slot": slot, "occurrence": f"{getattr(deck.log_item, 'id', None)}:{deck.track.id}",
+                          "log_item_id": getattr(deck.log_item, "id", None), "track_id": deck.track.id,
+                          "title": str(deck.track.title)[:120], "position": round(position, 2),
+                          "length": round(deck.track.duration_seconds or 0, 2), "next_start": deck.track.next_start_seconds,
+                          "cue_out": round(cue_out, 2) if isinstance(cue_out, (int, float)) else None,
+                          "paused": bool(deck.paused), "finished": bool(deck.finished)})
+        return {"mode": "manual" if self.manual_mode else "auto", "decks": decks,
+                "starting": not self._audio_gap_heard_program, "stopping": not self.running,
+                "fade_to_stop": self._fade_to_stop_active() is not None,
+                "start_next": getattr(self, "_start_next_active", None) is not None,
+                "voicetrack_transition": getattr(self, "_vtt", None) is not None}
+
+    def _launch_audio_gap_capture(self, reason, at):
+        """Diagnostic thread: hand a confirmed interruption to a process of its own; never wait for it."""
+        for child in [c for c in self.__dict__.setdefault("_audio_gap_children", []) if c.poll() is not None]:
+            self._audio_gap_children.remove(child)
+        if self._audio_gap_children:
+            return
+        self._audio_gap_children.append(subprocess.Popen(
+            [sys.executable, str(Path(settings.BASE_DIR) / "manage.py"), "collect_audio_gap", "--automatic", reason, "--at", repr(at)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            cwd=str(settings.BASE_DIR)))
 
     def _install_audio_gap_pre_probe(self, level_element):
         """Install the diagnostic-only pad probe only in enabled startups."""
@@ -5411,6 +5479,7 @@ class PlaybackEngine(FadeToStopTransport):
         # It never maps or retains buffer payloads. The helper is a strict
         # no-op when the startup-cached feature gate is disabled.
         self._install_audio_gap_pre_probe(self.output_level)
+        silence_level = self._make_silence_meter()
 
         # [P0] 1.3C -- Studio Monitor's containment/recovery boundary.
         # Built UNCONDITIONALLY (unlike StereoTool below) -- per the task
@@ -5640,7 +5709,12 @@ class PlaybackEngine(FadeToStopTransport):
         capsfilter.link(self.program_gain)
         self.program_gain.link(self.output_level)
         if stereotool_tee:
-            self.output_level.link(stereotool_tee)
+            if silence_level is not None:
+                self.main_pipeline.add(silence_level)
+                self.output_level.link(silence_level)
+                silence_level.link(stereotool_tee)
+            else:
+                self.output_level.link(stereotool_tee)
             stereotool_tee.link(self._studio_monitor_slot.queue)
             stereotool_tee.link(self._stereotool_slot.queue)
         else:
