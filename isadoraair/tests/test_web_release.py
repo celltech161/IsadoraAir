@@ -3,11 +3,13 @@ import errno
 import re
 import runpy
 import subprocess
+import threading
+import time
 from unittest import mock
 
 import django
 from django.conf import settings
-from django.http import JsonResponse
+from django.http import HttpResponse, JsonResponse
 from django.template import engines
 from django.template.response import TemplateResponse
 from django.test import RequestFactory, SimpleTestCase
@@ -263,3 +265,106 @@ class ReleaseRenderingTests(GenerationFixtureMixin, SimpleTestCase):
         path.write_bytes(original.replace(b'"old"', b'"NEW"'))
         self.assertEqual(path.stat().st_size, len(original))
         self.assert_safe_interruption(self.request(self.start_worker()))
+
+    # r0194: harmless Git activity beside a request, and the page an operator sees when it is not harmless.
+
+    def beside_the_first_render(self, worker, action):
+        """Runs `action` once, while the worker renders its first page."""
+        real, done = worker[0].assets_ready, []
+
+        def ready():
+            if not done:
+                done.append(True)
+                action()
+            return real()
+        return mock.patch.object(worker[0], "assets_ready", ready)
+
+    def test_harmless_git_activity_during_a_render_is_not_an_outage(self):
+        def refresh_index():
+            (self.templates / "page.html").touch()
+            self.updater_status()
+
+        def fetch():
+            (self.repo / ".git" / "FETCH_HEAD").write_text("x")
+        for action in (refresh_index, fetch):
+            with self.subTest(action=action.__name__):
+                worker = self.start_worker()
+                with self.beside_the_first_render(worker, action):
+                    self.assert_coherent_page(self.request(worker), "old")
+
+    def test_a_short_index_lock_is_waited_for(self):
+        worker = self.start_worker()
+        lock = self.repo / ".git" / "index.lock"
+        lock.touch()
+        timer = threading.Timer(0.1, lock.unlink)
+        timer.start()
+        self.addCleanup(timer.join)
+        self.assert_coherent_page(self.request(worker), "old")
+
+    def test_a_source_advance_in_the_first_or_second_render_is_never_served(self):
+        worker = self.start_worker()
+        with self.beside_the_first_render(worker, self.advance):
+            self.assert_safe_interruption(self.request(worker))
+        self.git("reset", "--hard", self.old)
+        worker = self.start_worker()
+        real, calls = worker[0].assets_ready, []
+
+        def ready():
+            calls.append(True)
+            if len(calls) == 1:
+                (self.repo / ".git" / "FETCH_HEAD").write_text(str(time.time()))     # harmless: asks for a second render
+            elif len(calls) == 3:
+                self.advance()                                                       # and that one is overtaken
+            return real()
+        with mock.patch.object(worker[0], "assets_ready", ready):
+            self.assert_safe_interruption(self.request(worker))
+        self.assertEqual(len(calls), 3)
+
+    def test_an_edited_file_and_a_held_lock_stay_fenced(self):
+        worker = self.start_worker()
+        page = self.templates / "page.html"
+        page.write_text(page.read_text() + "<!-- edited -->")
+        self.assert_safe_interruption(self.request(worker))
+        self.git("checkout", "--", "templates")
+        lock = self.repo / ".git" / "index.lock"
+        lock.touch()
+        self.addCleanup(lock.unlink)
+        began = time.monotonic()
+        self.assert_safe_interruption(self.request(worker))
+        self.assertLess(time.monotonic() - began, 1.5)
+
+    def test_a_form_is_never_rendered_or_sent_twice(self):
+        worker = self.start_worker()
+        calls = []
+
+        def view(request):
+            calls.append(request.method)
+            (self.repo / ".git" / "FETCH_HEAD").write_text(str(len(calls)))
+            return HttpResponse("<p>done</p>")
+        with mock.patch.object(urlpatterns[0], "callback", view):
+            handler, generation = worker
+            with mock.patch.object(static_storage, "PROCESS_GENERATION", generation):
+                sent = handler.get_response(RequestFactory().post("/"))
+                self.assertEqual(calls, ["POST"])
+        self.assertEqual(sent.status_code, 503)
+        self.assertNotIn(b"http-equiv", sent.content)
+        self.assertIn(b"may already have been carried out", sent.content)
+
+    def test_the_page_needs_nothing_and_tries_again(self):
+        worker = self.start_worker()
+        self.advance()
+        response = self.request(worker)
+        self.assert_safe_interruption(response)
+        self.assertTrue(response.headers["Content-Type"].startswith("text/html"))
+        self.assertIn(b'<meta http-equiv="refresh" content="10">', response.content)
+        for outside in (b"<script", b"<link", b"src=", b"href=", b"url("):
+            self.assertNotIn(outside, response.content)
+
+    def test_the_backup_reads_git_without_taking_the_lock(self):
+        from isadoraair import backup_assurance
+        (self.templates / "page.html").touch()
+        before = (self.repo / ".git" / "index").stat().st_mtime_ns
+        fingerprint = SourceRevision(self.repo)._fingerprint()
+        self.assertFalse(backup_assurance.collect_git_state(self.repo)["dirty"])
+        self.assertEqual((self.repo / ".git" / "index").stat().st_mtime_ns, before)
+        self.assertEqual(SourceRevision(self.repo)._fingerprint(), fingerprint)

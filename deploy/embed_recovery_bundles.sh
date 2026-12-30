@@ -21,7 +21,7 @@ export GIT_OPTIONAL_LOCKS=0
 [ ! -e "$OUTPUT" ] || { echo "ERROR: $OUTPUT already exists" >&2; exit 1; }
 for i in 0 1 2; do
   [ -e "${DIRS[$i]}/.git" ] || { echo "REASON: no Git checkout of ${NAMES[$i]}"; exit 3; }
-  changes="$(git -C "${DIRS[$i]}" status --porcelain --untracked-files=no)"
+  changes="$(git --no-optional-locks -C "${DIRS[$i]}" status --porcelain --untracked-files=no)"
   [ -z "$changes" ] || { echo "REASON: tracked files of ${NAMES[$i]} are changed"; exit 3; }
   for ref in HEAD refs/heads/main; do
     [ "$ref" = HEAD ] || git -C "${DIRS[$i]}" show-ref --verify -q "$ref" || continue

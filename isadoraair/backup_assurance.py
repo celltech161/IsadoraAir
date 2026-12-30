@@ -249,7 +249,8 @@ def _tribool_to_str(value):
 def _run_git(repo_root, *args):
     try:
         result = subprocess.run(
-            ["git", "-C", str(repo_root), *args],
+            # Never take the index lock: Gunicorn withholds pages while it is held (isadoraair/web_release.py).
+            ["git", "--no-optional-locks", "-C", str(repo_root), *args],
             capture_output=True, text=True, timeout=GIT_TIMEOUT_SECONDS, check=False,
         )
     except Exception:

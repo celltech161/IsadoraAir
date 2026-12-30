@@ -91,8 +91,8 @@ continues returning 503 for rendered pages after advancement, including if
 collection fails. A new worker serves HTML once its own revision and published
 generation are ready. Temporary Git activity during worker startup clears
 automatically once the original revision can be verified. If a Git status
-overlaps an HTML render, that response can return 503 and a later request
-can succeed. API responses that do not render HTML remain available through
+overlaps a page that was merely opened, the page is rendered once more under the
+same proof (r0194); it returns 503 only if that fails too. API responses that do not render HTML remain available through
 their existing paths. DEBUG continues to use unversioned URLs.
 
 The fence covers the supported Git source advance and restore lifecycle.

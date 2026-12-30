@@ -36,7 +36,7 @@ done
 
 for repo in "$PROJECT_DIR" "$SYNDICATED_DIR" "$OGREMOTE_DIR"; do
   [ -d "$repo/.git" ] || { fail "required Git checkout missing: $repo"; exit 1; }
-  if git -C "$repo" status --porcelain --untracked-files=no | grep -q .; then
+  if git --no-optional-locks -C "$repo" status --porcelain --untracked-files=no | grep -q .; then
     fail "tracked files are dirty in $repo; refusing to build a recovery authority that cannot exactly reconstruct the running checkout"
     exit 1
   fi
