@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "release_id": "r0192",
+  "previous_release_id": "r0191",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Disaster recovery: one backup archive can rebuild a station with one command, what may hold a login is stored only encrypted, and an unfinished recovery says so. Split Track: headings inside their cards, and after a split back to where it was started. Backup panel refreshes itself. No migration; restarts Gunicorn only. Do NOT stop the analyzer. No recovery payload refresh. From r0191 only.",
+  "migrations_required": [],
+  "migration_compatibility": null,
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0191",
+  "protected_runtime": null
+}
