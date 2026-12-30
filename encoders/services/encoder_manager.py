@@ -185,6 +185,16 @@ NOW_PLAYING_FAILURE_REPORT_EVERY = 300
 # second ALSA client and no additional program-audio recording are introduced.
 POST_STEREOTOOL_DIAG_PATH = "/run/isadoraair/post_stereotool_audio.json"
 POST_STEREOTOOL_TRANSIENT_THRESHOLD_MS = 8.0
+# The tap delivers audio in blocks of about 1.1 s, so more often shows nothing new.
+POST_STEREOTOOL_WRITE_SECONDS = 0.25
+# In every record this renderer writes. A record without it comes from the instrumentation of r0193 and before.
+POST_STEREOTOOL_PROBE = 2
+
+# r0194: until r0193 the diagnostic writer asked `source.time()`. That method is no clock query: outside the audio thread it
+# FETCHES the next frame (Liquidsoap 2.4.0, lang_source.ml: is_ready, then get_frame), which the outputs then miss or get
+# twice. HD and SD skipped like a scratched record while FM was clean. Nothing that runs beside the audio thread may call
+# a source method that can produce a frame; `dB_levels()` only reads a stored value.
+_FRAME_FETCHING_QUERY = "source_time = source.time(),"
 
 # shout2send-style protocol mapping doesn't apply here — Liquidsoap has
 # distinct operators instead: output.icecast for real Icecast 2 (mount
@@ -258,6 +268,14 @@ def _post_stereotool_latch_lines():
         '  end',
         'end',
     ]
+
+
+def without_frame_fetching_query(script):
+    """(script, changed): a script saved by r0193 or before with that one query neutralized, all else byte for byte.
+
+    Applied at launch, so a saved last-known-good can neither bring the skips back nor be refused and leave the streams
+    silent."""
+    return script.replace(_FRAME_FETCHING_QUERY, "source_time = 0.0,"), _FRAME_FETCHING_QUERY in script
 
 
 _GENERATION_LINE_PATTERN = re.compile(r'^generation = "[^"]*"$', re.MULTILINE)
@@ -998,9 +1016,11 @@ def build_liquidsoap_script(
         # synchronous callback does only constant-time ref/counter work, so a
         # 10-20ms transport delay is latched at the actual frame boundary. A
         # shorter repeated/corrupted PCM fragment can remain invisible while
-        # pointers and media time advance normally. One recurrent
-        # worker writes the latest state at 20Hz; it never competes with another
-        # writer for file.write's atomic temp path.  Engine's separately bounded
+        # pointers and media time advance normally. One recurrent worker
+        # writes the latest state; when it is late a sample is dropped, the
+        # audio never waits. It never competes with another writer for
+        # file.write's atomic temp path, and it reads stored values only (see
+        # _FRAME_FETCHING_QUERY).  Engine's separately bounded
         # JSONL ring supplies retention and cross-boundary correlation.
         lines += _post_stereotool_latch_lines() + [
             'def observe_post_stereotool_frame_callback() =',
@@ -1019,11 +1039,9 @@ def build_liquidsoap_script(
             '      last_arrival_jitter_at = post_diag_last_arrival_jitter_at(),',
             '      last_arrival_jitter_late_ms = post_diag_last_arrival_jitter_late_ms(),',
             '      max_arrival_jitter_ms = post_diag_max_arrival_jitter_ms(),',
-            # Clock/media progression is polled by this independent 20Hz
-            # worker, not derived from source.on_frame callback arrival.  It
-            # therefore remains useful when normal callback batching makes
-            # frame wall timing advisory-only.
-            '      source_time = source.time(),',
+            # Media progression: what the audio thread itself has counted.
+            '      source_time = float(post_diag_frame_count()) * frame.duration(),',
+            f'      probe = {POST_STEREOTOOL_PROBE},',
             '      levels_db = source.dB_levels(),',
             '      input_device = input_device_str,',
             '      pid = process.pid(),',
@@ -1035,7 +1053,7 @@ def build_liquidsoap_script(
             '  end',
             'end',
             'source.on_frame(before=false, synchronous=true, observe_post_stereotool_frame_callback)',
-            'thread.run(every=0.05, fast=false, write_post_stereotool_diag)',
+            f'thread.run(every={POST_STEREOTOOL_WRITE_SECONDS}, fast=false, write_post_stereotool_diag)',
             '',
         ]
     for encoder, key in zip(encoders, dest_keys):
@@ -1825,6 +1843,11 @@ class EncoderManager:
                 generation=generation,
                 audio_gap_diagnostics_enabled=self._audio_gap_diagnostics_enabled,
             )
+
+        script, neutralized = without_frame_fetching_query(script)
+        if neutralized:
+            self._log(input_device, "This saved script asked the audio source for its time beside the audio thread, "
+                                    "which makes the streams skip; launching it without that query.", force=True)
 
         # 2.1-A: fail-closed launch guard.  Whatever its provenance -- a fresh
         # render, an accepted-fast-path LKG, a rejected-candidate fallback, a

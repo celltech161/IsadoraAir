@@ -181,7 +181,11 @@ _KEEP_VERSIONS = 2
 # verdict after its initial window, and only classifies from recent source
 # frames. Revalidate and qualify the new renderer once per group. An exact
 # previously qualified v7 LKG remains launchable through the existing fallback.
-ENCODER_CONFIG_FORMAT_VERSION = 8
+# 8 -> 9 (r0194): the audio-gap instrumentation no longer calls source.time(),
+# which fetched frames beside the audio thread and made the streams skip. A v8
+# LKG remains launchable; the manager neutralizes that query when it launches
+# one (encoder_manager.without_frame_fetching_query).
+ENCODER_CONFIG_FORMAT_VERSION = 9
 
 
 def _ensure_dir(path, mode):

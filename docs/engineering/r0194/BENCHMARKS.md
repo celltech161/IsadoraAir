@@ -32,5 +32,7 @@ No Python runs on the streaming thread: the meter is GStreamer's own, its messag
 written by the diagnostic thread. Engine and collector share nothing but files: the engine never waits for a capture.
 Database use: none in the engine beyond the settings read at start; the page's poll makes 3 to 5 small queries every 15 s.
 
+The encoder side was not measured here at first, and it had the fault described in [ENCODER_CONTINUITY](ENCODER_CONTINUITY.md).
+
 Not measured: a real station day, WRJE-class hardware (the quota above stands in for it), and analyzer or backup load
 beside a capture; those run at low priority, as the collector does (nice 10).

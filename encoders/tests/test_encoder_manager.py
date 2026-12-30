@@ -7,6 +7,7 @@ installed Liquidsoap on boxes that have it (matching this project's
 own established "verified against this box's real installed
 Liquidsoap" practice), skipping cleanly where it's absent so the suite
 never depends on live infrastructure."""
+import re
 import json
 import shutil
 import subprocess
@@ -128,7 +129,7 @@ class BuildLiquidsoapScriptTests(TestCase):
         self.assertEqual(with_aircheck.count("source = input.alsa"), 1)
         self.assertIn("source.on_frame(before=false, synchronous=true, observe_post_stereotool_frame_callback)",
                       with_aircheck)
-        self.assertIn("thread.run(every=0.05, fast=false, write_post_stereotool_diag)",
+        self.assertIn("thread.run(every=0.25, fast=false, write_post_stereotool_diag)",
                       with_aircheck)
         callback = with_aircheck.split("def observe_post_stereotool_frame_callback() =", 1)[1].split("end", 1)[0]
         self.assertNotIn("file.write", callback)
@@ -140,9 +141,30 @@ class BuildLiquidsoapScriptTests(TestCase):
         self.assertIn("arrival_jitter_count = post_diag_arrival_jitter_count()", with_aircheck)
         self.assertIn("last_arrival_jitter_late_ms = post_diag_last_arrival_jitter_late_ms()", with_aircheck)
         self.assertIn("max_arrival_jitter_ms = post_diag_max_arrival_jitter_ms()", with_aircheck)
-        self.assertIn("source_time = source.time()", with_aircheck)
+        self.assertIn("source_time = float(post_diag_frame_count()) * frame.duration()", with_aircheck)
+        self.assertIn("probe = 2,", with_aircheck)
         self.assertIn("levels_db = source.dB_levels()", with_aircheck)
         self.assertNotIn("write_post_stereotool_diag", without_aircheck)
+
+    def test_nothing_beside_the_audio_thread_can_fetch_a_frame(self):
+        """r0193: source.time() in the writer took frames away from the outputs; HD and SD skipped."""
+        for diagnostics in (False, True):
+            script = em.build_liquidsoap_script("airtap", [make_encoder()], shared_capture=True, generation="g",
+                                                audio_gap_diagnostics_enabled=diagnostics)
+            called = set(re.findall(r"\bsource\.(\w+)\(", script))
+            # Reviewed one by one against Liquidsoap 2.4.0. A new name here needs the same review and a continuity measurement.
+            self.assertLessEqual(called, {"on_blank", "on_noise", "on_frame", "dB_levels", "is_ready", "is_blank", "insert_metadata"})
+
+    def test_a_saved_script_of_r0193_is_launched_without_the_query_and_otherwise_unchanged(self):
+        new = em.build_liquidsoap_script("airtap", [make_encoder()], shared_capture=True, generation="g",
+                                         audio_gap_diagnostics_enabled=True)
+        old = new.replace("source_time = float(post_diag_frame_count()) * frame.duration(),", "source_time = source.time(),")
+        self.assertNotEqual(old, new)
+        launched, changed = em.without_frame_fetching_query(old)
+        self.assertTrue(changed)
+        self.assertNotIn("source.time()", launched)
+        self.assertEqual(launched.replace("source_time = 0.0,", "source_time = source.time(),"), old)
+        self.assertEqual(em.without_frame_fetching_query(new), (new, False))
 
     def test_disabled_diagnostics_omit_callback_and_leave_streaming_unchanged(self):
         script = em.build_liquidsoap_script(
