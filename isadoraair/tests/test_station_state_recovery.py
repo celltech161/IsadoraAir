@@ -30,7 +30,7 @@ class Base(SimpleTestCase):
     def state(self, *args, home=None):
         return subprocess.run([sys.executable, "-I", str(STATE), *args, "--home", str(home or self.home), "--unit-dir", str(self.units),
                                "--project", str(self.tmp / "app"), *(("--archive-id", "a" * 64, "--journal", str(self.tmp / "journal"))
-                               if args[0] in ("restore", "units", "private") else ()), *(("--state", str(self.out)) if args == ("sealed",) and self.out.exists() else ())], capture_output=True, text=args[0] != "sealed", env=getattr(self, "env", None))
+                               if args[0] in ("restore", "units", "private") else ()), *(("--outcome", str(self.tmp / "outcome")) if args[0] in ("units", "private") else ()), *(("--state", str(self.out)) if args == ("sealed",) and self.out.exists() else ())], capture_output=True, text=args[0] != "sealed", env=getattr(self, "env", None))
 
     def write(self, path, text="x"):
         path.parent.mkdir(parents=True, exist_ok=True); path.write_text(text); return path
@@ -194,7 +194,7 @@ class StationStateTests(Base):
 
     def test_an_incomplete_unit_is_named(self):
         self.collect(); (self.units / "a.timer.d/20-mine.conf").write_text("[Tim"); done = self.state("units", "--state", str(self.out))
-        self.assertEqual(done.returncode, 4); self.assertIn("a.timer.d/20-mine.conf is incomplete here", done.stdout)
+        self.assertEqual(done.returncode, 4); self.assertIn("a.timer.d/20-mine.conf: CONFLICT, left alone: it is incomplete here", done.stdout)
 
     def test_decrypted_units_are_installed_as_they_were(self):
         text = "[Service]\nExecStart=/bin/sh -c 'x'\n"; self.write(self.units / "s.service", text); self.collected(); self.unpack(); (self.units / "s.service").unlink()
@@ -237,15 +237,27 @@ class StationStateTests(Base):
     def test_files_that_are_there_keep_their_permissions(self):
         *private, plain = self.private_station(); self.unpack(); unit, drop, login, history = private
         unit.write_text("mine"); unit.chmod(0o600); login.write_text("mine"); login.chmod(0o600); drop.chmod(0o640)
-        self.assertEqual(self.put_back(), [4, 3], self.said)                    # the login differs: a conflict; the unit: left for the operator
+        self.assertEqual(self.put_back(), [4, 4], self.said)                    # both differ: conflicts
         self.assertEqual([(p.read_text(), p.stat().st_mode & 0o777) for p in (unit, login)], [("mine", 0o600)] * 2); self.assertEqual(drop.stat().st_mode & 0o777, 0o640)
-        self.assertIn("differs from the decrypted one, left alone: s.service", self.said); self.assertIn("readable by others; look at its permissions: x.service.d/10-a.conf", self.said)
-        plain.unlink(); self.assertEqual(self.put_back()[1], 3); plain.write_text("[Ti"); plain.chmod(0o600)      # ours, damaged, narrowed by the operator
-        self.assertEqual(self.put_back()[1], 3); self.assertEqual((plain.read_text(), plain.stat().st_mode & 0o777), ("[Timer]\nOnCalendar=hourly\n", 0o600))
+        self.assertIn("s.service: CONFLICT, left alone: it differs from the decrypted one", self.said); self.assertIn("x.service.d/10-a.conf: may hold a login and is readable by others", self.said)
+        plain.unlink(); self.assertEqual(self.put_back()[1], 4); plain.write_text("[Ti"); plain.chmod(0o600)      # ours, damaged, narrowed by the operator
+        self.assertEqual(self.put_back()[1], 4); self.assertEqual((plain.read_text(), plain.stat().st_mode & 0o777), ("[Timer]\nOnCalendar=hourly\n", 0o600))
 
     def test_a_unit_without_its_comment_is_no_conflict_after_decryption(self):
         unit = self.write(self.units / "a.service", f"[Service]\n# password is {MARK}\nExecStart=/usr/bin/true\n"); self.collected("--encryption", "on"); self.unpack(); unit.unlink()
         for _ in range(2): self.assertEqual(self.put_back()[1], 0, self.said); self.assertEqual(unit.read_text(), "[Service]\nExecStart=/usr/bin/true\n")
+
+    def test_a_unit_that_is_there_with_or_without_its_comment_is_the_archives(self):
+        whole = f"[Service]\n# password is {MARK}\nExecStart=/usr/bin/true\n"; unit = self.write(self.units / "a.service", whole); self.collected("--encryption", "on"); self.unpack()
+        for there, code in ((whole, 0), (whole.replace("true", "false"), 4), ("[Service]\nExecStart=/usr/bin/true\n", 0)):
+            (self.tmp / "journal").unlink(missing_ok=True); unit.write_text(there); self.assertEqual(self.put_back()[1], code, self.said); self.assertEqual(unit.read_text(), there); self.assertNotIn(MARK, self.said)
+
+    def test_private_units_for_another_home_are_unresolved_until_accepted(self):
+        *private, plain = self.private_station(); self.unpack(); unit, drop = private[:2]; other = self.tmp / "other"; other.mkdir(); shutil.move(str(self.home / "station-private"), str(other)); drop.unlink()
+        run = lambda *keep: self.state("units", "--state", str(self.out), *(w for k in keep for w in ("--keep-unit", k)), home=other); found = lambda: json.loads((self.tmp / "outcome").read_text())
+        done = run(); self.assertEqual(done.returncode, 4, done.stdout); self.assertIn("x.service.d/10-a.conf: NOT INSTALLED", done.stdout); self.assertFalse(drop.exists())
+        self.assertEqual((found()["verified"], found()["unresolved"]), (["s.service"], ["x.service.d/10-a.conf"]))
+        drop.write_text("adapted"); done = run("x.service.d/10-a.conf"); self.assertEqual(done.returncode, 3, done.stdout); self.assertEqual((found()["accepted"], found()["unresolved"], drop.read_text()), (["x.service.d/10-a.conf"], [], "adapted"))
 
     def private(self, part="yes"):
         done = self.state("private", "--state", str(self.out), "--record", str(self.tmp / "record"), "--encrypted-part", part); self.said = done.stdout + done.stderr; return done.returncode
@@ -490,8 +502,8 @@ class FinishRecoveryTests(Base):
         self.backup = self.tmp / "backup.tar.gz"
         with tarfile.open(self.backup, "w:gz") as t: t.add(a, ".")
 
-    def finish(self, **env):
-        done = subprocess.run(["bash", str(REPO / "deploy/finish_recovery.sh"), str(self.backup)], env={**self.env, **env}, capture_output=True, text=True, start_new_session=True)
+    def finish(self, keep=(), **env):
+        done = subprocess.run(["bash", str(REPO / "deploy/finish_recovery.sh"), str(self.backup), *(w for k in keep for w in ("--keep-unit", k))], env={**self.env, **env}, capture_output=True, text=True, start_new_session=True)
         self.said = done.stdout + done.stderr; return done.returncode
 
     def selected(self):
@@ -571,7 +583,46 @@ class FinishRecoveryTests(Base):
     def test_private_files_that_are_there_and_differ(self):
         self.private_archive(); self.unpack(); self.login.write_text("mine")
         self.assertEqual(self.finish(), 4, self.said); self.assertIn("social/session.txt: CONFLICT", self.said); self.assertEqual(self.login.read_text(), "mine"); self.assertFalse((self.home / ".local/state/isadoraair/restored-private.json").exists())
-        self.login.unlink(); shutil.rmtree(self.home / ".local"); self.odd.write_text("mine"); self.assertEqual(self.finish(), 0, self.said); self.assertIn("TO DO: compare the unit files named above", self.said); self.assertEqual(self.odd.read_text(), "mine")
+
+    def differing(self, name="s.service"):
+        """A private unit and a drop-in; the one named is there already, with other contents and its own permissions."""
+        self.drop = self.write(self.units / "x.service.d/10-a.conf", f"[Service]\nEnvironment=PW={MARK}\n"); text = self.drop.read_text(); self.private_archive(); self.drop.unlink(); self.whole[self.drop] = text
+        self.unpack(); self.name = name; self.mine = self.write(self.units / name, "mine"); self.mine.chmod(0o640); self.record = self.home / ".local/state/isadoraair/restored-private.json"
+
+    def assertMine(self):
+        self.assertEqual((self.mine.read_text(), self.mine.stat().st_mode & 0o777), ("mine", 0o640)); self.assertNotIn(MARK, self.said)
+
+    def assertUnresolved(self):
+        self.assertEqual(self.finish(), 4, self.said); self.assertIn("Result: INCOMPLETE", self.said); self.assertIn(self.name, self.said); self.assertFalse(self.record.exists()); self.assertMine()
+
+    def test_an_identical_private_unit_is_verified(self):
+        self.private_archive(); self.unpack(); self.odd.write_text(self.whole[self.odd]); self.odd.chmod(0o640)
+        self.assertEqual(self.finish(), 0, self.said); self.assertEqual(self.odd.stat().st_mode & 0o777, 0o640); shutil.rmtree(self.home / "station-private"); self.assertEqual(self.finish(), 0, self.said)
+
+    def test_a_differing_private_unit_or_drop_in_stays_unresolved(self):
+        for name in ("s.service", "x.service.d/10-a.conf"):
+            with self.subTest(name):
+                shutil.rmtree(self.home / ".local", ignore_errors=True); self.differing(name)
+                for _ in range(2): self.assertUnresolved(); self.assertIn(f"{name}: CONFLICT, left alone", self.said)
+                for step in (lambda: shutil.rmtree(self.home / "station-private"), (self.home / "station-private").mkdir):
+                    step(); self.assertUnresolved(); self.assertIn("UNRESOLVED, found by an earlier run", self.said)
+
+    def test_it_is_resolved_by_installing_the_archives(self):
+        self.differing(); self.assertUnresolved(); shutil.rmtree(self.home / "station-private"); self.mine.rename(self.tmp / "aside"); self.assertEqual(self.finish(), 4, self.said)
+        self.unpack(); self.assertEqual(self.finish(), 0, self.said); self.assertPrivate(True); self.assertEqual(json.loads(self.record.read_text())["accepted"], [])
+        shutil.rmtree(self.home / "station-private"); self.assertEqual(self.finish(), 0, self.said); self.assertPrivate(True)
+
+    def test_it_is_resolved_by_accepting_this_machines(self):
+        self.differing("x.service.d/10-a.conf"); self.assertUnresolved(); self.assertEqual(self.finish(keep=["other.service"]), 4, self.said); self.assertIn("not among the decrypted units", self.said); self.assertFalse(self.record.exists())
+        self.assertEqual(self.finish(keep=[self.name]), 0, self.said); self.assertMine(); note = json.loads(self.record.read_text()); self.assertEqual(note["accepted"], [self.name]); self.assertNotIn(str(self.mine), note["targets"])
+        self.assertEqual(self.finish(), 0, self.said); shutil.rmtree(self.home / "station-private")                   # remembered, with the folder and without
+        for keep in ([], [self.name]): self.assertEqual(self.finish(keep=keep), 0, self.said); self.assertIn(f"this machine's own were accepted: {self.name}", self.said); self.assertMine()
+        self.archive(private=True); self.assertEqual(self.finish(), 6, self.said)                  # accepted for that archive only
+
+    def test_an_acceptance_needs_the_decrypted_part_and_a_name(self):
+        self.differing(); shutil.rmtree(self.home / "station-private"); self.assertEqual(self.finish(keep=[self.name]), 4, self.said); self.assertFalse(self.record.exists()); self.assertMine()
+        for args in (["--keep-unit"], ["--keep-unit", ""], ["--other", "x"]):
+            done = subprocess.run(["bash", str(REPO / "deploy/finish_recovery.sh"), str(self.backup), *args], env=self.env, capture_output=True, text=True); self.assertEqual(done.returncode, 2); self.assertIn("Usage", done.stderr)
 
     def test_files_that_were_there_already_may_change_later(self):
         self.archive(); self.assertEqual(self.finish(), 0, self.said); self.history.write_text('{"last_episode": 8}'); self.assertEqual(self.finish(), 0, self.said); self.assertEqual(self.history.read_text(), '{"last_episode": 8}')

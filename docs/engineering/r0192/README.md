@@ -79,10 +79,21 @@ or of another archive was installed and called complete; so was an empty folder,
   folder counts as not decrypted.
 - **Again afterwards.** A finished restore is recorded, so `~/station-private` can be deleted and a later run is still complete, also when the station has gone
   on with its files. If one of the restored files is gone or empty, the private part is asked for again.
-- **A private unit that is there already and differs** is left alone and named as a `TO DO`, because an earlier stage may have installed it. A companion's
-  file that differs is still a conflict and `INCOMPLETE`.
+- **A private unit that is there already and differs** was left alone and named as a `TO DO`; this was corrected once more, see below. A companion's file
+  that differs is a conflict and `INCOMPLETE`.
 - **Archives made before script 3.5.0** have no private part. They take a path of their own: nothing is asked for, and a private folder that happens to be
   there is not used.
+
+**Corrected after the review of `55cf05c3`,** reproduced first: a private unit or drop-in that differed was left alone, but the record of the finished restore
+named it as put back, and the run ended complete, also after `~/station-private` was deleted.
+
+- `units` now writes down for each private unit whether it is verified, unresolved, or accepted by the operator. While one is unresolved there is no record
+  of a finished restore and the result is `INCOMPLETE`, status 4, also after the folder was deleted. The machine's file and its permissions stay as they are.
+- The operator moves the machine's file away, so that the archive's is installed, or keeps it with `finish_recovery.sh ARCHIVE --keep-unit NAME`. That is
+  remembered for this archive, and the record lists it as accepted, not as put back.
+- A unit identical to the archive's, as an earlier stage installs the StereoTool unit, is verified. One that differs only by the comment left out of the plain
+  copy is, too.
+- Private units made for another account's folder are not installed. They, too, are unresolved until accepted; before, the record passed over them.
 
 A unit that only root can read is not in the restored machine's next backup, which runs without root; the backup names it. The restore document says how to
 let the backup's account read it.

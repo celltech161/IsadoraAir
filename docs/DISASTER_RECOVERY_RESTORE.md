@@ -1185,7 +1185,7 @@ How it ends:
 
 | Last words | Exit status | Meaning |
 |---|---|---|
-| `recovery PASS` | 0 | In place and checked: application, database, companions, units, histories, the private part if the archive has one, the recovery payload. Lines marked `TO DO` are yours: other logins, the crontab, unit files that differ here, certificate, sound cards. |
+| `recovery PASS` | 0 | In place and checked: application, database, companions, units, histories, the private part if the archive has one, the recovery payload. Lines marked `TO DO` are yours: other logins, the crontab, plain unit files that differ here, certificate, sound cards. |
 | `PRIVATE PART PENDING` | 6 | All but the private part is in place. It is still encrypted; see below. Not a full recovery yet. |
 | `restored, WITHOUT a recovery payload` | 0 (`finish_recovery.sh`: 5) | The archive never had one. Prepare one (`docs/RUNTIME_BACKUP_PAYLOAD.md`) before the first backup. |
 | `recovery INCOMPLETE` | 4 | Something the archive holds could not be put back or is not valid. Each is a line marked `FAILED`. Correct it and run the same command again. |
@@ -1231,6 +1231,18 @@ if it was cut off, is damaged, has a file too many, a link, or is another archiv
 Otherwise the units and the companions' files are put in place, readable by their owner only (units: root), and nothing that is there is overwritten.
 Look at `crontab.txt` in it and install it by hand. When the result is `complete`, delete `~/station-private`. Later runs know that it was put back, and
 ask for it again only if one of its files is gone or empty.
+
+If a private unit or drop-in is there already with other contents, it is left alone and the result is `INCOMPLETE`, also after `~/station-private`
+was deleted, until you have decided. With `~/station-private` in place, compare the two and do one of these:
+
+- **Use the archive's:** move this machine's file out of its folder (`sudo mv`), then run `deploy/finish_recovery.sh ARCHIVE` again.
+- **Keep this machine's:** run it again with the file's name, once for each file. This is remembered for that archive:
+
+```bash
+deploy/finish_recovery.sh ARCHIVE --keep-unit NAME.service.d/FILE.conf
+```
+
+The same holds for private units made for another account's folder. They are not installed: adapt them by hand, then accept yours with `--keep-unit`.
 
 Archives made before backup script 3.5.0 have no private part. For them nothing is asked for, and a `~/station-private` that is there is not used.
 

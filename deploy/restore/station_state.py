@@ -21,6 +21,8 @@ exactly the files it names, is used; otherwise nothing of it is. The list holds 
 nothing about the files.
 
 `restore` and `units` never overwrite what is not theirs, and nothing here enables or starts anything.
+A private unit that is there and differs, or was not installed, is unresolved until it is the archive's or the operator accepts this
+machine's with --keep-unit. `units` writes down which are which (--outcome); `private` and `settled` go by that.
 Exit status of `restore` and `units`: 4, something could not be put back; 3, unit files were left for the operator.
 Exit status of `private`: 0, nothing (more) to put back; 6, whole, to be put back; 3, not decrypted yet; 4, not usable.
 `private` and `settled`: 5, only the crontab is left for the operator. `sealed`: 3, there is nothing. Standard library only."""
@@ -288,6 +290,17 @@ def _cron_left(wanted):
     return 5 if left else 0
 
 
+def _outcome(args):
+    """What `units` last found of this archive's private units: names under verified, accepted and unresolved."""
+    try:
+        found = json.loads(args.outcome.read_text())
+        if found["archive"] == args.archive_id:
+            return {word: set(found[word]) for word in ("verified", "accepted", "unresolved")}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return {"verified": set(), "accepted": set(), "unresolved": set()}
+
+
 def private(args):
     word, files, why = _private(args)
     info = json.loads((args.state / "state.json").read_text()); expected = info.get("private")
@@ -299,12 +312,16 @@ def private(args):
         print(why or "this archive has no private part"); return 0
     if word == WHOLE:
         print(f"decrypted, whole and of this archive: {len(files)} files"); return 6
+    if unresolved := sorted(_outcome(args)["unresolved"]):
+        print(f"UNRESOLVED, found by an earlier run: these differ here or were not installed: {', '.join(unresolved)}. "
+              f"Decrypt and unpack the private part again to settle them (~/{PRIVATE}: {why})"); return 4
     try:
         note = json.loads(args.record.read_text())
         if (note["archive"], note["contents_sha256"]) == (args.archive_id, expected["contents_sha256"]):
             gone = [path for path, filled in note["targets"].items() if not os.path.isfile(path) or (filled and not os.path.getsize(path))]
             if not gone:
-                print("put back and checked by an earlier run"); return _cron_left(note["crontab"])
+                kept = note["accepted"]
+                print("put back and checked by an earlier run" + (f"; this machine's own were accepted: {', '.join(kept)}" if kept else "")); return _cron_left(note["crontab"])
             why = f"an earlier run had put it back, but these are gone or empty: {', '.join(gone)}"
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass                                # no such run
@@ -314,20 +331,23 @@ def private(args):
 
 def settled(args):
     """After `restore` and `units` succeeded with a whole private part."""
-    word, files, why = _private(args); info = json.loads((args.state / "state.json").read_text())
+    word, files, why = _private(args); info = json.loads((args.state / "state.json").read_text()); outcome = _outcome(args)
     if word != WHOLE:
         print(why or "there is no private part"); return 4
+    if open_ := sorted({str(unit) for unit in _part(files, "units")} - outcome["verified"] - outcome["accepted"]):
+        print(f"these private units are not settled: {', '.join(open_)}"); return 4
     targets = {}
     for name, data in files.items():
         kind, _, rest = name.partition("/")
-        if kind == "companions" or (kind == "units" and info["home"] == str(args.home)):
+        if kind == "companions" or (kind == "units" and rest in outcome["verified"]):
             targets[str((args.home if kind == "companions" else args.unit_dir) / rest)] = bool(data)
     if gone := [path for path in targets if not os.path.isfile(path)]:
         print(f"these are not in place: {', '.join(gone)}"); return 4
     cron = sorted(_cron_lines(files.get(CRONTAB, b"").decode(errors="replace")))
     whole_files.replace(args.record, (json.dumps({"archive": args.archive_id, "contents_sha256": info["private"]["contents_sha256"],
-                                                  "targets": targets, "crontab": cron}, indent=1) + "\n").encode(), 0o600)
-    print(f"all {len(targets)} private files are in place; ~/{PRIVATE} is no longer needed" + (f", except for its {CRONTAB}" if (left := _cron_left(cron)) else ""))
+                                                  "targets": targets, "accepted": sorted(outcome["accepted"]), "crontab": cron}, indent=1) + "\n").encode(), 0o600)
+    print((f"{len(targets)} private files are in place, this machine's own accepted for {', '.join(sorted(outcome['accepted']))}" if outcome["accepted"]
+           else f"all {len(targets)} private files are in place") + f"; ~/{PRIVATE} is no longer needed" + (f", except for its {CRONTAB}" if (left := _cron_left(cron)) else ""))
     return left
 
 
@@ -380,37 +400,65 @@ def restore(args):
 
 def units(args):
     """As root. A unit from ~/station-private may hold a login, so only root can read it here. One that is in the plain part
-    too lacks a comment there and nothing else; that one is installed."""
+    too lacks a comment there and nothing else; that one is installed, and either is accepted as the archive's."""
     info, files, trouble = json.loads((args.state / "state.json").read_text()), whole_files.Files(args.journal, args.archive_id), 0
-    if info["home"] != str(args.home):
-        print(f"unit files not installed: they name {info['home']}, this account's folder is {args.home}")
-        return 3
-    word, sealed_files, why = _private(args); left = 0
+    word, sealed_files, why = _private(args); outcome = _outcome(args)
     if word == BAD:
         trouble += 1; print(why)
-    stored = {unit: (data, 0o600) for unit, data in _part(sealed_files, "units").items()}
-    stored.update({unit: ((args.state / "units" / unit).read_bytes(), 0o644) for unit in _tree(args.state / "units")})
+    sealed_units = {str(unit): data for unit, data in _part(sealed_files, "units").items()}
+    if unknown := sorted(set(args.keep_unit) - set(sealed_units) - outcome["accepted"]):
+        trouble += 1; print(f"--keep-unit: not among the decrypted units of this archive: {', '.join(unknown)}")
+    accepted = outcome["accepted"] | set(args.keep_unit) & set(sealed_units)
+    now = {"verified": set(), "accepted": set(), "unresolved": set()}
+    stored = {unit: (data, 0o600) for unit, data in sealed_units.items()}
+    stored.update({str(unit): ((args.state / "units" / unit).read_bytes(), 0o644) for unit in _tree(args.state / "units")})
+    here = info["home"] == str(args.home)
+    if not here:
+        print(f"unit files not installed: they name {info['home']}, this account's folder is {args.home}")
     for unit, (data, mode) in sorted(stored.items()):
-        target = args.unit_dir / unit
-        if target.parent != args.unit_dir and target.parent.is_symlink():
-            trouble += 1; print(f"CONFLICT, left alone: the folder of {unit} is a link here"); continue
-        have = target.read_bytes() if target.is_file() and not target.is_symlink() else None
-        if os.path.lexists(target) and str(target) not in files.known and have != data:
-            # Units also come with packages and earlier stages: `report` lists the differences. Only a file that
+        target, private_ = args.unit_dir / unit, unit in sealed_units
+        if not here and not private_:
+            continue
+        linked = target.parent != args.unit_dir and target.parent.is_symlink()
+        there = os.path.lexists(target)
+        have = target.read_bytes() if not linked and target.is_file() and not target.is_symlink() else None
+        if private_ and have == sealed_units[unit]:
+            data, mode = have, 0o600        # with the comment that the plain copy lacks
+        known = files.known.get(str(target))
+        if linked:
+            verdict, text = whole_files.CONFLICT, "CONFLICT, left alone: its folder is a link here"
+        elif not here and not known and have != data:
+            verdict, text = whole_files.CONFLICT, "NOT INSTALLED, for another account's folder" + (": this machine has its own" if there else "")
+        elif there and not known and have != data:
+            # Units also come with packages and earlier stages: `report` lists the plain ones that differ. Only a file that
             # stops in the middle is no other version.
-            if have is not None and len(have) < len(data) and data.startswith(have):
-                trouble += 1; print(f"CONFLICT: {unit} is incomplete here and not from this restore; left alone")
-            elif mode == 0o600:
-                left += 1; print(f"differs from the decrypted one, left alone: {unit}")
+            short = have is not None and len(have) < len(data) and data.startswith(have)
+            if not short and not private_:
+                continue
+            verdict = whole_files.CONFLICT
+            text = "CONFLICT, left alone: it is incomplete here and not from this restore" if short else "CONFLICT, left alone: it differs from the decrypted one"
         else:
+            if private_ and known and known["sha256"] == hashlib.sha256(sealed_units[unit]).hexdigest():
+                data, mode = sealed_units[unit], 0o600      # which of the two an earlier run found here
             verdict = files.put(target, [data], mode)
-            if verdict != whole_files.COMPLETE:
-                print({whole_files.RESTORED: "installed, not enabled", whole_files.REPAIRED: "was incomplete, put back whole",
-                       whole_files.CHANGED: "changed since it was installed, left alone"}.get(verdict, "CONFLICT, left alone") + f": {unit}")
+            text = {whole_files.RESTORED: "installed, not enabled", whole_files.REPAIRED: "was incomplete, put back whole",
+                    whole_files.CHANGED: "changed since it was installed, left alone", whole_files.COMPLETE: ""}.get(verdict, "CONFLICT, left alone")
+        if verdict == whole_files.CONFLICT and private_ and unit in accepted:
+            now["accepted"].add(unit); print(f"{unit}: this machine's own was accepted by the operator, left alone")
+        else:
+            if text:
+                print(f"{unit}: {text}")
             trouble += verdict == whole_files.CONFLICT
-        if mode == 0o600 and _open_to_others(target):
-            print(f"may hold a login and is readable by others; look at its permissions: {unit}")
-    return 4 if trouble else 3 if left else 0
+            if private_:
+                now["unresolved" if verdict == whole_files.CONFLICT else "verified"].add(unit)
+        if private_ and not linked and _open_to_others(target):
+            print(f"{unit}: may hold a login and is readable by others; look at its permissions")
+    if word == WHOLE:
+        whole_files.replace(args.outcome, (json.dumps({"archive": args.archive_id, **{k: sorted(v) for k, v in now.items()}}, indent=1) + "\n").encode(), 0o644)
+        if now["unresolved"]:
+            print("For each of these, either move this machine's file away, so that the archive's is installed, or keep it with --keep-unit NAME;\n"
+                  f"then run finish_recovery.sh again, with ~/{PRIVATE} in place: {', '.join(sorted(now['unresolved']))}")
+    return 4 if trouble else 0 if here else 3
 
 
 def report(args):
@@ -453,11 +501,13 @@ def main():
     parser.add_argument("--record", type=Path, help="private, settled: what an earlier run has finished")
     parser.add_argument("--archive-id", help="private, restore, units, settled: SHA-256 of the archive")
     parser.add_argument("--journal", type=Path, help="restore, units: which files this restore has put back")
+    parser.add_argument("--outcome", type=Path, help="private, units, settled: what became of each private unit")
+    parser.add_argument("--keep-unit", action="append", default=[], metavar="NAME", help="units: accept this machine's own version of a private unit or drop-in")
     args = parser.parse_args()
     once = args.state and args.archive_id
-    if not {"collect": args.output, "report": args.state, "sealed": True, "private": once and args.record and args.encrypted_part,
-            "settled": once and args.record}.get(args.command, once and args.journal):
-        parser.error("an option is missing: --output, or --state, --archive-id, --journal, --record or --encrypted-part")
+    if not {"collect": args.output, "report": args.state, "sealed": True, "private": once and args.record and args.outcome and args.encrypted_part,
+            "settled": once and args.record and args.outcome, "units": once and args.journal and args.outcome}.get(args.command, once and args.journal):
+        parser.error("an option is missing: --output, or --state, --archive-id, --journal, --record, --outcome or --encrypted-part")
     return globals()[args.command](args)
 
 

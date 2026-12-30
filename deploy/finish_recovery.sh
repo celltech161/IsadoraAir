@@ -2,7 +2,8 @@
 # What a restored machine still needs after the stages, and an account of what is left to do.
 # Called by recover_from_backup.sh; safe to run again. Never enables or starts a station service.
 #
-# Usage: finish_recovery.sh ARCHIVE
+# Usage: finish_recovery.sh ARCHIVE [--keep-unit NAME]...
+#   --keep-unit  accept this machine's own version of a private unit or drop-in that differs from the archive's. Remembered.
 #
 # Two kinds of lines matter:
 #   FAILED   something this archive holds could not be put back, or is not valid
@@ -14,7 +15,13 @@
 #              5  in place, but this archive has no recovery payload; one must be prepared by hand
 #              other: this script was interrupted; run it again
 set -euo pipefail
-ARCHIVE="$(readlink -f "${1:?Usage: finish_recovery.sh ARCHIVE}")"
+USAGE="Usage: finish_recovery.sh ARCHIVE [--keep-unit NAME]..."
+ARCHIVE="$(readlink -f "${1:?$USAGE}")"; shift
+KEEP_UNITS=("$@")
+while [ $# -gt 0 ]; do
+  [ "$1" = --keep-unit ] && [ -n "${2:-}" ] || { echo "$USAGE" >&2; exit 2; }
+  shift 2
+done
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/restore" && pwd)"
 ROOT="${ISA_ROOT:-/opt/isadoraair}"
 PAYLOADS="${RECOVERY_PAYLOAD_ROOT:-/var/lib/isadoraair/runtime-recovery}"
@@ -40,23 +47,23 @@ if grep -qE '^(\./)?station-state/state\.json$' <<< "$LISTING"; then
   sync
   rm -rf "$KEEP"; mv "$KEEP.new" "$KEEP"
   # Judged as a whole before any of it is used. `restore` and `units` judge it again and use nothing of it if it is not whole.
-  RECORD="$MEMORY/restored-private.json"
+  RECORD="$MEMORY/restored-private.json" OUTCOME="$MEMORY/private-units.json"
   PRIVATE=0; echo "Private part (units, crontab and companion files that may hold a login):"
-  python3 "$HERE/station_state.py" private --state "$KEEP" --archive-id "$ARCHIVE_ID" --record "$RECORD" --encrypted-part "$SEALED_PART" || PRIVATE=$?
+  python3 "$HERE/station_state.py" private --state "$KEEP" --archive-id "$ARCHIVE_ID" --record "$RECORD" --outcome "$OUTCOME" --encrypted-part "$SEALED_PART" || PRIVATE=$?
   RESTORED=0 UNITS=0
   python3 "$HERE/station_state.py" restore --state "$KEEP" --archive-id "$ARCHIVE_ID" --journal "$MEMORY/restored-files.jsonl" || RESTORED=$?
   [ "$RESTORED" = 0 ] || failed "the companions' histories are not all in place; see above"
-  sudo python3 "$HERE/station_state.py" units --state "$KEEP" --home "$HOME" --archive-id "$ARCHIVE_ID" --journal "$MEMORY/restored-units.jsonl" || UNITS=$?
+  sudo python3 "$HERE/station_state.py" units --state "$KEEP" --home "$HOME" --archive-id "$ARCHIVE_ID" --journal "$MEMORY/restored-units.jsonl" --outcome "$OUTCOME" "${KEEP_UNITS[@]}" || UNITS=$?
   case "$UNITS" in
     0) ;;
-    3) todo "compare the unit files named above with this machine's; they were left alone" ;;
+    3) todo "the units were made for another account's folder; install them by hand (~/.local/state/isadoraair/station-state/units)" ;;
     *) failed "the station's own unit files are not all in place; see above" ;;
   esac
   sudo systemctl daemon-reload || failed "systemd did not reload its units"
   if [ "$PRIVATE" = 6 ]; then
     if [ "$RESTORED" = 0 ] && { [ "$UNITS" = 0 ] || [ "$UNITS" = 3 ]; }; then
       PRIVATE=0
-      python3 "$HERE/station_state.py" settled --state "$KEEP" --archive-id "$ARCHIVE_ID" --record "$RECORD" || PRIVATE=$?
+      python3 "$HERE/station_state.py" settled --state "$KEEP" --archive-id "$ARCHIVE_ID" --record "$RECORD" --outcome "$OUTCOME" || PRIVATE=$?
     else
       PRIVATE=4
     fi
@@ -71,6 +78,7 @@ if grep -qE '^(\./)?station-state/state\.json$' <<< "$LISTING"; then
 elif [ "$SEALED_PART" = yes ]; then
   failed "the archive holds a private part, but not the station-state that says what is in it"
 else
+  [ ${#KEEP_UNITS[@]} = 0 ] || failed "--keep-unit: this archive has no private part"
   # Every published backup before 3.5.0. It has no private part, so a ~/station-private here is another archive's.
   todo "this archive is older than script version 3.5.0: compare units, drop-ins, crontab and the companions' histories with the source by hand"
   [ ! -e "$HOME/station-private" ] || echo "  ~/station-private is not of this archive; it was not used"
