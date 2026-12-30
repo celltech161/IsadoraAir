@@ -478,6 +478,95 @@ class DeferredEndTests(ShortItems):
     def test_a_pause_just_after_the_last_sound_waits_for_resume(self):
         self.assertLess(self.pause_and_resume("pause_after_end", past_end=True), 2.0)
 
+    def paused_before_the_callback(self, position):
+        """The decoder's end of file is seen on its own thread; the main loop is busy until ``position`` and handles the
+        Pause before the end-of-file callback."""
+        self.i.queue(self.tone(1, 3.0, SONG), self.tone(2, 4, NEXT), self.tone(3, 4, TEMP))
+        self.i.poll_stubs()
+        self.i.play()
+        self.i.start("A")
+        deck = self.engine.decks["A"]
+        self.assertTrue(wait_until(lambda: self.engine._get_deck_position(deck) > 2.7, 9))
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and (
+            deck.latest_milestone_time(("E_DECK_GHOST_SRC_EOS",)) is None or self.engine._get_deck_position(deck) < position
+        ):
+            time.sleep(0.002)
+        self.assertIsNone(deck.latest_milestone_time(("H_EOS_IDLE_CALLBACK_ENTERED",)))
+        self.engine._pause_deck("A")
+        return deck
+
+    def ends_once_without_a_replay(self):
+        self.assertTrue(wait_until(lambda: 2 in self.i.claims, 9))
+        pump(0.8)
+        self.assertEqual((self.i.claims.count(2), self.i.claims.count(3), self.terminal(1)), (1, 0, 1))
+        self.assertAlmostEqual(self.i.trace().present(SONG, 0, 1e9), 3.0, delta=0.15)
+
+    def test_a_pause_before_the_callback_keeps_the_end_known(self):
+        for unconfirmed in (False, True):
+            with self.subTest(unconfirmed=unconfirmed):
+                if unconfirmed:
+                    self.doCleanups()
+                    self.setUp()
+                deck = self.paused_before_the_callback(0)
+                pump(0.5)
+                self.assertIs(self.engine.decks["A"], deck)
+                self.assertEqual((self.i.claims, self.terminal(1)), ([1], 0))
+                if unconfirmed:
+                    self.enterContext(patch.object(self.engine, "_dispatch_gated_seek_call",
+                                      new=lambda d: d.gated_seek.update(result={"outcome": "accepted"})))
+                self.engine._resume_deck("A")
+                self.ends_once_without_a_replay()
+
+    def test_a_pause_after_the_last_sound_but_before_the_callback(self):
+        self.paused_before_the_callback(3.03)
+        pump(0.5)
+        self.engine._resume_deck("A")
+        self.ends_once_without_a_replay()
+
+    def test_pause_and_resume_both_before_the_callback(self):
+        self.paused_before_the_callback(3.03)
+        self.engine._resume_deck("A")
+        self.ends_once_without_a_replay()
+
+    def test_a_false_end_after_a_seek_is_not_taken_for_the_end(self):
+        self.i.queue(self.tone(1, 20, SONG), self.tone(2, 4, NEXT))
+        self.i.poll_stubs()
+        self.i.play()
+        self.i.start("A")
+        pump(0.6)
+        self.engine._seek_deck("A", 5.0)
+        pump(1.0)
+        deck = self.engine.decks["A"]
+        deck.mark_milestone("E_DECK_GHOST_SRC_EOS")
+        self.engine._pause_deck("A")
+        self.assertFalse(self.engine._paused_with_end_pending(deck))
+        deck.seeked_at = None                       # believed now, but only while no audio follows
+        deck.mark_milestone("E_DECK_GHOST_SRC_EOS")
+        self.assertTrue(self.engine._paused_with_end_pending(deck))
+        deck.last_media_buffer_monotonic = time.monotonic() + 1
+        self.assertFalse(self.engine._paused_with_end_pending(deck))
+        deck.last_media_buffer_monotonic, deck.seeked_at = 0.0, time.time()
+        self.engine._resume_deck("A")
+        pump(1.0)
+        self.assertEqual((self.starts(), self.terminal(1)), ([1], 0))
+        self.assertGreater(self.engine._get_deck_position(self.engine.decks["A"]), 5.5)
+
+    def seek_that_fails(self, outcome):
+        self.ending()
+        self.engine._pause_deck("A")
+        pump(0.3)
+        with patch.object(self.engine, "_dispatch_gated_seek_call",
+                          new=lambda d: d.gated_seek.update(result={"outcome": outcome})):
+            self.engine._resume_deck("A")
+            self.ends_once_without_a_replay()
+
+    def test_a_rejected_seek_at_the_end_does_not_replay(self):
+        self.seek_that_fails("rejected")
+
+    def test_a_seek_exception_at_the_end_does_not_replay(self):
+        self.seek_that_fails("exception")
+
     def test_a_last_fragment_that_cannot_be_confirmed_ends_the_item(self):
         deck = self.ending()
         self.engine._pause_deck("A")

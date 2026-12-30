@@ -18239,15 +18239,27 @@ class PlaybackEngine(FadeToStopTransport):
 
         resume_position = deck.paused_position
         log_item = deck.log_item
-        if getattr(deck, "end_pending", False) and resume_position * Gst.SECOND >= (deck.program_end_pts or 0):
+        deck.end_pending = self._paused_with_end_pending(deck)
+        if deck.end_pending and resume_position * Gst.SECOND >= (deck.program_end_pts or 0):
             # Paused after its last sound: there is nothing left to seek to.
             self._finish_resumed_at_end(deck)
             return
         self._begin_gated_seek(slot, log_item, resume_position, was_paused=False)
 
+    def _paused_with_end_pending(self, deck):
+        """Whether the file of a paused deck had been read to its end, also if the pause came before the end-of-file
+        callback. Not if audio followed that end, nor for an end the post-seek check would not believe."""
+        if getattr(deck, "end_pending", False):
+            return True
+        ended_at = deck.latest_milestone_time(("E_DECK_GHOST_SRC_EOS",))
+        if ended_at is None or ended_at < (deck.last_media_buffer_monotonic or 0):
+            return False
+        duration = deck.track.duration_seconds or 0
+        return deck.seeked_at is None or deck.paused_position >= duration - min(DECK_STUCK_TIMEOUT_SECONDS, duration / 2)
+
     def _finish_resumed_at_end(self, deck):
         """r0193: a deck paused while its end was pending is resumed with nothing left, or with a last fragment (about
-        0.1 s) too short for the seek to be confirmed. It has ended; the zero fallback would play it all again."""
+        0.1 s) whose seek is refused or cannot be confirmed. It has ended; the zero fallback would play it all again."""
         if deck.claim_completion("eos"):
             print(f"  [{deck.slot}] Resumed at its end: {_deck_air_label(deck)} {_deck_identifiers(deck)}")
             self._handle_deck_finished(deck)
@@ -18861,7 +18873,7 @@ class PlaybackEngine(FadeToStopTransport):
                     print(f"  Deferred deck retirement callback failed (non-fatal): {exc}")
             return
 
-        if outcome == "accepted_unconfirmed" and op.get("resumes_end"):
+        if outcome in ("accepted_unconfirmed", "rejected", "exception") and op.get("resumes_end"):
             self._finish_resumed_at_end(deck)
             return
 

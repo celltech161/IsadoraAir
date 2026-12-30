@@ -40,7 +40,8 @@ Further:
   A timer whose deck was paused, replaced, finished or retired does nothing.
 - **End of a file**: the deck is removed once the mixer has passed its last buffer, as Cue Out has done since 2.29 (`_mixer_holds_ns`).
 - **Operators meanwhile**: a deck paused while its end is pending stays paused. Resume plays what is left and then ends the item once. If nothing is left, or
-  the last fragment is too short for its seek to be confirmed, the item ends at once instead of being played again from the start. A seek, eject or Start Next
+  the seek to the last fragment is refused or cannot be confirmed, the item ends instead of being played again from the start. This holds as well when the
+  pause comes before the end-of-file callback has run (`_paused_with_end_pending`). A seek, eject or Start Next
   replaces the deck, and the old callback then does nothing. End of file and Cue Out still claim one completion between them.
 
 Cue Out, holds, VoiceTrack ownership, Manual, the primer and the two decks are unchanged.
@@ -68,7 +69,8 @@ Overlap is that of the item as it is on file. Generated speech itself has up to 
 - If opening a deck takes more than 0.2 s (p99 at a station 0.12–0.18 s), the difference is silence.
 - For an item without a tail, the next one is committed up to 0.5 s before the end instead of at it. Manual, or a microphone, that comes within that time holds the
   item after the next: the opened one still airs. A pause or seek in that time does not stop the opened deck either. Before it, both hold as they always did.
-- An item paused in about the last 0.1 s may lose up to that much on Resume.
+- An item paused in about the last 0.1 s may lose up to that much on Resume. Two older bounded fallbacks still start it from zero, there as anywhere: a decoder
+  that delivers nothing within its two attempts (6 s each), and a native seek that does not return (6 s).
 - Some gaps reported by an operator had no transition near them. This change does not explain or correct those.
 - A deck plays its file from the start; Cue In only places it. An item with a late Cue In is therefore not a short one.
 - The lab has no loopback or processor. Nothing after the mixer was measured.
