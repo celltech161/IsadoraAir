@@ -10,7 +10,7 @@ from django.core.management.base import CommandError
 from django.test import override_settings
 
 from library.models import Track, TrackIntegrityCheck
-from library.services import analysis_jobs, audio_identity, integrity_checks, media_integrity
+from library.services import analysis_jobs, audio_identity, integrity_checks, media_analysis, media_integrity
 from library.tests.test_integrity_checks import _Checks
 
 
@@ -117,7 +117,8 @@ class ContradictedAnswerTests(_Commands):
 
     def test_a_refusal_after_a_clean_answer_about_the_same_file(self):
         self.check()
-        with patch.object(audio_identity, "compute_fd_or_none", return_value=(None, "simulated")):
+        refused = media_analysis.Measured(audio_identity.stat_source(self.one.filepath), code="undecodable", reason="simulated")
+        with patch.object(media_analysis, "measure", return_value=refused):
             self.import_all(dry_run=True)
             self.assertEqual(self.review(), [])
             self.import_all()
@@ -162,7 +163,7 @@ class ContradictedAnswerTests(_Commands):
         integrity_checks.request_by_operator(self.one, self.user)
         with patch.object(media_integrity, "inspect", side_effect=inspect):
             self.run_worker()
-        self.assertEqual(len(looked), 2)
+        self.assertEqual(len(looked), 3)                             # the check, the import, and the check again
         self.assertIn("damaged", self.found())
 
     def test_a_command_keeps_an_operators_request_and_a_clean_import_asks_for_nothing(self):

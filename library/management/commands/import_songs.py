@@ -366,6 +366,11 @@ class Command(BaseCommand):
             f"inserted: {inserted}, updated: {updated}, skipped: {skipped}"
         )
 
+    @staticmethod
+    def _folder_category(filepath, root):
+        parts = filepath.relative_to(root).parts
+        return Category.objects.filter(code=parts[0]).first() if len(parts) > 1 else None
+
     def _process_file(self, filepath, root, dry_run, category_override=None):
         # The same eligibility for --dry-run and a real import, before any
         # database write: an invalid file never creates or updates a Track
@@ -374,10 +379,22 @@ class Command(BaseCommand):
         if fenced:
             self.stderr.write(f"  [WARN] Skipping {filepath}: {fenced}")
             return False, "skipped"
-        read = audio_identity.stat_source(filepath)
-        tags, info, problem = read_decodable(filepath)
+        # Imported here: other ingest tools import parse_tags from this module.
+        from library.services import media_import
+        track = Track.objects.select_related("analysis_job").filter(filepath=str(filepath)).first()
+        category = category_override or self._folder_category(filepath, root)
+        reading = None
+        if media_import.applies(filepath, category):
+            # One decode for validation and analysis, or none if this very file has been analyzed.
+            reading = media_import.read(filepath, track)
+            read, tags, info, problem = reading.source, reading.tags, reading.info, reading.problem
+            if problem and reading.measured is not None and reading.measured.code not in ("source_changed", "missing_file"):
+                problem = f"{NOT_DECODABLE if reading.about_file else NOT_DECODED} ({problem})"
+        else:
+            read = audio_identity.stat_source(filepath)
+            tags, info, problem = read_decodable(filepath)
         if problem:
-            existing = Track.objects.filter(filepath=str(filepath)).values_list("pk", flat=True).first()
+            existing = track.pk if track else None
             self.stderr.write(
                 f"  [WARN] Skipping {filepath}: {problem}"
                 + ("; the existing Track is left unchanged" if existing else "")
@@ -479,20 +496,36 @@ class Command(BaseCommand):
         if tags.get("isrc"):
             defaults["isrc"] = tags["isrc"]
 
+        how = problem = ""
         with transaction.atomic():
             # The path lock orders this with a recurring delivery of the same file (PathFenced while one is
             # unsettled); a file replaced since its tags were read keeps the Track that delivery wrote.
             source_paths.acquire(filepath, transaction.get_connection().alias,
                                  timeout_ms=source_paths.REGISTRATION_LOCK_TIMEOUT_MS)
             now = audio_identity.stat_source(filepath)
-            if read is not None and not audio_identity.same_content_witness(read, now):
+            same_file = audio_identity.same_witness if reading else audio_identity.same_content_witness
+            if read is not None and not same_file(read, now):
                 self.stderr.write(f"  [WARN] Skipping {filepath}: it changed while it was read; import it again")
                 return False, "skipped"
+            if reading:
+                track = Track.objects.select_for_update(of=("self",)).filter(filepath=str(filepath)).first()
+                if reading.measured:
+                    how = media_import.relation(track, reading.measured) if track else media_import.NEW
+                if track and track.next_start_seconds is not None:
+                    # Measured by the analysis; what a file's header says about its length is often only an estimate.
+                    defaults.pop("duration_seconds")
             _obj, created = Track.objects.update_or_create(
                 filepath=str(filepath),
                 defaults=defaults,
             )
+            if how:
+                problem = media_import.analyze(_obj.pk, reading, how)
 
         if created and self.history:
             self.history.imported(filepath, _obj)
+            if how:
+                media_import.settle(_obj.pk)
+        said = problem or media_import.SAID.get(how, "")
+        if said:
+            self.stderr.write(f"  [WARN] {filepath}: Track {_obj.pk}: {said}")
         return True, "inserted" if created else "updated"
