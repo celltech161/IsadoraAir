@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "release_id": "r0196",
+  "target_commit": "e8e01071fffa6e1eaa395e78b12ebcabfc1e7eb3",
+  "manifest_sha256": "89e217a78fbbc2a1e5b38c25d1e6b9de324c53fcb62e1a0efaade9d779158973",
+  "authorized_manual_operations": [
+    {
+      "ref": "library.0122_waveform_refresh",
+      "migration_file_sha256": "4237f1db2bac7e156c529371e4c43b962102309ab27503c4cab68615469fdf6e",
+      "operation_index": 0,
+      "operation": "AddField",
+      "classification": "manual"
+    },
+    {
+      "ref": "library.0122_waveform_refresh",
+      "migration_file_sha256": "4237f1db2bac7e156c529371e4c43b962102309ab27503c4cab68615469fdf6e",
+      "operation_index": 1,
+      "operation": "AddField",
+      "classification": "manual"
+    }
+  ]
+}
