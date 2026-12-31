@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "release_id": "r0194",
+  "previous_release_id": "r0193",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Audio-gap capture: a Monitoring button saves the last 20 minutes of diagnostics, and diagnostics no longer make the streams skip. Restarts Gunicorn, THE AUDIO ENGINE AND THE ENCODERS: the program and every stream stop for some seconds, so choose a quiet moment. One additive migration. Do NOT stop the analyzer. If you want diagnostics, switch them on right before starting. No recovery payload refresh. From r0193 only.",
+  "migrations_required": [
+    "hardware.0014_audiopipeline_audio_gap_capture"
+  ],
+  "migration_compatibility": "additive",
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-engine",
+    "isadoraair-encoders"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0193",
+  "protected_runtime": null
+}
