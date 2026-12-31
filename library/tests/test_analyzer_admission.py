@@ -19,6 +19,7 @@ from django.utils import timezone
 
 from library.management.commands import analyze_tracks
 from library.models import Artist, Track, TrackAnalysisJob
+from isadoraair import test_runner
 from library.services import analysis_jobs, analysis_worker, analyzer_admission, media_publication
 from library.tests.test_media_publication import Interrupted
 
@@ -78,7 +79,8 @@ class HoldFileTests(SimpleTestCase):
             from isadoraair_updater import analyzer
         except ImportError:
             self.skipTest("no analyzer lifecycle in this runtime")
-        self.assertEqual(str(analyzer_admission.HOLD), str(analyzer.HOLD))
+        self.assertEqual(str(test_runner.STATION_HOLD), str(analyzer.HOLD))
+        self.assertNotEqual(analyzer_admission.HOLD, test_runner.STATION_HOLD)     # tests never take the station's lock
         self.assertEqual(analyzer_admission.LOCK_NAME, analyzer.ANALYZER.lock_name)
 
 

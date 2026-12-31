@@ -6,12 +6,16 @@ this runner re-proves it before any database is created or test is run, prints t
 effective roots, and fails the run if the write boundary refused anything -- even
 when the code under test swallowed the refusal.
 """
+import os
 import sys
 from pathlib import Path
 
 from django.test.runner import DiscoverRunner
 
 from isadoraair import engine_commands, test_isolation
+
+#: Where the application looks outside of tests.
+STATION_HOLD = None
 
 
 class IsolatedDiscoverRunner(DiscoverRunner):
@@ -24,8 +28,14 @@ class IsolatedDiscoverRunner(DiscoverRunner):
         namespace = Path(state["namespace"])
         engine_commands.ENGINE_COMMAND_QUEUE_DIR = namespace / "engine_cmd.d"
         engine_commands.ENGINE_COMMAND_LOCK_PATH = namespace / "engine_cmd.lock"
-        from library.services import analysis_jobs            # needs the app registry
+        from library.services import analysis_jobs, analyzer_admission            # needs the app registry
         analysis_jobs.WAKE_PATH = namespace / "analysis.wake"      # likewise; the analyzer's wake file
+        # And its lock: on a station, a test that runs the analyzer would otherwise hold the real one meanwhile.
+        global STATION_HOLD
+        STATION_HOLD, updater = analyzer_admission.HOLD, namespace / "updater"
+        updater.mkdir(exist_ok=True)
+        (updater / analyzer_admission.LOCK_NAME).touch(0o644)
+        analyzer_admission.HOLD, analyzer_admission.LOCK_OWNER = updater / STATION_HOLD.name, os.getuid()
         if self.verbosity >= 1:
             print(test_isolation.describe(state), file=sys.stderr)
         super().setup_test_environment(**kwargs)

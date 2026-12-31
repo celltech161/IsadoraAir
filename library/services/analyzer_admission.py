@@ -4,6 +4,9 @@ The protected updater writes HOLD before it changes code or database, then waits
 takes the lock first and looks at the hold afterwards. In whichever order the two meet, one sees the other: the worker
 finds the hold, or the updater finds the lock. See docs/ANALYSIS_JOBS.md.
 
+A command that analyzes or converts by itself (``import_songs``, ``fix_unknown_artists``) is such a worker while it does so.
+Looking at ``held`` alone is never enough for that: an update may place its hold right afterwards.
+
 The lock is a file lock, because it has to last as long as the process works: a PostgreSQL session lock is gone as soon as
 Django replaces its connection, which recovering an interrupted publication does every time."""
 from __future__ import annotations
@@ -46,6 +49,16 @@ class Busy(NotAdmitted):
 
 class NoLock(NotAdmitted):
     """The lock is needed here and cannot be relied on."""
+
+
+#: How often this process holds the lock now.
+_mine = 0
+
+
+def require() -> None:
+    """For code that only the holder of the lock may run."""
+    if not _mine:
+        raise RuntimeError("the analyzer's lock is not held")
 
 
 def _present(path: Path) -> bool:
@@ -94,14 +107,14 @@ def _same_file(fd: int, path: Path) -> bool:
 
 
 @contextmanager
-def admitted():
+def admitted(patience=None):
     """The worker lock, for as long as the work lasts; it ends with the process at the latest, and with nothing else.
-    Raises before anything is touched."""
+    Raises before anything is touched. ``patience``: seconds to wait for another holder."""
     if held():
         raise Held(HELD)
     fd, path = _open_lock()
     try:
-        deadline = time.monotonic() + LOCK_PATIENCE_SECONDS
+        deadline = time.monotonic() + (LOCK_PATIENCE_SECONDS if patience is None else patience)
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -116,6 +129,21 @@ def admitted():
             raise NoLock(NO_LOCK.format(path=path, why="was replaced"))
         if held():                                       # placed between the first look and the lock
             raise Held(HELD)
-        yield
+        global _mine
+        _mine += 1
+        try:
+            yield
+        finally:
+            _mine -= 1
     finally:
         os.close(fd)
+
+
+@contextmanager
+def ensured():
+    """``admitted``, unless this process is already: for work that the analyzer does, and a command too."""
+    if _mine:
+        yield
+        return
+    with admitted():
+        yield
