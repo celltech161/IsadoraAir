@@ -82,6 +82,9 @@ No media file is opened. The file can be deleted; the next scan writes it again,
 **It only reports.** No Track is held, withdrawn from air, repaired, moved or deleted; no cue point and no waveform changes.
 Starting, continuing, pausing and cancelling are recorded with the operator's name.
 
+Since r0196 the same machinery also refreshes waveforms ([WAVEFORM_REFRESH.md](WAVEFORM_REFRESH.md)): the same allowance, order, *Pause* and
+*Continue*. Only one run is open at a time, of either kind.
+
 ## Technical
 
 - `library/services/integrity_evidence.py`: rows, conditions, list. `integrity_census.py`: the census. `GET /api/tracks/integrity-evidence/`,

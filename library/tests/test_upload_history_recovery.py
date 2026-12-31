@@ -112,8 +112,11 @@ class MigrationTests(RestoresOverContentTypes, TransactionTestCase):
             config = [json.loads(row) for row in after["library_uploadconfig"]]
             self.assertEqual([row.pop("hidden_track_detection") for row in config], [True])
             self.assertEqual(config, [json.loads(row) for row in before["library_uploadconfig"]])
+            jobs = [json.loads(row) for row in after.pop("library_trackanalysisjob")]           # 0122 adds a column
+            self.assertEqual([row.pop("refresh_only") for row in jobs], [False] * 4)
+            self.assertEqual(jobs, [json.loads(row) for row in before["library_trackanalysisjob"]])
             for table in before:
-                if table != "library_uploadconfig":
+                if table not in ("library_uploadconfig", "library_trackanalysisjob"):
                     with self.subTest(table):
                         self.assertEqual(after[table], before[table])
             self.assertEqual(len(before["library_trackanalysisjob"]), 4)

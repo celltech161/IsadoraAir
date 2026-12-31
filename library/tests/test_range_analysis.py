@@ -845,5 +845,6 @@ class StrictConsumerTests(_Station):
             "analysis_jobs", "analysis_worker", "audio_identity", "cue_markers", "hidden_track_detection",
             "integrity_evidence",                                    # only to show it, and as what it is
             "media_publication", "media_remediation", "media_review", "native_flac",
+            "media_import", "waveform_refresh",                      # only to tell whether a file needs a new measurement
             "playout_end", "range_analysis", "tag_edits", "waveform_cache")} | {
             "library/views.py", "library/management/commands/analyze_tracks.py"})

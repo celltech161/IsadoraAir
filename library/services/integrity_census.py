@@ -118,7 +118,7 @@ def _change(pk, user, action, states, **values) -> None:
     with transaction.atomic():
         census = IntegrityCensus.objects.select_for_update().defer("track_ids").filter(pk=pk if type(pk) is int else 0).first()
         if census is None or census.state not in states:
-            raise Refused("It has changed meanwhile. Reload the page.")
+            raise Refused(f"The {'refresh' if census is not None and census.kind == K.REFRESH else 'census'} has changed meanwhile. Reload the page.")
         for name, value in values.items():
             setattr(census, name, value)
         census.updated_at = timezone.now()

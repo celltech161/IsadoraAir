@@ -301,11 +301,12 @@ trusted. Empty stereo samples are not promoted at all, so the previous cache rem
 being replaced by an `incomplete` cache. An identity whose length disagrees with the envelope is
 discarded and the resulting displayable cache is likewise unverified.
 
-## Reanalyze Track: the one waveform action (r0124)
+## Reanalyze Track: the one action that calculates cue points (r0124)
 
 r0123 also shipped a separate **Refresh Waveform Only** action. r0124 retired it, along with its
 API, its background process, the `refresh_waveform` command and its status polling. The
-operator workflow is now:
+operator workflow is now as follows. (Since r0196 there is also **Refresh Waveform**, a background job that measures
+the audio again and touches no cue point: [WAVEFORM_REFRESH.md](WAVEFORM_REFRESH.md).)
 
 1. Set or adjust cue markers (typed values or waveform clicks), then **Save Changes**.
 2. **Lock** the markers whose values must be preserved.

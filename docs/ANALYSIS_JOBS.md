@@ -87,6 +87,8 @@ Update Cue Points, beside it, only recalculates from saved waveforms.
 Locked, approved and historical markers keep their values. An override must be confirmed, and applies only if no marker was
 edited after it was given; otherwise the analysis runs without it and says so.
 
+**Refresh Waveform** (r0196) is a job of the same kind that calculates no cue point: [WAVEFORM_REFRESH.md](WAVEFORM_REFRESH.md).
+
 ## Monitoring
 
 Recent Events receives one **Track analysis failed** warning when a job is given up, and one **Track analysis recovered**

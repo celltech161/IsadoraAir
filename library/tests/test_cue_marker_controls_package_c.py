@@ -61,8 +61,7 @@ class PresentationTests(_Controls):
         for element in ('id="lockAllBtn"', 'id="unlockAllBtn"', 'id="reanalyzeBtn"', 'id="reanalyzeStatus"',
                         'id="cueNotice"', 'role="status"', "Locked and historical cue points keep their values"):
             self.assertIn(element, html)
-        for retired in ("refreshWaveformBtn", "refresh-waveform", "Refresh Waveform Only"):   # r0124
-            self.assertNotIn(retired, html)
+        self.assertNotIn("Refresh Waveform Only", html)                 # retired by r0124; r0196 has another Refresh Waveform
 
     def test_every_display_state_is_reported_truthfully(self):
         track = self.track()                                          # historical values, legacy cache
@@ -495,16 +494,15 @@ class TrustAndReanalyzeTests(_Controls):
         self.assertEqual((state["waveform"]["status"], state["repick_available"]), ("malformed", False))
         self.assertIn("Reanalyze Track", state["waveform"]["explanation"])
 
-    def test_the_refresh_waveform_workflow_is_retired(self):
+    def test_the_waveform_only_workflow_of_r0123_is_retired(self):
+        """r0196's Refresh Waveform is a job of the background analyzer (test_waveform_refresh), not that page-driven one."""
         track = self.track()
-        for url in (f"/api/tracks/{track.pk}/refresh-waveform/", f"/api/tracks/{track.pk}/refresh-waveform/status/"):
-            with self.subTest(url):
-                self.assertEqual(self.client.post(url).status_code, 404)
+        self.assertEqual(self.client.post(f"/api/tracks/{track.pk}/refresh-waveform/status/").status_code, 404)
         source = (REPO / "library/templates/library/track_detail.html").read_text()
-        for retired in ("refreshWaveformOnly", "pollRefresh", "REFRESH_KEY", "/refresh-waveform/", "sessionStorage"):
+        for retired in ("refreshWaveformOnly", "pollRefresh", "REFRESH_KEY", "sessionStorage"):
             self.assertNotIn(retired, source)
         reanalyze = source[source.index("async function reanalyzeTrack"):source.index("// --- Fast cue-point repick")]
-        self.assertIn("/reanalyze/", reanalyze)
+        self.assertIn("requestAnalysis(btn, 'reanalyze'", reanalyze)
         self.assertNotIn("loadWaveform", reanalyze)                      # R7: a request installs nothing ...
         follow = source[source.index("async function followAnalysis"):source.index("async function reanalyzeTrack")]
         self.assertIn("job.state === 'completed'", follow)               # ... only a completed job redraws
