@@ -1,6 +1,8 @@
 """Registering files and refreshing waveforms in a real browser, on generated audio, also at telephone width."""
+import json
 import shutil
 import subprocess
+import time
 from io import StringIO
 from unittest.mock import patch
 
@@ -93,6 +95,85 @@ class RegistrationBrowserTests(_Workflow):
         page.evaluate("refreshRun()")
         page.get_by_text("your 1 selected file(s) were cleared. Nothing was imported.").wait_for()
         self.assertTrue(page.locator("#registerPanel").is_hidden())
+        self.assertEqual(self.errors, [])
+
+
+class ScanStatusBrowserTests(_Workflow):
+    """A scan that runs elsewhere, and a sign-in that expires meanwhile."""
+
+    def setUp(self):
+        super().setUp()
+        self.audio("REVIEW/song.flac")
+        self.report = reconciliation.run_scan()
+        self.running = {"pid": 1, "started": time.time() - 760, "heartbeat": time.time(), "phase": "duplicates", "done": 120, "total": 3400,
+                        "bytes": 4 << 30, "total_bytes": 31 << 30, "allowance_bytes": 20 << 30}
+        self.file = reconciliation.report_dir() / "running.json"
+
+    def test_progress_and_an_expired_sign_in(self):
+        with reconciliation.scan_lock():
+            self.file.write_text(json.dumps(self.running))
+            page = self.open(FILES)
+            words = "reading files of equal size to find identical ones, 120 of 3,400 files, 4.0 of 31.0 GiB (allowance 20.0 GiB)"
+            page.locator("#runStatus", has_text=words).wait_for()
+            page.locator("#findings .rc-card").wait_for()
+            self.shot(page, "scan-progress")
+            cookies = self.context.cookies()
+            self.context.clear_cookies()                                    # this site's own sign-in page: a redirect
+            page.locator("#runStatus", has_text="Your sign-in has expired. The scan status could not be refreshed").wait_for()
+            said = page.locator("#runStatus").inner_text()
+            self.assertIn(words, said)                                      # the last known progress, with its time
+            self.assertIn("A running scan goes on by itself", said)
+            self.assertIn("120 of 3,400", page.locator("#scanStatus").inner_text())
+            self.assertEqual(page.locator("#findings .rc-card").count(), 1)
+            self.assertTrue(page.locator("#runBtn").is_disabled())
+            link = page.get_by_role("link", name="Sign in again")
+            self.assertEqual((link.get_attribute("href"), link.get_attribute("target")), (FILES, "_blank"))
+            self.shot(page, "scan-signin")
+            page.set_viewport_size({"width": 360, "height": 800})
+            self.assertLessEqual(page.evaluate(OVERFLOW), 0)
+            self.context.add_cookies(cookies)                               # signed in again, in another tab
+            self.file.write_text(json.dumps({**self.running, "done": 900, "heartbeat": time.time()}))
+            page.locator("#runStatus", has_text="900 of 3,400 files").wait_for()
+            self.assertEqual(page.get_by_role("link", name="Sign in again").count(), 0)
+        self.file.unlink()
+        page.wait_for_function("!document.getElementById('runBtn').disabled")
+        self.assertEqual(self.errors, [])
+
+    def test_a_service_in_front_and_lost_connections(self):
+        status = "**/api/tracks/reconciliation/"
+        for answer, words in (
+                (lambda route: route.fulfill(status=302, headers={"location": "https://sign-in.example.invalid/x"}), "Your sign-in has expired."),
+                (lambda route: route.fulfill(status=200, content_type="text/html", body="<p>Sign in</p>"), "Your sign-in has expired."),
+                (lambda route: route.fulfill(status=502, content_type="text/html", body="Bad gateway"), "did not answer properly (HTTP 502)"),
+                (lambda route: route.abort(), "The server did not answer.")):
+            with self.subTest(words):
+                page = self.open(FILES)
+                page.get_by_text("Latest completed scan").wait_for()
+                page.route(status, answer)
+                page.evaluate("refreshRun()")
+                page.locator("#runStatus", has_text=words).wait_for()
+                said = page.locator("#runStatus").inner_text()
+                self.assertFalse(any(word in said for word in ("finished", "failed", "stopped before")), said)
+                self.assertIn(self.report["scan_id"], page.locator("#scanStatus").inner_text())
+                page.unroute(status)
+                page.wait_for_function("document.getElementById('runStatus').textContent === ''")       # by itself
+                self.assertFalse(page.locator("#runBtn").is_disabled())
+        self.assertEqual(self.errors, [])
+
+    def test_an_import_whose_sign_in_expired(self):
+        page = self.open(FILES)
+        page.get_by_role("button", name="Import REVIEW/song.flac as a Track").click()
+        page.locator("#registerPanel [data-field=title]").fill("Kept title")
+        cookies = self.context.cookies()
+        session = [c for c in cookies if c["name"] == "sessionid"]
+        self.context.clear_cookies(name="sessionid")
+        page.get_by_role("button", name="Import 1 Track", exact=True).click()
+        page.get_by_text("Sign in again in another tab, then repeat this.").wait_for()
+        self.assertFalse(Track.objects.exists())
+        self.context.add_cookies(session)
+        page.get_by_role("button", name="Import 1 Track", exact=True).click()
+        page.get_by_text("1 of 1 imported").wait_for()
+        self.assertEqual(Track.objects.get().title, "Kept title")
         self.assertEqual(self.errors, [])
 
 

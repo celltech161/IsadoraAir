@@ -683,6 +683,28 @@ playout checks above apply to strict callers.
 * *Many moves.* Hundreds of moved Tracks mean as many Reanalyze Track runs before Repick works on them again;
   playout and existing cue points are unaffected. There is no bulk reanalysis here.
 
+## Progress, and answers the page cannot use (r0196)
+
+`running.json` names the phase and what was done in it. It is written at the start of a phase and then every two seconds at most, however
+often there is news. The browser shows it in words, with the time since the scan began and, after a minute without news, how long that is.
+
+| `phase` | `done` | Also |
+|---|---|---|
+| `walk` | files found | |
+| `tracks` | Tracks compared with their files | `total` |
+| `decode` | decodes for possibly moved files | `total`: the allowance |
+| `duplicates` | equal-size files dealt with | `total`, `bytes`, `total_bytes`, `allowance_bytes`; `left`: not read, over the allowance |
+| `compare` | possible duplicates looked at | `total` |
+| `verify` | decodes of likely duplicates | `total`: the allowance |
+| `waveforms` | waveform files dealt with | `total`; `left`: for the next scan, when the time for reading is used up |
+| `report` | | writing the report |
+
+While equal-size files are read, `bytes` also grows within one file. A single decode gives no news before it ends.
+
+If the status cannot be read, the page keeps what it showed, says from when that is, and asks again every five seconds. It never takes such an answer
+for the end of a scan. A redirect, HTTP 401, or a page instead of data (HTTP 200 or 403) means that the sign-in has expired, here or at a service in
+front of the application; the page then offers to sign in again in a new tab and goes on by itself afterwards. A preview that is open stays open.
+
 ## Importing unregistered files (r0196)
 
 *Unregistered file* findings have **Import Track…** for one file, and check boxes with **Import Selected…** for up to 50. Both open a

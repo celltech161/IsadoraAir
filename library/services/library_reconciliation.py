@@ -79,6 +79,7 @@ REPORT_DIRNAME = "library-reconciliation"
 SUPPORTED_EXT = frozenset({".mp3", ".flac", ".wav", ".m4a", ".ogg", ".oga", ".aiff", ".aif", ".mp2", ".alac"})
 _SPOKEN_NAME = re.compile(r"spoken-[0-9a-f]{32}\.flac")
 #: A file changed this recently may be mid-delivery (track_deletion.SOURCE_FRESHNESS_GRACE_SECONDS).
+PROGRESS_SECONDS = 2            # the progress file is written this often at most
 FRESH_SECONDS = 60
 MAX_CANDIDATES = 5
 DUPLICATE_GROUP_LIMIT = 25
@@ -191,6 +192,10 @@ def scan_status() -> dict:
     if isinstance(running, dict):
         holder = _lock_holder_alive(directory)
         running["alive"] = holder
+        # By this host's clock, not the browser's.
+        for name, since in (("elapsed_seconds", "started"), ("quiet_seconds", "heartbeat")):
+            if isinstance(running.get(since), (int, float)):
+                running[name] = max(0, round(time.time() - running[since]))
     return {"latest": _read_json(directory / "latest.json"), "last_attempt": _read_json(directory / "last_attempt.json"),
             "running": running if isinstance(running, dict) else None}
 
@@ -425,7 +430,7 @@ class Scanner:
         self.verify_counts = defaultdict(int)
         self.byte_digests: dict[str, str] = {}      # path -> SHA-256 of the files the exact phase hashed
         self.audio_memo: dict = {}                  # (dev, ino) -> (identity | None, source, reason)
-        self.progress = progress or (lambda phase, done: None)
+        self.progress = progress or (lambda phase, done, **details: None)
         self.now_ns = now_ns or time.time_ns
         self.findings: list[dict] = []
         self.counts = defaultdict(int)
@@ -435,6 +440,7 @@ class Scanner:
         self.samples = defaultdict(list)
         self.decodes = 0
         self.hashed_bytes = 0
+        self.hashing = {}
         self.unhashed_files = 0                     # equal-size files the byte budget left uncompared
         self.max_evidence_seconds, self.all_evidence = max_evidence_seconds, all_evidence
         self.evidence: list = []                    # (Track values, status of its file), for integrity_evidence
@@ -540,7 +546,7 @@ class Scanner:
                 self.files[path] = FileEntry(path, self.rel(path), info.st_dev, info.st_ino, info.st_size,
                                              info.st_mtime_ns, info.st_ctime_ns, info.st_nlink)
                 seen += 1
-                if seen % 2000 == 0:
+                if seen % 200 == 0:
                     self.progress("walk", seen)
         self.counts["files_total"] = len(self.files)
 
@@ -558,11 +564,12 @@ class Scanner:
         by_inode = defaultdict(list)
         self.missing, self.metadata = [], []
         local = done = 0
+        total = Track.objects.count()
         for values in Track.objects.order_by("id").values_list(*fields).iterator(chunk_size=TRACK_CHUNK):
             row = dict(zip(fields, values))
             done += 1
             if done % TRACK_CHUNK == 0:
-                self.progress("tracks", done)
+                self.progress("tracks", done, total=total)
             summary = self.track_summary(row)
             owner = track_owner(row["id"])
             path = row["filepath"] or ""
@@ -753,7 +760,7 @@ class Scanner:
                 reasons.append("not compared: this scan's decode budget was used up (rerun with --max-decodes)")
             else:
                 self.decodes += 1
-                self.progress("decode", self.decodes)
+                self.progress("decode", self.decodes, total=self.max_decodes)
                 before = audio_identity.stat_source(entry.path)
                 identity, problem = audio_identity.compute_or_none(entry.path)
                 after = audio_identity.stat_source(entry.path)
@@ -791,15 +798,22 @@ class Scanner:
         for values in Track.objects.values_list("id", "filepath").iterator(chunk_size=TRACK_CHUNK):
             if values[1] in self.files:
                 path_track[values[1]] = values[0]
-        unhashed = 0
+        unhashed = seen = 0
+        colliding = [entry for inodes in by_size.values() if len(inodes) > 1 for entry in inodes.values()]
+        self.hashing = {"total": len(colliding), "total_bytes": sum(entry.size for entry in colliding),
+                        "allowance_bytes": self.max_hash_bytes}
+        self.hash_progress(0)
         failed_paths = set()
         for size, inodes in sorted(by_size.items()):
             if len(inodes) < 2:
                 continue
             digests = defaultdict(list)
             for entry in inodes.values():
+                self.hash_progress(seen)
+                seen += 1
                 if self.hashed_bytes + entry.size > self.max_hash_bytes:
                     unhashed += 1
+                    self.hashing["left"] = unhashed
                     continue
                 try:
                     digest = self._hash(entry)
@@ -889,6 +903,10 @@ class Scanner:
     def _stat_matches(entry: FileEntry, info) -> bool:
         return stat.S_ISREG(info.st_mode) and stat_witness(info) == entry.witness()
 
+    def hash_progress(self, done):
+        self.hashing["done"] = done
+        self.progress("duplicates", done, bytes=self.hashed_bytes, **{k: v for k, v in self.hashing.items() if k != "done"})
+
     def _hash(self, entry: FileEntry) -> str:
         """Hash exactly the walked file, reading no more than its witnessed size and the global budget."""
         digest = hashlib.sha256()
@@ -911,6 +929,8 @@ class Scanner:
                 digest.update(chunk)
                 self.hashed_bytes += len(chunk)
                 remaining -= len(chunk)
+                if self.hashing:                         # one large file on a slow disk is minutes of reading
+                    self.hash_progress(self.hashing["done"])
             after = os.fstat(fd)
             try:
                 path_after = os.stat(entry.path, follow_symlinks=False)
@@ -930,7 +950,8 @@ class Scanner:
         likely = [g for g in groups if g["confidence"] == "likely"]
         ids = {t for g in likely for t in g["track_ids"]}
         tracks, trusted = {}, {}
-        for track in Track.objects.filter(pk__in=ids).iterator(chunk_size=500):
+        for number, track in enumerate(Track.objects.filter(pk__in=ids).iterator(chunk_size=500)):
+            self.progress("compare", number, total=len(ids))
             tracks[track.pk] = track
             verdict = waveform_cache.validate(track)
             trusted[track.pk] = verdict
@@ -1092,8 +1113,7 @@ class Scanner:
         if remaining < 1:
             return None, "budget", "decoded audio not verified: this scan's audio verification time was used up"
         self.verify_decodes += 1
-        self.progress("verify", self.verify_decodes)
-
+        self.progress("verify", self.verify_decodes, total=self.verify_max_decodes)
         started = self.clock()
         try:
             result = self._decode_open_file(entry, min(VERIFY_DECODE_TIMEOUT_SECONDS, remaining))
@@ -1223,11 +1243,11 @@ class Scanner:
         suspect = self.storage_suspect()
         self.missing_tracks(suspect)
         lap("missing_and_relink_evidence")
-        self.progress("duplicates", 0)
         self.duplicates()
         lap("duplicates")
         integrity = self.integrity(scan_id, suspect)
         lap("integrity_evidence")
+        self.progress("report", 0)
         self.counts["unsupported_files"] = sum(self.unsupported.values())
         open_duplicates = sum(1 for f in self.findings if f["type"] == "duplicate" and f.get("open"))
         return {
@@ -1296,10 +1316,17 @@ def run_scan(**kwargs) -> dict:
         started = time.time()
         running_path = directory / "running.json"
 
-        def progress(phase, done):
-            if done % 2000 == 0 or phase in ("decode", "verify", "waveforms"):
-                _write_json_atomic(running_path, {"pid": os.getpid(), "started": started, "phase": phase,
-                                                  "done": done, "heartbeat": time.time()})
+        shown = {"phase": None, "at": 0.0}
+
+        def progress(phase, done, **details):
+            """Called as often as there is news; written at the start of a phase and then every two seconds at most.
+            ``details``: ``total``, ``left`` (for a later scan), and for hashing ``bytes``, ``total_bytes``, ``allowance_bytes``."""
+            now = time.monotonic()
+            if phase == shown["phase"] and now - shown["at"] < PROGRESS_SECONDS:
+                return
+            shown.update(phase=phase, at=now)
+            _write_json_atomic(running_path, {"pid": os.getpid(), "started": started, "phase": phase, "done": done,
+                                              "heartbeat": time.time(), **details})
             if kwargs.get("echo"):
                 kwargs["echo"](phase, done)
 
@@ -1311,9 +1338,11 @@ def run_scan(**kwargs) -> dict:
 
         scanner = Scanner(progress=progress, **{k: v for k, v in kwargs.items() if k != "echo"})
         try:
-            report = scanner.run()
-        except ScanError as exc:
-            report = failed(str(exc))
+            try:
+                report = scanner.run()
+            except ScanError as exc:
+                report = failed(str(exc))
+            write_report(report)
         except Exception as exc:
             # Recorded as a failed attempt (the last complete report stays "latest"), then re-raised.
             write_report(failed(f"the scan stopped with an unexpected error ({type(exc).__name__}: {exc})"))
@@ -1321,5 +1350,4 @@ def run_scan(**kwargs) -> dict:
         finally:
             with contextlib.suppress(FileNotFoundError):
                 running_path.unlink()
-        write_report(report)
         return report

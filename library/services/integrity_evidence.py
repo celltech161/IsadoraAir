@@ -179,9 +179,10 @@ def collect(directory, scan_id, entries, *, max_seconds=MAX_SECONDS, progress=No
             reads["reused"] += 1
         else:
             waiting.append((track, source))
-        if progress and number % 2000 == 0:
-            progress("waveforms", number)
+    total = len(rows) + len(waiting)
     for number, (track, source) in enumerate(waiting, 1):
+        if progress:
+            progress("waveforms", reads["reused"] + number - 1, total=total, left=reads["not_read"])
         if clock() - began >= max_seconds:
             left = earlier(track.pk)
             rows.append([track.pk, "", ["not_read", *(["flac_earlier"] if left else [])], list(source), None, -1, left])
@@ -205,8 +206,6 @@ def collect(directory, scan_id, entries, *, max_seconds=MAX_SECONDS, progress=No
             codes += ("flac_earlier",)
         rows.append([track.pk, key, list(codes), list(source), when, decoders.index(decoder) if decoder else -1, flac])
         reads["read"] += 1
-        if progress and number % 500 == 0:
-            progress("waveforms", reads["reused"] + number)
     rows.sort()
     for row in rows:
         counts.update(row[2])

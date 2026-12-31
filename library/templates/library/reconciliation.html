@@ -260,22 +260,51 @@ function trackLink(track) {
   return a;
 }
 
+// problem:begin -- pure: what a request without a usable answer means (tested under Node). None of these addresses ever redirects, so a redirect
+// (followed by nobody: redirect 'manual') is a sign-in page, of this site or of a service in front of it.
+const SIGN_IN = 'Your sign-in has expired.';
+function answerProblem(resp, data) {
+  if (!resp) return { text: 'The server did not answer.' };
+  if (resp.type === 'opaqueredirect' || resp.status === 401) return { signIn: true, text: SIGN_IN };
+  if (data === null) {
+    return resp.ok || resp.status === 403 ? { signIn: true, text: SIGN_IN } : { text: `The server did not answer properly (HTTP ${resp.status}).` };
+  }
+  return resp.ok ? null : { text: data.error || `The server refused (HTTP ${resp.status}).` };
+}
+// problem:end
+async function ask(url, options) {
+  let resp = null, data = null;
+  try {
+    resp = await fetch(url, { redirect: 'manual', ...options });
+    data = await resp.json().catch(() => null);
+    if (data === null || typeof data !== 'object') data = null;
+  } catch (e) { /* no answer */ }
+  return { data, problem: answerProblem(resp, data), resp: resp || { ok: false, status: 0 } };
+}
+function signInLink() {
+  const link = el('a', 'Sign in again (opens a new tab)', 'rc-btn');
+  link.href = location.pathname;
+  link.target = '_blank';
+  link.rel = 'noopener';
+  link.style.display = 'inline-block';
+  return link;
+}
+
+let statusProblem = null, findingsFailed = false;
 async function loadSummary(gen) {
   const box = document.getElementById('scanStatus');
-  let resp, data;
-  try {
-    resp = await fetch('/api/tracks/reconciliation/');
-    data = await resp.json().catch(() => ({}));
-  } catch (e) {
-    resp = { ok: false }; data = {};
-  }
+  const { data, problem } = await ask('/api/tracks/reconciliation/');
   if (gen !== statusGen) return STALE;      // superseded while in flight: commit nothing
+  statusProblem = problem;
+  if (problem) {                            // what was shown stays; refreshRun says that it is not current
+    if (!lastKnown) box.replaceChildren(el('p', 'The scan status is not known yet.', 'rc-warn'));
+    return null;
+  }
   box.replaceChildren();
-  if (!resp.ok) { box.append(el('p', data.error || 'Could not load the scan status.', 'rc-bad')); return null; }
   const st = data.status || {}, report = data.report;
   if (st.running) {
     box.append(el('p', st.running.alive
-      ? `A scan is running (${st.running.phase}, ${st.running.done} done).`
+      ? 'A scan is running: ' + scanProgress(st.running)
       : 'A scan stopped before finishing (interrupted). Its partial results are not shown.', st.running.alive ? '' : 'rc-warn'));
   }
   if (st.last_attempt && (!st.latest || st.last_attempt.scan_id !== st.latest.scan_id)) {
@@ -339,7 +368,7 @@ async function loadSummary(gen) {
 // ---- Run reconciliation. The server starts manage.py reconcile_library; everything shown about it comes from
 // the scan's own status (the summary API above), so a refresh or a second tab sees the same scan, and leaving
 // the page does not stop it. `launch` is only this page's memory of the scan it started.
-let launch = null, starting = false, pollTimer = null, shownScan, lastStatus = null;
+let launch = null, starting = false, pollTimer = null, shownScan, lastStatus = null, lastKnown = null;
 
 // runView:begin -- pure: the button and the message, from the status and this page's launch (tested under Node).
 // `launch` holds what existed before it (the last attempt's scan_id and the progress file's identity, both
@@ -348,6 +377,31 @@ let launch = null, starting = false, pollTimer = null, shownScan, lastStatus = n
 const START_GRACE_MS = 30000;      // a launch must show a new scan or a new result within this
 const UNKNOWN_LAUNCH_TEXT = 'No answer from the server, so whether the scan started is not known. The scan status ' +
                             'here updates automatically; check it before trying again.';
+const SCAN_PHASES = {
+  walk: ['listing the files of the Library', 'files found'], tracks: ['comparing Tracks with files', 'Tracks'],
+  decode: ['comparing the audio of possibly moved files', 'decodes'], duplicates: ['reading files of equal size to find identical ones', 'files'],
+  compare: ['comparing possible duplicates', 'Tracks'], verify: ['decoding likely duplicates', 'decodes'],
+  waveforms: ['reading waveform evidence', 'Tracks'], report: ['writing the report', ''],
+};
+function scanTime(seconds) {
+  const m = Math.floor(seconds / 60);
+  return m < 1 ? `${seconds} s` : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+function scanProgress(r) {
+  const [what, unit] = SCAN_PHASES[r.phase] || [r.phase, 'done'], n = v => v.toLocaleString('en-US');
+  const gib = v => (v / (1 << 30)).toLocaleString('en-US', { maximumFractionDigits: 1, minimumFractionDigits: 1 });
+  let text = what;
+  if (unit && !(r.phase === 'duplicates' && !r.total)) {
+    const most = r.phase === 'decode' || r.phase === 'verify' ? 'at most ' : '';
+    text += `, ${n(r.done)}${r.total != null ? ` of ${most}${n(r.total)}` : ''} ${unit}`;
+  }
+  if (r.total && r.allowance_bytes != null) text += `, ${gib(r.bytes)} of ${gib(r.total_bytes)} GiB (allowance ${gib(r.allowance_bytes)} GiB)`;
+  if (r.left) text += `, ${n(r.left)} ${r.phase === 'waveforms' ? 'left for the next scan' : 'not read, over the allowance'}`;
+  text += '.';
+  if (r.elapsed_seconds != null) text += ` Running for ${scanTime(r.elapsed_seconds)}.`;
+  if (r.quiet_seconds >= 60) text += ` No news for ${scanTime(r.quiet_seconds)}: a large file or a busy disk can take this long.`;
+  return text;
+}
 function runKey(running) { return running ? `${running.pid}:${running.started}` : null; }
 function observe(st, launch, now) {
   if (launch && st && st.running && st.running.alive && runKey(st.running) !== launch.previousRunning) {
@@ -359,7 +413,7 @@ function runView(st, launch, now) {
   if (st === null) return { busy: true, done: false, cls: 'rc-bad', text: 'The scan status cannot be determined right now.' };
   const running = st.running || null, attempt = st.last_attempt || null;
   if (running && running.alive) {
-    return { busy: true, done: false, cls: '', text: `A scan is running (${running.phase}, ${running.done} done).` };
+    return { busy: true, done: false, cls: '', text: 'A scan is running: ' + scanProgress(running) };
   }
   if (!launch) return { busy: false, done: false, cls: '', text: '' };
   if (attempt && attempt.scan_id !== launch.previous) {
@@ -401,14 +455,23 @@ async function refreshRun() {
   lastStatus = st;
   observe(st, launch, Date.now());
   const view = runView(st, launch, Date.now());
+  if (st) lastKnown = { at: new Date(), text: view.text };
   document.getElementById('runBtn').disabled = view.busy || starting;
   const msg = document.getElementById('runStatus');
   msg.textContent = view.text;
   msg.className = view.cls;
+  if (!st && statusProblem) {                // neither finished nor failed: only not known
+    msg.className = 'rc-warn';
+    msg.textContent = `${statusProblem.text} The scan status could not be refreshed` + (lastKnown
+      ? `; what is shown is from ${lastKnown.at.toLocaleTimeString()}.${lastKnown.text ? ' ' + lastKnown.text : ''} ` : '. ') +
+      'A running scan goes on by itself, and this page tries again. ';
+    if (statusProblem.signIn) msg.append(signInLink());
+  }
   if (view.done) launch = null;
+  if (st && findingsFailed) loadFindings();
   if (shownScan !== undefined && scanId !== shownScan) { page = 1; loadFindings(); }   // a new complete report, once
   shownScan = scanId;
-  pollTimer = setTimeout(refreshRun, view.busy ? 2000 : 15000);
+  pollTimer = setTimeout(refreshRun, !st ? 5000 : view.busy ? 2000 : 15000);
   return view;
 }
 
@@ -558,9 +621,13 @@ function relinkControl(finding, candidate) {
 function postJSON(url, payload) {
   return fetch(url, {
     method: 'POST',
+    redirect: 'manual',
     headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
     body: JSON.stringify(payload),
-  }).then(async resp => ({ resp, data: await resp.json().catch(() => ({})) }));
+  }).then(async resp => {
+    if (resp.type === 'opaqueredirect') return { resp: { ok: false, status: 401 }, data: { error: SIGN_IN + ' Sign in again in another tab, then repeat this.' } };
+    return { resp, data: await resp.json().catch(() => ({})) };
+  });
 }
 
 function showPanel(nodes) {
@@ -1766,7 +1833,7 @@ function renderFinding(f) {
 }
 
 // ---- Unregistered files: make Tracks of them where they are. The server previews and checks; nothing is decided here.
-const CATEGORIES = [{% for c in categories %}[{{ c.id }}, '{{ c.code|escapejs }}'], {% endfor %}];
+const CATEGORIES = [...document.querySelectorAll('#evCategory option')].filter(o => o.value).map(o => [o.value, o.textContent]);
 const REGISTER_FIELDS = [['title', 'Title'], ['artist', 'Artist'], ['album', 'Album'], ['genre', 'Genre'], ['year', 'Year']];
 const registering = { picked: new Map(), scan: null, max: 50 };
 function renderUnregistered(card, head, f) {
@@ -1902,17 +1969,16 @@ async function loadFindings() {
     if (driftFilter.sort) params.set('sort', 'mismatch');
   }
   const gen = ++findingsGen;
-  let resp, data;
-  try {
-    resp = await fetch('/api/tracks/reconciliation/findings/?' + params);
-    data = await resp.json().catch(() => ({}));
-  } catch (e) {
-    resp = { ok: false }; data = {};
-  }
+  const { data, problem } = await ask('/api/tracks/reconciliation/findings/?' + params);
   if (gen !== findingsGen) return;          // a newer findings request (new scan, filter or page) supersedes it
   const list = document.getElementById('findings');
   list.replaceChildren();
-  if (!resp.ok) { list.append(el('p', data.error || 'Could not load findings.', 'rc-bad')); return; }
+  findingsFailed = !!problem;
+  if (problem) {
+    list.append(el('p', `Could not load the findings. ${problem.text}`, 'rc-bad'));
+    if (problem.signIn) list.append(signInLink());
+    return;
+  }
   page = data.page; pages = data.pages;
   shown = f;
   if (registering.scan !== data.scan_id) {

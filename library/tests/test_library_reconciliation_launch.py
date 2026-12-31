@@ -564,7 +564,7 @@ class PageTests(_Http):
         self.assertEqual(shape("idle"), (False, False, False))
         self.assertEqual(shape("cli scan running"), (True, False, False))
         self.assertEqual(shape("own scan running"), (True, False, False))
-        self.assertIn("duplicates, 3 done", views["own scan running"]["text"])
+        self.assertIn("reading files of equal size to find identical ones", views["own scan running"]["text"])
         self.assertEqual(shape("starting"), (True, False, False))
         self.assertEqual(views["starting"]["text"], "Starting the scan…")
         self.assertEqual(shape("finished complete"), (False, True, True))
@@ -623,8 +623,8 @@ class PageTests(_Http):
         running = shapes("to running then complete")
         self.assertEqual(running[0], (True, False, "Starting the scan…"))
         self.assertEqual(running[1][:2], (True, False))
-        self.assertIn("A scan is running (walk, 0 done)", running[1][2])
-        self.assertIn("hash, 2000 done", running[2][2])                  # past 30 s: running is not "not confirmed"
+        self.assertIn("A scan is running: listing the files of the Library, 0 files found.", running[1][2])
+        self.assertIn("hash, 2,000 done", running[2][2])                 # past 30 s: running is not "not confirmed"
         self.assertEqual(running[3], (True, False, "Waiting for the scan’s result…"))
         self.assertEqual(running[4][:2], (False, True))
         self.assertIn("Scan B finished (complete)", running[4][2])
