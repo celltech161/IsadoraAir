@@ -25,7 +25,9 @@ scheduling, playout.
    stored answers.
 4. **A census finding puts a Track into Media review**, as every integrity check does. After the first large census that list can grow considerably.
    Nothing else follows from it.
-5. The reconciliation scan now also reads the waveform files. The first scan is longer; `--max-evidence-seconds` limits it.
+5. **`integrity_evidence` joins the register of modules that read range-verified results** (`test_range_analysis`). It shows them, always
+   apart from *Whole file verified*, and passes them to nothing that needs a strict identity.
+6. The reconciliation scan now also reads the waveform files. The first scan is longer; `--max-evidence-seconds` limits it.
 
 ## Limits
 
