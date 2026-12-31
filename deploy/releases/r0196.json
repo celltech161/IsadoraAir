@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "release_id": "r0196",
+  "previous_release_id": "r0195",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Refresh Waveform without touching cue points, one-decode imports, guarded WAV/AIFF conversion, import of unregistered files, scan progress. REPLACED AUDIO loses Ready to Air until analyzed and accepted: do NOT import a re-encoded library in one go. Restarts Gunicorn only; the audio engine and the encoders keep running. Two additive migrations. Do NOT stop the analyzer. No recovery payload refresh. From r0195 only.",
+  "migrations_required": [
+    "library.0122_waveform_refresh",
+    "library.0123_registration_source"
+  ],
+  "migration_compatibility": "additive",
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0195",
+  "protected_runtime": null
+}
