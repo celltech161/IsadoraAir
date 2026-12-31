@@ -136,7 +136,7 @@ class _Worker:
         if job.refresh_only:
             self.refresh(job, track, source, config)
             return
-        settled = None if operator else jobs.analyzed_since(track, values, config, job.requested_at)
+        settled = None if operator or jobs.is_new_audio(job, source) else jobs.analyzed_since(track, values, config, job.requested_at)
         if settled:
             self.settled += 1
             jobs.finish_success(job, source=source, config=config, result={
@@ -151,9 +151,12 @@ class _Worker:
         # Not again for a file already found damaged or unproven, unless an operator asks.
         look = config["backend"] == "d4p" and (operator or not integrity_checks.known_refusal(track.pk, source))
         began = timezone.now()
+        new_audio = jobs.is_new_audio(job, source)
         extra = {"requested_by": job.requested_by, "override": tuple(job.override),
                  "override_confirmed": bool(job.override),
                  "override_revision": job.override_revision} if operator else {}
+        if new_audio:
+            extra["media_replaced"] = True
         try:
             outcome = analyze_tracks.analyze_one_track(
                 row, values, analyze_tracks.get_waveforms_dir(), operator,
@@ -191,6 +194,8 @@ class _Worker:
             note = ("The cue points changed after this was requested, so protected ones were kept."
                     if getattr(outcome, "override_expired", False) else "")
             jobs.finish_success(job, source=source, config=config, result=self.result(after, outcome, markers, note))
+            if new_audio:
+                jobs.new_audio_analyzed(track.pk, source, getattr(outcome, "audio_revision", ""))
 
     def refresh(self, job, track, source, config):
         """Refresh Waveform: no cue point is calculated and nothing about the Track changes (``waveform_refresh``)."""

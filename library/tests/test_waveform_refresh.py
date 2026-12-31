@@ -20,6 +20,12 @@ from library.tests.test_waveform_integrity_package_b import _audio
 
 
 class _Refresh(_Census):
+    @staticmethod
+    def refresh(track_id, **options):
+        """Directly, as the analyzer does it."""
+        with analyzer_admission.admitted():
+            return waveform_refresh.refresh(track_id, **options)
+
     def setUp(self):
         super().setUp()
         self.enterContext(patch.object(media_remediation, "loaded", return_value=""))
@@ -144,7 +150,7 @@ class OneTrackTests(_Refresh):
             os.utime(path, ns=(kept.st_atime_ns, kept.st_mtime_ns))
             return answer
         with patch.object(stereo_analysis, "analyze", side_effect=replaced):
-            found = waveform_refresh.refresh(track.pk)
+            found = self.refresh(track.pk)
         self.assertEqual((found.state, found.code), ("failed", "source_changed"))
         self.assertEqual(self.cache(track).read_bytes(), cache)
 
@@ -160,14 +166,14 @@ class OneTrackTests(_Refresh):
             return measure
         track = self.old("a.flac")
         cache = self.cache(track).read_bytes()
-        found = waveform_refresh.refresh(track.pk, measure=after(lambda: _audio(Path(track.filepath), freq=700)))
+        found = self.refresh(track.pk, measure=after(lambda: _audio(Path(track.filepath), freq=700)))
         self.assertEqual((found.state, found.code), ("failed", "source_changed"))
         busy = []
-        found = waveform_refresh.refresh(track.pk, loaded=lambda _t: "it is loaded on a playback deck" if busy else "",
+        found = self.refresh(track.pk, loaded=lambda _t: "it is loaded on a playback deck" if busy else "",
                                          measure=after(lambda: busy.append(1)))
         self.assertEqual((found.state, found.code), ("skipped", "on_air"))
         with patch.object(media_remediation, "_open", side_effect=[None, object()]):
-            found = waveform_refresh.refresh(track.pk)
+            found = self.refresh(track.pk)
         self.assertEqual((found.state, found.code), ("skipped", "not_refreshable"))
         self.assertEqual(self.cache(track).read_bytes(), cache)
 
@@ -175,11 +181,11 @@ class OneTrackTests(_Refresh):
             row = cue_markers.snapshot(track.pk)
             with cue_markers._authorized():
                 Track.objects.filter(pk=track.pk).update(intro_until_seconds=1.5, cue_marker_revision=row["cue_marker_revision"] + 1)
-        found = waveform_refresh.refresh(track.pk, measure=after(edited))
+        found = self.refresh(track.pk, measure=after(edited))
         self.assertEqual(found.state, "refreshed")
         self.assertEqual(Track.objects.get(pk=track.pk).intro_until_seconds, 1.5)
         self.assertEqual(self.verdict(track).status, waveform_cache.TRUSTED)
-        found = waveform_refresh.refresh(track.pk, measure=after(lambda: Track.objects.filter(pk=track.pk).delete()))
+        found = self.refresh(track.pk, measure=after(lambda: Track.objects.filter(pk=track.pk).delete()))
         self.assertEqual(found.code, "track_gone")
 
     def test_a_failure_while_publishing_puts_the_earlier_waveform_back(self):
@@ -189,10 +195,10 @@ class OneTrackTests(_Refresh):
         def fails(*_args):
             raise RuntimeError("stopped")
         with self.assertRaisesRegex(RuntimeError, "stopped"):
-            waveform_refresh.refresh(track.pk, finish=fails)
+            self.refresh(track.pk, finish=fails)
         self.assertEqual(self.cache(track).read_bytes(), cache)
         self.assertFalse([p for p in self.waves.iterdir() if ".prev" in p.name])
-        self.assertEqual(waveform_refresh.refresh(track.pk).state, "refreshed")      # its lock is free again
+        self.assertEqual(self.refresh(track.pk).state, "refreshed")      # its lock is free again
 
     def test_a_track_on_a_deck_waits_without_being_read(self):
         track = self.old()
@@ -273,7 +279,7 @@ class ManyTracksTests(_Refresh):
     def test_only_what_needs_it_is_read_and_everything_else_stays(self):
         old, fresh, cut = self.old("old.flac"), self.old("fresh.flac"), self.old("cut.flac")
         contradicts, gone = self.old("long.flac"), self.old("gone.flac")
-        waveform_refresh.refresh(fresh.pk)
+        self.refresh(fresh.pk)
         Track.objects.filter(pk=contradicts.pk).update(duration_seconds=60)
         self.damage(cut)
         Path(gone.filepath).unlink()
@@ -348,11 +354,11 @@ class ManyTracksTests(_Refresh):
 
     def test_a_filter_selects_what_the_page_lists(self):
         old, fresh = self.old("old.flac"), self.old("fresh.flac")
-        waveform_refresh.refresh(fresh.pk)
+        self.refresh(fresh.pk)
         self.scan()
         self.assertEqual(self.begin_refresh(filters={"condition": "legacy"})["total"], 1)
 
-    def test_a_failed_analysis_is_answered_only_where_nothing_is_missing(self):
+    def test_a_failed_analysis_stays_outstanding(self):
         track = self.old()
         self.post(track)
         with self.failing("unreadable"):
@@ -362,4 +368,4 @@ class ManyTracksTests(_Refresh):
         self.assertEqual(self.job(track).state, "failed")
         self.begin_refresh(track_ids=[track.pk])
         self.run_worker()
-        self.assertEqual((self.job(track).state, self.result(track)["refresh"]), ("completed", "refreshed"))
+        self.assertEqual((self.job(track).state, self.job(track).refresh_only, self.result(track)["refresh"]), ("failed", False, "refreshed"))

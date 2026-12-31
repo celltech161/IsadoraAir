@@ -100,22 +100,10 @@ class NewFileTests(_Import):
         path.write_bytes(path.read_bytes() + media_integrity_fixtures.lyrics3v2() + media_integrity_fixtures.id3v1())
         (self.folder / "bad.mp3").write_bytes(bytes(9000))
         said, decodes = self.run_import(dry_run=True)
-        self.assertIn("inserted: 2, updated: 0, skipped: 1", said)
+        self.assertIn("inserted: 1, updated: 0, skipped: 2", said)
         self.assertFalse(Track.objects.exists() or UploadItem.objects.exists())
         said, _ = self.run_import()
-        self.assertIn("inserted: 2, updated: 0, skipped: 1", said)
-
-    def test_a_file_whose_audio_is_verified_as_a_range_is_accepted_like_an_upload(self):
-        path = self.put("tagged.mp3")
-        path.write_bytes(path.read_bytes() + media_integrity_fixtures.lyrics3v2() + media_integrity_fixtures.id3v1())
-        self.run_import()
-        track = Track.objects.get()
-        self.assertEqual((self.verdict(track).status, track.ready2air), (waveform_cache.RANGE_VERIFIED, False))
-        self.assertEqual(self.result_of(track), "range_verified")
-        self.assertIsNotNone(track.duration_seconds)
-
-    def result_of(self, track):
-        return self.job(track).result["outcome"]
+        self.assertIn("inserted: 1, updated: 0, skipped: 2", said)
 
     def test_a_damaged_file_makes_no_track(self):
         path = self.put()
@@ -205,9 +193,9 @@ class ExistingTrackTests(_Import):
         self.put(freq=880, seconds=5)
         said, decodes = self.run_import()
         self.assertEqual(decodes, ["analysis"])
-        self.assertIn("is not the audio this Track had", said)
+        self.assertIn("holds other audio than this Track had", said)
         after = Track.objects.get(pk=track.pk)
-        self.assertEqual((after.ready2air, after.rotation_weight), (True, 3))      # an operator's decisions
+        self.assertEqual((after.ready2air, after.rotation_weight), (False, 3))     # approved for other audio
         self.assertGreater(after.duration_seconds, 4.5)
         self.assertGreater(after.next_start_seconds, 2.4)
         self.assertEqual(self.verdict(after).status, waveform_cache.TRUSTED)
@@ -232,7 +220,7 @@ class ExistingTrackTests(_Import):
         kept = cache.read_bytes()
         self.put(seconds=9)
         said, _ = self.run_import()
-        self.assertIn("does not fit this Track", said)
+        self.assertIn("is not as long as this Track's audio was", said)
         self.assertEqual((cache.read_bytes(), Track.objects.get(pk=track.pk).duration_seconds), (kept, after.duration_seconds))
 
     def test_during_a_repair_only_the_details_are_updated(self):
@@ -240,10 +228,11 @@ class ExistingTrackTests(_Import):
         cache = self.cache(track).read_bytes()
         self.put(freq=880)
         with patch.object(media_remediation, "_open", return_value=object()):
-            said, _ = self.run_import()
-        self.assertIn("is not finished", said)
+            said = StringIO()
+            call_command("import_songs", str(self.media), stdout=said, stderr=said)
+        self.assertIn("is not finished", said.getvalue())
         self.assertEqual(self.cache(track).read_bytes(), cache)
-        self.run_import()                                            # the next import does it
+        self.run_worker()                                            # the analyzer does it
         self.assertEqual(self.verdict(track).status, waveform_cache.TRUSTED)
 
     def test_a_file_replaced_after_it_was_measured(self):

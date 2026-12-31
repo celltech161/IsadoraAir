@@ -59,6 +59,8 @@ FINDINGS = {
     "flac_mismatch": ("FLAC verification", "The audio does not match the FLAC's own checksum or length.", "error", True),
     "playback_failed": ("On air", "Playback of this file failed on air, and a check of the file confirmed it.", "error", True),
     "decoder_refused": ("On-air decoder", "GStreamer could not play the file.", "error", True),
+    "other_audio": ("Replaced file", "The file holds other audio than this Track had.", "error", True),
+    "audio_unproven": ("Replaced file", "The file was replaced. Whether it is still the same audio is not known.", "warn", True),
     "range": ("Strict decoding", "The audio decodes without errors, but not the file as a whole: there is other data around the "
               "audio.", "warn", False),
     "unchecked": ("Analysis", "Could not be completed. This says nothing about the audio.", "warn", False),
@@ -123,6 +125,10 @@ def _sources() -> dict:
     sources = {code: Q(pk__in=rows.order_by().values("track_id")) for code, rows in sets.items()}
     for code in STANDING:
         sources[code] |= Q(pk__in=_standing(code).order_by().values("track_id"))
+    # Only an operator's decision or replacement settles these: no analysis can say which recording was meant.
+    replaced = TrackAnalysisJob.objects.filter(outstanding__other_audio__isnull=False)
+    sources["audio_unproven"] = Q(pk__in=replaced.filter(outstanding__other_audio__how="unknown").order_by().values("track_id"))
+    sources["other_audio"] = Q(pk__in=replaced.exclude(outstanding__other_audio__how="unknown").order_by().values("track_id"))
     sources["flac_mismatch"] = Q(pk__in=integrity_evidence.flac_mismatches())
     return sources
 
@@ -193,6 +199,13 @@ def findings(track, witness, *, flac=True, incidents=None, waveform=None) -> lis
                   if code not in integrity_evidence._flac_codes(native_flac.current(track, waveform))]
         if wrong:
             found.append(_entry("flac_mismatch", detail=" ".join(wrong), outdated=not (live or now)) | {"short": "flac_short" in now})
+    note = ((job.outstanding or {}) if job is not None else {}).get("other_audio")
+    if note:
+        from library.services import media_import
+        same = audio_identity.same_witness(note["source"], witness) or bool(note["revision"]) \
+            and waveform_cache.measured_audio_revision(track) == note["revision"]
+        found.append(_entry("audio_unproven" if note["how"] == media_import.UNKNOWN else "other_audio", outdated=not same,
+                            detail=media_import.SAID[note["how"]] + ".", at=datetime.fromisoformat(note["at"])))
     if waveform is not None and (waveform.range_verified or _in_range(check, witness)):
         if not any(f["code"] in ("damaged", "last_frame", "unproven") and not f["outdated"] for f in found):
             # An incomplete last frame stays a finding when all audio in front of it has been analyzed.
@@ -227,6 +240,10 @@ _SAID = {
     "damaged": (DAMAGED, "Audio is missing or damaged within the recording.", _REPAIR),
     "flac_short": (DAMAGED, "Audio is missing: the FLAC holds less than it states.", _REPAIR),
     "playback_failed": (DAMAGED, "Playback of this file failed on air, and a check of the file confirmed it.", _REPAIR),
+    "other_audio": (NEEDS_REVIEW, "The file was replaced and holds other audio than this Track had.",
+                    "Listen to the Track, then accept, hold or replace it."),
+    "audio_unproven": (NEEDS_REVIEW, "The file was replaced, and whether it is still the same audio is not known.",
+                       "Listen to the Track, then accept or hold it."),
     "last_frame": (NEEDS_REVIEW, "The final MP3 frame is incomplete.", "Audition the ending and accept or hold the Track."),
     "flac_mismatch": (NEEDS_REVIEW, "The audio does not match the FLAC's own checksum or length.",
                       "Audition the Track and accept or hold it."),

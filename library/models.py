@@ -3501,6 +3501,9 @@ class TrackAnalysisJob(models.Model):
     override = models.JSONField(default=list, blank=True)
     override_revision = models.PositiveIntegerField(null=True, blank=True)
     refresh_only = models.BooleanField(default=False, db_default=False, help_text="Refresh Waveform: no cue point is calculated.")
+    # What outlasts the present request (library.services.analysis_jobs): "full", a complete analysis that failed and is still
+    # owed while a refresh runs; "other_audio", that the file holds other audio than the Track had, for Media Review.
+    outstanding = models.JSONField(null=True, blank=True)
 
     # The attempt: only the holder of attempt_token may finish it.
     attempts = models.PositiveIntegerField(default=0)

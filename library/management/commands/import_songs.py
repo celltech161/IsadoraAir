@@ -37,13 +37,14 @@ NOT_DECODED = "not decoded now"
 _NOT_THE_FILE = ("ffprobe unavailable", "ffmpeg unavailable", "ffprobe timed out", "decoding took longer", "the time allowed")
 
 
-def read_decodable(path):
+def read_decodable(path, found=None):
     """r0131: ``(tags, info, "")`` for a regular file whose audio decodes
     cleanly, or ``(None, None, reason)``. An extension or readable tags never
     establish that a file is audio; the strict decoder of
     library.services.audio_identity does (one probe and one full decode of
     the open file). The tags are read while the file stays the same: if it
-    disappears, is replaced or changes during validation, it is refused."""
+    disappears, is replaced or changes during validation, it is refused.
+    ``found``: a dict that is given the ``identity`` of the decoded audio."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
     except OSError as exc:
@@ -55,6 +56,8 @@ def read_decodable(path):
         identity, problem = audio_identity.compute_fd_or_none(fd)
         if identity is None:
             return None, None, f"{NOT_DECODED if problem.startswith(_NOT_THE_FILE) else NOT_DECODABLE} ({problem})"
+        if found is not None:
+            found["identity"] = identity
         tags, info = parse_tags(path)
         after = os.fstat(fd)
         try:
@@ -256,6 +259,8 @@ def parse_tags(path):
 class Command(BaseCommand):
     help = "Scan a directory tree for audio files and import them into the library."
     history = None                        # Media Upload History of this run; not for --dry-run
+    analyzed = False                      # it had the analyzer's lock at least once
+    refused = None                        # why it did not have it for the last file
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -358,7 +363,8 @@ class Command(BaseCommand):
 
         if self.history:
             self.history.finish()
-        if not dry_run and inserted:
+        if not dry_run and (inserted or self.analyzed):
+            # Also for requests of others that arrived while this command had the analyzer's lock.
             from library.services import analysis_jobs
             analysis_jobs.wake()
         self.stdout.write(
@@ -372,6 +378,26 @@ class Command(BaseCommand):
         return Category.objects.filter(code=parts[0]).first() if len(parts) > 1 else None
 
     def _process_file(self, filepath, root, dry_run, category_override=None):
+        """The analysis of one file is the analyzer's work, done here: one file at a time, so that neither an update nor the
+        background analyzer waits for the whole run. Without its lock the file is only validated and registered, as strictly,
+        and the background analyzer does the rest."""
+        from library.services import analyzer_admission, media_import
+        if not media_import.applies(filepath, category_override or self._folder_category(filepath, root)):
+            return self._import_file(filepath, root, dry_run, category_override, analyze=False)
+        if dry_run:                                      # reads only
+            return self._import_file(filepath, root, dry_run, category_override, analyze=True)
+        try:
+            with analyzer_admission.admitted(patience=0 if self.refused else None):
+                self.analyzed, self.refused = True, None
+                return self._import_file(filepath, root, dry_run, category_override, analyze=True)
+        except analyzer_admission.NotAdmitted as exc:
+            if self.refused != str(exc):
+                self.stderr.write(f"  [WARN] {exc} Files are validated and registered meanwhile; the background analyzer "
+                                  "analyzes them later.")
+            self.refused = str(exc)
+        return self._import_file(filepath, root, dry_run, category_override, analyze=False)
+
+    def _import_file(self, filepath, root, dry_run, category_override, *, analyze):
         # The same eligibility for --dry-run and a real import, before any
         # database write: an invalid file never creates or updates a Track
         # (an existing Track keeps its metadata, relationships and readiness).
@@ -380,19 +406,11 @@ class Command(BaseCommand):
             self.stderr.write(f"  [WARN] Skipping {filepath}: {fenced}")
             return False, "skipped"
         # Imported here: other ingest tools import parse_tags from this module.
-        from library.services import media_import
+        from library.services import media_analysis, media_import
         track = Track.objects.select_related("analysis_job").filter(filepath=str(filepath)).first()
-        category = category_override or self._folder_category(filepath, root)
-        reading = None
-        if media_import.applies(filepath, category):
-            # One decode for validation and analysis, or none if this very file has been analyzed.
-            reading = media_import.read(filepath, track)
-            read, tags, info, problem = reading.source, reading.tags, reading.info, reading.problem
-            if problem and reading.measured is not None and reading.measured.code not in ("source_changed", "missing_file"):
-                problem = f"{NOT_DECODABLE if reading.about_file else NOT_DECODED} ({problem})"
-        else:
-            read = audio_identity.stat_source(filepath)
-            tags, info, problem = read_decodable(filepath)
+        # One decode for validation and analysis, or none if this very file has been analyzed.
+        reading = (media_import.read if analyze else media_import.read_only)(filepath, track)
+        read, tags, info, problem = reading.source, reading.tags, reading.info, reading.problem
         if problem:
             existing = track.pk if track else None
             self.stderr.write(
@@ -497,35 +515,33 @@ class Command(BaseCommand):
             defaults["isrc"] = tags["isrc"]
 
         how = problem = ""
-        with transaction.atomic():
+        with media_analysis.publishing() as held:
             # The path lock orders this with a recurring delivery of the same file (PathFenced while one is
             # unsettled); a file replaced since its tags were read keeps the Track that delivery wrote.
             source_paths.acquire(filepath, transaction.get_connection().alias,
                                  timeout_ms=source_paths.REGISTRATION_LOCK_TIMEOUT_MS)
             now = audio_identity.stat_source(filepath)
-            same_file = audio_identity.same_witness if reading else audio_identity.same_content_witness
-            if read is not None and not same_file(read, now):
+            if read is not None and not audio_identity.same_witness(read, now):
                 self.stderr.write(f"  [WARN] Skipping {filepath}: it changed while it was read; import it again")
                 return False, "skipped"
-            if reading:
-                track = Track.objects.select_for_update(of=("self",)).filter(filepath=str(filepath)).first()
-                if reading.measured:
-                    how = media_import.relation(track, reading.measured) if track else media_import.NEW
-                if track and track.next_start_seconds is not None:
+            track = Track.objects.select_for_update(of=("self",)).filter(filepath=str(filepath)).first()
+            how = media_import.relation(track, reading)
+            if track and track.next_start_seconds is not None:
+                if reading.measured or how != media_import.REPLACED:
                     # Measured by the analysis; what a file's header says about its length is often only an estimate.
                     defaults.pop("duration_seconds")
             _obj, created = Track.objects.update_or_create(
                 filepath=str(filepath),
                 defaults=defaults,
             )
-            if how:
-                problem = media_import.analyze(_obj.pk, reading, how)
+            if how and reading.measured:
+                problem = media_import.analyze(_obj.pk, reading, how, held)
+            media_import.review(track, reading, how, analyzed=bool(reading.measured) and not problem)
 
         if created and self.history:
             self.history.imported(filepath, _obj)
-            if how:
+            if reading.measured:
                 media_import.settle(_obj.pk)
-        said = problem or media_import.SAID.get(how, "")
-        if said:
+        for said in filter(None, (problem, media_import.SAID.get(how) if track else "")):
             self.stderr.write(f"  [WARN] {filepath}: Track {_obj.pk}: {said}")
         return True, "inserted" if created else "updated"

@@ -15,11 +15,11 @@ import os
 import re
 import time
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from django.db import transaction
-from django.db.models import Case, Exists, F, OuterRef, Q, Value, When
+from django.db.models import Case, Exists, F, Func, JSONField, OuterRef, Q, Value, When
 from django.db.models.functions import Least
 from django.utils import timezone
 
@@ -40,9 +40,10 @@ QUIET_SECONDS = 300
 #: error code -> class.
 CLASSES = {
     "undecodable": "source", "no_audio": "source", "inconsistent_length": "source", "conversion_blocked": "source",
+    "not_convertible": "source",
     "unsupported_settings": "source", "marker_refused": "source", "not_refreshable": "source", "waveform_failed": "ambiguous",
     "unreadable": "ambiguous", "missing_file": "missing", "source_changed": "changed",
-    "publication_pending": "waiting", "on_air": "waiting", "interrupted": "interrupted",
+    "publication_pending": "waiting", "on_air": "waiting", "not_admitted": "waiting", "interrupted": "interrupted",
 }                                                        # any other code: operational
 #: class -> seconds before each further attempt; one more failure of that class is final.
 RETRIES = {
@@ -60,6 +61,8 @@ HINTS = {
     "inconsistent_length": "The decoded lengths disagree, which suggests damage. Replace the file, then click "
                            "Reanalyze Track.",
     "conversion_blocked": "Remove or rename the other file, then click Reanalyze Track.",
+    "not_convertible": "The original file was kept. Replace it with a 16-bit or 24-bit FLAC in mono or stereo that you have made and "
+                       "listened to.",
     "missing_file": "Restore the file or correct its location, then click Reanalyze Track.",
     "source_changed": "The file kept changing. Once it is final, click Reanalyze Track.",
     "unsupported_settings": "Check the analysis settings.",
@@ -103,9 +106,12 @@ def consume_wake() -> bool:
 # ------------------------------------------------------------------ requests
 
 def _request_values(*, priority, origin, requested_at, user=None, override=(), override_revision=None, refresh_only=False) -> dict:
-    """An update that asks again. An attempt already running finishes first; whatever waits starts afresh."""
+    """An update that asks again. An attempt already running finishes first; whatever waits starts afresh. A complete analysis
+    answers one that is still owed; a refresh does not."""
     waiting = Q(state__in=(S.PENDING, S.RETRY))
     return {
+        **({} if refresh_only else {"outstanding": Func(
+            F("outstanding"), template=f"%(expressions)s - '{FULL}'", output_field=JSONField())}),
         "request_serial": F("request_serial") + 1,
         "state": Case(When(state=S.RUNNING, then=Value(S.RUNNING)), default=Value(S.PENDING)),
         "priority": Case(When(waiting, then=Least(F("priority"), Value(priority))), default=Value(priority)),
@@ -131,8 +137,10 @@ def request_by_operator(track, user, *, override=()) -> TrackAnalysisJob:
 
 
 def request_refresh(track, user) -> TrackAnalysisJob:
-    """An authorized operator's Refresh Waveform (``waveform_refresh``). A complete analysis that already waits stays one: it
-    brings a new waveform, too, and somebody asked for its cue points."""
+    """An authorized operator's Refresh Waveform (``waveform_refresh``). It never takes the place of a complete analysis, which
+    brings a new waveform, too, and whose cue points somebody asked for. One that waits stays one and moves up. One that runs is
+    left alone: if it fails, it is that analysis which is tried again. One that has failed for good is noted (``FULL``) and
+    is there again when the refresh is done."""
     now = timezone.now()
     with transaction.atomic():
         TrackAnalysisJob.objects.bulk_create(
@@ -142,11 +150,40 @@ def request_refresh(track, user) -> TrackAnalysisJob:
         if job.state in (S.PENDING, S.RETRY) and not job.refresh_only:
             TrackAnalysisJob.objects.filter(pk=job.pk).update(
                 priority=OPERATOR, state=S.PENDING, next_attempt_at=None, request_serial=F("request_serial") + 1)
-        else:
+        elif job.state != S.RUNNING or job.refresh_only:
+            owed = {}
+            if job.state == S.FAILED and not job.refresh_only:
+                owed = {"outstanding": {**(job.outstanding or {}), FULL: _failed_analysis(job)}}
             TrackAnalysisJob.objects.filter(pk=job.pk).update(**_request_values(
-                user=user, priority=OPERATOR, origin=O.OPERATOR, requested_at=now, refresh_only=True))
+                user=user, priority=OPERATOR, origin=O.OPERATOR, requested_at=now, refresh_only=True), **owed)
         wake()
     return TrackAnalysisJob.objects.get(track_id=track.pk)
+
+
+#: Keys of ``TrackAnalysisJob.outstanding``.
+FULL, OTHER_AUDIO = "full", "other_audio"
+_FAILED_FIELDS = ("priority", "origin", "requested_by_id", "override", "override_revision", "attempts", "failures", "source",
+                  "configuration", "backend", "error_class", "error_code", "reason", "reported_episode")
+
+
+def _failed_analysis(job) -> dict:
+    return {**{name: getattr(job, name) for name in _FAILED_FIELDS}, "finished_at": job.finished_at.isoformat() if job.finished_at else None}
+
+
+def _still_owed(row) -> bool:
+    """A refresh has ended, and the complete analysis that had failed before it is as it was: failed, for the same reason and
+    file, with whatever was asked for. ``result`` keeps what the refresh found."""
+    owed = (row.outstanding or {}).get(FULL)
+    if not row.refresh_only or not owed or row.state not in (S.COMPLETED, S.FAILED):
+        return False
+    if row.state == S.FAILED:
+        row.result = {"refresh": "failed", "waveform_error": row.reason, "differences": []}
+    for name in _FAILED_FIELDS:
+        setattr(row, name, owed[name])
+    row.state, row.refresh_only = S.FAILED, False
+    row.finished_at = datetime.fromisoformat(owed["finished_at"]) if owed["finished_at"] else row.finished_at
+    row.outstanding = {k: v for k, v in row.outstanding.items() if k != FULL} or None
+    return True
 
 
 def intake() -> int:
@@ -333,6 +370,7 @@ def _finish(job, **values) -> TrackAnalysisJob | None:
             setattr(row, name, value)
         if row.request_serial != row.attempt_serial:
             row.state, row.attempts, row.failures, row.next_attempt_at = S.PENDING, 0, {}, None
+        row.owed = _still_owed(row)
         row.save()
         return row
 
@@ -341,7 +379,7 @@ def finish_success(job, *, source, config, result) -> None:
     before = job.reported_episode
     row = _finish(job, state=S.COMPLETED, source=source, configuration=config, backend=config["backend"],
                   result=result, error_class="", error_code="", reason="", failures={}, reported_episode="")
-    if row is not None and before:
+    if row is not None and before and not row.owed:
         _emit(row, "info", "Track analysis recovered",
               {"result": "No Next Start was found." if result.get("no_next_start") else "Analyzed."})
 
@@ -369,7 +407,7 @@ def finish_failure(job, code, reason, *, source, config, report=None) -> str:
             integrity_checks.request_after_failure(row)
     if row is None:
         return ""
-    if row.state == S.FAILED and row.reported_episode != episode:
+    if row.state == S.FAILED and not row.owed and row.reported_episode != episode:
         TrackAnalysisJob.objects.filter(pk=row.pk).update(reported_episode=episode)
         (report or report_failure)(row)
     return row.state
@@ -382,9 +420,56 @@ def finish_published(track, *, source, config, result) -> None:
     values = dict(state=S.COMPLETED, requested_at=now, finished_at=now, started_at=None, next_attempt_at=None, stage="",
                   attempt_token=None, attempts=1, failures={}, source=source, configuration=config, backend=config["backend"],
                   result=result, error_class="", error_code="", reason="", reported_episode="", override=[],
-                  override_revision=None, refresh_only=False)
+                  override_revision=None, refresh_only=False, outstanding=None)
     TrackAnalysisJob.objects.update_or_create(track_id=track.pk, defaults=values,
                                               create_defaults={**values, "origin": O.OPERATOR})
+
+
+def finish_imported(track, began, **answer) -> bool:
+    """A command analyzed the Track's file completely, as if the background analyzer had (``media_import``). That answers what
+    was found or asked automatically before ``began``. What an operator asked for is left to the analyzer: it can hold a
+    confirmed choice that this analysis knew nothing of. So is anything asked later."""
+    job = TrackAnalysisJob.objects.select_for_update(of=("self",)).filter(track_id=track.pk).first()
+    if job is not None and job.state in (S.PENDING, S.RETRY, S.RUNNING) and (
+            job.origin == O.OPERATOR and not job.refresh_only or job.state == S.RUNNING or job.requested_at > began):
+        return False
+    kept = (job.outstanding or {}).get(OTHER_AUDIO) if job else None
+    finish_published(track, **answer)
+    if kept:
+        TrackAnalysisJob.objects.filter(track_id=track.pk).update(outstanding={OTHER_AUDIO: kept})
+    return True
+
+
+def note_other_audio(track_id, how, *, source, revision, was_ready, analyze) -> None:
+    """The Track's file was replaced outside the Library, and its audio is not, or not provably, the audio the Track had
+    (``media_import``). Media Review lists the Track until an operator accepts or replaces the file. ``analyze``: the new audio
+    still has to be analyzed, as new audio: no approval of an earlier cue point holds for it."""
+    note = {"how": how, "source": source, "revision": revision or "", "was_ready": was_ready, "analyze": analyze,
+            "at": timezone.now().isoformat()}
+    now = timezone.now()
+    with transaction.atomic():
+        TrackAnalysisJob.objects.bulk_create([TrackAnalysisJob(
+            track_id=track_id, origin=O.CHANGE, requested_at=now, finished_at=now, state=S.COMPLETED, request_serial=0)], ignore_conflicts=True)
+        job = TrackAnalysisJob.objects.select_for_update(of=("self",)).get(track_id=track_id)
+        TrackAnalysisJob.objects.filter(pk=job.pk).update(outstanding={**(job.outstanding or {}), OTHER_AUDIO: note})
+        if analyze:
+            Track.objects.filter(pk=track_id).update(analysis_requested_at=now)
+            wake()
+
+
+def is_new_audio(job, source) -> bool:
+    """Whether exactly this file was noted as other audio that has not been analyzed yet."""
+    note = (job.outstanding or {}).get(OTHER_AUDIO)
+    return bool(note and note["analyze"]) and audio_identity.same_witness(note["source"], source)
+
+
+def new_audio_analyzed(track_id, source, revision) -> None:
+    with transaction.atomic():
+        job = TrackAnalysisJob.objects.select_for_update(of=("self",)).filter(track_id=track_id).first()
+        note = (job.outstanding or {}).get(OTHER_AUDIO) if job else None
+        if note:
+            TrackAnalysisJob.objects.filter(pk=job.pk).update(outstanding={
+                **job.outstanding, OTHER_AUDIO: {**note, "analyze": False, "source": source, "revision": revision or ""}})
 
 
 def recover_interrupted(report=None) -> int:
@@ -454,6 +539,8 @@ def status(track) -> dict:
         "finished_seconds_ago": round((now - job.finished_at).total_seconds(), 1) if job.finished_at else None,
         "result": job.result if state == S.COMPLETED else {},
     }
+    if state == S.FAILED and job.result.get("refresh") and not job.refresh_only:
+        data["result"] = job.result                      # of a refresh made after this failure
     if state in (S.RETRY, S.FAILED):
         data |= {"reason": job.reason, "error_class": job.error_class, "error_code": job.error_code,
                  "what_to_do": HINTS.get(job.error_code, "") if state == S.FAILED else ""}

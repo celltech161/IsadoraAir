@@ -13,13 +13,14 @@ D4-P only. Publications of new audio go through ``media_publication``, which has
 from __future__ import annotations
 
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from django.db import transaction
 
 from library.models import AnalysisConfig, Track
-from library.services import analysis_jobs, audio_identity, cue_out, media_publication, range_analysis, stereo_analysis, waveform_cache
+from library.services import analysis_jobs, analyzer_admission, audio_identity, cue_out, media_publication, range_analysis, stereo_analysis, waveform_cache
 
 
 @dataclass
@@ -31,6 +32,7 @@ class Measured:
     code: str = ""
     reason: str = ""
     report: object = None
+    certain: bool = False                # the strict decoder itself refused the file's contents
 
     def __bool__(self):
         return self.prepared is not None
@@ -74,7 +76,7 @@ def measure(path, *, config=None, ranged=True, timeout=audio_identity.DEFAULT_TI
         result = stereo_analysis.analyze(path, witness, *wanted, timeout=timeout)
     except stereo_analysis.AnalysisFailed as exc:
         if not ranged or exc.code not in stereo_analysis.CONTENT_CODES:
-            return Measured(witness, code=exc.code, reason=str(exc))
+            return Measured(witness, code=exc.code, reason=str(exc), certain=exc.refuses_file)
         found = range_analysis.after_refusal(exc, path, witness, *wanted, timeout=timeout - (time.monotonic() - began))
         result, verification, report = found.result, found.verification, found.report
         if result is None:
@@ -90,14 +92,42 @@ def measure(path, *, config=None, ranged=True, timeout=audio_identity.DEFAULT_TI
         native_flac=result.native_flac, verification=verification))
 
 
-def apply(track_id, measured, *, media_replaced=False, keep_markers=False, update_track_metadata=True, check=None, then=None):
+@contextmanager
+def publishing():
+    """One transaction around ``apply`` and other work. Yields what ``apply`` takes as ``held``: the earlier waveforms, which are
+    put back if the transaction as a whole does not commit."""
+    held = []
+    try:
+        with transaction.atomic():
+            yield held
+    except BaseException:
+        for promotion in reversed(held):
+            try:
+                promotion.undo()
+            except (waveform_cache.PromotionRefused, OSError):
+                pass                                     # it names audio its Track does not have, and is not trusted
+        raise
+    for promotion in held:
+        _discard(promotion)
+
+
+def _discard(promotion):
+    try:
+        promotion.discard()
+    except (waveform_cache.PromotionRefused, OSError):
+        pass                                             # both are committed; what is left is an unused second name
+
+
+def apply(track_id, measured, *, media_replaced=False, keep_markers=False, update_track_metadata=True, check=None, then=None,
+          held=None):
     """Give the Track the waveform and, unless ``keep_markers``, the calculated cue points of ``measured``: all of it or
     nothing. An earlier waveform stays until the new one is committed. Raises NotApplied.
 
     ``check(track)``: a last look under the Track's lock; raise NotApplied to refuse. ``then(track, outcome)``: more work for
-    the same transaction. The caller may hold a transaction of its own; if that is rolled back after this has returned, the
-    waveform file names audio that its Track does not have, and is not trusted."""
+    the same transaction. A caller with a transaction of its own passes ``held`` (``publishing``), or a rollback after this has
+    returned would leave the new waveform. Only for the holder of the analyzer's lock."""
     from library.management.commands import analyze_tracks
+    analyzer_admission.require()
     prepared, settings = measured.prepared, AnalysisConfig.load()
     try:
         with transaction.atomic():
@@ -135,18 +165,19 @@ def apply(track_id, measured, *, media_replaced=False, keep_markers=False, updat
         raise
     promotion, prepared.promotion = prepared.promotion, None
     if promotion is not None:
-        try:
-            promotion.discard()
-        except OSError:
-            pass                                         # both are committed; what is left is an unused second name
+        if held is None:
+            _discard(promotion)
+        else:
+            held.append(promotion)
     return outcome
 
 
-def finish_job(track, outcome) -> None:
-    """The Track's analysis is done, as if the background analyzer had made it (``then`` of ``apply``)."""
+def finish_job(track, outcome, began) -> None:
+    """The Track's analysis is done, as if the background analyzer had made it (``then`` of ``apply``), unless an operator's
+    request or a later one still waits (``analysis_jobs.finish_imported``)."""
     from library.services.analysis_worker import _Worker
     settings = AnalysisConfig.load()
     config = {**analysis_jobs.configuration(analysis_jobs.analysis_values(settings, track.category), track.category, settings),
               "backend": "d4p"}
-    analysis_jobs.finish_published(track, source=outcome.source, config=config,
-                                   result=_Worker.result(track, outcome, outcome.markers, ""))
+    analysis_jobs.finish_imported(track, began, source=outcome.source, config=config,
+                                  result=_Worker.result(track, outcome, outcome.markers, ""))

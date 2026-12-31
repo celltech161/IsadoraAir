@@ -137,15 +137,18 @@ def refresh(track_id, *, measure=media_analysis.measure, loaded=None, finish=Non
 
 
 def settle_job(track, _outcome, result) -> None:
-    """For a run over many Tracks, which has no job of its own: a failed analysis of the Track is answered, if exactly this file
-    has been measured now. Whatever waits is left to be done, and so is a Track whose first cue points are missing."""
+    """For a run over many Tracks, which has no job of its own: an earlier failed refresh of the Track is answered. A failed
+    complete analysis is not, because nobody has calculated its cue points; the Track's page says what the refresh did."""
     from django.utils import timezone
     from library.models import TrackAnalysisJob
     if track.next_start_seconds is None:
         return
     job = TrackAnalysisJob.objects.select_for_update(of=("self",)).filter(track_id=track.pk, state="failed").first()
-    if job is not None:
-        from library.services.analysis_worker import _Worker
+    from library.services.analysis_worker import _Worker
+    if job is not None and not job.refresh_only:
+        TrackAnalysisJob.objects.filter(pk=job.pk).update(
+            result={**_Worker.result(track, _outcome, None, ""), "refresh": REFRESHED, "differences": result.differences})
+    elif job is not None:
         TrackAnalysisJob.objects.filter(pk=job.pk).update(
             state="completed", finished_at=timezone.now(), source=result.source, backend="d4p", error_class="", error_code="",
             reason="", failures={}, reported_episode="", refresh_only=True,

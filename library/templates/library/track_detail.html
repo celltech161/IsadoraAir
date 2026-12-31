@@ -2040,7 +2040,9 @@ function describeAnalysis(job) {
   if (job.state === 'failed') {
     return ['Analysis failed (' + facts([backend, analysisDuration(job.elapsed_seconds),
                                          job.attempts + (job.attempts === 1 ? ' attempt' : ' attempts')]) + '). Reason: ' +
-            job.reason + '. ' + (job.what_to_do || '') + kept, 'error'];
+            job.reason + '. ' + (job.what_to_do || '') + kept +
+            (job.result && job.result.refresh ? job.result.refresh === 'refreshed' ? ' The waveform was refreshed since. The complete ' +
+             'analysis is still outstanding.' : ' A refresh of the waveform since then did not succeed.' : ''), 'error'];
   }
   if (job.state === 'completed') {
     const result = job.result || {};

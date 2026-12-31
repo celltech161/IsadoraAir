@@ -18,4 +18,9 @@ class Migration(migrations.Migration):
             name='refresh_only',
             field=models.BooleanField(db_default=False, default=False, help_text='Refresh Waveform: no cue point is calculated.'),
         ),
+        migrations.AddField(
+            model_name='trackanalysisjob',
+            name='outstanding',
+            field=models.JSONField(blank=True, null=True),
+        ),
     ]
