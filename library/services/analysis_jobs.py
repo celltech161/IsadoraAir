@@ -136,17 +136,20 @@ def request_by_operator(track, user, *, override=()) -> TrackAnalysisJob:
     return TrackAnalysisJob.objects.get(track_id=track.pk)
 
 
-def request_refresh(track, user) -> TrackAnalysisJob:
+def request_refresh(track, user, *, automatic=False) -> TrackAnalysisJob:
     """An authorized operator's Refresh Waveform (``waveform_refresh``). It never takes the place of a complete analysis, which
     brings a new waveform, too, and whose cue points somebody asked for. One that waits stays one and moves up. One that runs is
     left alone: if it fails, it is that analysis which is tried again. One that has failed for good is noted (``FULL``) and
-    is there again when the refresh is done."""
-    now = timezone.now()
+    is there again when the refresh is done. ``automatic``: nobody asked for it, so it waits behind everything else."""
+    now, priority, origin = timezone.now(), BULK if automatic else OPERATOR, O.CHANGE if automatic else O.OPERATOR
     with transaction.atomic():
         TrackAnalysisJob.objects.bulk_create(
-            [TrackAnalysisJob(track_id=track.pk, origin=O.OPERATOR, requested_at=now, request_serial=0, refresh_only=True)],
+            [TrackAnalysisJob(track_id=track.pk, origin=origin, priority=priority, requested_at=now, request_serial=0,
+                              refresh_only=True)],
             ignore_conflicts=True)
         job = TrackAnalysisJob.objects.select_for_update(of=("self",)).get(track_id=track.pk)
+        if automatic and job.state in (S.PENDING, S.RETRY):
+            return job                                   # what waits already brings the new waveform
         if job.state in (S.PENDING, S.RETRY) and not job.refresh_only:
             TrackAnalysisJob.objects.filter(pk=job.pk).update(
                 priority=OPERATOR, state=S.PENDING, next_attempt_at=None, request_serial=F("request_serial") + 1)
@@ -155,7 +158,7 @@ def request_refresh(track, user) -> TrackAnalysisJob:
             if job.state == S.FAILED and not job.refresh_only:
                 owed = {"outstanding": {**(job.outstanding or {}), FULL: _failed_analysis(job)}}
             TrackAnalysisJob.objects.filter(pk=job.pk).update(**_request_values(
-                user=user, priority=OPERATOR, origin=O.OPERATOR, requested_at=now, refresh_only=True), **owed)
+                user=user, priority=priority, origin=origin, requested_at=now, refresh_only=True), **owed)
         wake()
     return TrackAnalysisJob.objects.get(track_id=track.pk)
 

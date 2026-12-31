@@ -3,7 +3,8 @@
 ``read`` decodes the file once (``media_analysis.measure``) and reads its tags; ``analyze`` uses that decode for the Track the
 caller has just made or updated, in the caller's transaction, so that the background analyzer has nothing left to do. Both are
 the analyzer's work and need its lock. ``read_only`` is the same admission without it: the strict decode alone, for a Category with
-legacy analysis, for WAV and AIFF (the analysis converts them) and while an update or another analyzer has the lock.
+legacy analysis, for WAV and AIFF (the analysis converts them), for a dry run and while an update or another analyzer has the
+lock. It never analyzes, whatever happens to the file meanwhile; ``defer`` leaves that to the background analyzer.
 
 Admission is strict either way: the whole file must decode. That the audio inside a file could be verified is another
 question; the background analyzer uses it for Tracks that exist, and it never admits a file here.
@@ -20,8 +21,8 @@ from pathlib import Path
 from django.utils import timezone
 
 from library.models import Track, TrackAnalysisJob
-from library.services import (analysis_backend, analysis_jobs, audio_identity, library_audit, media_analysis,
-                              media_remediation, upload_history, waveform_cache)
+from library.services import (analysis_backend, analysis_jobs, analyzer_admission, audio_identity, library_audit,
+                              media_analysis, media_remediation, upload_history, waveform_cache)
 
 #: What ``analyze`` did.
 NEW, SAME, REPLACED, UNKNOWN, LEFT = "new", "same", "replaced", "unknown", "left"
@@ -80,8 +81,19 @@ def _tags(path, identity=None):
     return tags, info
 
 
+def _known(path, track, source, began) -> Read | None:
+    """The answer without a decode, if the Track's analysis is that of this file, before and after its tags were read."""
+    if not current(track, source):
+        return None
+    tags, facts = _tags(path)
+    if not audio_identity.same_witness(source, audio_identity.stat_source(path)) or not current(track, source):
+        return None
+    return Read(tags, facts, source=source, began=began)
+
+
 def read(path, track=None) -> Read:
-    """``track``: the Track of this file, if it has one."""
+    """``track``: the Track of this file, if it has one. Only for the holder of the analyzer's lock."""
+    analyzer_admission.require()
     from library.management.commands.import_songs import NOT_DECODABLE, NOT_DECODED
     began, info = timezone.now(), None
     try:
@@ -91,11 +103,8 @@ def read(path, track=None) -> Read:
     if not stat.S_ISREG(info.st_mode):
         return Read(problem="not a regular file")
     source = audio_identity.stat_source(path)
-    if current(track, source):
-        tags, facts = _tags(path)
-        if not audio_identity.same_witness(source, audio_identity.stat_source(path)):
-            return Read(problem="changed during validation", source=source)
-        return Read(tags, facts, source=source, began=began)
+    if known := _known(path, track, source, began):
+        return known
     measured = media_analysis.measure(path, ranged=False)
     if not measured:
         problem = ""
@@ -116,10 +125,13 @@ def read(path, track=None) -> Read:
 
 
 def read_only(path, track=None) -> Read:
+    """``read`` for whoever does not have the analyzer's lock: it must not call ``read`` or ``media_analysis.measure``."""
     from library.management.commands.import_songs import NOT_DECODABLE, read_decodable
-    began, source, found = timezone.now(), audio_identity.stat_source(path), {}
-    if applies(path, track.category if track else None) and current(track, source):
-        return read(path, track)
+    began, found = timezone.now(), {}
+    if applies(path, track.category if track else None):
+        if known := _known(path, track, audio_identity.stat_source(path), began):
+            return known
+    source = audio_identity.stat_source(path)            # as it is now: it may have changed while the tags were read
     tags, info, problem = read_decodable(path, found)
     return Read(tags or {}, info or {}, problem, problem.startswith(NOT_DECODABLE), source, identity=None if problem else found["identity"],
                 began=began)
@@ -198,6 +210,14 @@ def review(track, reading, how, *, analyzed) -> None:
                          title=f"The file of Track {track.pk} was replaced outside the Library",
                          detail={"track_id": track.pk, "title": track.title, "message": SAID[how],
                                  "ready_to_air": {"before": track.ready2air, "after": track.ready2air and not withdrawn}})
+
+
+def defer(track, how) -> None:
+    """In the caller's transaction: the Track keeps its cue points, but its waveform is not that of the file any more, and it could
+    not be measured here. The background analyzer does it, as Refresh Waveform would. Other audio is analyzed completely
+    instead (``review``), and a new Track without being asked for."""
+    if how in (SAME, UNKNOWN) and applies(track.filepath, track.category) and not waveform_cache.validate(track).measurable:
+        analysis_jobs.request_refresh(track, None, automatic=True)
 
 
 def settle(track_id) -> None:
