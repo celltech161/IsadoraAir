@@ -13,8 +13,12 @@ from library.services import audio_identity, media_publication, source_paths
 from library.services.related_artists import resolve_fallback_metadata
 
 
+#: The command waits this long for a running analysis to end. A worker with a queue keeps the lock for minutes; a delivery does not.
+LOCK_PATIENCE_SECONDS = 5.0
+
+
 def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=False, metadata=None,
-                    expected_witness=None, adopt_track_id=None, bind=None, prepared=None):
+                    expected_witness=None, adopt_track_id=None, bind=None, prepared=None, leave_analysis=False):
     """Sync exactly one file into the library and force fresh analysis.
     Built for ingestion pipelines (e.g. syndicated show fetchers) that write or replace a file
     at a known path under LIBRARY_ROOT and need the Track row's tags AND
@@ -74,6 +78,10 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
     prepared: the finished strict decode of exactly this file, from
     ``library.services.media_publication``, which validated it before it
     was renamed here. It is applied instead of decoding the file again.
+
+    leave_analysis: the caller may not analyze now (it does not have the
+    analyzer's lock). The file is validated just as strictly and the Track
+    registered; the background analyzer does the rest (``_leave_analysis``).
 
     Raises CommandError (a plain exception outside management-command
     context -- callers that aren't a Command themselves should just
@@ -193,6 +201,9 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
     if getattr(prepared, "unanalyzed", False):
         media_publication.apply_unanalyzed(track, prepared)
         return track, created
+    if leave_analysis:
+        _leave_analysis(track, filepath, witness)
+        return track, created
 
     cfg = AnalysisConfig.load()
     cfg_values = (
@@ -242,6 +253,28 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
         )
 
     return track, created
+
+
+def _leave_analysis(track, filepath, witness):
+    """The new file has its Track, and the background analyzer is asked for the analysis. Until then no waveform and no cue point
+    of the audio before counts for it: it plays from its beginning to its end."""
+    from library.management.commands.import_songs import NOT_DECODABLE, read_decodable
+    from library.services import cue_markers, waveform_cache
+    if track.next_start_seconds is not None and waveform_cache.validate(track).status == waveform_cache.TRUSTED:
+        return                                                       # analyzed already: it is exactly this file
+    problem = read_decodable(filepath)[2]
+    if problem:
+        raise AnalysisFailed(f"Track row synced (id={track.id}) but analysis failed -- check the file is readable by ffmpeg: "
+                             f"{filepath}", track.pk, witness, problem=problem if problem.startswith(NOT_DECODABLE) else "")
+    with transaction.atomic():
+        outcome = cue_markers.apply_calculation(
+            track.pk, {"cue_in_seconds": 0.0, "next_start_seconds": None, cue_markers.CUE_OUT: None},
+            basis_revision=cue_markers.snapshot(track.pk)["cue_marker_revision"], media_replaced=True, duration=track.duration_seconds)
+        if not outcome.ok:
+            raise CommandError(f"Track row synced (id={track.id}) but its cue points could not be reset: "
+                               f"{outcome.error or outcome.conflict}")
+        cue_markers.request_analysis(Track.objects.filter(pk=track.pk))
+    track.refresh_from_db()
 
 
 class AnalysisFailed(CommandError):
@@ -337,8 +370,16 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
+        from library.services import analyzer_admission
+        waits = ""
         try:
-            track, created = sync_track_file(options["filepath"])
+            try:
+                # The analyzer's work, so it needs the analyzer's lock: an update must be able to see it, and to keep it out.
+                with analyzer_admission.admitted(patience=LOCK_PATIENCE_SECONDS):
+                    track, created = sync_track_file(options["filepath"])
+            except analyzer_admission.NotAdmitted as exc:
+                waits = str(exc)
+                track, created = sync_track_file(options["filepath"], leave_analysis=True)
         except AnalysisFailed as exc:
             # The file is in place already and there is no job that says so: Media review lists what the check finds.
             from library.services import integrity_checks
@@ -346,5 +387,6 @@ class Command(BaseCommand):
             raise
         self.stdout.write(
             f"{'Created' if created else 'Updated'} track {track.id} "
-            f"({track.category.code}/{Path(track.filepath).name}) and refreshed analysis."
+            f"({track.category.code}/{Path(track.filepath).name}) and "
+            + (f"left its analysis to the background analyzer. {waits}" if waits else "refreshed analysis.")
         )

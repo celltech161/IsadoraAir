@@ -72,8 +72,25 @@ A **failed** Track is not decoded again until
 Finding out costs one `stat` per failed job per run, no decoding.
 
 `TrackAnalysisJob.outstanding` keeps what outlasts a request: a failed complete analysis while a refresh runs, and that the file was replaced with other
-audio ([MEDIA_ANALYSIS.md](MEDIA_ANALYSIS.md)). The commands that analyze by themselves, `import_songs` and `fix_unknown_artists`, hold the worker's lock
-for each file.
+audio ([MEDIA_ANALYSIS.md](MEDIA_ANALYSIS.md)). The commands that analyze by themselves, `import_songs`, `fix_unknown_artists` and, since r0197,
+`sync_track_file`, hold the worker's lock for each file.
+
+`sync_track_file` waits at most 5 seconds for that lock, so that a delivery is not kept waiting. Without it, because the analyzer is at work or an update holds
+it, the file is decoded once to make sure that it is sound, and the Track is registered as usual. Until the background analyzer has analyzed it, it plays
+from its beginning to its end; cue points that were made for the audio before do not count for it. The command then ends successfully and says that the
+analysis is left to the background analyzer. A file that does not decode fails the command, as always.
+
+### Analysis without that lock
+
+| Who | Why it stays so |
+|---|---|
+| Guarded publication (`publish_media`, weather, alerts, road reports, OGRemote, syndicated shows) | It analyzes a private copy, and its own journal and locks make it recoverable ([MEDIA_INTEGRITY.md](MEDIA_INTEGRITY.md)). |
+| Spoken announcements and dedications | A few seconds of audio that the program is waiting for. The files are the application's own. |
+| Active Messages | Urgent audio must not wait behind a queue. It analyzes into a private folder. |
+| Aircheck recordings | The recorder is a service that runs for months. It registers its own finished files. |
+
+What they have in common is short or private work that must not wait for a queue of minutes. A lock that all of them could share belongs to the resource
+governance of roadmap item 1.24.
 
 Repairs are never automatic. When D4-P refuses a file's contents, the worker looks at its structure in the same attempt. If
 the audio inside it is intact, that audio is analyzed and the job is completed as `range_verified`
