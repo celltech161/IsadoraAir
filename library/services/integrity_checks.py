@@ -208,6 +208,9 @@ def _kept(report) -> dict:
                      for f in report.findings[:20]],
         "only_last_frame": bool(report.terminal_frame and report.terminal_frame["isolated"]),
         "repairable": bool(report.repair.get("eligible")), "repair": report.repair.get("operation") or "",
+        # As decoded, for a comparison with the Track's details. Of the file or of its audio range, as in ``method``.
+        "audio": {"rate": report.identity["sample_rate"],
+                  "seconds": round(report.identity["frames"] / report.identity["sample_rate"], 3)} if report.identity else None,
         "inspector": integrity.INSPECTOR, "decoder": audio_identity.decoder_version(),
     }
 

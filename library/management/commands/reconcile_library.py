@@ -28,6 +28,11 @@ class Command(BaseCommand):
                                  "decodes each; read only). Default 0: no verification decodes; "
                                  f"at most {reconciliation.MAX_VERIFY_AUDIO_PAIRS}.")
 
+        parser.add_argument("--max-evidence-seconds", type=int, default=None,
+                            help="Longest time for reading waveform files (default 900). The next scan reads the rest.")
+        parser.add_argument("--all-evidence", action="store_true",
+                            help="Read every waveform file, also those that are unchanged since the last scan.")
+
     def handle(self, *args, **options):
         def echo(phase, done):
             if options["verbosity"] >= 2 or done == 0:
@@ -43,6 +48,8 @@ class Command(BaseCommand):
                 verify_audio_pairs=pairs,
                 max_decodes=max(0, options["max_decodes"]),
                 max_hash_bytes=int(max(0.0, options["max_hash_gb"]) * (1 << 30)),
+                max_evidence_seconds=options["max_evidence_seconds"],
+                all_evidence=options["all_evidence"],
                 echo=echo,
             )
         except reconciliation.ScanBusy as exc:
@@ -64,6 +71,10 @@ class Command(BaseCommand):
                               f"{audio['different']} different, {audio['unverified']} not verified "
                               f"({audio['pairs_attempted']} of {audio['requested_pairs']} pair(s) needing a decode, "
                               f"{audio['decodes']} decode(s), {audio['seconds']} s)")
+        known = report["integrity"]
+        if known:
+            self.stdout.write(f"  waveform files: {known['read']} read, {known['reused']} unchanged, {known['not_read']} left for the "
+                              f"next scan, {known['seconds']} s; no audio was read for this")
         for error in report["errors"]:
             self.stdout.write(self.style.WARNING(f"  note: {error}"))
         self.stdout.write("Review the findings at /library/reconciliation/.")

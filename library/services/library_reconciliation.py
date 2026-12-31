@@ -63,6 +63,7 @@ import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 from django.apps import apps
 from django.conf import settings
@@ -408,7 +409,8 @@ def track_audio_evidence(track_id, filepath, *, track=None) -> dict:
 
 class Scanner:
     def __init__(self, *, root=None, max_decodes=DEFAULT_MAX_DECODES, max_hash_bytes=DEFAULT_MAX_HASH_BYTES,
-                 verify_audio_pairs=0, progress=None, now_ns=None, clock=None):
+                 verify_audio_pairs=0, progress=None, now_ns=None, clock=None, max_evidence_seconds=None,
+                 all_evidence=False):
         self.root_setting = Path(root) if root is not None else library_root()
         self.max_decodes = max_decodes
         self.max_hash_bytes = max_hash_bytes
@@ -434,6 +436,8 @@ class Scanner:
         self.decodes = 0
         self.hashed_bytes = 0
         self.unhashed_files = 0                     # equal-size files the byte budget left uncompared
+        self.max_evidence_seconds, self.all_evidence = max_evidence_seconds, all_evidence
+        self.evidence: list = []                    # (Track values, status of its file), for integrity_evidence
         self.duplicate_decision_rows = 0
         self.duplicate_decision_group_links = 0
 
@@ -550,6 +554,7 @@ class Scanner:
                   "category_id",
                   "duration_seconds", "format", "waveform_path", "ready2air", "isrc", "remote_url",
                   "cue_marker_revision", "cue_marker_state", *cue_markers.MARKERS)
+        from library.services.integrity_evidence import FIELDS as evidence_fields
         by_inode = defaultdict(list)
         self.missing, self.metadata = [], []
         local = done = 0
@@ -590,6 +595,8 @@ class Scanner:
             alias = resolved != absolute or absolute != path
             if entry is not None:
                 entry.registered = True
+                self.evidence.append((SimpleNamespace(**{name: row["id" if name == "pk" else name] for name in evidence_fields}),
+                                      (entry.dev, entry.ino, entry.size, entry.mtime_ns, entry.ctime_ns)))
                 by_inode[(entry.dev, entry.ino)].append(row["id"])
                 if alias:
                     self.add("shared_source", "the Track's path is an alias (not its canonical path)", track=summary)
@@ -1176,6 +1183,22 @@ class Scanner:
                 k for k, d in decisions.items() if d["resolution"] in ("keep_a", "keep_b") and not d["applied"])
             group["pending_deletion_decision_count"] = len(group["pending_deletion_decisions"])
 
+    # -- 6. what is known about the audio
+    def integrity(self, scan_id, suspect) -> dict | None:
+        """The waveform files' evidence (integrity_evidence): reads those that changed, and no audio. A fault in it costs
+        this part and not the scan; an unavailable Library must not replace what is known."""
+        from library.services import integrity_evidence
+        if suspect:
+            return None
+        self.progress("waveforms", 0)
+        limit = {} if self.max_evidence_seconds is None else {"max_seconds": self.max_evidence_seconds}
+        try:
+            return integrity_evidence.collect(report_dir(), scan_id, self.evidence, progress=self.progress,
+                                              everything=self.all_evidence, **limit)
+        except Exception as exc:
+            self.errors.append(f"the integrity evidence was not brought up to date ({type(exc).__name__}: {exc})")
+            return None
+
     # -- run
     def run(self) -> dict:
         started = timezone.now()
@@ -1202,6 +1225,8 @@ class Scanner:
         self.progress("duplicates", 0)
         self.duplicates()
         lap("duplicates")
+        integrity = self.integrity(scan_id, suspect)
+        lap("integrity_evidence")
         self.counts["unsupported_files"] = sum(self.unsupported.values())
         open_duplicates = sum(1 for f in self.findings if f["type"] == "duplicate" and f.get("open"))
         return {
@@ -1222,6 +1247,7 @@ class Scanner:
                        "relink_reviewable": sum(1 for f in self.findings if f["type"] == "moved"
                                                 and f.get("relink") is not None)},
             "timings_seconds": timings,
+            "integrity": integrity,
             "budgets": {"decodes": self.decodes, "max_decodes": self.max_decodes,
                         "hashed_bytes": self.hashed_bytes, "max_hash_bytes": self.max_hash_bytes,
                         "unhashed_files": self.unhashed_files,
@@ -1270,7 +1296,7 @@ def run_scan(**kwargs) -> dict:
         running_path = directory / "running.json"
 
         def progress(phase, done):
-            if done % 2000 == 0 or phase in ("decode", "verify"):
+            if done % 2000 == 0 or phase in ("decode", "verify", "waveforms"):
                 _write_json_atomic(running_path, {"pid": os.getpid(), "started": started, "phase": phase,
                                                   "done": done, "heartbeat": time.time()})
             if kwargs.get("echo"):

@@ -18,7 +18,7 @@ import time
 from datetime import timedelta
 
 from django.db import transaction
-from django.db.models import BigIntegerField, F, OuterRef, Q, Subquery
+from django.db.models import BigIntegerField, BooleanField, ExpressionWrapper, F, OuterRef, Q, Subquery
 from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import Cast, Coalesce
 from django.utils import timezone
@@ -92,8 +92,9 @@ def _checks(**report):
 
 
 def _sources() -> dict:
-    """code -> the Tracks it applies to, from the database alone. A FLAC mismatch is known only to the waveform file and is
-    shown for one Track, not listed; a missing file is seen when a page is shown."""
+    """code -> the Tracks it applies to, from the database alone. A FLAC mismatch is known only to the waveform file: listed
+    are those of the last reconciliation scan that were not analyzed since. A missing file is seen when a page is shown."""
+    from library.services import integrity_evidence
     jobs = TrackAnalysisJob.objects.filter(state="failed")
     damaged = _checks(report__completeness=media_integrity.INCOMPLETE)
     incident = _present(MediaPlaybackIncident.objects.filter(track_id__isnull=False, classification__in=INCIDENTS),
@@ -108,7 +109,11 @@ def _sources() -> dict:
         "decoder_refused": _with_source(TrackPlaybackCheck.objects.filter(state="done", outcome="refused")),
         "unchecked": jobs.exclude(error_code__in=(*REFUSED_CODES, "missing_file")),
     }
-    return {code: Q(pk__in=rows.order_by().values("track_id")) for code, rows in sets.items()}
+    sources = {code: Q(pk__in=rows.order_by().values("track_id")) for code, rows in sets.items()}
+    mismatches, scanned = integrity_evidence.flac_mismatches()
+    sources["flac_mismatch"] = Q(pk__in=mismatches) & ~Q(pk__in=TrackAnalysisJob.objects.filter(
+        track_id__in=mismatches, state="completed", finished_at__gt=scanned).values("track_id")) if mismatches else Q(pk__in=())
+    return sources
 
 
 def _entry(code, *, detail="", at=None, outdated=False, superseded=False) -> dict:
@@ -772,7 +777,7 @@ def listing(*, state=NEEDS_REVIEW, finding="", category=None, ready="", format="
     order = {"next_air": (F("next_air").asc(nulls_last=True), "-play_count", "pk"), "plays": ("-play_count", "pk"),
              "last_played": (F("last_played_at").desc(nulls_last=True), "pk"),
              "found": (F("found_at").desc(nulls_last=True), "pk"), "title": ("title", "pk")}[sort]
-    rows = rows.annotate(next_air=Subquery(item), found_at=Coalesce("analysis_job__finished_at", "integrity_check__finished_at"))
+    rows = rows.annotate(next_air=Subquery(item), flac_listed=ExpressionWrapper(sources["flac_mismatch"], BooleanField()), found_at=Coalesce("analysis_job__finished_at", "integrity_check__finished_at"))
     tracks = list(rows.select_related("artist", "category", "analysis_job", "integrity_check", "playback_check")
                   .order_by(*order)[(page - 1) * PAGE_SIZE:page * PAGE_SIZE])
     reviews = {r.track_id: r for r in MediaReview.objects.filter(current=True, track_id__in=[t.pk for t in tracks])}
@@ -785,7 +790,7 @@ def listing(*, state=NEEDS_REVIEW, finding="", category=None, ready="", format="
 
 def _row(track, review, incident) -> dict:
     witness = audio_identity.stat_source(track.filepath)
-    found = findings(track, witness, flac=False, incidents=[incident] if incident else [])
+    found = findings(track, witness, flac=track.flac_listed, incidents=[incident] if incident else [])
     check = getattr(track, "integrity_check", None)
     return {"id": track.pk, "title": track.title, "artist": track.artist.name if track.artist_id else "",
             "category": track.category.code if track.category_id else "", "format": track.format,
