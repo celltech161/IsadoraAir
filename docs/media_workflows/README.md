@@ -19,14 +19,34 @@ Each milestone is one commit with its own tests.
    analysis that somebody asks for is never lost to a refresh.
 2. **A refresh that contradicts the Track's length keeps the earlier waveform** and says so. Publishing it would only have produced a waveform the
    station does not trust, and writing the length would be a correction.
-3. **Replaced audio in `import_songs`** is new media to the cue-point authority: calculated cue points are renewed, approved ones go to *review*.
-   Ready to Air is **not** withdrawn, as before; the command warns and an event is recorded. Whether replaced audio should lose Ready to Air is a
-   policy question that this work leaves open.
-4. **Files with a verified audio range** are now accepted by the command, as the browser import always did. Not ready for air, and visible in Media review.
+3. **Replaced audio in `import_songs`** is new media to the cue-point authority, takes Ready to Air away, and stands in Media Review until an operator
+   decides. The same audio with other tags keeps everything. See *Open policy decision*.
+4. **Command admission is strict, as before.** A file whose audio could only be verified as a range is refused.
 5. **A conversion no longer grants Ready to Air.** The new Track has the original's.
 6. **Registered files are analyzed by the background analyzer,** not in the web request. Damage is therefore found after the registration, exactly as for a
    browser upload, and the Track is not ready for air meanwhile.
-7. **A registered WAV or AIFF is converted by its analysis,** as every import of one. The registration itself changes no file, and the preview warns.
+7. **Every WAV or AIFF is converted under guard,** whichever way it came. The original goes only after the FLAC is proven equal, analyzed and published.
+   A Track that may be on a deck waits, because the original is deleted.
+8. **Whoever analyzes holds the analyzer's lock,** also the two commands, for one file at a time. The publishing functions refuse to run without it.
+9. **A complete analysis outlasts a refresh,** also one that has failed.
+
+## Corrections after the first engineering review
+
+| | Was | Is |
+|---|---|---|
+| B1 | uploads, imports, registration and Reanalyze Track deleted the original before the FLAC was analyzed, and cut 32-bit samples to 24 | one guarded conversion for all; refused instead of cut |
+| B2 | `import_songs` and `fix_unknown_artists` only looked at the hold | they take the lock; without it they validate and register, or convert nothing |
+| B3 | a refresh replaced a running or failed complete analysis; an import replaced an operator's request; a rolled-back import kept its new waveform | none of these |
+| B4 | the command accepted range-verified files; replaced audio stayed on air with only a warning | strict again; see decision 3 |
+
+On a host with the updater installed, tests that run the analyzer could take its real lock. The test runner now gives every run a lock of its own.
+
+## Open policy decision
+
+**Should an import take Ready to Air away from a Track whose file holds other audio?** Implemented and qualified: yes, if it is proven; no, if nothing
+on record can tell. The consequence: a re-encoded collection has other audio, sample for sample, so importing it takes every such Track off air until it is
+accepted in Media Review. `--dry-run` does not announce that. The alternative is to leave Ready to Air and only list the Track; that is one condition in
+`media_import.review`. Neither approves cue points or passes an approval on.
 
 ## Measured
 
@@ -38,7 +58,7 @@ the whole file. *Processor* and *read* include the decoders; *read* counts their
 | import, clean FLAC, 4 min | 2, 1.4 s, 208 MB | **1**, 0.9 s, 107 MB |
 | import, MP3, 4 min | 2, 2.0 s, 205 MB | **1**, 1.3 s, 111 MB |
 | import, FLAC, 60 min | 2, 18.1 s, 3,081 MB | **1**, 11.1 s, 1,579 MB |
-| import, WAV, 4 min (its analysis converts it) | 3, 1.7 s, 278 MB | 3, unchanged |
+| import, WAV, 4 min (its analysis converts it) | 3, 1.7 s, 278 MB | 3, 2.1 s, 422 MB; staged and proven |
 | import again, nothing changed | 1, 0.6 s (60 min: 7.1 s) | **0**, under 0.1 s |
 | import, audio was replaced, 3 min | 1, 0.4 s; analysis of the old audio stays | 1, 0.7 s; analysis renewed |
 | `fix_unknown_artists`, WAV, 4 min, with its analysis | 4, 2.3 s, 378 MB | **2**, 1.8 s, 293 MB |
@@ -51,8 +71,10 @@ that was not measured.
 
 ## Limits
 
-- `sync_track_file` is unchanged: its callers replace files that are on the air, and each needs its own move to guarded publication.
-- The WAV conversion inside the background analysis (uploads, Reanalyze Track) is the older path and is unchanged. So is legacy analysis.
+- `sync_track_file` is unchanged except for WAV and AIFF: its callers replace files that are on the air, and each needs its own move to guarded publication.
+- A WAV or AIFF with 32-bit or floating-point samples, or more than two channels, is no longer converted. It is imported, and its analysis fails with the reason.
+- Taking Ready to Air away does not remove a Track from a playlist that is already built. A hold in Media Review does keep it from a deck.
+- `sync_track_file` analyzes FLAC and MP3 without the analyzer's lock, as before.
 - `fix_unknown_artists` writes names into FLAC and MP3 files in place, as before. The waveform's record of the file is outdated then; a refresh or an
   import renews it.
 - The original WAV of a conversion stays with its Track until an operator deletes them. Playlists keep naming the original.
@@ -64,12 +86,12 @@ that was not measured.
 
 ## Installing, when it is released
 
-Expected plan: **Gunicorn restart only**, two additive migrations (`library.0122_waveform_refresh`: two columns with database defaults;
+Expected plan: **Gunicorn restart only**, two additive migrations (`library.0122_waveform_refresh`: three columns, with database defaults or empty;
 `library.0123_registration_source`: a choice, no change of the database), no new package, no protected updater change, no recovery payload refresh, no
 manual step. The engine and the encoders reach the changed modules only through functions they never call, and rows they might write have the new
 columns' defaults. The recorder registers finished recordings with `sync_track_file`, which is unchanged; its new imports load beside the older models of a process that keeps running.
 
-**Going back:** the previous release's code ignores both columns. It would take an unfinished single refresh for a complete analysis, and an open
+**Going back:** the previous release's code ignores the new columns. It would take an unfinished single refresh for a complete analysis, and an open
 bulk refresh for a census. Cancel an open bulk refresh and let single ones finish first.
 
 ## Later: Bidirectional Metadata Synchronization (3.11)

@@ -53,11 +53,11 @@ which no Next Start was found, are tried once with the new backend.
 
 | Class | Examples | Policy |
 |---|---|---|
-| source | the audio does not decode cleanly, no audio stream, inconsistent length, conversion target already exists | failed at once |
+| source | the audio does not decode cleanly, no audio stream, inconsistent length, conversion target already exists, a WAV that a FLAC cannot hold exactly | failed at once |
 | ambiguous | ffprobe could not read the file; the waveform could not be measured although the audio is not shown to be damaged | again after 1 min, then failed |
 | missing | the file is not there | after 1, 5 and 15 min, then failed |
 | changed | the file was replaced, or the Track moved, during the analysis | 3 times at once, then 3 times after 5 min, then failed |
-| waiting | a guarded publication of the file is not settled | every minute; not counted as an attempt |
+| waiting | a guarded publication or a repair of the file is not settled | every minute; not counted as an attempt |
 | operational | time limit, decoder killed or not startable, no memory, disk full, database | after 1, 5, 15 and 60 min, then failed |
 | interrupted | the worker died or the host restarted | twice, then failed, so that one file cannot stop the queue |
 
@@ -68,6 +68,10 @@ A **failed** Track is not decoded again until
 - an operator clicks **Reanalyze Track**, which also restores the full retry allowance.
 
 Finding out costs one `stat` per failed job per run, no decoding.
+
+`TrackAnalysisJob.outstanding` keeps what outlasts a request: a failed complete analysis while a refresh runs, and that the file was replaced with other
+audio ([MEDIA_ANALYSIS.md](MEDIA_ANALYSIS.md)). The commands that analyze by themselves, `import_songs` and `fix_unknown_artists`, hold the worker's lock
+for each file.
 
 Repairs are never automatic. When D4-P refuses a file's contents, the worker looks at its structure in the same attempt. If
 the audio inside it is intact, that audio is analyzed and the job is completed as `range_verified`

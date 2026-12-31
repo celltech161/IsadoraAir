@@ -33,7 +33,7 @@ under *Media reviews* (read only) and is reported in Recent Events.
 | Could not be checked | the check itself failed (time limit, killed program). Says nothing about the file |
 
 Adverse: strict refusal, damaged or incomplete, incomplete last frame, unproven, FLAC checksum or length mismatch, confirmed
-playback incident, refused by the on-air decoder, missing. Not adverse: range-verified, `no_loss_found`, no checksum.
+playback incident, refused by the on-air decoder, missing, a file replaced with other or unproven audio. Not adverse: range-verified, `no_loss_found`, no checksum.
 A finding about an earlier file is marked as such and stops counting once an analysis or check has seen the present one.
 
 ## Which file a decision is about
@@ -131,6 +131,9 @@ counts is the file the Track has after the edit. In Admin's form, a new Track or
 empty or refused by the on-air decoder is not approved, an analysis that has not finished is a warning. Such a new file also ends an earlier
 approval if it cannot be played. A hold can always be released without Ready to Air. A Track that was Ready to Air before its hold goes back
 without a review only with the file it had then.
+
+One thing takes Ready to Air away without an operator: `import_songs` finds that the file of a Track holds other audio than the Track had
+([MEDIA_ANALYSIS.md](MEDIA_ANALYSIS.md)). The approval was for the earlier audio. *Replaced file* stays listed until somebody accepts, holds or replaces it.
 
 *Require review* counts from the next approval on, without a restart. It only looks at the step from not ready to ready: no Track that is
 Ready to Air loses that, and none is held. With it on, a file that is missing, empty, without audio or refused by the on-air decoder cannot

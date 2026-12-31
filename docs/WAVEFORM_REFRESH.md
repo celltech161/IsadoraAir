@@ -32,8 +32,17 @@ manages, and a Track with an unfinished repair, replacement or split.
 
 ## How it runs
 
-One Track is an ordinary analysis job (`TrackAnalysisJob.refresh_only`) with an operator's priority. A complete analysis that is
-asked for before, meanwhile or afterwards is never lost: it takes the job over, or follows it.
+One Track is an ordinary analysis job (`TrackAnalysisJob.refresh_only`) with an operator's priority. It never takes the place of a complete
+analysis, whose confirmed choices and request stay as they are:
+
+| The complete analysis | What Refresh Waveform does |
+|---|---|
+| waits, or waits to be tried again | moves it up; it brings a new waveform, too |
+| runs, or was interrupted while running | nothing; if it fails, it is tried again as what it was |
+| has failed for good | refreshes the waveform; afterwards the job says *failed* again, for its own reason, and that the waveform was refreshed since |
+| is asked for during or after the refresh | it takes the job over, or follows it |
+
+A refresh of many Tracks does not answer a failed complete analysis either.
 
 Many Tracks are a run of the census machinery (`IntegrityCensus.kind = "refresh"`): one file at a time, after all other work of the
 analyzer, at the lowest processor and disk priority, within an allowance of files and minutes, resumable, and stopped by an update's
@@ -48,4 +57,4 @@ A Track on a deck waits. The new waveform replaces the old one atomically and is
 If the playout engine's state cannot be read, a deck cannot be ruled out, so the refresh waits.
 
 Code: `library/services/waveform_refresh.py`, `media_analysis.py` (the measurement), `integrity_census.py`, `analysis_worker.py`.
-Tests: `library/tests/test_waveform_refresh.py`.
+Tests: `library/tests/test_waveform_refresh.py`, `test_media_workflow_corrections.py`.

@@ -30,6 +30,13 @@ cd /opt/isadoraair && ./venv/bin/python -B manage.py import_songs --dry-run /pat
 
 It ends without errors and changes nothing.
 
+**5a. A WAV,** if one is at hand that you may import. Upload it in the browser. Within some minutes the same Track has a FLAC, a waveform and its cue points, and
+the WAV is gone. A 32-bit or floating-point WAV stays as it is, and the Track says why. Do not make a disk full or stop a service to test more.
+
+**5b. A replaced file: read this before importing over existing Tracks.** If the file of a Track was exchanged outside the Library and `import_songs` runs over
+it, the Track is no longer Ready to Air, and *Media review* lists it under *Replaced file*. Listen, check the cue points, then accept it there with Ready to
+Air. Other tags alone change nothing. After re-encoding many files, do not import them all at once: every one of them would go off air until accepted.
+
 **6. A scan.** *Run reconciliation* names each phase, what is done of how much, the hash allowance and the time since it began. The numbers move
 every few seconds; while one very large file is read, the gigabytes move.
 
@@ -43,8 +50,8 @@ the new Track has the Ready to Air of the earlier one.
 
 ## KOGR
 
-- It has two unregistered files: use them for step 4. If one is a WAV, the preview says that its analysis converts it to FLAC and removes the WAV.
-  Keep a copy if the WAV itself matters.
+- It has two unregistered files: use them for step 4. If one is a WAV, its analysis converts it to FLAC, and removes the WAV once the FLAC is
+  proven and analyzed. Keep a copy if the WAV itself matters.
 - The host runs warm. Keep refreshes to 25 files or 15 minutes at first, and look at the processor temperature on the Monitoring page meanwhile. A
   single warning is no reason to stop; repeated ones are a reason to choose a smaller allowance.
 - About thirty Tracks need media review. A refresh decides nothing about them.
