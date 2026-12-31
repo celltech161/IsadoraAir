@@ -65,7 +65,7 @@ class TrackDetailBrowserTests(ReviewBrowser):
                  [b.strip() for b in card.locator(".card-actions button").all_text_contents()]
                  for card in page.locator(".detail-section").all() if card.locator(".card-actions").count()}
         self.assertEqual(cards, {"Metadata": ["Read Track Metadata", "Save Changes"], "Scheduling": ["Save Changes"],
-                                 "Cue Points": ["Reanalyze Track", "Reset Cue Points", "Save Changes"], "File Info": ["Delete Track"]})
+                                 "Cue Points": ["Reanalyze Track", "Refresh Waveform", "Reset Cue Points", "Save Changes"], "File Info": ["Delete Track"]})
         self.assertNotIn("Ready to Air", page.text_content("#fileInfoSection"))
         self.assertFalse(page.evaluate("document.getElementById('integrityDetails').open"))
         self.assertEqual(page.inner_text("#integritySummary"), "")
