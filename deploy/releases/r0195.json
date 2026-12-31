@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "release_id": "r0195",
+  "previous_release_id": "r0194",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Integrity evidence for the whole Library: what is known about each Track's audio, and a limited census that checks files when an operator asks. Damage found by command-line imports and FLAC mismatches stay in Media review. Restarts Gunicorn only: the audio engine and the encoders keep running. One additive migration. Do NOT stop the analyzer. No recovery payload refresh. From r0194 only.",
+  "migrations_required": [
+    "library.0121_integrity_census"
+  ],
+  "migration_compatibility": "additive",
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0194",
+  "protected_runtime": null
+}
