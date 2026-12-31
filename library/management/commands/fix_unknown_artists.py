@@ -1,12 +1,10 @@
-import subprocess
 from pathlib import Path
 
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
-from library.management.commands.analyze_tracks import flac_bit_depth
 from library.models import Artist, Track
-from library.services import audio_identity, cue_markers, media_publication
+from library.services import flac_conversion, media_publication
 # parse_artist_title used to be defined here; it's now the single
 # shared implementation in related_artists.py (also used by the
 # upload/import fallback-metadata path) -- re-imported under the same
@@ -58,33 +56,15 @@ def write_tags(path, artist, title):
         raise ValueError(f"Unsupported taggable format: {ext}")
 
 
-def transcode_to_flac(src_path):
-    """Run ffmpeg to produce a sibling .flac file at compression_level
-    5 (default; balanced speed/ratio). Returns Path to the new flac.
-    Raises FileExistsError if the target already exists (caller
-    handles as an idempotent skip). Raises CalledProcessError on
-    ffmpeg failure."""
-    src = Path(src_path)
-    dst = src.with_suffix('.flac')
-    if dst.exists():
-        raise FileExistsError(str(dst))
-    subprocess.run(
-        ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin',
-         '-i', str(src), '-c:a', 'flac', '-compression_level', '5',
-         str(dst)],
-        check=True,
-    )
-    return dst
-
-
 class Command(BaseCommand):
     help = (
         "Fix tracks with 'Unknown Artist' by parsing 'Artist - Title' from "
         "the DB title field, writing the split back to file metadata tags, "
         "and updating the Track row. WAV/AIF files can't carry tags -- "
-        "for those, transcode to FLAC, tag the FLAC, add a new Track row "
-        "for it, and mark the original WAV Track ready2air=False so the "
-        "operator can weed them out manually. Default is dry-run -- pass "
+        "for those, convert to FLAC, prove that the audio is identical, "
+        "add an analyzed new Track with the original's readiness, and "
+        "mark the original WAV Track ready2air=False. Its file and row "
+        "stay until an operator removes them. Default is dry-run -- pass "
         "--apply to actually write."
     )
 
@@ -195,68 +175,10 @@ class Command(BaseCommand):
                     counts["would_transcode"] += 1
                 else:
                     try:
-                        flac_path = transcode_to_flac(str(path))
-                        write_tags(str(flac_path), artist_name, new_title)
-                        # Equivalence is proven by decoded audio, never by the shared path stem
-                        # (r0123): both identities are taken before the database transaction.
-                        source_identity, _ = audio_identity.compute_or_none(path)
-                        target_identity, _ = audio_identity.compute_or_none(flac_path)
-                        with transaction.atomic():
-                            artist_obj, _ = Artist.get_or_create_ci(artist_name)
-                            new_track = Track.objects.create(
-                                filepath=str(flac_path),
-                                filename=flac_path.name,
-                                format="flac",
-                                title=new_title,
-                                artist=artist_obj,
-                                album=track.album,
-                                genre=track.genre,
-                                year=track.year,
-                                track_number=track.track_number,
-                                disc_number=track.disc_number,
-                                composer=track.composer,
-                                publisher=track.publisher,
-                                record_label=track.record_label,
-                                comments=track.comments,
-                                duration_seconds=track.duration_seconds,
-                                sample_rate=track.sample_rate,
-                                channels=track.channels,
-                                bit_depth=flac_bit_depth(flac_path),
-                                category=track.category,
-                                rotation_weight=track.rotation_weight,
-                                ready2air=True,
-                                energy=track.energy,
-                                vocal_type=track.vocal_type,
-                                end_type=track.end_type,
-                                blocked_slots=list(track.blocked_slots),
-                            )
-                            # Carry manual playout edits forward: with their
-                            # protection and provenance when both files'
-                            # decoded audio is proven identical, as protected
-                            # historical values otherwise (an approval then
-                            # survives only as previous_approval); refused if
-                            # the audio differs. Auto-detected cue_in /
-                            # next_start are left for analyze_tracks to recompute.
-                            copied = cue_markers.copy_for_equivalent_media(track.pk, new_track.pk, (
-                                "intro_until_seconds", "sweep_start_seconds", "outro_starts_seconds",
-                                "hook_in_seconds", "hook_out_seconds", "cue_out_seconds"),
-                                source_identity=source_identity, target_identity=target_identity)
-                            if not copied.ok:
-                                raise RuntimeError(f"cue points not carried over: {copied.error}")
-                            # M2M copied after save.
-                            new_track.additional_categories.set(
-                                track.additional_categories.all()
-                            )
-                            new_track.holidays.set(track.holidays.all())
-                            # Mark original WAV Track ready2air=False
-                            # so it drops out of rotation immediately;
-                            # operator weeds row + file manually.
-                            Track.objects.filter(id=track.id).update(
-                                ready2air=False,
-                            )
+                        new = flac_conversion.convert(track, artist_name, new_title)
+                        self.stdout.write(f"    new Track {new.pk}, {'ready to air' if new.ready2air else 'not ready to air'}; "
+                                          f"the original stays, not ready to air")
                         counts["transcoded"] += 1
-                    except FileExistsError:
-                        counts["skipped_target_exists"] += 1
                     except Exception as exc:
                         self.stdout.write(f"    [error] {exc}")
                         counts["errors"] += 1
