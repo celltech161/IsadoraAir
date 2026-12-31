@@ -16,7 +16,8 @@ from library.services import upload_history
 from library.tests.test_upload_history import RestoresOverContentTypes, _History
 
 BEFORE = [("library", "0118_recurring_deliveries")]
-NEW_TABLES = {"library_uploadsession", "library_uploaditem"}
+NEW_TABLES = {"library_uploadsession", "library_uploaditem",
+              "library_integritycensus"}                             # 0121: the way to the present schema leads over it
 
 
 def _rows(cursor) -> dict:
