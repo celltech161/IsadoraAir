@@ -50,7 +50,8 @@ files are judged like any other, and a recently changed file is reported as **in
 `REPORTS_ROOT/library-reconciliation/`:
 * `scan-<id>.json`, the report, written to a temporary file and renamed atomically;
 * `latest.json`, a pointer to the last **complete** scan;
-* `running.json`, progress with a heartbeat.
+* `running.json`, progress with a heartbeat;
+* `integrity-evidence.json`, one row per Track from its waveform file ([INTEGRITY_EVIDENCE.md](INTEGRITY_EVIDENCE.md)).
 
 An interrupted scan never replaces the last complete report; the page shows it as interrupted. Only one
 scan runs at a time (`flock`).
@@ -687,7 +688,7 @@ playout checks above apply to strict callers.
 Run a scan as the station's service account, so the web application can read the report:
 
 ```
-sudo -u <service-user> <venv>/bin/python manage.py reconcile_library [--max-decodes 100] [--max-hash-gb 20] [--verify-audio-pairs 0..100]
+sudo -u <service-user> <venv>/bin/python manage.py reconcile_library [--max-decodes 100] [--max-hash-gb 20] [--verify-audio-pairs 0..100] [--max-evidence-seconds 900] [--all-evidence]
 ```
 
 The command prints the counts by type and exits non-zero if the root is unavailable or another scan is

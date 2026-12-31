@@ -14,7 +14,7 @@ person's decision does, and only what this page describes.
 
 ## Where
 
-- **Library Reconciliation, Media review:** the list. It needs no scan.
+- **Library Reconciliation, Media review:** the list. Only FLAC mismatches in it need a scan.
 - **Refused deliveries,** in the same place: new audio of recurring programs that was not published ([DELIVERY_ADMISSION.md](DELIVERY_ADMISSION.md)).
 - **Track Detail:** the decisions stand beside the page's player, which plays for them (on a phone under *Review…*). The Integrity
   status under File Info names condition and decision; findings and history are folded away below it.
@@ -148,8 +148,8 @@ automatic publication do not ask; recurring deliveries have their own setting on
 - One current row per Track by constraint; rows are added, never edited. The Track's row lock orders decisions and approvals.
 - The list reads the database and the file status of the 25 Tracks shown and of accepted files (at most 5,000, 1.5 seconds; otherwise the page says that not all were compared). It
   reads no audio and starts nothing. 40,000 Tracks with 2,303 findings: 20 to 23 queries, 0.15 to 0.33 s per page on KOGR's test database.
-- **FLAC checksum mismatches are not in the list.** They are stored in the waveform file, so Track Detail shows them for that Track.
-  An index for the list is carried forward ([r10c/README.md](r10c/README.md), section 15).
+- FLAC checksum and length mismatches are stored in the waveform file. The list has those of the last reconciliation scan, without Tracks
+  analyzed since ([INTEGRITY_EVIDENCE.md](INTEGRITY_EVIDENCE.md)); Track Detail shows them at once.
 - Migration `0116_media_review` adds two tables. Processes of an older release ignore them; a held Track is not Ready to Air for them either.
 
 ## Installing r0184

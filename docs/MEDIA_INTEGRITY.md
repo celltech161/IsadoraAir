@@ -33,7 +33,9 @@ strict decoding and still be cut short, and intact audio can sit in a file that 
 
 - **by itself, as part of a background analysis** that D4-P refused. The same unchanged file is not looked at again;
 - **by itself, once, when a background analysis is given up** without such an answer (the legacy backend, for example);
-- **when an operator clicks the status**, for any Track (needs the permission to manage Tracks).
+- **when an operator clicks the status**, for any Track (needs the permission to manage Tracks);
+- **once, when `import_songs` or `sync_track_file` finds that the file of an existing Track does not decode**;
+- **as part of an integrity census** ([INTEGRITY_EVIDENCE.md](INTEGRITY_EVIDENCE.md)), after all other work.
 
 The background analyzer runs it (`library.services.integrity_checks`), one file at a time. An operator's check goes after
 operators' analyses and before new Tracks and category reanalyses; one after a failed background analysis waits until no
@@ -60,7 +62,7 @@ It changes nothing: no media, Track, Ready-to-Air, cue marker, waveform or queue
 - prints each result at once and says how to go on (`--after-track`) if the time ran out;
 - gives one file at most 300 seconds (`--per-file`).
 
-There is no option for the whole library. `--json` prints one object per line: `{"file": …}` for each file, then
+There is no option for the whole library; that is the census in the web interface ([INTEGRITY_EVIDENCE.md](INTEGRITY_EVIDENCE.md)). `--json` prints one object per line: `{"file": …}` for each file, then
 `{"summary": …}`.
 
 ## What the answers mean
