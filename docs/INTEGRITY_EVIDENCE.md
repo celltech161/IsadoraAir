@@ -30,11 +30,19 @@ numbers in one filter follow the other. *Evidence* on a card names every answer,
 measure of the file. *Review* opens the same panel as Media review: listen, check, accept, hold, repair, replace. There is no other
 action here, and none for a whole selection except the census.
 
-**How old is it?** The waveform part is as of the last reconciliation scan, whose time is shown. Integrity checks and failed analyses are
-read from the database each time. The 25 Tracks of a page are looked at again when it is shown; one that differs from the list says so.
+**How old is it?** All numbers and filters use the waveform files as of the last reconciliation scan, whose time is shown, with the integrity
+checks and failed analyses that are in the database now. The 25 Tracks of a page are looked at again when it is shown. One that has changed
+since the scan is shown as it is now, and names the conditions it is listed for.
 
-FLAC mismatches are now in **Media review**, too, with their own filter, from the same scan. A Track that was analyzed after the scan is
-left out until the next one.
+FLAC mismatches are in **Media review**, too, with their own filter. One stays there until newer evidence settles it:
+
+- a later comparison **of the same kind** that gave an answer (checksum for checksum, length for length), or
+- an analysis that found other audio in the file, so that the finding was about another recording.
+
+An analysis that could not compare, a missing waveform, a file that was merely changed or moved, and the next scan settle nothing. A finding about a file that
+has changed since is marked as such, and as *FLAC discrepancy found earlier, not settled since* in the evidence. Checksum and length are independent: a FLAC
+shorter than it states is *Damaged* also when its checksum could not be compared. A mismatch that only an analysis after the last scan found is
+on Track Detail at once and in these lists after the next scan.
 
 ## The scan's part
 
@@ -47,7 +55,7 @@ changed; it compares path, device, inode, size and both times.
   under an unchanged status is not noticed otherwise.
 - If the storage looks suspect, the last rows are kept. An error in this part does not cost the rest of the scan.
 
-No media file is opened. The file can be deleted; the next scan writes it again.
+No media file is opened. The file can be deleted; the next scan writes it again, without FLAC findings that only an earlier scan had seen.
 
 ## The census
 
@@ -56,12 +64,17 @@ No media file is opened. The file can be deleted; the next scan writes it again.
 
 - **Limits:** 200 files and 60 minutes unless changed, at most 5,000 files and 24 hours. When one is used up it pauses; *Continue* gives
   a new allowance. Without anybody continuing, nothing runs.
-- **One at a time,** and one file at a time. The background analyzer runs it after all its other work, looks for new work before each
-  file, and starts decoders at the lowest CPU and disk priority. After a file the disk rests as long as the file took (at most 20 s).
+- **One at a time,** and one file at a time. The background analyzer runs it after all its other work. Immediately before it opens a
+  file it looks again whether an update holds the analyzer, anything else waits, or the census was paused or cancelled.
+  After a file the disk rests as long as the file took (at most 20 s).
+- **Only at the lowest CPU and disk priority.** The system is asked whether both were really granted. If not, nothing is read: the census pauses and the page
+  says which one failed. *Continue* tries again.
 - **Nothing is read twice.** A current answer by the present rules and decoder is used. A second census costs only what changed.
 - **Interruptions:** the place is kept in the database. After a crash or restart it goes on with the same file; a file that stopped the
   analyzer twice is passed over as *Without an answer*, with its reason. So is one that changed while it was read or took over 10 minutes.
-  To try those again, start another census for them.
+  To try those again, start another census for them. An answer is stored only if the Track still has exactly the file that was read.
+- **What counts against the allowance:** every file that was opened, also if reading it was interrupted, and the time of those that were finished. A file that is
+  being read during *Pause* and *Continue* belongs to the earlier allowance; its answer is kept.
 - **Updates and backups:** an update holds the analyzer as before. It waits for the file being read, at most 10 minutes, and the census
   goes on afterwards.
 - *Cancel* keeps all answers.

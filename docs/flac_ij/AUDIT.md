@@ -48,7 +48,9 @@ GStreamer playability, strict decoding, completeness and the administrative deci
 | **`sync_track_file` with a file that cannot be analyzed** | exit status and a line for the calling script; the Track stayed ready and unlisted | the same exit status, and the same check |
 | **FLAC checksum or length mismatch** | visible only on the page of the Track, if somebody opened it | listed in Media review and in the integrity evidence after each reconciliation scan ([INTEGRITY_EVIDENCE.md](../INTEGRITY_EVIDENCE.md)) |
 
-Both commands ask for nothing when the same file has an answer already, and `import_songs --dry-run` asks for nothing. The checks run
+Both commands ask for nothing when exactly the same file has an answer that agrees with them, and `import_songs --dry-run` asks for nothing. The failed
+decode itself is kept as a finding until a check that could be made answers it. A missing or slow decoder program says nothing about the file: that asks for
+a check and records no finding. The checks run
 in the background analyzer; a **clean import costs no additional decode**. Callers of `sync_track_file.sync_track()` as a function
 (recordings, messages, guarded publication) have their own handling of a failure and are unchanged.
 

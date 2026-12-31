@@ -13,6 +13,9 @@ with the measurements.
 | FLAC-J scan | evidence rows beside the reconciliation report; FLAC mismatches in Media review |
 | FLAC-J census | the census in the background analyzer; one additive table |
 | FLAC-J page | *Integrity evidence* in Library Reconciliation; tests; measurements |
+| Correction B1 | a decode that a command saw fail is not hidden by an earlier clean answer, and not lost if the check that follows fails |
+| Correction B2 | a FLAC discrepancy stays in Media review until newer evidence settles it; checksum and length are judged independently |
+| Correction B3 | the census looks again immediately before it opens a file, needs both low priorities, and stores no answer for another file |
 
 Unchanged: admission of deliveries and imports, what a hold does, incomplete last MP3 frames, repair and replacement, cue points, Ready to Air,
 scheduling, playout.
@@ -36,6 +39,9 @@ scheduling, playout.
 - The waveform part of the list is as old as the last scan, and nothing schedules a scan.
 - Audio that a producer cut before it reached the station leaves no trace that a check could find.
 - WAV, AIFF, Ogg and raw AAC have no completeness check: *Format not assessed*. M4A is checked for missing bytes.
+- An update can only be seen up to the moment a file is opened. One that begins an instant later waits for that file, as for any analyzer work.
+- FLAC findings that only an earlier scan had seen are in the evidence file alone; whoever deletes that file, or a release that changes its rules, forgets them.
+- `request_after_failure` (background analyses) still compares files without the change time. The failed analysis itself stays in Media review, so nothing is hidden.
 - A census is one file at a time. At a station with a slow processor and disk, a whole Library takes many evenings; that is intended.
 
 ## Installing, when it is released

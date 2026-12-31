@@ -34,7 +34,8 @@ strict decoding and still be cut short, and intact audio can sit in a file that 
 - **by itself, as part of a background analysis** that D4-P refused. The same unchanged file is not looked at again;
 - **by itself, once, when a background analysis is given up** without such an answer (the legacy backend, for example);
 - **when an operator clicks the status**, for any Track (needs the permission to manage Tracks);
-- **once, when `import_songs` or `sync_track_file` finds that the file of an existing Track does not decode**;
+- **once, when `import_songs` or `sync_track_file` finds that the file of an existing Track does not decode**. Media review lists the Track
+  from that moment. An earlier answer that found nothing wrong does not prevent the check; one about exactly this file (including its change time) that agrees does;
 - **as part of an integrity census** ([INTEGRITY_EVIDENCE.md](INTEGRITY_EVIDENCE.md)), after all other work.
 
 The background analyzer runs it (`library.services.integrity_checks`), one file at a time. An operator's check goes after
