@@ -1,0 +1,209 @@
+<style>
+  .cn-title { font-size: 1.05rem; margin: 0 0 .4rem; }
+  #cnBox input[type=number] {
+    width: 6.5rem; background: var(--bg-dark); border: 1px solid var(--border-subtle); border-radius: 6px; color: var(--text-main); padding: 0.35rem 0.5rem;
+  }
+  #evidenceSection select { max-width: 100%; }
+  #evidenceSection .rc-filters label { max-width: 100%; }
+  #evList a, #cnState a { color: var(--accent); }
+  #evList details ul { margin: .3rem 0; padding-left: 1.2rem; }
+  #cnBox p, #evList p { max-width: 75ch; }
+  #evList .rc-card { overflow-wrap: anywhere; }
+  .ev-codes { display: flex; flex-wrap: wrap; gap: .35rem; margin: .4rem 0; padding: 0; list-style: none; }
+  .cn-bar { width: 100%; max-width: 32rem; height: .7rem; }
+</style>
+<script>
+// ---- Integrity evidence: what the last scan and the database know. Needs the Media review scripts (mrEl, MediaReviewPanel).
+const EVIDENCE_CONDITIONS = [{% for code, entry in evidence_conditions.items %}['{{ code|escapejs }}', '{{ entry.0|escapejs }}', '{{ entry.1|escapejs }}', '{{ entry.2|escapejs }}'], {% endfor %}];
+const EVIDENCE_STANDINGS = [{% for code, text in evidence_standings.items %}['{{ code|escapejs }}', '{{ text|escapejs }}'], {% endfor %}];
+const evidence = {standing: '', page: 1, generation: 0, loaded: false, panel: null, opened: null, debounce: null, timer: null, total: 0, census: null,
+  shown: false};
+const evGet = id => document.getElementById(id);
+
+(function fillConditions() {
+  const groups = new Map();
+  EVIDENCE_CONDITIONS.forEach(([code, group, label]) => {
+    if (!groups.has(group)) { const g = mrEl('optgroup'); g.label = group; groups.set(group, g); evGet('evCondition').append(g); }
+    const option = mrEl('option', label);
+    option.value = code;
+    option.dataset.text = label;
+    groups.get(group).append(option);
+  });
+})();
+
+function evidenceFilters() {
+  return {condition: evGet('evCondition').value, standing: evidence.standing, category: evGet('evCategory').value, q: evGet('evSearch').value.trim()};
+}
+function closeEvidencePanel() {
+  if (evidence.panel) evidence.panel.close();
+  if (evidence.opened) {
+    evidence.opened.querySelector('[data-panel]').replaceChildren();
+    evidence.opened.querySelector('[data-open]').setAttribute('aria-expanded', 'false');
+  }
+  evidence.panel = evidence.opened = null;
+}
+function closeEvidence() {
+  evidence.shown = false;
+  clearTimeout(evidence.timer);
+  closeEvidencePanel();
+}
+function openEvidence() {
+  evidence.shown = true;
+  if (!evidence.loaded) loadEvidence();
+  loadCensus();
+}
+function evidenceCard(t) {
+  const card = mrEl('div', null, 'rc-card'), head = mrEl('h3'), link = mrEl('a', `#${t.id}`), open = mrEl('button', 'Review', 'rc-btn');
+  link.href = `/track/${encodeURIComponent(t.id)}/`;
+  open.type = 'button';
+  open.dataset.open = '';
+  open.setAttribute('aria-expanded', 'false');
+  open.setAttribute('aria-label', `Review Track ${t.id}`);
+  open.addEventListener('click', () => {
+    const same = evidence.opened === card;
+    closeEvidencePanel();
+    if (same) return;
+    const box = mrEl('div');
+    card.querySelector('[data-panel]').append(box);
+    open.setAttribute('aria-expanded', 'true');
+    evidence.opened = card;
+    evidence.panel = new MediaReviewPanel(box, t.id, {showIntegrity: true});
+    evidence.panel.refresh();
+  });
+  head.append(mrEl('span', EVIDENCE_STANDINGS.find(s => s[0] === t.standing)[1], 'rc-badge'), link,
+    mrEl('span', `${t.title}${t.artist ? ' — ' + t.artist : ''}`), open);
+  const codes = mrEl('ul', null, 'ev-codes');
+  t.conditions.forEach(code => {
+    const [, , label, tone] = EVIDENCE_CONDITIONS.find(c => c[0] === code);
+    codes.append(mrEl('li', label, 'rc-badge' + (tone ? ' mr-' + tone : '')));
+  });
+  const facts = [t.category || 'no category', t.format, t.ready2air ? 'Ready to Air' : 'Not ready',
+    t.verified_at ? `waveform verified ${mrWhen(t.verified_at)}` : null, t.checked_at ? `checked ${mrWhen(t.checked_at)}` : null].filter(Boolean);
+  const details = mrEl('details'), list = mrEl('ul'), panel = mrEl('div');
+  t.notes.forEach(note => list.append(mrEl('li', note)));
+  if (t.eligible) list.append(mrEl('li', `D4-P analysis can measure: ${t.eligible}.`));
+  if (t.decoder) list.append(mrEl('li', `Waveform verified with: ${t.decoder}`));
+  if (t.check_decoder) list.append(mrEl('li', `Checked with: ${t.check_decoder}`));
+  details.append(mrEl('summary', 'Evidence'), list);
+  panel.dataset.panel = '';
+  card.append(head, codes, mrEl('p', facts.join(' · '), 'rv-facts'));
+  if (t.file_missing) card.append(mrEl('p', 'The audio file is missing now.', 'mr-error'));
+  if (t.changed_since_listed) card.append(mrEl('p', 'This changed since the last scan; shown as it is now.', 'mr-muted'));
+  if (list.children.length) card.append(details);
+  card.append(panel);
+  return card;
+}
+async function loadEvidence() {
+  const generation = ++evidence.generation, status = evGet('evStatus');
+  evidence.loaded = true;
+  closeEvidencePanel();
+  status.textContent = 'Loading…';
+  let resp = {ok: false}, data = {};
+  try {
+    resp = await fetch('/api/tracks/integrity-evidence/?' + new URLSearchParams({...evidenceFilters(), sort: evGet('evSort').value, page: evidence.page}));
+    data = await resp.json().catch(() => ({}));
+  } catch (e) { /* no answer */ }
+  if (generation !== evidence.generation) return;
+  if (!resp.ok) { status.textContent = data.error || 'The evidence is unavailable right now. Try again.'; return; }
+  evidence.page = data.page;
+  evidence.total = data.total;
+  evGet('evScan').textContent = data.scanned_at
+    ? `Waveform files as of the scan of ${mrWhen(data.scanned_at)}; checks as they are now. This list reads no audio and starts no check.` +
+      (data.not_in_scan ? ` ${data.not_in_scan.toLocaleString()} matching Track(s) are not in that scan: added since, missing, or managed by another part of the system.` : '')
+    : 'No scan has collected this yet. Use Run reconciliation under Files and duplicates; it reads the waveform files, not the audio.';
+  evGet('evStandings').replaceChildren(...[['', 'All'], ...EVIDENCE_STANDINGS].map(([code, text]) => {
+    const count = code ? data.standings[code] || 0 : Object.values(data.standings).reduce((a, b) => a + b, 0);
+    const chip = mrEl('button', `${text}: ${count.toLocaleString()}`, 'rc-chip');
+    chip.type = 'button';
+    chip.setAttribute('aria-pressed', String(code === evidence.standing));
+    chip.addEventListener('click', () => { evidence.standing = code; evidence.page = 1; loadEvidence(); });
+    return chip;
+  }));
+  document.querySelectorAll('#evCondition option[data-text]').forEach(o => { o.textContent = `${o.dataset.text} (${(data.conditions[o.value] || 0).toLocaleString()})`; });
+  status.textContent = data.scanned_at ? (data.total ? `${data.total.toLocaleString()} Track(s).` : 'No Tracks match.') : '';
+  evGet('evList').replaceChildren(...data.tracks.map(evidenceCard));
+  evGet('evPage').textContent = `Page ${data.page} of ${data.pages}`;
+  evGet('evPrev').disabled = data.page <= 1;
+  evGet('evNext').disabled = data.page >= data.pages;
+  censusButton();
+}
+function censusButton() {
+  evGet('cnGo').textContent = `Start a census of ${evidence.total.toLocaleString()} Track(s)`;
+  evGet('cnGo').disabled = !evidence.total;
+}
+async function loadCensus(body) {
+  clearTimeout(evidence.timer);
+  let resp = {ok: false}, data = {};
+  try {
+    resp = await (body ? fetch('/api/tracks/integrity-census/', {method: 'POST', body: JSON.stringify(body),
+      headers: {'X-CSRFToken': getCookie('csrftoken'), 'Content-Type': 'application/json'}}) : fetch('/api/tracks/integrity-census/'));
+    data = await resp.json().catch(() => ({}));
+  } catch (e) { /* no answer */ }
+  if (body || resp.ok) evGet('cnMessage').textContent = resp.ok ? '' : data.error || 'The census could not be reached. Try again.';
+  if (resp.ok) showCensus(data);
+  else if (body) loadCensusLater(1000);
+  if (resp.ok && data.census && data.census.state === 'running') loadCensusLater(5000);
+}
+function loadCensusLater(delay) {
+  clearTimeout(evidence.timer);
+  evidence.timer = setTimeout(async () => {
+    if (!evidence.shown) return;
+    const message = evGet('cnMessage').textContent;
+    await loadCensus();
+    if (message) evGet('cnMessage').textContent = message;
+  }, delay);
+}
+function censusLimits() {
+  return {max_files: Number(evGet('cnFiles').value), max_minutes: Number(evGet('cnMinutes').value)};
+}
+function showCensus(data) {
+  const c = data.census, box = evGet('cnState'), open = c && (c.state === 'running' || c.state === 'paused');
+  for (const [id, value, most] of [['cnFiles', data.limits.default_files, data.limits.max_files], ['cnMinutes', data.limits.default_minutes, data.limits.max_minutes]]) {
+    if (!evGet(id).value) evGet(id).value = value;
+    evGet(id).max = most;
+  }
+  evGet('cnStart').querySelector('p').hidden = Boolean(open);
+  evGet('cnGo').hidden = Boolean(open);
+  evGet('cnStart').hidden = Boolean(c && c.state === 'running');
+  const ended = evidence.census && evidence.census.state === 'running' && c && c.state !== 'running';
+  evidence.census = c;
+  if (!c) { box.replaceChildren(); return; }
+  const scope = c.scope.selected ? `${c.scope.selected} selected Track(s)` : [c.scope.condition, c.scope.standing, c.scope.category && `Category ${c.scope.category}`,
+    c.scope.q && `“${c.scope.q}”`].filter(Boolean).join(', ') || 'all Tracks of the scan';
+  const used = c.files_used >= c.max_files || c.minutes_used >= c.max_minutes;
+  const said = {running: c.held ? 'Waiting: an update holds the analyzer.' : 'Running, after any other work of the analyzer.',
+    paused: used ? 'Paused: its allowance is used. Continue it when it suits you.' : 'Paused.', done: 'Finished.', cancelled: 'Cancelled. Its answers are kept.'}[c.state];
+  const bar = mrEl('progress', null, 'cn-bar'), row = mrEl('div', null, 'mr-row');
+  bar.max = c.total; bar.value = c.position;
+  bar.setAttribute('aria-label', 'Tracks looked at');
+  box.replaceChildren(mrEl('p', `${said} Asked for by ${c.by || 'a former user'}, ${mrWhen(c.created_at)}: ${scope}.`), bar,
+    mrEl('p', `${c.position.toLocaleString()} of ${c.total.toLocaleString()} Tracks; ${c.answered.toLocaleString()} have a current answer, ` +
+      `${c.reused.toLocaleString()} of them from before. This allowance: ${c.files_used} of ${c.max_files} files, ${c.minutes_used} of ${c.max_minutes} minutes.`));
+  if (c.outcomes.length) box.append(mrEl('p', c.outcomes.map(o => `${o.label}: ${o.count.toLocaleString()}`).join(' · ')));
+  if (c.unanswered.length) {
+    const details = mrEl('details'), list = mrEl('ul');
+    c.unanswered.forEach(u => {
+      const item = mrEl('li'), link = mrEl('a', `#${u.track}`);
+      link.href = `/track/${encodeURIComponent(u.track)}/`;
+      item.append(link, mrEl('span', ` ${u.reason}`));
+      list.append(item);
+    });
+    details.append(mrEl('summary', 'Without an answer'), list);
+    box.append(details);
+    if (!open) row.append(mrButton('Try these again', () => loadCensus({action: 'start', track_ids: c.unanswered.map(u => u.track), ...censusLimits()})));
+  }
+  if (c.state === 'running') row.append(mrButton('Pause', () => loadCensus({action: 'pause', census: c.id})));
+  if (c.state === 'paused') row.append(mrButton('Continue', () => loadCensus({action: 'resume', census: c.id, ...censusLimits()})));
+  if (open) row.append(mrButton('Cancel the census', () => loadCensus({action: 'cancel', census: c.id})));
+  box.append(row);
+  if (ended) loadEvidence();
+}
+evGet('cnGo').addEventListener('click', () => loadCensus({action: 'start', filters: evidenceFilters(), ...censusLimits()}));
+['evCondition', 'evCategory', 'evSort'].forEach(id => evGet(id).addEventListener('change', () => { evidence.page = 1; loadEvidence(); }));
+evGet('evSearch').addEventListener('input', () => {
+  clearTimeout(evidence.debounce);
+  evidence.debounce = setTimeout(() => { evidence.page = 1; loadEvidence(); }, 300);
+});
+evGet('evPrev').addEventListener('click', () => { evidence.page -= 1; loadEvidence(); });
+evGet('evNext').addEventListener('click', () => { evidence.page += 1; loadEvidence(); });
+</script>

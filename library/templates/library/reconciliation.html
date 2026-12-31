@@ -88,7 +88,45 @@
 <div class="rc-tabs" role="tablist" aria-label="Reconciliation sections">
   <button class="rc-btn" type="button" role="tab" id="tabFiles" aria-controls="filesSection" aria-selected="true">Files and duplicates</button>
   <button class="rc-btn" type="button" role="tab" id="tabReview" aria-controls="reviewSection" aria-selected="false">Media review</button>
+  <button class="rc-btn" type="button" role="tab" id="tabEvidence" aria-controls="evidenceSection" aria-selected="false">Integrity evidence</button>
 </div>
+
+<section id="evidenceSection" role="tabpanel" aria-labelledby="tabEvidence" hidden>
+  <div class="rc-box">
+    <p>What is already known about the audio of every Track: what its waveform was measured on, what a FLAC's own checksum and length said, and
+       the last integrity check. <strong>Outdated</strong> or <strong>Unknown</strong> says that nothing current is known. It is no sign of damaged audio.</p>
+    <p class="rc-muted" id="evScan">Reads no audio and starts no check.</p>
+  </div>
+  <div class="rc-chips" id="evStandings" role="group" aria-label="How current the evidence is"></div>
+  <div class="rc-filters">
+    <label class="rc-muted">Condition <select id="evCondition"><option value="">Any</option></select></label>
+    <label class="rc-muted">Category <select id="evCategory"><option value="">Any</option>
+      {% for c in categories %}<option value="{{ c.id }}">{{ c.code }}</option>{% endfor %}</select></label>
+    <label class="rc-muted">Sort <select id="evSort">{% for code, text in evidence_sorts.items %}<option value="{{ code }}">{{ text }}</option>{% endfor %}</select></label>
+    <input type="text" id="evSearch" placeholder="Track ID, title, artist or file name" aria-label="Search integrity evidence">
+  </div>
+  <div class="rc-box" id="cnBox">
+    <h2 class="cn-title">Integrity census</h2>
+    <div id="cnState" role="status" aria-live="polite"></div>
+    <div id="cnStart">
+      <p>Checks the files of the Tracks listed below one by one in the background. It <strong>reads all of the audio</strong>, after everything else the
+         analyzer has to do, and stops when its allowance is used; you can then continue it. It only reports: no Track is held, repaired or taken off the air.</p>
+      <div class="rc-filters">
+        <label class="rc-muted">Files at most <input type="number" id="cnFiles" min="1" inputmode="numeric"></label>
+        <label class="rc-muted">Minutes at most <input type="number" id="cnMinutes" min="1" inputmode="numeric"></label>
+        <button class="rc-btn" type="button" id="cnGo">Start a census</button>
+      </div>
+    </div>
+    <p id="cnMessage" role="alert"></p>
+  </div>
+  <p id="evStatus" class="rc-muted" role="status" aria-live="polite"></p>
+  <div id="evList"></div>
+  <div class="rc-pager">
+    <button class="rc-btn" id="evPrev" type="button">&lsaquo; Prev</button>
+    <span id="evPage" class="rc-muted"></span>
+    <button class="rc-btn" id="evNext" type="button">Next &rsaquo;</button>
+  </div>
+</section>
 
 <section id="reviewSection" role="tabpanel" aria-labelledby="tabReview" hidden>
   <div class="rc-box">
@@ -1799,14 +1837,16 @@ const REVIEW_STATES = [{% for code, text in review_states.items %}['{{ code|esca
 const review = {state: 'needs_review', page: 1, pages: 1, generation: 0, panel: null, opened: null, debounce: null, loaded: false,
   picked: new Set(), filtered: ''};
 
+const TABS = {files: ['tabFiles', 'filesSection', ''], review: ['tabReview', 'reviewSection', '#media-review'],
+  evidence: ['tabEvidence', 'evidenceSection', '#integrity-evidence']};
 function showTab(name) {
-  const files = name !== 'review';
-  document.getElementById('filesSection').hidden = !files;
-  document.getElementById('reviewSection').hidden = files;
-  document.getElementById('tabFiles').setAttribute('aria-selected', String(files));
-  document.getElementById('tabReview').setAttribute('aria-selected', String(!files));
-  history.replaceState(null, '', files ? location.pathname : '#media-review');
-  if (files) closeReview(); else if (!review.loaded) loadReview();
+  Object.entries(TABS).forEach(([tab, [button, section]]) => {
+    document.getElementById(section).hidden = tab !== name;
+    document.getElementById(button).setAttribute('aria-selected', String(tab === name));
+  });
+  history.replaceState(null, '', TABS[name][2] || location.pathname);
+  if (name !== 'review') closeReview(); else if (!review.loaded) loadReview();
+  if (name !== 'evidence') closeEvidence(); else openEvidence();
 }
 function closeReview() {
   if (review.panel) review.panel.close();
@@ -1970,6 +2010,11 @@ document.getElementById('rvPrev').addEventListener('click', () => { review.page 
 document.getElementById('rvNext').addEventListener('click', () => { review.page += 1; loadReview(); });
 document.getElementById('tabFiles').addEventListener('click', () => showTab('files'));
 document.getElementById('tabReview').addEventListener('click', () => showTab('review'));
+document.getElementById('tabEvidence').addEventListener('click', () => showTab('evidence'));
+</script>
+{% include "library/_integrity_evidence.html" %}
+<script>
 if (location.hash === '#media-review') showTab('review');
+if (location.hash === '#integrity-evidence') showTab('evidence');
 </script>
 {% endblock %}

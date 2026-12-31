@@ -1824,13 +1824,15 @@ def library_reconciliation_page(request):
     if denied is not None:
         return denied
     from library.services import library_reconciliation as reconciliation
-    from library.services import media_review
+    from library.services import integrity_evidence, media_review
     return render(request, "library/reconciliation.html", {
         "split_notice": split_notice(request),
         "finding_types": reconciliation.TYPES, "review_states": media_review.STATES, "review_sorts": media_review.SORTS,
         "review_findings": [(media_review.CONFIRMED, "Confirmed damaged (any of the damage findings)")]
         + [(code, f"{label}: {text}") for code, (label, text, _tone, _adverse) in media_review.FINDINGS.items()
-           if code != "flac_mismatch"],
+           if code != "range"],
+        "evidence_conditions": integrity_evidence.CONDITIONS, "evidence_standings": integrity_evidence.STANDINGS,
+        "evidence_sorts": integrity_evidence.SORTS,
         "categories": Category.objects.order_by("code").values("id", "code", "name"),
         "formats": sorted(_AUDIO_CONTENT_TYPES)})
 
@@ -1846,7 +1848,7 @@ def api_media_review_list(request):
     get = request.GET.get
     state, finding, sort = get("state") or media_review.NEEDS_REVIEW, get("finding") or "", get("sort") or "next_air"
     category, page, ready = get("category") or "", get("page") or "1", get("ready") or ""
-    listed = {*media_review.FINDINGS, "not_inspected", media_review.CONFIRMED} - {"flac_mismatch", "range"}
+    listed = {*media_review.FINDINGS, "not_inspected", media_review.CONFIRMED} - {"range"}
     if state not in media_review.STATES or sort not in media_review.SORTS or finding and finding not in listed \
             or ready not in ("", "yes", "no") or not page.isdecimal() or len(page) > 9 \
             or category and (not category.isdecimal() or len(category) > 9):
@@ -1854,6 +1856,64 @@ def api_media_review_list(request):
     return JsonResponse(media_review.listing(
         state=state, finding=finding, category=int(category) if category else None, ready=ready,
         format=get("format") or "", q=(get("q") or "").strip()[:100], sort=sort, page=int(page)))
+
+
+def _evidence_filters(values):
+    """The filters of the integrity evidence from a query or a JSON body, or None if one is unknown."""
+    from library.services import integrity_evidence as evidence
+    condition, standing, category, q = (values.get(name) or "" for name in ("condition", "standing", "category", "q"))
+    if not all(isinstance(value, str) for value in (condition, standing, category, q)) \
+            or condition and condition not in evidence.CONDITIONS or standing and standing not in evidence.STANDINGS \
+            or category and (not category.isdecimal() or len(category) > 9):
+        return None
+    return {"condition": condition, "standing": standing, "category": int(category) if category else None, "q": q.strip()[:100]}
+
+
+@require_http_methods(["GET"])
+def api_integrity_evidence(request):
+    """What is known about the audio of the Library (docs/INTEGRITY_EVIDENCE.md), one page. Reads the last scan's rows, the
+    database and the waveform files of the page; opens no audio file and requests nothing."""
+    denied = _require_track_manager(request)
+    if denied is not None:
+        return denied
+    from library.services import integrity_evidence as evidence
+    filters, page, sort = _evidence_filters(request.GET), request.GET.get("page") or "1", request.GET.get("sort") or "id"
+    if filters is None or sort not in evidence.SORTS or not page.isdecimal() or len(page) > 9:
+        return JsonResponse({"error": "Unknown filter"}, status=400)
+    return JsonResponse(evidence.listing(**filters, sort=sort, page=int(page)))
+
+
+@require_http_methods(["GET", "POST"])
+def api_integrity_census(request):
+    """The integrity census (docs/INTEGRITY_EVIDENCE.md): its progress, or start, pause, resume and cancel it. Only a request
+    is recorded here; the background analyzer reads the files."""
+    denied = _require_track_manager(request)
+    if denied is not None:
+        return denied
+    from library.services import integrity_census as census
+    if request.method == "GET":
+        return JsonResponse(census.status())
+    body = _optional_json(request)
+    if not isinstance(body, dict):
+        return JsonResponse({"error": "Invalid request"}, status=400)
+    try:
+        limits = {name: body.get(name) for name in ("max_files", "max_minutes")}
+        action = body.get("action")
+        if action == "start":
+            ids, filters = body.get("track_ids"), _evidence_filters(body.get("filters") or {}) \
+                if isinstance(body.get("filters") or {}, dict) else None
+            if filters is None or ids is not None and (not isinstance(ids, list) or not all(type(pk) is int for pk in ids)):
+                return JsonResponse({"error": "Invalid request"}, status=400)
+            census.start(request.user, filters=filters, track_ids=ids, **limits)
+        elif action == "resume":
+            census.resume(body.get("census"), request.user, **limits)
+        elif action in ("pause", "cancel"):
+            getattr(census, action)(body.get("census"), request.user)
+        else:
+            return JsonResponse({"error": "Unknown action"}, status=400)
+    except census.Refused as exc:
+        return JsonResponse({"error": str(exc)}, status=409)
+    return JsonResponse(census.status(), status=202)
 
 
 @require_http_methods(["GET", "POST"])

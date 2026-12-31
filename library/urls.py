@@ -71,6 +71,8 @@ urlpatterns = [
          name='api-track-remediation-audio'),
     path('api/tracks/<int:pk>/verify/', views.api_track_verify, name='api-track-verify'),
     path('api/tracks/<int:pk>/playback-check/', views.api_track_playback_check, name='api-track-playback-check'),
+    path('api/tracks/integrity-evidence/', views.api_integrity_evidence, name='api-integrity-evidence'),
+    path('api/tracks/integrity-census/', views.api_integrity_census, name='api-integrity-census'),
     path('api/tracks/reconciliation/', views.api_reconciliation_summary, name='api-reconciliation-summary'),
     path('api/tracks/reconciliation/run/', views.api_reconciliation_run, name='api-reconciliation-run'),
     path('api/tracks/reconciliation/findings/', views.api_reconciliation_findings,

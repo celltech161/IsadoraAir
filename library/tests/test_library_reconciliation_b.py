@@ -781,7 +781,8 @@ class UnregisteredDuplicateVisibilityTests(_Recon):
             "/api/tracks/reconciliation/duplicates/not-duplicate/", "/api/tracks/reconciliation/run/",
             "/api/tracks/reconciliation/duplicates/preview/", "/api/tracks/reconciliation/duplicates/apply/",
             "/api/tracks/reconciliation/drift/preview/", "/api/tracks/reconciliation/drift/apply/",
-            "/api/tracks/media-review/", "/api/deliveries/refused/"})
+            "/api/tracks/media-review/", "/api/deliveries/refused/",
+            "/api/tracks/integrity-evidence/", "/api/tracks/integrity-census/"})
 
 
 class _RelinkSetup:
