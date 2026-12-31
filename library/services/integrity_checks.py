@@ -97,6 +97,20 @@ def request_after_failure(job) -> None:
     _ask(job.track_id, automatic=True, priority=OPERATOR if job.origin == job.Origin.OPERATOR else AUTOMATIC)
 
 
+def request_after_refusal(track_id, source) -> bool:
+    """A command found that the file of an existing Track does not decode, and has nothing to show it with: the Track keeps
+    its state, and its file is looked at once, so that Media review lists it with what can be done. An answer about the same
+    file is not asked for again."""
+    from library.services import analysis_jobs
+    done = TrackIntegrityCheck.objects.filter(track_id=track_id, state=S.DONE).first()
+    if source is None or done and done.report.get("status") == integrity.INSPECTED and _same(done.source, source):
+        return False
+    with transaction.atomic():
+        _ask(track_id, priority=AUTOMATIC, automatic=True)
+        analysis_jobs.wake()
+    return True
+
+
 def request_for_import(track_id, screen) -> None:
     """A newly imported file that decodes, but whose own structure says that audio may be missing, or could not be read
     (Media Upload History): look at it once, like after a failure, behind all waiting analysis. ``screen``: what was seen

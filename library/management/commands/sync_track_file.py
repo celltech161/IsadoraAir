@@ -233,12 +233,20 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
     if not analyzed:
         if prepared is not None:
             raise CommandError(f"the validated analysis could not be applied: {analyzed.waveform_error or analyzed.reason}")
-        raise CommandError(
+        raise AnalysisFailed(
             f"Track row synced (id={track.id}) but analysis failed -- "
-            f"check the file is readable by ffmpeg: {filepath}"
+            f"check the file is readable by ffmpeg: {filepath}", track.pk, witness
         )
 
     return track, created
+
+
+class AnalysisFailed(CommandError):
+    """The Track is registered with a file that could not be analyzed."""
+
+    def __init__(self, message, track_id, source):
+        super().__init__(message)
+        self.track_id, self.source = track_id, source
 
 
 class _PathBusy(Exception):
@@ -326,7 +334,13 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
-        track, created = sync_track_file(options["filepath"])
+        try:
+            track, created = sync_track_file(options["filepath"])
+        except AnalysisFailed as exc:
+            # The file is in place already and there is no job that says so: Media review lists what the check finds.
+            from library.services import integrity_checks
+            integrity_checks.request_after_refusal(exc.track_id, exc.source)
+            raise
         self.stdout.write(
             f"{'Created' if created else 'Updated'} track {track.id} "
             f"({track.category.code}/{Path(track.filepath).name}) and refreshed analysis."

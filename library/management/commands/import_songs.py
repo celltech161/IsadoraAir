@@ -31,6 +31,9 @@ def _content_witness(info):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
+NOT_DECODABLE = "not decodable audio"
+
+
 def read_decodable(path):
     """r0131: ``(tags, info, "")`` for a regular file whose audio decodes
     cleanly, or ``(None, None, reason)``. An extension or readable tags never
@@ -48,7 +51,7 @@ def read_decodable(path):
             return None, None, "not a regular file"
         identity, problem = audio_identity.compute_fd_or_none(fd)
         if identity is None:
-            return None, None, f"not decodable audio ({problem})"
+            return None, None, f"{NOT_DECODABLE} ({problem})"
         tags, info = parse_tags(path)
         after = os.fstat(fd)
         try:
@@ -371,11 +374,17 @@ class Command(BaseCommand):
         read = audio_identity.stat_source(filepath)
         tags, info, problem = read_decodable(filepath)
         if problem:
-            existing = Track.objects.filter(filepath=str(filepath)).exists()
+            existing = Track.objects.filter(filepath=str(filepath)).values_list("pk", flat=True).first()
             self.stderr.write(
                 f"  [WARN] Skipping {filepath}: {problem}"
                 + ("; the existing Track is left unchanged" if existing else "")
             )
+            if existing and not dry_run and problem.startswith(NOT_DECODABLE):
+                # The file behind the Track is not the one it was made from, and nobody else would notice.
+                from library.services import integrity_checks
+                integrity_checks.request_after_refusal(existing, read)
+                self.stderr.write(f"         Track {existing}: the result of an integrity check will be in Library "
+                                  f"Reconciliation, Media review")
             if self.history and not existing:
                 self.history.rejected(filepath, problem)
             return False, "skipped"
