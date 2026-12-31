@@ -274,7 +274,11 @@ a start. At most one in 15 minutes and six a day.
   Arrival jitter alone is not an audible-artifact diagnosis.
 - **Notable samples and journal correlation** identify exact timestamps worth
   comparing with service jobs, errors, or operator reports. Temporal proximity
-  alone does not establish causation.
+  alone does not establish causation. Since r0194 the encoder's audio is read where it arrives in blocks of about a
+  second; ordinary blocks are not notable. The encoder is listed when nothing arrived for 2.5 s, and
+  `encoder audio fell behind by … ms` names a moment after which its audio stayed at least 250 ms behind the clock, as
+  after a loss. Losses under about 300 ms are not reliably visible in this telemetry. A list of more than 80 samples keeps the 80 nearest
+  to the time asked for.
 
 `No transport-level discontinuity evidence detected` means exactly that. It
 does not mean `no audible artifact occurred` and does not establish PCM-content

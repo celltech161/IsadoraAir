@@ -177,3 +177,95 @@ class AnalyzeAudioGapCommandTests(TestCase):
         self.assertIn("post source-clock gap: min=10.000ms max=10.000ms", output)
         self.assertIn("StereoTool-adjacent ALSA=EVIDENCE", output)
         self.assertIn("corroborating continuity/runway evidence is present", output)
+
+
+class BlockwiseEncoderAudioTests(TestCase):
+    """The encoder's audio arrives in blocks of about a second. Shape and jitter as measured in normal operation."""
+
+    BLOCK = 1.12
+    _record = AnalyzeAudioGapCommandTests._record
+
+    def _delivery(self, seconds=40, *, lost_at=None, lost=0.0, silent_at=None, silent=0.0, restarted_at=None):
+        """50 ms samples of telemetry that is written every 250 ms. ``lost``: seconds of audio that never came, so that all
+        later audio is behind. ``silent``: nothing arrives for so long, and then all of it at once."""
+        base, records = 1_800_000_000.0, []
+        arrivals = []
+        for number in range(int(seconds / self.BLOCK) + 2):
+            source = (number + 1) * self.BLOCK
+            arrival = source + (0.0, 0.04, 0.02, 0.08, 0.03)[number % 5]
+            if silent_at is not None and silent_at <= arrival < silent_at + silent:
+                arrival = silent_at + silent
+            arrivals.append((arrival, source))
+        written = None
+        for step in range(int(seconds / 0.05)):
+            now = step * 0.05
+            if step % 5 == 0:
+                come = [(arrival, source) for arrival, source in arrivals if arrival <= now]
+                arrival, source = come[-1] if come else (0.0, 0.0)
+                if lost_at is not None and now >= lost_at:
+                    source -= lost
+                written = {"probe": 2, "pid": 2 if restarted_at is not None and now >= restarted_at else 1, "generation": 1,
+                           "timestamp": base + now, "source_time": 500 + source, "last": base + arrival,
+                           "source_clock_gap_ms": 250.0 if step % 25 else -870.0, "arrival_jitter_delta": 1}
+            post = {**written, "frame_age_ms": (base + now - written["last"]) * 1000, "frame_interval_ms": 0.5,
+                    "age_ms": (base + now - written["timestamp"]) * 1000}
+            if step % 5:
+                post["source_clock_gap_ms"], post["arrival_jitter_delta"] = None, 0
+            records.append(self._record(wall_ts=base + now, post=post))
+        return records
+
+    def _around(self, records, at=20.0, window=15):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "audio-gap.jsonl"
+            path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+            output = StringIO()
+            call_command("analyze_audio_gap", datetime.fromtimestamp(1_800_000_000.0 + at).astimezone().isoformat(),
+                         path=str(path), window=window, no_journal=True, stdout=output)
+        text = output.getvalue()
+        return text, [line for line in text.split("notable/nearest samples:")[1].splitlines() if " dt=" in line]
+
+    def test_ordinary_blocks_are_not_notable(self):
+        text, listed = self._around(self._delivery())
+        self.assertLessEqual(len(listed), 7, text)                   # only the 0.15 s around the time asked for
+        self.assertIn("post-StereoTool=none", text)
+        self.assertNotIn("fell behind", text)
+        self.assertRegex(text, r"post_arrival_jitter_advisory=[1-9]")   # still counted, as context
+
+    def test_audio_that_stops_coming_is_listed(self):
+        text, listed = self._around(self._delivery(silent_at=18, silent=4))
+        self.assertIn("post-StereoTool=ADVISORY", text)
+        self.assertIn("stood still or fell behind", text)
+        self.assertGreater(len(listed), 20)
+
+    def test_a_short_loss_shows_as_audio_that_stays_behind(self):
+        text, _ = self._around(self._delivery(lost_at=22, lost=0.45))
+        self.assertEqual(text.count("encoder audio fell behind by"), 1, text)
+        self.assertRegex(text, r"fell behind by [3-5]\d\d ms")
+        self.assertIn("post-StereoTool=ADVISORY", text)
+
+    def test_the_context_outside_a_narrow_window_is_used(self):
+        text, _ = self._around(self._delivery(lost_at=20, lost=0.45), at=20, window=1)
+        self.assertIn("encoder audio fell behind by", text)
+
+    def test_an_encoder_that_started_again_is_not_compared_with_itself_before(self):
+        text, _ = self._around(self._delivery(lost_at=22, lost=9.0, restarted_at=22))
+        self.assertNotIn("fell behind", text)
+
+    def test_other_evidence_is_listed_next_to_ordinary_blocks(self):
+        records = self._delivery()
+        records[300]["alsa"] = {"state": "RUNNING", "delay": 900}
+        records[340]["pre"] = {**records[340]["pre"], "continuity_event_delta": 1}
+        text, listed = self._around(records)
+        self.assertIn("ALSA runway=EVIDENCE", text)
+        self.assertTrue(any("alsa_delay=900" in line for line in listed))
+        self.assertTrue(any("pre_continuity=1" in line for line in listed))
+
+    def test_a_long_list_keeps_what_is_nearest_to_the_time(self):
+        records = self._delivery()
+        for record in records:
+            record["alsa"] = {"state": "RUNNING", "delay": 900}
+        text, listed = self._around(records)
+        self.assertEqual(len(listed), 80)
+        self.assertIn("80 of ", text)
+        middle = datetime.fromtimestamp(1_800_000_020.0).astimezone().isoformat(timespec="milliseconds")
+        self.assertTrue(any(middle in line for line in listed))

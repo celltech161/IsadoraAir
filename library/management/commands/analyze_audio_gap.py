@@ -35,6 +35,49 @@ def _maximum_zero_delta_run(records, *keys):
     return longest
 
 
+#: The encoder's telemetry since r0194 ("probe 2"). Its audio arrives in blocks of about a second, so the age of the last
+#: block and the time between two readings say nothing by themselves. Measured in normal operation: a block at most 1.7 s
+#: old, and the least delay of five seconds at most 0.15 s above that of the five seconds before.
+BLOCK_PROBE = 2
+NO_AUDIO_MS = 2500
+BEHIND_MS = 250
+BEHIND_SECONDS = 5.0
+
+
+def _in_blocks(record):
+    return _nested(record, "post", "probe") == BLOCK_PROBE
+
+
+def encoder_delays(records):
+    """``[(wall time, milliseconds)]``: where the encoder's audio fell behind the clock and stayed behind, as after audio
+    that was lost or stood still. Only for telemetry in blocks; an encoder that started again is not compared with itself
+    before."""
+    runs = {}
+    for record in records:
+        post = record.get("post")
+        if _in_blocks(record) and all(isinstance(post.get(key), (int, float)) for key in ("timestamp", "source_time")):
+            runs.setdefault((post.get("pid"), post.get("generation")), {})[post["timestamp"]] = post["source_time"]
+    found = []
+    for run in runs.values():
+        lags = [(at, (at - source) * 1000) for at, source in sorted(run.items())]
+        behind = False
+        first = middle = last = 0
+        for number, (at, _lag) in enumerate(lags):
+            if at - lags[0][0] < BEHIND_SECONDS or lags[-1][0] - at < BEHIND_SECONDS:
+                continue
+            while lags[first][0] <= at - BEHIND_SECONDS:
+                first += 1
+            middle = number + 1
+            while last < len(lags) and lags[last][0] <= at + BEHIND_SECONDS:
+                last += 1
+            step = min(lag for _, lag in lags[middle:last]) - min(lag for _, lag in lags[first:middle]) \
+                if first < middle < last else 0
+            if step >= BEHIND_MS and not behind:
+                found.append((at, step))
+            behind = step >= BEHIND_MS
+    return sorted(found)
+
+
 class Command(BaseCommand):
     help = "Summarize pre/ALSA/post-StereoTool diagnostic evidence around a heard gap."
 
@@ -90,7 +133,12 @@ class Command(BaseCommand):
                 )
             self.stdout.write(f"No diagnostic samples in window; retained coverage: {coverage}")
         else:
-            self._summarize(records, target_epoch)
+            # With what lies just outside the window: a delay shows only in comparison.
+            delays = [(at, step) for at, step in encoder_delays([
+                record for record in all_records
+                if abs(record["wall_ts"] - target_epoch) <= window + 2 * BEHIND_SECONDS])
+                if abs(at - target_epoch) <= window]
+            self._summarize(records, target_epoch, delays)
         around = [record for record in everything if abs(record["wall_ts"] - target_epoch) <= window]
         self._print_sessions(around)
         self._print_host(around)
@@ -137,7 +185,7 @@ class Command(BaseCommand):
                                                for deck in (event.get(side) or {}).get("decks", ())))
             self.stdout.write(f"  {self._stamp(event['started'])} {event['duration_ms']} ms {event['circumstance']} {titles}")
 
-    def _summarize(self, records, target_epoch):
+    def _summarize(self, records, target_epoch, delays=()):
         def values(*keys):
             return _finite_numbers(_nested(record, *keys) for record in records)
 
@@ -181,6 +229,17 @@ class Command(BaseCommand):
                 value = _nested(record, "post", "transient_delta")
             return value or 0
 
+        def post_suspect(record):
+            """Whether the encoder's audio came later than it normally does."""
+            if _in_blocks(record):
+                return (_nested(record, "post", "frame_age_ms") or 0) >= NO_AUDIO_MS
+            return any((
+                (_nested(record, "post", "frame_interval_ms") or 0) >= 100,
+                (_nested(record, "post", "frame_age_ms") or 0) >= 150,
+                post_arrival_jitter_delta(record) > 0,
+                abs(_nested(record, "post", "source_clock_gap_ms") or 0) >= 8,
+            ))
+
         post_arrival_jitter_deltas = [
             post_arrival_jitter_delta(record) for record in records]
         pre_deltas = [pre_event_deltas(record) for record in records]
@@ -198,8 +257,11 @@ class Command(BaseCommand):
         ]
         post_stall_records = [
             record for record in records
-            if (_nested(record, "post", "frame_age_ms") or 0) >= 150
+            if (_nested(record, "post", "frame_age_ms") or 0) >= (NO_AUDIO_MS if _in_blocks(record) else 150)
         ]
+        # In blocks, late arrival is the normal case and no advice.
+        post_advisory = bool(post_stall_records or delays or any(
+            post_arrival_jitter_delta(record) for record in records if not _in_blocks(record)))
         boundary_records = [
             record for record in records
             if isinstance(record.get("alsa_boundaries"), dict)
@@ -253,13 +315,16 @@ class Command(BaseCommand):
             f"StereoTool-adjacent ALSA="
             f"{'EVIDENCE' if boundary_fault_samples else 'none'}, "
             f"post-StereoTool="
-            f"{'ADVISORY' if post_arrival_jitter_count or post_stall_records else 'none'}")
+            f"{'ADVISORY' if post_advisory else 'none'}")
         if pre_continuity_count or alsa_starvation_records or boundary_fault_samples:
             self.stdout.write(
                 "conclusion: corroborating continuity/runway evidence is present; "
                 "inspect the boundary-specific samples below")
-        elif (pre_arrival_jitter_count or post_arrival_jitter_count
-                or post_stall_records):
+        elif post_stall_records or delays:
+            self.stdout.write(
+                "conclusion: no transport-level discontinuity evidence, but the "
+                "encoder's audio stood still or fell behind; inspect the times below")
+        elif pre_arrival_jitter_count or post_advisory:
             self.stdout.write(
                 "conclusion: no transport-level discontinuity evidence; raw "
                 "pre/post arrival jitter is advisory scheduler context only")
@@ -314,6 +379,9 @@ class Command(BaseCommand):
                     f"appl_ptr_observable={snapshots[-1].get('appl_ptr_observable')}"
                 )
 
+        for at, step in delays:
+            self.stdout.write(f"encoder audio fell behind by {step:.0f} ms at {self._stamp(at)}")
+
         notable = []
         for record in records:
             close = abs(record["wall_ts"] - target_epoch) <= 0.15
@@ -322,11 +390,8 @@ class Command(BaseCommand):
                 (_nested(record, "pre", "buffer_age_ms") or 0) >= 100,
                 (_nested(record, "alsa", "delay") is not None
                  and _nested(record, "alsa", "delay") < 1764),
-                (_nested(record, "post", "frame_interval_ms") or 0) >= 100,
-                (_nested(record, "post", "frame_age_ms") or 0) >= 150,
+                post_suspect(record),
                 pre_event_deltas(record)[1] > 0,
-                post_arrival_jitter_delta(record) > 0,
-                abs(_nested(record, "post", "source_clock_gap_ms") or 0) >= 8,
                 any(
                     (_nested(record, "alsa_boundaries", boundary,
                              "non_running_count") or 0) > 0
@@ -338,8 +403,11 @@ class Command(BaseCommand):
             ))
             if close or anomalous:
                 notable.append(record)
-        self.stdout.write("notable/nearest samples:")
-        for record in notable[:80]:
+        shown = sorted(sorted(notable, key=lambda record: abs(record["wall_ts"] - target_epoch))[:80],
+                       key=lambda record: record["wall_ts"])
+        self.stdout.write("notable/nearest samples:"
+                          + (f" {len(shown)} of {len(notable)}, the nearest to the time asked for" if len(notable) > 80 else ""))
+        for record in shown:
             stamp = datetime.fromtimestamp(record["wall_ts"]).astimezone().isoformat(timespec="milliseconds")
             self.stdout.write(
                 f"  {stamp} dt={record.get('sample_interval_ms')}ms "
