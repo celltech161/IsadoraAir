@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
@@ -386,7 +387,7 @@ class CheckEvidenceTests(_Evidence):
         self.assertEqual(self.rows(condition="decode_failed")["total"], 0)
 
 
-class CensusTests(_Evidence):
+class _Census(_Evidence):
     def begin(self, **body):
         self.scan()
         return self.post_census(action="start", filters={}, **body)["census"]
@@ -394,6 +395,8 @@ class CensusTests(_Evidence):
     def one(self):
         return IntegrityCensus.objects.get()
 
+
+class CensusTests(_Census):
     def test_it_checks_everything_once_and_changes_nothing_else(self):
         tracks = [self.track(f"{name}.flac") for name in "abc"]
         self.damage(tracks[1])
@@ -457,7 +460,7 @@ class CensusTests(_Evidence):
                     IntegrityCensus.objects.filter(pk=census_id).update(state=state, slot=slot)
                     return real(*args, **kwargs)
                 # In the test's own thread: another one has another connection.
-                with patch.object(census, "_quietly", side_effect=lambda path: inspect(path)):
+                with patch.object(census, "_quietly", side_effect=lambda path, _thread: inspect(path)):
                     self.run_worker()
                 self.assertEqual((self.one().state, self.one().position), (state, 1))
                 self.assertEqual(TrackIntegrityCheck.objects.get().track_id, first.pk)
@@ -471,10 +474,10 @@ class CensusTests(_Evidence):
             pass
         real = census._quietly
 
-        def dies(path):
+        def dies(path, thread):
             if path == bad.filepath:
                 raise Killed
-            return real(path)
+            return real(path, thread)
         with patch.object(census, "_quietly", side_effect=dies) as read:
             for _ in range(2):
                 with self.assertRaises(Killed):
@@ -484,6 +487,7 @@ class CensusTests(_Evidence):
             self.assertEqual(read.call_count, 3)
         row = self.one()
         self.assertEqual((row.state, row.position, row.counts["unanswered"]), ("done", 2, 1))
+        self.assertEqual(row.files_used, 3)                          # each time a file was opened is charged
         self.assertEqual([entry["track"] for entry in row.unanswered], [bad.pk])
         self.assertTrue(TrackIntegrityCheck.objects.filter(track=good, state="done").exists())
         self.post_census(action="start", track_ids=[bad.pk])         # tried again on request
@@ -511,11 +515,11 @@ class CensusTests(_Evidence):
         order = []
         real_run, real_quiet = integrity_checks.integrity.inspect, census._quietly
 
-        def quiet(path):
+        def quiet(path, thread):
             order.append(("census", Path(path).name))
             if len(order) == 1:                                      # an operator asks while the census reads its first file
                 integrity_checks.request_by_operator(tracks[2], self.user)
-            return real_quiet(path)
+            return real_quiet(path, thread)
 
         def operator(path, **kwargs):
             if kwargs.get("timeout") == integrity_checks.TIMEOUT_SECONDS and ("census", Path(path).name) not in order:
@@ -528,7 +532,7 @@ class CensusTests(_Evidence):
         self.begin()
         read = []
         with patch.object(analyzer_admission, "held", side_effect=lambda: bool(read)), \
-                patch.object(census, "_quietly", side_effect=lambda path: read.append(path) or real_quiet(path)):
+                patch.object(census, "_quietly", side_effect=lambda path, thread: read.append(path) or real_quiet(path, thread)):
             self.run_worker()
         self.assertEqual(len(read), 1)
         self.assertEqual(IntegrityCensus.objects.latest("pk").state, "running")
@@ -539,7 +543,7 @@ class CensusTests(_Evidence):
         self.begin()
         real = media_integrity.inspect
 
-        def meanwhile(path, **kwargs):
+        def meanwhile(path, _thread, **kwargs):
             report = real(path, **kwargs)
             TrackIntegrityCheck.objects.create(track=track, state="done", automatic=False, requested_at=timezone.now(),
                                                finished_at=timezone.now(), source=report.witness, report={"status": "inspected", "mine": 1})
@@ -570,5 +574,133 @@ class CensusTests(_Evidence):
     def test_a_low_priority_stays_with_the_census(self):
         seen = []
         with patch.object(media_integrity, "inspect", side_effect=lambda path, **k: seen.append(os.getpriority(os.PRIO_PROCESS, 0))):
-            census._quietly("/nonexistent")
+            with ThreadPoolExecutor(1) as thread:
+                self.assertEqual(thread.submit(census._lower_priority).result(), "")
+                census._quietly("/nonexistent", thread)
         self.assertEqual((seen, os.getpriority(os.PRIO_PROCESS, 0) < 19), ([19], True))
+
+
+class CensusAdmissionTests(_Census):
+    """What must be true at the moment a file is about to be read, and what a request does to one being read."""
+    def answered_then_new(self):
+        """A Track with a current answer, and one without: the first is passed over, the second would be read."""
+        known, new = self.track("a.flac", seconds=1), self.track("b.flac", seconds=1)
+        integrity_checks.request_by_operator(known, self.user)
+        self.run_worker()
+        self.begin()
+        return known, new
+
+    def after_the_cached_ones(self, new, action):
+        """``action`` happens when the census has just looked at the Track it would read next."""
+        real, done = census._known, []
+
+        def known(pk):
+            answer = real(pk)
+            if pk == new.pk and not done:
+                done.append(action())
+            return answer
+        return patch.object(census, "_known", side_effect=known)
+
+    def while_reading(self, action):
+        """``action`` happens during the first inspection. In the test's own thread: another one has another connection."""
+        real, done = media_integrity.inspect, []
+
+        def inspect(path, **kwargs):
+            report = real(path, **kwargs)
+            if not done:
+                done.append(path)
+                action()
+            return report
+        return patch.object(census, "_quietly", side_effect=lambda path, *_thread: inspect(path))
+
+    def test_a_hold_that_begins_meanwhile(self):
+        _known, new = self.answered_then_new()
+        hold = []
+        with self.after_the_cached_ones(new, lambda: hold.append(1)), self.inspections() as inspect, \
+                patch.object(analyzer_admission, "held", side_effect=lambda: bool(hold)):
+            self.run_worker()
+            inspect.assert_not_called()
+        self.assertEqual((self.one().state, self.one().position, self.one().files_used), ("running", 1, 0))
+        self.run_worker()
+        self.assertEqual((self.one().state, self.one().position, self.one().files_used), ("done", 2, 1))
+
+    def test_a_pause_or_cancellation_that_comes_meanwhile(self):
+        for action, state in (("pause", "paused"), ("cancel", "cancelled")):
+            with self.subTest(action):
+                for model in (IntegrityCensus, TrackIntegrityCheck, Track):
+                    model.objects.all().delete()
+                _known, new = self.answered_then_new()
+                with self.after_the_cached_ones(new, lambda: self.post_census(action=action, census=self.one().pk)), \
+                        self.inspections() as inspect:
+                    self.run_worker()
+                    inspect.assert_not_called()
+                self.assertEqual((self.one().state, self.one().files_used), (state, 0))
+
+    def test_other_work_that_comes_meanwhile_goes_first(self):
+        known, new = self.answered_then_new()
+        order = []
+        real = media_integrity.inspect
+        with self.after_the_cached_ones(new, lambda: integrity_checks.request_by_operator(known, self.user)), \
+                patch.object(media_integrity, "inspect", side_effect=lambda path, **k: order.append(Path(path).name) or real(path, **k)):
+            self.run_worker()
+        self.assertEqual(order, ["a.flac", "b.flac"])
+
+    def test_without_the_low_priority_nothing_is_read(self):
+        self.track("a.flac", seconds=1)
+        census_id = self.begin()["id"]
+        for name, broken in (("processor", patch.object(os, "setpriority", side_effect=PermissionError("no"))),
+                             ("processor", patch.object(os, "setpriority")),                          # says yes, does nothing
+                             ("disk", patch.object(census, "IONICE", "/bin/false")),
+                             ("disk", patch.object(census, "IONICE", "/bin/true")),
+                             ("disk", patch.object(census, "IONICE", "/nonexistent"))):
+            with self.subTest(name), broken, self.inspections() as inspect:
+                self.run_worker()
+                inspect.assert_not_called()
+                shown = self.client.get(CENSUS).json()["census"]
+                self.assertEqual((shown["state"], shown["position"], shown["files_used"]), ("paused", 0, 0))
+                self.assertIn(name, shown["pause_reason"])
+            self.post_census(action="resume", census=census_id)
+            self.assertEqual(self.client.get(CENSUS).json()["census"]["pause_reason"], "")
+        self.run_worker()
+        self.assertEqual((self.one().state, self.one().position, self.one().files_used), ("done", 1, 1))
+
+    def test_pause_and_continue_while_a_file_is_read_does_not_charge_the_new_allowance(self):
+        self.track("a.flac", seconds=1), self.track("b.flac", seconds=1)
+        census_id = self.begin(max_files=1)["id"]
+
+        def both():
+            self.post_census(action="pause", census=census_id)
+            self.post_census(action="resume", census=census_id, max_files=1)
+        with self.while_reading(both), self.inspections():
+            self.run_worker()
+        row = self.one()
+        self.assertEqual((row.state, row.position, row.files_used), ("done", 2, 1))
+        self.assertEqual(TrackIntegrityCheck.objects.filter(state="done").count(), 2)
+
+    def test_a_track_deleted_while_its_file_is_read(self):
+        a, b = self.track("a.flac", seconds=1), self.track("b.flac", seconds=1)
+        self.begin()
+        with self.while_reading(lambda: Track.objects.filter(pk=a.pk).delete()):
+            self.run_worker()
+        self.assertEqual((self.one().state, self.one().position, self.one().counts), ("done", 2, {"gone": 1, "complete": 1}))
+        self.assertEqual(TrackIntegrityCheck.objects.get().track_id, b.pk)
+
+    def test_a_track_that_has_another_file_when_the_answer_comes(self):
+        track, other = self.track("a.flac", seconds=1), self.track("z.flac", seconds=2)
+        moved = str(self.media / "moved.flac")
+        shutil.copy(other.filepath, moved)
+
+        def replace():
+            Path(track.filepath).write_bytes(Path(other.filepath).read_bytes())
+        for number, action in enumerate((lambda: Track.objects.filter(pk=track.pk).update(filepath=moved), replace)):
+            with self.subTest(number):
+                IntegrityCensus.objects.all().delete()
+                TrackIntegrityCheck.objects.all().delete()
+                Track.objects.filter(pk=track.pk).update(filepath=track.filepath)
+                self.scan()
+                self.post_census(action="start", track_ids=[track.pk])
+                with self.while_reading(action):
+                    self.run_worker()
+                self.assertFalse(TrackIntegrityCheck.objects.exists())
+                row = self.one()
+                self.assertEqual((row.state, row.counts, [u["track"] for u in row.unanswered]), ("done", {"unanswered": 1}, [track.pk]))

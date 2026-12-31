@@ -14,14 +14,15 @@ import os
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
 
-from library.models import IntegrityCensus, Track, TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck
+from library.models import IntegrityCensus, Track, TrackIntegrityCheck, TrackPlaybackCheck
 from library.services import (analysis_jobs, analyzer_admission, audio_identity, integrity_checks, integrity_evidence,
-                              library_audit, media_integrity)
+                              library_audit, media_integrity, media_remediation)
 
 log = logging.getLogger(__name__)
 S = IntegrityCensus.State
@@ -36,6 +37,8 @@ MAX_ATTEMPTS = 2                                         # a file that ended the
 REST_SECONDS = 20.0
 #: Tracks passed over in one step because their answer is still good.
 STEP = 200
+#: Between giving way and looking again, so that something that cannot be served yet does not keep a processor busy.
+YIELD_SECONDS = 0.2
 UNANSWERED_KEPT = 200
 IONICE = "/usr/bin/ionice"
 
@@ -115,7 +118,8 @@ def pause(pk, user) -> None:
 
 def resume(pk, user, *, max_files=None, max_minutes=None) -> None:
     """Go on where it stopped, with a new allowance."""
-    _change(pk, user, "resume", {S.PAUSED}, state=S.RUNNING, files_used=0, seconds_used=0, attempts=0, **_limits(max_files, max_minutes))
+    _change(pk, user, "resume", {S.PAUSED}, state=S.RUNNING, pause_reason="", files_used=0, seconds_used=0, attempts=0,
+            **_limits(max_files, max_minutes))
     analysis_jobs.wake()
 
 
@@ -148,7 +152,7 @@ def status() -> dict:
                      if census.counts.get(code)],
         "unanswered": census.unanswered, "max_files": census.max_files, "max_minutes": census.max_minutes,
         "files_used": census.files_used, "minutes_used": round(census.seconds_used / 60, 1),
-        "held": analyzer_admission.held()}}
+        "held": analyzer_admission.held(), "pause_reason": census.pause_reason}}
 
 
 # ------------------------------------------------------------------ the analyzer's part
@@ -186,28 +190,59 @@ def run_next() -> bool:
         if here + passed >= census.total:
             _save(census, state=S.DONE, slot=None, finished_at=timezone.now())
         return True
-    if passed:
-        census.attempts = 0
+    if passed:                                           # what else waits by now is looked at first (analysis_worker)
+        return True
     if census.attempts >= MAX_ATTEMPTS:
         _count(counts, "unanswered")
-        _save(census, position=here + passed + 1, counts=counts, attempts=0,
+        _save(census, position=here + 1, counts=counts, attempts=0,
               unanswered=_noted(census, track.pk, "the analyzer stopped each time it read this file"))
         return True
-    _save(census, attempts=census.attempts + 1)
-    began, clock = timezone.now(), time.monotonic()
-    report = _quietly(track.filepath)
-    reason = ""
-    if report.status != media_integrity.INSPECTED:
-        outcome, reason = "unanswered", integrity_checks._kept(report)["reason"] or report.status.replace("_", " ")
-    else:
-        integrity_checks.record(track.pk, report, began)     # an operator's own request, or a later answer, stays
-        outcome = _outcome(report.completeness, bool(report.terminal_frame and report.terminal_frame["isolated"]))
+    with ThreadPoolExecutor(1, "integrity-census") as thread:
+        problem = thread.submit(_lower_priority).result()
+        if problem:
+            log.warning("integrity census: paused, %s", problem)
+            _save(census, state=S.PAUSED, pause_reason=f"{problem} Nothing was read, so that the program on air is not disturbed."[:200])
+            return False
+        claim = _claim(census)
+        if not claim:
+            time.sleep(YIELD_SECONDS)
+            return True
+        began, clock = timezone.now(), time.monotonic()
+        report = _quietly(track.filepath, thread)
+    outcome, reason = _record(track, report, began)
     _count(counts, outcome)
     _rest(time.monotonic() - clock)
-    _save(census, position=here + passed + 1, counts=counts, attempts=0, files_used=F("files_used") + 1,
-          seconds_used=F("seconds_used") + time.monotonic() - clock,
-          **({"unanswered": _noted(census, track.pk, reason)} if reason else {}))
+    with transaction.atomic():
+        # Only to the allowance it was admitted under: continuing a paused census resets ``attempts`` and starts another.
+        IntegrityCensus.objects.filter(pk=census.pk, attempts=claim).update(seconds_used=F("seconds_used") + time.monotonic() - clock)
+        _save(census, position=here + 1, counts=counts, attempts=0, **({"unanswered": _noted(census, track.pk, reason)} if reason else {}))
     return True
+
+
+def _claim(census) -> int:
+    """The last look before a file is opened: 0 if an update holds the analyzer, something else waits for it, or the census
+    was paused or cancelled. Otherwise the number of this attempt; the file is then charged to the allowance, also if
+    reading it is interrupted."""
+    if analyzer_admission.held() or _wanted():
+        return 0
+    claimed = IntegrityCensus.objects.filter(pk=census.pk, state=S.RUNNING, position=census.position, attempts=census.attempts,
+                                             files_used=census.files_used).update(
+        attempts=census.attempts + 1, files_used=census.files_used + 1, updated_at=timezone.now())
+    return census.attempts + 1 if claimed else 0
+
+
+def _record(track, report, began) -> tuple[str, str]:
+    """``(outcome, why there is no answer)``. The answer is kept only if the Track still has exactly the file that was read."""
+    if report.status != media_integrity.INSPECTED:
+        return "unanswered", integrity_checks._kept(report)["reason"] or report.status.replace("_", " ")
+    with transaction.atomic():
+        now = Track.objects.select_for_update(of=("self",), no_key=True).only("filepath").filter(pk=track.pk).first()
+        if now is None:
+            return "gone", ""
+        if not audio_identity.same_witness(report.witness, audio_identity.stat_source(now.filepath)):
+            return "unanswered", "the Track's file was replaced while it was read"
+        integrity_checks.record(track.pk, report, began)     # an operator's own request, or a later answer, stays
+    return _outcome(report.completeness, bool(report.terminal_frame and report.terminal_frame["isolated"])), ""
 
 
 def _save(census, **values) -> None:
@@ -250,23 +285,33 @@ def _known(pk) -> tuple:
     return None, track, witness
 
 
-def _quietly(path):
-    """``inspect`` at the lowest CPU and disk priority. Both belong to the thread and to the decoders it starts, so the
-    analyzer itself keeps its own."""
-    answer = []
+def _lower_priority() -> str:
+    """Give the calling thread, and the decoders it starts, the lowest processor and disk priority; the analyzer keeps its
+    own. Returns what could not be done, or "". What the system says afterwards counts, not that nothing complained."""
+    thread = threading.get_native_id()
+    try:
+        os.setpriority(os.PRIO_PROCESS, thread, 19)
+        if os.getpriority(os.PRIO_PROCESS, thread) != 19:
+            return "The low processor priority was not granted."
+    except OSError as exc:
+        return f"The low processor priority could not be set ({exc.strerror or 'refused'})."
+    try:
+        asked = subprocess.run([IONICE, "-c3", "-p", str(thread)], stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+        said = subprocess.run([IONICE, "-p", str(thread)], stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"The low disk priority could not be set ({type(exc).__name__})."
+    if asked.returncode or said.returncode or not said.stdout.startswith(b"idle"):
+        return "The low disk priority was not granted."
+    return ""
 
-    def work():
-        thread = threading.get_native_id()
-        try:
-            os.setpriority(os.PRIO_PROCESS, thread, 19)
-            subprocess.run([IONICE, "-c3", "-p", str(thread)], stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
-        except (OSError, subprocess.SubprocessError) as exc:
-            log.warning("integrity census: the priority could not be lowered (%s)", exc)
-        answer.append(media_integrity.inspect(path, timeout=TIMEOUT_SECONDS))
-    thread = threading.Thread(target=work, name="integrity-census")
-    thread.start()
-    thread.join()
-    return answer[0] if answer else media_integrity.Report(str(path), reason="the inspection itself failed")
+
+def _quietly(path, thread):
+    """``inspect`` in the thread whose priority was lowered."""
+    try:
+        return thread.submit(media_integrity.inspect, path, timeout=TIMEOUT_SECONDS).result()
+    except Exception:
+        log.exception("integrity census: the inspection failed")
+        return media_integrity.Report(str(path), reason="the inspection itself failed")
 
 
 def _rest(seconds) -> None:
@@ -279,6 +324,7 @@ def _rest(seconds) -> None:
 
 
 def _wanted() -> bool:
-    return (analysis_jobs.WAKE_PATH.exists() or TrackAnalysisJob.objects.filter(state="pending").exists()
+    """Whether anything goes before the census, as the worker orders it, or the census no longer runs."""
+    return (analysis_jobs.WAKE_PATH.exists() or analysis_jobs.due().exists() or media_remediation.pending()
             or TrackIntegrityCheck.objects.filter(state="pending").exists() or TrackPlaybackCheck.objects.filter(state="pending").exists()
             or not pending())

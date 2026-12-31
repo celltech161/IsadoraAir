@@ -31,6 +31,7 @@ class Migration(migrations.Migration):
                 ('attempts', models.PositiveSmallIntegerField(default=0, help_text='Of the Track at this position.')),
                 ('max_files', models.PositiveIntegerField(default=200)),
                 ('max_minutes', models.PositiveIntegerField(default=60)),
+                ('pause_reason', models.CharField(blank=True, help_text='Why it paused by itself, other than its allowance.', max_length=200)),
                 ('files_used', models.PositiveIntegerField(default=0, help_text='Since it was started or resumed.')),
                 ('seconds_used', models.FloatField(default=0, help_text='Since it was started or resumed.')),
                 ('counts', models.JSONField(default=dict)),

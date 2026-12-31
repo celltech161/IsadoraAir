@@ -173,7 +173,7 @@ function showCensus(data) {
     c.scope.q && `“${c.scope.q}”`].filter(Boolean).join(', ') || 'all Tracks of the scan';
   const used = c.files_used >= c.max_files || c.minutes_used >= c.max_minutes;
   const said = {running: c.held ? 'Waiting: an update holds the analyzer.' : 'Running, after any other work of the analyzer.',
-    paused: used ? 'Paused: its allowance is used. Continue it when it suits you.' : 'Paused.', done: 'Finished.', cancelled: 'Cancelled. Its answers are kept.'}[c.state];
+    paused: c.pause_reason ? `Paused: ${c.pause_reason} Continue it to try again.` : used ? 'Paused: its allowance is used. Continue it when it suits you.' : 'Paused.', done: 'Finished.', cancelled: 'Cancelled. Its answers are kept.'}[c.state];
   const bar = mrEl('progress', null, 'cn-bar'), row = mrEl('div', null, 'mr-row');
   bar.max = c.total; bar.value = c.position;
   bar.setAttribute('aria-label', 'Tracks looked at');
