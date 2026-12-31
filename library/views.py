@@ -2025,6 +2025,10 @@ def api_reconciliation_summary(request):
         body["report"] = {key: report.get(key) for key in (
             "scan_id", "status", "status_reason", "started_at", "finished_at", "library_root", "counts", "budgets",
             "unsupported_extensions", "hidden_samples", "errors")}
+        from library.services import library_registration
+        gone = len(report["findings"]) - len(library_registration.outstanding(report["findings"]))
+        if gone:                                         # registered since the scan
+            body["report"]["counts"] = {**report["counts"], "unregistered": report["counts"].get("unregistered", 0) - gone}
     return JsonResponse(body)
 
 
@@ -2173,7 +2177,9 @@ def api_reconciliation_findings(request):
         return JsonResponse({"error": "page and per_page must be numbers"}, status=400)
     if kind and kind not in reconciliation.TYPES:
         return JsonResponse({"error": "unknown finding type"}, status=400)
-    items = [f for f in report["findings"]
+    from library.services import library_registration
+    findings = library_registration.outstanding(report["findings"]) if kind in ("", "unregistered") else report["findings"]
+    items = [f for f in findings
              if (not kind or f["type"] == kind) and (not open_only or f["type"] != "duplicate" or f.get("open"))
              and _finding_matches(f, q)]
     # Category drift (3.11): filter by the file's current folder and/or the primary Category, grouped and sorted
@@ -2265,6 +2271,8 @@ def api_reconciliation_findings(request):
             f["manual"] = duplicate_resolution.manual_summary(original, complete=report.get("status") == "complete")
             f.pop("member_files", None)
     for f in window:
+        if f["type"] == "unregistered":                  # the scan's file witness stays on the server
+            f["file"] = {k: v for k, v in f["file"].items() if k != "witness"}
         if f["type"] == "category_drift":
             original = next((o for o in report["findings"] if o.get("id") == f["id"]), f)
             # Which repairs the page may offer (display only; preview and apply recheck everything). The scan's
@@ -2446,6 +2454,42 @@ def api_reconciliation_relink_apply(request):
     except (ValueError, AttributeError):
         return JsonResponse({"error": "Invalid JSON"}, status=400)
     return _relink_response(lambda: library_relink.apply(token, user=request.user))
+
+
+def _registration(request, call):
+    denied = _require_track_manager(request)
+    if denied is not None:
+        return denied
+    from library.services import library_registration
+    try:
+        body = json.loads(request.body)
+        if not isinstance(body, dict):
+            raise ValueError
+    except ValueError:
+        return JsonResponse({"error": "Invalid JSON"}, status=400)
+    try:
+        return JsonResponse(call(library_registration, body))
+    except library_registration.Refused as exc:
+        return JsonResponse({"error": str(exc)}, status=exc.status)
+
+
+@require_http_methods(["POST"])
+def api_reconciliation_register_preview(request):
+    """What would be recorded for the selected unregistered files, from their tags, names and folders. Changes nothing."""
+    def call(registration, body):
+        from library.services import library_reconciliation as reconciliation
+        report = reconciliation.load_report()
+        if report is None or report["scan_id"] != body.get("scan_id"):
+            raise registration.Refused("A newer scan replaced the one this page shows. Reload the page.")
+        return registration.preview(report, body.get("finding_ids"), user=request.user)
+    return _registration(request, call)
+
+
+@require_http_methods(["POST"])
+def api_reconciliation_register_apply(request):
+    """Make Tracks of previewed files where they are; each file has its own answer. The background analyzer does the rest."""
+    return _registration(request, lambda registration, body: registration.apply(
+        body.get("token"), body.get("files"), user=request.user))
 
 
 TRACK_SORT_FIELDS = {

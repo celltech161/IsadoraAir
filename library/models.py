@@ -3870,6 +3870,7 @@ class UploadSession(models.Model):
         CD_RIP = "cd_rip", "CD rip"
         COMMAND = "command", "Command-line import"
         SPLIT = "split", "Track split"
+        REGISTER = "register", "Library Reconciliation"
 
     key = models.UUIDField(unique=True, default=uuid.uuid4, editable=False,
                            help_text="Names the session to the page that uploads into it.")

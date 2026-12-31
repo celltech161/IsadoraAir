@@ -732,7 +732,8 @@ class Scanner:
                 relink, reason = None, "candidate files found, but none proves to be this Track's audio: manual review"
             self.add("moved", reason, track=summary, candidates=described, relink=relink)
         for entry in self.unregistered_entries:
-            self.add("unregistered", "a supported audio file no Track names", file=entry.describe(),
+            # The witness lets a registration confirm that this is still the file seen here (library_registration).
+            self.add("unregistered", "a supported audio file no Track names", file=dict(entry.describe(), witness=entry.witness()),
                      relink_candidate=entry.path in claimed)
 
     def track_evidence(self, row) -> dict:

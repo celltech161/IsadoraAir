@@ -19,7 +19,7 @@ Phase B workorder.
 | `find_orphaned_tracks` | `--apply` deletes every Track whose path is not a file | **Not used.** Unsafe for an operator workflow: with the Library storage unmounted, every Track is "missing". |
 | `DuplicateCandidate` (`exact`/`probable`, `keep_a`/`keep_b`/`keep_both`) | Recorded pair decisions | Phase B shows existing decisions on its groups. It records only **"not a duplicate" (`keep_both`)**, through `get_or_create`, never downgrading or replacing an existing decision. It never records a deletion decision. No choices change, so no migration. |
 | `find_category_drift` | `--apply` moves files into `LIBRARY_ROOT/<code>/` | Its folder convention is reused for the read-only **category drift** finding; the scan never moves files. |
-| `import_songs`, `sync_track_file` | Register files (`SUPPORTED_EXT`, `spoken-<hex>.flac` excluded) | `SUPPORTED_EXT` and the spoken-name rule are reused. **Not used to relink:** sync refreshes metadata and analysis, which would overwrite a recovered Track's protected edits. Importing an unregistered file stays the existing explicit Import workflow. |
+| `import_songs`, `sync_track_file` | Register files (`SUPPORTED_EXT`, `spoken-<hex>.flac` excluded) | `SUPPORTED_EXT` and the spoken-name rule are reused. **Not used to relink:** sync refreshes metadata and analysis, which would overwrite a recovered Track's protected edits. Importing an unregistered file is the operator's explicit choice (below). |
 | `track_deletion`, `source_paths` | Commit-safe cleanup; per-path transaction-scoped advisory lock, ordered path → Track row → waveform cache | A relink takes the old and new path locks (sorted), then the Track row lock, so it serializes with registration, recall and post-delete cleanup. The lock order is unchanged. |
 | `audio_identity` | Strict decoded-PCM SHA-256; `stat_source` witness (path, dev, ino, size, mtime, ctime) | The relink evidence (below). Decoding happens only in the scan command, never in a web request. |
 | `waveform_cache` | v2 cache: `audio_identity` and `source` witness of the file it was made from | Read-only evidence of the Track's last identified audio. Never written by Phase B. |
@@ -683,6 +683,31 @@ playout checks above apply to strict callers.
 * *Many moves.* Hundreds of moved Tracks mean as many Reanalyze Track runs before Repick works on them again;
   playout and existing cue points are unaffected. There is no bulk reanalysis here.
 
+## Importing unregistered files (r0196)
+
+*Unregistered file* findings have **Import Track…** for one file, and check boxes with **Import Selected…** for up to 50. Both open a
+preview with what the tags, the file name and the folder say: title, artist, album, genre, year, format and Category. All of it except the
+format can be edited. Nothing is recorded before **Import**. `library.services.library_registration` does the work.
+
+* **The file stays where it is, as it is.** It is not copied, moved, renamed or retagged, and edited details are not written into it.
+  One exception comes later and applies to every import: the analysis of a WAV or AIFF converts it to FLAC and removes the original. The
+  preview says so for such a file.
+* **The Category** is that of the top folder, if there is one. The operator can choose another. The file then lies in a folder that is not its
+  Category's, which the next scan lists as category drift.
+* **The Track is not ready to air.** It waits for the background analyzer like a browser upload: one decode, cue points, waveform,
+  integrity findings. Problems appear in Media review. No audio is read in the web request.
+* **The history.** Each import is one session in Media Upload History, with the method *Library Reconciliation*, also for the files that were not
+  taken and why.
+* **Checked twice,** at the preview and again for each file while its path's registration lock is held: a plain path inside the Library
+  (no symbolic link anywhere in it), a regular file with exactly the identity, size and times the scan recorded, unchanged for a minute,
+  no Track of its own, no unsettled delivery, and not another subsystem's file. The browser only sends finding numbers and a signed token that
+  belongs to one operator, one scan and one hour, so no path can be sent.
+* **Two at once** make one Track: the second finds the first one's.
+* **Afterwards** an imported file is gone from the list and the count without a new scan. One that was refused stays, and the answer says why.
+  A report of an earlier release has no file identities; run a new scan first.
+
+`POST /api/tracks/reconciliation/register/preview/` and `…/apply/`, CSRF-protected, `library.manage_tracks`.
+
 ## Operating it
 
 Run a scan as the station's service account, so the web application can read the report:
@@ -865,7 +890,7 @@ was 31,783 bytes and expanded 50 members while reporting the exact 4,000-member 
 
 ## Not covered by Phase B
 
-* **No bulk relink, no import of unregistered files** (use the existing Import workflow), and no cleanup or
+* **No bulk relink** (unregistered files can be imported since r0196, see below), and no cleanup or
   garbage collection of any file. Category drift is repaired only by the operator's explicit choice per finding
   (above); `find_category_drift --apply` is a separate historical command, not the page's authority.
 * **No deletion decisions in Phase B.** Phase B records only "not a duplicate"; deletion of an exact
@@ -890,6 +915,7 @@ through `library.services.library_audit`. They are shown in /monitoring/ Recent 
 | `bulk_edit.apply` | `partial`, `nothing_applied`, `refused` (an expired, replayed, foreign or drifted preview) | warning |
 | `reconciliation.relink` | `relinked` | info |
 | `reconciliation.relink` | `refused` | warning |
+| `reconciliation.register` (one per import request, with its Tracks and refusals) | `applied`, `refused` | info, warning if any file was refused |
 | `reconciliation.not_duplicate` | `recorded`, `already_decided` | info |
 | `reconciliation.duplicate_delete` (3.12, one per deleted Track) | `deleted` | info |
 | `reconciliation.duplicate_resolution` (3.12, one per apply request, i.e. per pair) | `deleted`, `recorded`, `already_decided` | info |

@@ -23,7 +23,7 @@
   }
   .rc-chip[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
   .rc-filters { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-bottom: 0.6rem; font-size: 0.8rem; }
-  .rc-filters input[type=text], .rc-filters select {
+  .rc-filters input[type=text], .rc-filters select, .rg-fields input, .rg-fields select {
     background: var(--bg-dark); border: 1px solid var(--border-subtle); border-radius: 8px;
     color: var(--text-main); padding: 0.4rem 0.6rem; font-size: 0.8rem; min-width: 0; max-width: 100%;
   }
@@ -74,6 +74,13 @@
   #rvList h3 a { color: var(--accent); }
   #rvStatus { font-size: 0.85rem; }
   .rv-facts { color: var(--text-muted); margin: 0.2rem 0; }
+  .rg-file { border: 1px solid var(--border-subtle); border-radius: 6px; padding: 0.6rem; margin: 0.6rem 0 0; min-width: 0; }
+  .rg-file legend { font-size: 0.8rem; padding: 0 0.3rem; overflow-wrap: anywhere; }
+  .rg-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr)); gap: 0.5rem; }
+  .rg-fields label { display: flex; flex-direction: column; font-size: 0.76rem; color: var(--text-muted); min-width: 0; }
+  .rg-fields input, .rg-fields select { width: 100%; box-sizing: border-box; }
+  #registerBar { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
+  #registerBar[hidden], #resolveBar[hidden] { display: none !important; }
   #resolveBar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
 </style>
 {% endblock %}
@@ -198,6 +205,8 @@
 <div class="rc-box rc-dialog" id="driftPanel" hidden></div>
 <div class="rc-box" id="resolveBar" role="status" aria-live="polite" hidden></div>
 <div class="rc-box rc-dialog" id="resolvePanel" hidden></div>
+<div class="rc-box" id="registerBar" role="status" aria-live="polite" hidden></div>
+<div class="rc-box rc-dialog" id="registerPanel" hidden></div>
 <div id="findings"></div>
 <div class="rc-pager">
   <button class="rc-btn" id="prevBtn" type="button">&lsaquo; Prev</button>
@@ -1751,8 +1760,130 @@ function renderFinding(f) {
   if (f.candidates) renderCandidates(card, f);
   if (f.type === 'duplicate') renderDuplicate(card, f);
   if (f.type === 'category_drift') renderDrift(card, f);
+  if (f.type === 'unregistered') renderUnregistered(card, h, f);
   if (f.relink_candidate) card.append(el('p', 'This file is a relink candidate for a missing Track.', 'rc-muted'));
   return card;
+}
+
+// ---- Unregistered files: make Tracks of them where they are. The server previews and checks; nothing is decided here.
+const CATEGORIES = [{% for c in categories %}[{{ c.id }}, '{{ c.code|escapejs }}'], {% endfor %}];
+const REGISTER_FIELDS = [['title', 'Title'], ['artist', 'Artist'], ['album', 'Album'], ['genre', 'Genre'], ['year', 'Year']];
+const registering = { picked: new Map(), scan: null, max: 50 };
+function renderUnregistered(card, head, f) {
+  const pick = el('input');
+  pick.type = 'checkbox';
+  pick.className = 'rg-pick';
+  pick.checked = registering.picked.has(f.id);
+  pick.setAttribute('aria-label', `Select ${f.file.rel}`);
+  pick.addEventListener('change', () => {
+    if (pick.checked) registering.picked.set(f.id, f.file.rel); else registering.picked.delete(f.id);
+    showRegisterBar();
+  });
+  head.prepend(pick);
+  const row = el('div', undefined, 'rc-actions'), button = actionButton('Import Track…', () => previewRegistration([f.id]));
+  button.setAttribute('aria-label', `Import ${f.file.rel} as a Track`);
+  row.append(button);
+  card.append(row);
+}
+function showRegisterBar(note) {
+  const bar = document.getElementById('registerBar'), count = registering.picked.size, over = count > registering.max;
+  bar.hidden = !count && !note;
+  const go = actionButton('Import Selected…', () => previewRegistration([...registering.picked.keys()]));
+  go.disabled = over;
+  const clear = actionButton('Clear the selection', () => {
+    registering.picked.clear();
+    document.querySelectorAll('.rg-pick').forEach(box => { box.checked = false; });
+    showRegisterBar();
+  });
+  bar.replaceChildren(el('span', note || `${count} file${count === 1 ? '' : 's'} selected` +
+    (over ? `. At most ${registering.max} at a time.` : ''), note || over ? 'rc-warn' : ''), ...(count ? [go, clear] : []));
+}
+function showRegisterPanel(nodes) {
+  const panel = document.getElementById('registerPanel');
+  panel.replaceChildren(...nodes);
+  panel.hidden = !nodes.length;
+  if (nodes.length) panel.scrollIntoView({ block: 'nearest' });
+}
+function registerForm(file) {
+  const box = el('fieldset', undefined, 'rg-file');
+  box.dataset.finding = file.finding;
+  box.append(el('legend', `${file.rel} (${fmtSize(file.size)})`));
+  if (file.error) { box.append(el('p', 'Cannot be imported: ' + file.error, 'rc-bad')); return box; }
+  const facts = [file.format.toUpperCase(), file.duration ? fmtDuration(file.duration) : null, file.sample_rate ? `${file.sample_rate / 1000} kHz` : null,
+    file.channels ? (file.channels === 1 ? 'mono' : file.channels === 2 ? 'stereo' : `${file.channels} channels`) : null, file.bit_depth ? `${file.bit_depth}-bit` : null];
+  box.append(el('p', facts.filter(Boolean).join(' · '), 'rc-muted'));
+  file.notes.forEach(note => box.append(el('p', note, 'rc-warn')));
+  const fields = el('div', undefined, 'rg-fields');
+  REGISTER_FIELDS.forEach(([name, text]) => {
+    const label = el('label', text), input = el('input');
+    input.type = 'text';
+    if (name === 'year') input.inputMode = 'numeric';
+    input.dataset.field = name;
+    input.value = file[name] ?? '';
+    label.append(input);
+    fields.append(label);
+  });
+  const label = el('label', 'Category'), select = el('select');
+  select.dataset.field = 'category';
+  [['', 'Choose…'], ...CATEGORIES].forEach(([value, text]) => { const o = el('option', text); o.value = String(value); select.append(o); });
+  select.value = file.category === null ? '' : String(file.category);
+  label.append(select);
+  fields.append(label);
+  box.append(fields);
+  return box;
+}
+async function previewRegistration(ids) {
+  showRegisterPanel([el('p', 'Reading the files’ tags…')]);
+  const { resp, data } = await postJSON('/api/tracks/reconciliation/register/preview/', { scan_id: scanId, finding_ids: ids });
+  const close = actionButton('Cancel', () => showRegisterPanel([]));
+  if (!resp.ok) { showRegisterPanel([el('p', data.error || 'The server did not answer. Try again.', 'rc-bad'), close]); return; }
+  const good = data.files.filter(file => !file.error).length, message = el('p');
+  message.setAttribute('role', 'alert');
+  const go = actionButton(`Import ${good} Track${good === 1 ? '' : 's'}`, () => applyRegistration(data.token, go, message));
+  go.disabled = !good;
+  const row = el('div', undefined, 'rc-actions');
+  row.append(go, close);
+  showRegisterPanel([el('h2', 'Import unregistered files', 'cn-title'),
+    el('p', 'Each file becomes a Track where it is. It is not copied, moved or changed, and its own tags stay as they are. The new Tracks are ' +
+            'not ready to air. They are analyzed in the background, and problems appear in Media review.'),
+    ...data.files.map(registerForm), message, row]);
+}
+async function applyRegistration(token, button, message) {
+  const files = {};
+  document.querySelectorAll('#registerPanel .rg-file').forEach(box => {
+    const fields = [...box.querySelectorAll('[data-field]')];
+    if (fields.length) files[box.dataset.finding] = Object.fromEntries(fields.map(f =>
+      [f.dataset.field, f.dataset.field === 'category' ? (f.value ? Number(f.value) : null) : f.value.trim()]));
+  });
+  const names = { title: 'a title', artist: 'an artist', category: 'a Category' };
+  const missing = Object.entries(names).filter(([name]) => Object.values(files).some(f => !f[name])).map(([, text]) => text);
+  if (missing.length) { message.textContent = `Every file needs ${missing.join(', ')}.`; message.className = 'rc-bad'; return; }
+  button.disabled = true;
+  message.className = '';
+  message.textContent = 'Importing…';
+  const { resp, data } = await postJSON('/api/tracks/reconciliation/register/apply/', { token, files });
+  if (!resp.ok) {
+    button.disabled = false;
+    message.className = 'rc-bad';
+    message.textContent = data.error || 'The server did not answer. Reload the page to see which files were imported.';
+    return;
+  }
+  const nodes = [el('h2', `${data.registered} of ${data.results.length} imported`, 'cn-title')];
+  data.results.forEach(result => {
+    const line = el('p', undefined, 'rc-code');
+    if (result.track_id) {
+      registering.picked.delete(result.finding);
+      line.append(`${result.rel}: Track `, trackLink({ id: result.track_id }), ` ${result.title}. Analysis is waiting.`);
+    } else { line.className = 'rc-bad'; line.append(`${result.rel}: not imported. ${result.error}`); }
+    nodes.push(line);
+  });
+  const history = el('a', 'Show this import in Media Upload History'), last = el('p');
+  history.href = data.history;
+  last.append(history);
+  showRegisterPanel([...nodes, last, actionButton('Close', () => showRegisterPanel([]))]);
+  showRegisterBar();
+  refreshRun();
+  loadFindings();
 }
 
 async function loadFindings() {
@@ -1784,6 +1915,13 @@ async function loadFindings() {
   if (!resp.ok) { list.append(el('p', data.error || 'Could not load findings.', 'rc-bad')); return; }
   page = data.page; pages = data.pages;
   shown = f;
+  if (registering.scan !== data.scan_id) {
+    const lost = registering.picked.size;
+    registering.scan = data.scan_id;
+    registering.picked.clear();
+    showRegisterBar(lost ? `A newer scan replaced the findings, so your ${lost} selected file(s) were cleared. Nothing was imported.` : '');
+    if (lost) showRegisterPanel([]);
+  }
   // Duplicate choices belong to one page of one scan: another page, filter or scan starts with none. Selections
   // are only ever dropped here when a newer scan replaced the report (or the page shown no longer exists): say so.
   const scope = [data.scan_id, data.page, t, q, params.get('open') || ''].join('|') +

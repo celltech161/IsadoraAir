@@ -773,7 +773,9 @@ class UnregisteredDuplicateVisibilityTests(_Recon):
         # previewed drift repair, which moves a registered Track's own file or changes its primary Category, never
         # an unregistered file -- library.tests.test_library_category_drift. R10-C: plus the media review list, whose
         # decisions change a review record and Ready to Air, never a file -- library.tests.test_media_review. R0187: plus
-        # the refused deliveries, whose kept copies belong to no Track -- library.tests.test_deliveries.)
+        # the refused deliveries, whose kept copies belong to no Track -- library.tests.test_deliveries. R0196: plus the
+        # previewed registration, which makes a Track of an unregistered file and leaves the file as it is --
+        # library.tests.test_library_registration.)
         endpoints = set(re.findall(r"'(/api/[^'?]+)", html))
         self.assertEqual(endpoints, {
             "/api/tracks/reconciliation/", "/api/tracks/reconciliation/findings/",
@@ -782,7 +784,8 @@ class UnregisteredDuplicateVisibilityTests(_Recon):
             "/api/tracks/reconciliation/duplicates/preview/", "/api/tracks/reconciliation/duplicates/apply/",
             "/api/tracks/reconciliation/drift/preview/", "/api/tracks/reconciliation/drift/apply/",
             "/api/tracks/media-review/", "/api/deliveries/refused/",
-            "/api/tracks/integrity-evidence/", "/api/tracks/integrity-census/"})
+            "/api/tracks/integrity-evidence/", "/api/tracks/integrity-census/",
+            "/api/tracks/reconciliation/register/preview/", "/api/tracks/reconciliation/register/apply/"})
 
 
 class _RelinkSetup:

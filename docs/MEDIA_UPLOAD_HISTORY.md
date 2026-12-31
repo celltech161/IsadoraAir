@@ -14,7 +14,8 @@ no worker, and it approves nothing: **Ready to Air is set the way it always was.
 |---|---|
 | Browser uploads (`/library/import/`) | Recurring syndicated deliveries and weather, ID and forecast refreshes |
 | CD rips started from the import page | OGRemote and Remote DJ material |
-| New files taken in by `import_songs` | Replacement or repair of an existing Track, reanalysis, reconciliation |
+| New files taken in by `import_songs` | Replacement or repair of an existing Track, reanalysis, reconciliation scans |
+| Files imported from Library Reconciliation | |
 
 History starts with the release that introduced it. Nothing earlier is reconstructed.
 
