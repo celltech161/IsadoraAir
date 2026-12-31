@@ -73,7 +73,8 @@ BASELINE_MIGRATIONS = (("weather", "0010_weatherconfig_iweather_alerts"), ("rbds
 LATER_MIGRATIONS = (("weather", "0012_weatherconfig_nws_alerts_enabled"),
                     ("weather", "0013_weatherconfig_forecast_music_bed"),
                     ("weather", "0014_weatherconfig_rbds_weather_radiotext"),
-                    ("rbds", "0017_alter_rbdsmessage_source_type"))
+                    ("rbds", "0017_alter_rbdsmessage_source_type"),
+                    ("library", "0121_integrity_census"))
 LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)
 RESTARTS = ("isadoraair-gunicorn", "isadoraair-monitoring")
 NOT_RESTARTED = (

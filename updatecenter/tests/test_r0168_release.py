@@ -38,7 +38,8 @@ OPERATIONS = (["AddField"], ["AddField"] * 3)
 BASELINE_MIGRATIONS = (("weather", "0011_iweather_observations_identity"), ("rbds", "0016_rename_dynamic_ps_mode_4"))
 # Migrations introduced by later releases. They are not part of r0168's contract and are not applied at its baseline.
 LATER_MIGRATIONS = (("weather", "0014_weatherconfig_rbds_weather_radiotext"),
-                    ("rbds", "0017_alter_rbdsmessage_source_type"))
+                    ("rbds", "0017_alter_rbdsmessage_source_type"),
+                    ("library", "0121_integrity_census"))
 LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)
 RESTARTS = ("isadoraair-gunicorn", "isadoraair-engine", "isadoraair-monitoring")
 SPEECH_UNITS = ("wx-current-temp", "wx-forecast-1day-day", "wx-forecast-1day-night", "wx-forecast-3day-day",

@@ -7,10 +7,10 @@ import time
 from django.db import DatabaseError, ProgrammingError, connection
 from django.utils import timezone
 
-from library.models import (AnalysisConfig, MediaRemediation, RecurringDelivery, Track, TrackAnalysisJob, TrackIntegrityCheck,
+from library.models import (AnalysisConfig, IntegrityCensus, MediaRemediation, RecurringDelivery, Track, TrackAnalysisJob, TrackIntegrityCheck,
                             TrackPlaybackCheck, UploadItem)
-from library.services import (analysis_jobs as jobs, analyzer_admission, audio_identity, cue_out, deliveries, integrity_checks, media_publication, media_remediation,
-                              playback_checks, upload_history)
+from library.services import (analysis_jobs as jobs, analyzer_admission, audio_identity, cue_out, deliveries, integrity_census,
+                              integrity_checks, media_publication, media_remediation, playback_checks, upload_history)
 
 #: After this the worker hands over to a new process, which runs the code installed by then.
 MAX_RUN_SECONDS = 600
@@ -29,7 +29,7 @@ def run(*, stdout, limit=0) -> None:
             media_publication.recover_all()
             try:
                 ready = {m._meta.db_table for m in (TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck, MediaRemediation,
-                                                    RecurringDelivery, UploadItem)} <= set(connection.introspection.table_names())
+                                                    RecurringDelivery, UploadItem, IntegrityCensus)} <= set(connection.introspection.table_names())
             except DatabaseError:
                 ready = False
             if not ready:
@@ -81,7 +81,7 @@ class _Worker:
                     break
                 if time.monotonic() - started >= MAX_RUN_SECONDS:
                     if jobs.due().exists() or integrity_checks.pending() or playback_checks.pending() \
-                            or media_remediation.pending():
+                            or media_remediation.pending() or integrity_census.pending():
                         jobs._touch()
                     break
                 # Only operators ask for these two, and they wait for the answer.
@@ -94,6 +94,10 @@ class _Worker:
                     continue
                 job = jobs.claim()
                 if job is None:
+                    # Last of all, one file at a time: whatever else is asked for goes before the next one.
+                    if integrity_census.run_next():
+                        self.qualify_uploads()
+                        continue
                     break
                 self.one(job)
                 # Media Upload History: from the envelope just written, while it is still here.

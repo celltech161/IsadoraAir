@@ -3557,6 +3557,44 @@ class TrackIntegrityCheck(models.Model):
         return f"Track {self.track_id}: {self.state}"
 
 
+class IntegrityCensus(models.Model):
+    """One run of integrity checks over many Tracks, asked for by an operator (docs/INTEGRITY_EVIDENCE.md). Written only by
+    ``library.services.integrity_census``. It holds where the run is and what it may use; every answer is kept in
+    ``TrackIntegrityCheck`` like that of any other check."""
+
+    class State(models.TextChoices):
+        RUNNING = "running", "Running"
+        PAUSED = "paused", "Paused"
+        DONE = "done", "Finished"
+        CANCELLED = "cancelled", "Cancelled"
+
+    slot = models.PositiveSmallIntegerField(null=True, unique=True, default=1, help_text="1 while it is open: there is only one.")
+    state = models.CharField(max_length=10, choices=State.choices, default=State.RUNNING)
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                     related_name="+")
+    requested_by_name = models.CharField(max_length=150, blank=True)
+    created_at = models.DateTimeField()
+    updated_at = models.DateTimeField()
+    finished_at = models.DateTimeField(null=True, blank=True)
+    scope = models.JSONField(default=dict, help_text="The filters it was asked for with, to be shown.")
+    track_ids = ArrayField(models.BigIntegerField(), default=list)
+    total = models.PositiveIntegerField(default=0)
+    position = models.PositiveIntegerField(default=0)
+    attempts = models.PositiveSmallIntegerField(default=0, help_text="Of the Track at this position.")
+    max_files = models.PositiveIntegerField(default=200)
+    max_minutes = models.PositiveIntegerField(default=60)
+    files_used = models.PositiveIntegerField(default=0, help_text="Since it was started or resumed.")
+    seconds_used = models.FloatField(default=0, help_text="Since it was started or resumed.")
+    counts = models.JSONField(default=dict)
+    unanswered = models.JSONField(default=list, help_text="The first Tracks without an answer, and why.")
+
+    class Meta:
+        verbose_name_plural = "integrity censuses"
+
+    def __str__(self):
+        return f"Integrity census {self.pk}: {self.state}"
+
+
 class TrackPlaybackCheck(models.Model):
     """The current or most recent GStreamer playback check of one Track, asked for by an operator who reviews it
     (docs/MEDIA_REVIEW.md). Written only by ``library.services.playback_checks``. It shows that the on-air decoder can

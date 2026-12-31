@@ -1,0 +1,284 @@
+"""The integrity census (docs/INTEGRITY_EVIDENCE.md): integrity checks over many Tracks, asked for by an operator.
+
+It is not a second checker. The background analyzer runs it, one file at a time and after everything else that waits;
+the check is ``media_integrity.inspect`` and its answer is stored by ``integrity_checks.record``, as for a single Track. This
+module keeps the place, the limits and the numbers.
+
+It reads. It holds no Track, withdraws no Ready to Air, repairs nothing and moves no cue point. An answer that already
+exists about exactly the present file, by today's rules and decoder, is used and not made again; so another census of the same
+Tracks looks only at what is changed, new or was left without an answer."""
+from __future__ import annotations
+
+import logging
+import os
+import subprocess
+import threading
+import time
+
+from django.db import transaction
+from django.db.models import F
+from django.utils import timezone
+
+from library.models import IntegrityCensus, Track, TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck
+from library.services import (analysis_jobs, analyzer_admission, audio_identity, integrity_checks, integrity_evidence,
+                              library_audit, media_integrity)
+
+log = logging.getLogger(__name__)
+S = IntegrityCensus.State
+
+DEFAULT_FILES, DEFAULT_MINUTES = 200, 60
+MAX_FILES, MAX_MINUTES = 5000, 24 * 60
+MAX_TRACKS = 200_000
+#: One file's limit; the analyzer does nothing else meanwhile, and an update waits for it.
+TIMEOUT_SECONDS = integrity_checks.TIMEOUT_SECONDS
+MAX_ATTEMPTS = 2                                         # a file that ended the analyzer is started once more
+#: After a file the disk rests as long as the file took, but not longer than this.
+REST_SECONDS = 20.0
+#: Tracks passed over in one step because their answer is still good.
+STEP = 200
+UNANSWERED_KEPT = 200
+IONICE = "/usr/bin/ionice"
+
+#: What became of each Track, in the order shown.
+OUTCOMES = {
+    "complete": "Complete", "no_loss_found": "No loss found", "last_frame": "Last MP3 frame incomplete",
+    "incomplete_or_damaged": "Damaged or cut short", "unproven": "Not proven", "not_assessed": "Format not assessed",
+    "unanswered": "Without an answer", "missing": "File missing", "gone": "Track deleted",
+}
+
+
+class Refused(Exception):
+    pass
+
+
+# ------------------------------------------------------------------ what an operator does
+
+def _limits(max_files, max_minutes) -> dict:
+    out = {}
+    for name, value, default, most in (("max_files", max_files, DEFAULT_FILES, MAX_FILES),
+                                       ("max_minutes", max_minutes, DEFAULT_MINUTES, MAX_MINUTES)):
+        value = default if value is None else value
+        if type(value) is not int or not 1 <= value <= most:
+            raise Refused(f"The limit must be a whole number from 1 to {most:,}.")
+        out[name] = value
+    return out
+
+
+def _audit(census, action, user) -> None:
+    library_audit.record(f"integrity_census.{action}", user=user, outcome="completed", title=f"Integrity census {census.pk}: {action}",
+                         detail={"census": census.pk, "scope": census.scope, "tracks": census.total, "position": census.position,
+                                 "max_files": census.max_files, "max_minutes": census.max_minutes})
+
+
+def start(user, *, filters, track_ids=None, max_files=None, max_minutes=None) -> IntegrityCensus:
+    """``track_ids``: these Tracks. Otherwise all that ``filters`` list in the integrity evidence."""
+    limits = _limits(max_files, max_minutes)
+    if track_ids is not None:
+        ids = list(Track.objects.filter(pk__in=track_ids[:MAX_TRACKS]).order_by("pk").values_list("pk", flat=True))
+        scope = {"selected": len(ids)}
+    else:
+        ids = integrity_evidence.matching(**filters)
+        scope = {name: value for name, value in filters.items() if value}
+    if not ids:
+        raise Refused("No Track matches. Run a reconciliation scan first if there was none.")
+    if len(ids) > MAX_TRACKS:
+        raise Refused(f"More than {MAX_TRACKS:,} Tracks. Choose a Category.")
+    now = timezone.now()
+    with transaction.atomic():
+        if IntegrityCensus.objects.select_for_update().filter(slot=1).exists():
+            raise Refused("There is an open census already. Cancel it first, or let it finish.")
+        census, created = IntegrityCensus.objects.get_or_create(slot=1, defaults=dict(
+            requested_by=user, requested_by_name=user.get_username()[:150], created_at=now, updated_at=now, scope=scope,
+            track_ids=ids, total=len(ids), **limits))
+        if not created:                                  # another request was first
+            raise Refused("There is an open census already. Cancel it first, or let it finish.")
+        _audit(census, "start", user)
+        analysis_jobs.wake()
+    return census
+
+
+def _change(pk, user, action, states, **values) -> None:
+    with transaction.atomic():
+        census = IntegrityCensus.objects.select_for_update().defer("track_ids").filter(pk=pk if type(pk) is int else 0).first()
+        if census is None or census.state not in states:
+            raise Refused("The census has changed meanwhile. Reload the page.")
+        for name, value in values.items():
+            setattr(census, name, value)
+        census.updated_at = timezone.now()
+        census.save(update_fields=[*values, "updated_at"])
+        _audit(census, action, user)
+
+
+def pause(pk, user) -> None:
+    _change(pk, user, "pause", {S.RUNNING}, state=S.PAUSED)
+
+
+def resume(pk, user, *, max_files=None, max_minutes=None) -> None:
+    """Go on where it stopped, with a new allowance."""
+    _change(pk, user, "resume", {S.PAUSED}, state=S.RUNNING, files_used=0, seconds_used=0, attempts=0, **_limits(max_files, max_minutes))
+    analysis_jobs.wake()
+
+
+def cancel(pk, user) -> None:
+    """Every answer it has is kept. The file being read is read to its end, and that answer is kept, too."""
+    _change(pk, user, "cancel", {S.RUNNING, S.PAUSED}, state=S.CANCELLED, slot=None, finished_at=timezone.now())
+
+
+def status() -> dict:
+    census = IntegrityCensus.objects.defer("track_ids").order_by("-pk").first()
+    limits = {"default_files": DEFAULT_FILES, "default_minutes": DEFAULT_MINUTES, "max_files": MAX_FILES, "max_minutes": MAX_MINUTES}
+    if census is None:
+        return {"census": None, "limits": limits}
+    done = sum(census.counts.get(code, 0) for code in OUTCOMES)
+    answered = done - sum(census.counts.get(code, 0) for code in ("unanswered", "missing", "gone"))
+    scope = dict(census.scope)
+    if scope.get("category"):
+        from library.models import Category
+        scope["category"] = Category.objects.filter(pk=scope["category"]).values_list("code", flat=True).first() or "deleted Category"
+    if scope.get("condition"):
+        scope["condition"] = integrity_evidence.CONDITIONS[scope["condition"]][1]
+    if scope.get("standing"):
+        scope["standing"] = integrity_evidence.STANDINGS[scope["standing"]]
+    return {"limits": limits, "census": {
+        "id": census.pk, "state": census.state, "label": census.get_state_display(), "by": census.requested_by_name,
+        "created_at": census.created_at.isoformat(), "updated_at": census.updated_at.isoformat(),
+        "finished_at": census.finished_at.isoformat() if census.finished_at else None, "scope": scope,
+        "total": census.total, "position": census.position, "answered": answered, "reused": census.counts.get("reused", 0),
+        "outcomes": [{"code": code, "label": label, "count": census.counts.get(code, 0)} for code, label in OUTCOMES.items()
+                     if census.counts.get(code)],
+        "unanswered": census.unanswered, "max_files": census.max_files, "max_minutes": census.max_minutes,
+        "files_used": census.files_used, "minutes_used": round(census.seconds_used / 60, 1),
+        "held": analyzer_admission.held()}}
+
+
+# ------------------------------------------------------------------ the analyzer's part
+
+def pending() -> bool:
+    return IntegrityCensus.objects.filter(state=S.RUNNING).exists()
+
+
+def run_next() -> bool:
+    """Go on with the census: pass over Tracks whose answer is still good, and read at most one file. False if there is
+    nothing to do. Only for the holder of the analysis worker's lock."""
+    census = IntegrityCensus.objects.defer("track_ids").filter(state=S.RUNNING).first()
+    if census is None:
+        return False
+    if census.position >= census.total:
+        _save(census, state=S.DONE, slot=None, finished_at=timezone.now())
+        return True
+    if census.files_used >= census.max_files or census.seconds_used >= census.max_minutes * 60:
+        _save(census, state=S.PAUSED)
+        return False
+    here = census.position
+    ids = IntegrityCensus.objects.filter(pk=census.pk).values_list(f"track_ids__{here}_{here + STEP}", flat=True).first() or []
+    counts, passed = dict(census.counts), 0
+    for pk in ids:
+        outcome, track, witness = _known(pk)
+        if outcome is None:
+            break
+        _count(counts, outcome, reused=track is not None and outcome != "missing")
+        passed += 1
+    else:
+        track = None
+    if passed:
+        _save(census, position=here + passed, counts=counts, attempts=0)
+    if track is None or passed == len(ids):
+        if here + passed >= census.total:
+            _save(census, state=S.DONE, slot=None, finished_at=timezone.now())
+        return True
+    if passed:
+        census.attempts = 0
+    if census.attempts >= MAX_ATTEMPTS:
+        _count(counts, "unanswered")
+        _save(census, position=here + passed + 1, counts=counts, attempts=0,
+              unanswered=_noted(census, track.pk, "the analyzer stopped each time it read this file"))
+        return True
+    _save(census, attempts=census.attempts + 1)
+    began, clock = timezone.now(), time.monotonic()
+    report = _quietly(track.filepath)
+    reason = ""
+    if report.status != media_integrity.INSPECTED:
+        outcome, reason = "unanswered", integrity_checks._kept(report)["reason"] or report.status.replace("_", " ")
+    else:
+        integrity_checks.record(track.pk, report, began)     # an operator's own request, or a later answer, stays
+        outcome = _outcome(report.completeness, bool(report.terminal_frame and report.terminal_frame["isolated"]))
+    _count(counts, outcome)
+    _rest(time.monotonic() - clock)
+    _save(census, position=here + passed + 1, counts=counts, attempts=0, files_used=F("files_used") + 1,
+          seconds_used=F("seconds_used") + time.monotonic() - clock,
+          **({"unanswered": _noted(census, track.pk, reason)} if reason else {}))
+    return True
+
+
+def _save(census, **values) -> None:
+    """``state`` and ``slot`` only while it still runs: an operator may have paused or cancelled it meanwhile."""
+    rows = IntegrityCensus.objects.filter(pk=census.pk)
+    if "state" in values:
+        rows = rows.filter(state=S.RUNNING)
+    rows.update(updated_at=timezone.now(), **values)
+
+
+def _count(counts, outcome, *, reused=False) -> None:
+    counts[outcome] = counts.get(outcome, 0) + 1
+    if reused:
+        counts["reused"] = counts.get("reused", 0) + 1
+
+
+def _noted(census, track_id, reason) -> list:
+    return [*census.unanswered, {"track": track_id, "reason": reason[:200]}][:UNANSWERED_KEPT]
+
+
+def _outcome(completeness, only_last_frame) -> str:
+    return "last_frame" if completeness == media_integrity.INCOMPLETE and only_last_frame else completeness
+
+
+def _known(pk) -> tuple:
+    """``(outcome, Track, status of its file)``; no outcome if the file must be read."""
+    track = Track.objects.select_related("integrity_check").only("filepath", "integrity_check").filter(pk=pk).first()
+    if track is None:
+        return "gone", None, None
+    witness = audio_identity.stat_source(track.filepath)
+    if witness is None:
+        return "missing", track, None
+    check = getattr(track, "integrity_check", None)
+    if check is None or check.state != TrackIntegrityCheck.State.DONE:
+        return None, track, witness
+    kept = check.report
+    if kept.get("status") == media_integrity.INSPECTED and kept.get("inspector") == media_integrity.INSPECTOR \
+            and kept.get("decoder") == audio_identity.decoder_version() and audio_identity.same_witness(check.source, witness):
+        return _outcome(kept["completeness"], kept.get("only_last_frame")), track, witness
+    return None, track, witness
+
+
+def _quietly(path):
+    """``inspect`` at the lowest CPU and disk priority. Both belong to the thread and to the decoders it starts, so the
+    analyzer itself keeps its own."""
+    answer = []
+
+    def work():
+        thread = threading.get_native_id()
+        try:
+            os.setpriority(os.PRIO_PROCESS, thread, 19)
+            subprocess.run([IONICE, "-c3", "-p", str(thread)], stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError) as exc:
+            log.warning("integrity census: the priority could not be lowered (%s)", exc)
+        answer.append(media_integrity.inspect(path, timeout=TIMEOUT_SECONDS))
+    thread = threading.Thread(target=work, name="integrity-census")
+    thread.start()
+    thread.join()
+    return answer[0] if answer else media_integrity.Report(str(path), reason="the inspection itself failed")
+
+
+def _rest(seconds) -> None:
+    """Leave the disk alone for a while, unless something else waits for the analyzer."""
+    until = time.monotonic() + min(seconds, REST_SECONDS)
+    while (left := until - time.monotonic()) > 0:
+        if analyzer_admission.held() or _wanted():
+            return
+        time.sleep(min(left, 1.0))
+
+
+def _wanted() -> bool:
+    return (analysis_jobs.WAKE_PATH.exists() or TrackAnalysisJob.objects.filter(state="pending").exists()
+            or TrackIntegrityCheck.objects.filter(state="pending").exists() or TrackPlaybackCheck.objects.filter(state="pending").exists()
+            or not pending())
