@@ -224,7 +224,7 @@ def flac_mismatches() -> tuple[list, object]:
 # ------------------------------------------------------------------ the database's part
 
 _CHECK = ("track_id", "state", "source", "report__status", "report__completeness", "report__only_last_frame", "report__audio",
-          "report__kind", "track__filepath", "track__duration_seconds", "track__sample_rate", "track__format")
+          "report__kind", "report__standing", "track__filepath", "track__duration_seconds", "track__sample_rate", "track__format")
 
 
 def differences(audio, kind, *, duration, rate, format) -> list:
@@ -240,14 +240,17 @@ def differences(audio, kind, *, duration, rate, format) -> list:
     return out
 
 
-def _judge(source, path, state, seen, status, completeness, last_frame, audio, kind, duration, rate, format) -> tuple:
+def _judge(source, path, state, seen, status, completeness, last_frame, audio, kind, standing, duration, rate, format) -> tuple:
     """The codes of one integrity check, for the file with this status (dev, ino, size, mtime, ctime)."""
-    if state != TrackIntegrityCheck.State.DONE:
-        return ("check_unknown",)
     now = source and dict(zip(audio_identity.WITNESS_FIELDS, (path, *source)))
+    # What was found before and no check has answered since.
+    before = tuple({"refused": "decode_failed"}.get(code, code) for code, entry in (standing or {}).items()
+                   if audio_identity.same_content_witness(entry["source"], now))
+    if state != TrackIntegrityCheck.State.DONE:
+        return ("check_unknown", *before)
     same = audio_identity.same_witness(seen, now)
     if status != media_integrity.INSPECTED:
-        return ("check_unknown",)
+        return ("check_unknown", *before)
     if not same and not audio_identity.same_content_witness(seen, now):
         return ("check_outdated",)
     codes = ("check_current",) if same else ("check_outdated",)     # a renamed file keeps what is wrong with it
@@ -279,11 +282,11 @@ def _all(data) -> dict:
     waveform = {row[0]: row[2] for row in data["rows"]}
     for pk, *check in TrackIntegrityCheck.objects.values_list(*_CHECK).iterator(chunk_size=2000):
         if pk in waveform:
-            state, seen, status, completeness, last, audio, kind, path, *track = check
+            state, seen, status, completeness, last, audio, kind, standing, path, *track = check
             codes[pk] = tuple(dict.fromkeys(waveform[pk] + _judge(sources[pk], path, state, seen, status, completeness, last,
-                                                                  audio, kind, *track)))
+                                                                  audio, kind, standing, *track)))
     for pk, *job in TrackAnalysisJob.objects.filter(state="failed").values_list("track_id", "state", "error_code", "source"):
-        if _refused(*job, sources.get(pk)):
+        if _refused(*job, sources.get(pk)) and "decode_failed" not in codes[pk]:
             codes[pk] += ("decode_failed",)
     return codes
 
@@ -359,7 +362,7 @@ def _row(track, listed) -> dict:
         report = check.report
         args = (report.get("audio"), report.get("kind"))
         codes += _judge(source, track.filepath, check.state, check.source, report.get("status"), report.get("completeness"),
-                        report.get("only_last_frame"), *args, track.duration_seconds, track.sample_rate, track.format)
+                        report.get("only_last_frame"), *args, report.get("standing"), track.duration_seconds, track.sample_rate, track.format)
         if check.state == TrackIntegrityCheck.State.DONE:
             checked = check.finished_at.isoformat()
             problem, answers, found = integrity_checks.describe(report)

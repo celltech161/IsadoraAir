@@ -233,9 +233,12 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
     if not analyzed:
         if prepared is not None:
             raise CommandError(f"the validated analysis could not be applied: {analyzed.waveform_error or analyzed.reason}")
+        from library.services.media_review import REFUSED_CODES
+        refused = getattr(analyzed, "code", "") in REFUSED_CODES      # otherwise it says nothing about the file
         raise AnalysisFailed(
             f"Track row synced (id={track.id}) but analysis failed -- "
-            f"check the file is readable by ffmpeg: {filepath}", track.pk, witness
+            f"check the file is readable by ffmpeg: {filepath}", track.pk, getattr(analyzed, "source", None) or witness,
+            problem=(analyzed.reason or "the analysis failed") if refused else "",
         )
 
     return track, created
@@ -244,9 +247,9 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
 class AnalysisFailed(CommandError):
     """The Track is registered with a file that could not be analyzed."""
 
-    def __init__(self, message, track_id, source):
+    def __init__(self, message, track_id, source, problem=""):
         super().__init__(message)
-        self.track_id, self.source = track_id, source
+        self.track_id, self.source, self.problem = track_id, source, problem
 
 
 class _PathBusy(Exception):
@@ -339,7 +342,7 @@ class Command(BaseCommand):
         except AnalysisFailed as exc:
             # The file is in place already and there is no job that says so: Media review lists what the check finds.
             from library.services import integrity_checks
-            integrity_checks.request_after_refusal(exc.track_id, exc.source)
+            integrity_checks.request_after_refusal(exc.track_id, exc.source, problem=exc.problem)
             raise
         self.stdout.write(
             f"{'Created' if created else 'Updated'} track {track.id} "

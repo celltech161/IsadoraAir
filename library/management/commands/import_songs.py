@@ -32,6 +32,9 @@ def _content_witness(info):
 
 
 NOT_DECODABLE = "not decodable audio"
+NOT_DECODED = "not decoded now"
+#: How audio_identity begins a reason that says nothing about the file: a program is missing or took too long.
+_NOT_THE_FILE = ("ffprobe unavailable", "ffmpeg unavailable", "ffprobe timed out", "decoding took longer", "the time allowed")
 
 
 def read_decodable(path):
@@ -51,7 +54,7 @@ def read_decodable(path):
             return None, None, "not a regular file"
         identity, problem = audio_identity.compute_fd_or_none(fd)
         if identity is None:
-            return None, None, f"{NOT_DECODABLE} ({problem})"
+            return None, None, f"{NOT_DECODED if problem.startswith(_NOT_THE_FILE) else NOT_DECODABLE} ({problem})"
         tags, info = parse_tags(path)
         after = os.fstat(fd)
         try:
@@ -379,10 +382,10 @@ class Command(BaseCommand):
                 f"  [WARN] Skipping {filepath}: {problem}"
                 + ("; the existing Track is left unchanged" if existing else "")
             )
-            if existing and not dry_run and problem.startswith(NOT_DECODABLE):
+            if existing and not dry_run and problem.startswith((NOT_DECODABLE, NOT_DECODED)):
                 # The file behind the Track is not the one it was made from, and nobody else would notice.
                 from library.services import integrity_checks
-                integrity_checks.request_after_refusal(existing, read)
+                integrity_checks.request_after_refusal(existing, read, problem=problem if problem.startswith(NOT_DECODABLE) else "")
                 self.stderr.write(f"         Track {existing}: the result of an integrity check will be in Library "
                                   f"Reconciliation, Media review")
             if self.history and not existing:

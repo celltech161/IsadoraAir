@@ -6,6 +6,7 @@ analysis neither waits for it nor uses its answer. A healthy Track is never chec
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 
 from django.db import transaction
 from django.db.models import Exists, OuterRef
@@ -53,11 +54,45 @@ _FINDINGS = {
 
 # ------------------------------------------------------------------ asking
 
-def _unanswered(old, new) -> dict:
-    """``new``, still carrying why an import's check was asked for (``request_for_import``) until a check answers it."""
-    if "screen" in (old or {}) and new.get("status") != integrity.INSPECTED:
-        return {**new, "screen": old["screen"]}
-    return new
+def adverse_code(report) -> str:
+    """The finding of Media review an answer stands for, or "" if it found nothing wrong."""
+    if report.get("status") != integrity.INSPECTED:
+        return ""
+    if report.get("completeness") == integrity.INCOMPLETE:
+        return "last_frame" if report.get("only_last_frame") else "damaged"
+    return "unproven" if report.get("completeness") == integrity.UNPROVEN else ""
+
+
+def standing(report) -> dict:
+    """What was found before and no check has answered since: code (as in Media review) -> ``source``, ``at``, ``detail``."""
+    return (report or {}).get("standing") or {}
+
+
+def _carried(row, new) -> dict:
+    """``new``, still carrying what a check has yet to answer: why an import asked for one (``request_for_import``), a
+    command's failed decode (``request_after_refusal``) and the adverse answer ``new`` takes the place of. A check that
+    fails says nothing about the file, so it settles nothing."""
+    if new.get("status") == integrity.INSPECTED:
+        return new
+    old, kept = row.report or {}, dict(standing(row.report))
+    code = adverse_code(old)
+    if code:
+        kept[code] = {"source": row.source, "at": row.finished_at.isoformat(), "detail": ""}
+    kept.update(standing(new))
+    return {**({"screen": old["screen"]} if "screen" in old else {}), **new, **({"standing": kept} if kept else {})}
+
+
+def _settles(source, report, began, row) -> bool:
+    """Whether an answer about ``source``, from a look that ``began`` then, also answers a decode a command saw fail. One
+    that failed after ``began`` may have been of a newer file; only the same adverse answer about the same file covers it."""
+    refused = standing(row.report).get("refused")
+    return (refused is None or datetime.fromisoformat(refused["at"]) <= began
+            or audio_identity.same_witness(source, refused["source"]) and _explains(report))
+
+
+def _explains(report) -> bool:
+    """Whether an answer agrees that the file does not decode as it should."""
+    return report.get("status") == integrity.INSPECTED and (not report.get("strict") or bool(adverse_code(report)))
 
 
 def _ask(track_id, *, priority, automatic, user=None, report=None) -> None:
@@ -70,14 +105,18 @@ def _ask(track_id, *, priority, automatic, user=None, report=None) -> None:
             return
         # Locked, so that no answer can be stored between looking at the row and changing it (``record``).
         row = TrackIntegrityCheck.objects.select_for_update(of=("self",)).filter(track_id=track_id).first()
-        if row is None or row.state == S.RUNNING:        # one that runs is the answer
+        if row is None:
             return
         rows = TrackIntegrityCheck.objects.filter(pk=row.pk)
-        if row.state == S.DONE or row.automatic and not automatic:
+        kept = _carried(row, values["report"])
+        if row.state == S.RUNNING:                       # one that runs is the answer, if it can be (``_settles``)
+            if standing(report):
+                rows.update(report=kept)
+        elif row.state == S.DONE or row.automatic and not automatic:
             # an operator's request is never left an automatic one
-            rows.update(**{**values, "report": _unanswered(row.report, values["report"])})
-        elif row.priority > priority:                    # one that waits only moves up
-            rows.update(priority=priority)
+            rows.update(**{**values, "report": kept})
+        else:                                            # one that waits only moves up
+            rows.update(priority=min(row.priority, priority), report=kept)
 
 
 def request_by_operator(track, user) -> None:
@@ -97,16 +136,23 @@ def request_after_failure(job) -> None:
     _ask(job.track_id, automatic=True, priority=OPERATOR if job.origin == job.Origin.OPERATOR else AUTOMATIC)
 
 
-def request_after_refusal(track_id, source) -> bool:
-    """A command found that the file of an existing Track does not decode, and has nothing to show it with: the Track keeps
-    its state, and its file is looked at once, so that Media review lists it with what can be done. An answer about the same
-    file is not asked for again."""
+def request_after_refusal(track_id, source, *, problem="") -> bool:
+    """A command could not analyze the file of an existing Track and has nothing to show it with: the Track keeps its state,
+    and its file is looked at once. ``problem``: why its audio did not decode, if that was the reason; Media review lists
+    the Track for it from now on, until a check that could be made answers it.
+
+    Not asked again if there is an answer about exactly this file which agrees. One that found nothing wrong does not
+    hide a failure seen after it."""
     from library.services import analysis_jobs
-    done = TrackIntegrityCheck.objects.filter(track_id=track_id, state=S.DONE).first()
-    if source is None or done and done.report.get("status") == integrity.INSPECTED and _same(done.source, source):
+    if source is None:
         return False
     with transaction.atomic():
-        _ask(track_id, priority=AUTOMATIC, automatic=True)
+        done = TrackIntegrityCheck.objects.select_for_update(of=("self",)).filter(track_id=track_id, state=S.DONE).first()
+        if done and done.report.get("status") == integrity.INSPECTED and audio_identity.same_witness(done.source, source) \
+                and (not problem or _explains(done.report)):
+            return False
+        refused = {"source": source, "at": timezone.now().isoformat(), "detail": analysis_jobs.operator_text(problem)}
+        _ask(track_id, priority=AUTOMATIC, automatic=True, report={"standing": {"refused": refused}} if problem else None)
         analysis_jobs.wake()
     return True
 
@@ -134,7 +180,8 @@ def record(track_id, report, began) -> bool:
             return True
         row = TrackIntegrityCheck.objects.select_for_update(of=("self",)).filter(track_id=track_id).first()
         if row is None or row.state == S.RUNNING or row.state == S.PENDING and not row.automatic \
-                or row.state == S.DONE and row.finished_at and row.finished_at > began:
+                or row.state == S.DONE and row.finished_at and row.finished_at > began \
+                or not _settles(report.witness, values["report"], began, row):
             return False
         TrackIntegrityCheck.objects.filter(pk=row.pk).update(**values)
         return True
@@ -167,7 +214,7 @@ def recover() -> None:
     stopped.filter(attempts__lt=MAX_ATTEMPTS).update(state=S.PENDING, attempt_token=None)
     for row in stopped:
         TrackIntegrityCheck.objects.filter(pk=row.pk).update(
-            state=S.DONE, attempt_token=None, finished_at=timezone.now(), report=_unanswered(row.report, {
+            state=S.DONE, attempt_token=None, finished_at=timezone.now(), report=_carried(row, {
                 "status": integrity.OPERATIONAL_FAILURE, "reason": "the analyzer stopped each time it checked this file"}))
 
 
@@ -192,9 +239,15 @@ def run_next(next_analysis=None) -> bool:
         check.attempts += 1
         check.save(update_fields=["state", "attempt_token", "started_at", "attempts"])
     report = integrity.inspect(path, timeout=TIMEOUT_SECONDS)
-    TrackIntegrityCheck.objects.filter(pk=check.pk, state=S.RUNNING, attempt_token=check.attempt_token).update(
-        state=S.DONE, attempt_token=None, finished_at=timezone.now(), source=report.witness,
-        report=_unanswered(check.report, _kept(report)))
+    kept = _kept(report)
+    with transaction.atomic():                           # read again: a command may have added what it saw meanwhile
+        row = TrackIntegrityCheck.objects.select_for_update(of=("self",)).filter(
+            pk=check.pk, state=S.RUNNING, attempt_token=check.attempt_token).first()
+        if row is not None and not _settles(report.witness, kept, check.started_at, row):
+            TrackIntegrityCheck.objects.filter(pk=row.pk).update(state=S.PENDING, attempt_token=None, attempts=0)
+        elif row is not None:
+            TrackIntegrityCheck.objects.filter(pk=row.pk).update(
+                state=S.DONE, attempt_token=None, finished_at=timezone.now(), source=report.witness, report=_carried(row, kept))
     return True
 
 
@@ -240,7 +293,8 @@ def describe(report) -> tuple[str, list, list]:
     if report.get("status") != integrity.INSPECTED:
         why = {integrity.SOURCE_CHANGED: "the file changed during the check",
                integrity.TIME_LIMIT: "the check took too long"}.get(report.get("status"), report.get("reason") or "unknown")
-        return f"The file could not be checked: {why}.", [], []
+        before = " What was found in it before still counts." if standing(report) else ""
+        return f"The file could not be checked: {why}.{before}", [], []
     strict = ("Passed: the whole file decodes without errors.", "ok") if report["strict"] else (
         "Refused: the file as it is does not decode without errors.", "warn")
     answers = [{"label": label, "text": text, "tone": tone} for label, (text, tone) in (

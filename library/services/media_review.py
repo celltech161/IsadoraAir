@@ -15,11 +15,11 @@ import json
 import logging
 import os
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from django.db import transaction
-from django.db.models import BigIntegerField, BooleanField, ExpressionWrapper, F, OuterRef, Q, Subquery
-from django.db.models.fields.json import KeyTextTransform
+from django.db.models import BigIntegerField, BooleanField, DateTimeField, ExpressionWrapper, F, OuterRef, Q, Subquery
+from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Cast, Coalesce
 from django.utils import timezone
 
@@ -45,6 +45,8 @@ JUST_VERIFIED = timedelta(seconds=20)
 
 #: Analysis failures that say something about the file; any other only says that no analysis was possible.
 REFUSED_CODES = ("undecodable", "unreadable", "no_audio", "inconsistent_length")
+#: Findings that stay until a check answers them (``integrity_checks.standing``).
+STANDING = ("refused", "damaged", "last_frame", "unproven")
 INCIDENTS = (MediaPlaybackIncident.CLASS_CONFIRMED_MEDIA_FAILURE, MediaPlaybackIncident.CLASS_GSTREAMER_COMPATIBILITY)
 
 #: code -> (label, text, tone, adverse)
@@ -91,6 +93,15 @@ def _checks(**report):
     return _with_source(TrackIntegrityCheck.objects.filter(state="done", report__status=media_integrity.INSPECTED, **report))
 
 
+def _standing(code):
+    """Tracks with a finding that no integrity check has answered yet (``integrity_checks.standing``)."""
+    entry = KeyTransform(code, KeyTransform("standing", "report"))
+    rows = TrackIntegrityCheck.objects.filter(**{"report__standing__has_key": code}).annotate(
+        standing_at=Cast(KeyTextTransform("at", entry), DateTimeField()))
+    source = KeyTransform("source", entry)
+    return _present(rows, "standing_at", _number("size", source), _number("mtime_ns", source))
+
+
 def _sources() -> dict:
     """code -> the Tracks it applies to, from the database alone. A FLAC mismatch is known only to the waveform file: listed
     are those of the last reconciliation scan that were not analyzed since. A missing file is seen when a page is shown."""
@@ -110,6 +121,8 @@ def _sources() -> dict:
         "unchecked": jobs.exclude(error_code__in=(*REFUSED_CODES, "missing_file")),
     }
     sources = {code: Q(pk__in=rows.order_by().values("track_id")) for code, rows in sets.items()}
+    for code in STANDING:
+        sources[code] |= Q(pk__in=_standing(code).order_by().values("track_id"))
     mismatches, scanned = integrity_evidence.flac_mismatches()
     sources["flac_mismatch"] = Q(pk__in=mismatches) & ~Q(pk__in=TrackAnalysisJob.objects.filter(
         track_id__in=mismatches, state="completed", finished_at__gt=scanned).values("track_id")) if mismatches else Q(pk__in=())
@@ -153,6 +166,11 @@ def findings(track, witness, *, flac=True, incidents=None, waveform=None) -> lis
             source = check.source or {}
             found.append(_entry(code, at=check.finished_at, outdated=old, superseded=superseded(
                 check.finished_at, source.get("size"), source.get("mtime_ns"))))
+    for code, entry in integrity_checks.standing(check.report if check is not None else None).items():
+        if code not in {f["code"] for f in found}:
+            source, at = entry["source"] or {}, datetime.fromisoformat(entry["at"])
+            found.append(_entry(code, detail=entry["detail"], at=at, outdated=not _same(source, witness),
+                                superseded=superseded(at, source.get("size"), source.get("mtime_ns"))))
     played = getattr(track, "playback_check", None)
     if played is not None and played.state == "done" and played.outcome == "refused":
         source = played.source or {}
