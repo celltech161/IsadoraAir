@@ -128,7 +128,7 @@ class ImportSongsCategoryOverrideTests(TestCase):
         self.assertEqual(Track.objects.filter(filepath=str(path)).count(), 1)
         self.assertEqual(refreshed.category_id, self.local_news.id)
         self.assertEqual(refreshed.title, "Fresh Bulletin")
-        self.assertEqual(refreshed.duration_seconds, 179.8)
+        self.assertAlmostEqual(refreshed.duration_seconds, 0.1, delta=0.02)      # of the decoded audio, whatever the tags say
         self.assertEqual(refreshed.sample_rate, 48000)
         self.assertEqual(refreshed.channels, 1)
         self.assertEqual(refreshed.bit_depth, 24)
@@ -139,6 +139,7 @@ class ImportSongsCategoryOverrideTests(TestCase):
             str(self.root), "--category", "LocalNews",
             parsed=self._parsed(title="Old Bulletin", duration=302.3),
         )
+        before = Track.objects.get(filepath=str(existing_path)).duration_seconds
         pending_path = self._write_file("another.mp3")
         category_count = Category.objects.count()
 
@@ -159,7 +160,7 @@ class ImportSongsCategoryOverrideTests(TestCase):
         self.assertFalse(Track.objects.filter(filepath=str(pending_path)).exists())
         existing = Track.objects.get(filepath=str(existing_path))
         self.assertEqual(existing.title, "Old Bulletin")
-        self.assertEqual(existing.duration_seconds, 302.3)
+        self.assertEqual(existing.duration_seconds, before)
         self.assertEqual(existing.category_id, self.local_news.id)
 
     def test_dry_run_with_override_does_not_write(self):

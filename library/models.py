@@ -181,7 +181,7 @@ class CategoryKind(models.Model):
         return self.name
 
 
-#: Values of Category.analysis_backend; library.services.analysis_backend resolves them.
+#: Values of Category.analysis_backend. Retired in r0197 (library.services.analysis_backend).
 ANALYSIS_BACKEND_CHOICES = [("legacy", "Legacy"), ("d4p", "D4-P")]
 #: Automatic Cue Out (library.services.cue_out).
 CUE_OUT_MODE_CHOICES = [("off", "Off"), ("digital", "Digital silence only"), ("threshold", "Below threshold")]
@@ -254,12 +254,7 @@ class Category(models.Model):
         max_length=8, null=True, blank=True, default=None,
         choices=ANALYSIS_BACKEND_CHOICES,
         verbose_name="Analysis backend",
-        help_text="Override: the audio analysis used for tracks in this category -- guarded "
-                   "publication, library synchronization, periodic analysis and Re-analyze. "
-                   "Blank = the station's Track analysis backend in Analysis Configuration. "
-                   "Changing it re-analyzes nothing by itself; it applies to the "
-                   "next analysis of each track. Weather categories are set to D4-P by their "
-                   "first native Weather publication.",
+        help_text="Not used since r0197: every category is analyzed with D4-P. Kept for services that an update does not restart.",
     )
     rbds_pty_override = models.PositiveSmallIntegerField(
         null=True, blank=True, default=None,
@@ -1337,15 +1332,13 @@ class AnalysisConfig(models.Model):
         verbose_name="Right channel color",
         help_text="Waveform color for the right channel (drawn below the zero line).",
     )
-    #: library.services.analysis_backend and library.services.playout_end resolve these two. "follow": the station's .env.
+    #: library.services.playout_end resolves the second of these two. "follow": the station's .env.
     track_analysis_backend = models.CharField(
         max_length=10, default="follow",
         choices=[("follow", "Follow legacy configuration (the station's .env file)"), ("d4p", "D4-P"),
                  ("legacy", "Legacy")],
         verbose_name="Track analysis backend",
-        help_text="How audio is analyzed in every category without an analysis backend of its own. Applies to analyses "
-                   "that start after saving. Finished analyses are kept; only Tracks whose last analysis failed or "
-                   "found no Next Start are tried again.",
+        help_text="Not used since r0197: all audio is analyzed with D4-P. Kept for services that an update does not restart.",
     )
     cue_out_playout = models.CharField(
         max_length=10, default="follow",

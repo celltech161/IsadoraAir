@@ -1,8 +1,11 @@
 # 2.29 Tier 1: analysis settings in Django Admin
 
+> Since r0197 there is only D4-P, and the analysis backend is no setting any more ([ANALYSIS_JOBS.md](../ANALYSIS_JOBS.md#one-analysis)). What follows is
+> how it was introduced in r0180; the part about Cue Out playout still holds.
+
 Two proven features move from `.env` switches to **Django Admin > Analysis Configuration**. Their algorithms and playout
 semantics are unchanged. Behavior is described in [CUE_OUT.md](../CUE_OUT.md#playout) and
-[ANALYSIS_JOBS.md](../ANALYSIS_JOBS.md#which-backend).
+[ANALYSIS_JOBS.md](../ANALYSIS_JOBS.md#one-analysis).
 
 | Setting | Order of authority | Read |
 |---|---|---|

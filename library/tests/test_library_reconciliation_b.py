@@ -312,12 +312,11 @@ class ReviewPageTests(_Recon):
 
 
 def _analyze(test, track):
-    """The station's own analysis of the Track's real file: a version-2 cache with its decoded identity."""
+    """The station's own analysis of the Track's real file: a waveform with its decoded identity."""
     from library.management.commands import analyze_tracks
     track = Track.objects.get(pk=track.pk)
     row = (track.pk, track.filepath, track.filename, track.duration_seconds, track.title, "A", track.related_artists)
-    with mock.patch.object(analyze_tracks, "emit_event"):
-        outcome = analyze_tracks.analyze_one_track(row, (4410, 0.05, 1000, -26.0, -45.0, 0.1), test.waves, force=True)
+    outcome = analyze_tracks.analyze_one_track(row, (4410, 0.05, 1000, -26.0, -45.0, 0.1), test.waves, force=True)
     test.assertTrue(outcome, getattr(outcome, "reason", ""))
     return Track.objects.get(pk=track.pk)
 

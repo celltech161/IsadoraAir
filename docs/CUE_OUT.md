@@ -37,8 +37,8 @@ for a file with several audio streams. Mono is measured at its own level (ffmpeg
 "Mono" in ANALYSIS_WINDOWS.md).
 
 It is measured on the full-rate decoded audio that D4-P already produces for the audio identity: no further decode. The
-4410 Hz waveform stream cannot answer the question; it does not contain anything above about 2 kHz. Legacy analysis measures
-nothing and never sets a Cue Out.
+4410 Hz waveform stream cannot answer the question; it does not contain anything above about 2 kHz. Waveforms from
+before D4-P do not have it, and get no Cue Out until they are analyzed again.
 
 ## Marker rules
 

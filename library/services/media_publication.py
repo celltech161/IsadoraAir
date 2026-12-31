@@ -4,7 +4,7 @@ A recurring show keeps one path and one Track for life, so delivering an episode
 approved logs already reference.  This module makes that replacement *prepare, then commit*:
 
 1. **Prepare** (long, touches nothing live).  Every file is copied to a private staging folder on the Library
-   filesystem and strictly decoded there with the configured analysis backend.  The staged inode is the one
+   filesystem and strictly decoded and analyzed there.  The staged inode is the one
    that is later renamed, so the validated bytes are the published bytes.  All segments of an episode are
    prepared before the first is published: one refusal publishes none of them.
 2. **Commit** (short).  Under an exclusive publication lock and one database transaction: keep a hard link of
@@ -384,49 +384,33 @@ def _track_at(path):
     return Track.objects.filter(filepath=str(path)).values_list("pk", flat=True).first()
 
 
-def _decode(staged: Path, dest: Path, parameters, backend, admission=None) -> Prepared:
+def _decode(staged: Path, dest: Path, parameters, admission=None) -> Prepared:
     """The strict decode.  Any sample rate, bit depth or codec the decoder supports is accepted unchanged;
-    audio that does not decode completely and without error is refused, on both backends."""
-    from library.management.commands import analyze_tracks
+    audio that does not decode completely and without error is refused."""
     from library.services import stereo_analysis, waveform_cache
 
     rate, window, points = parameters
     tail = native_flac = None
     started_ns, witness = time.time_ns(), audio_identity.stat_source(staged)
-    if backend == "d4p":
-        try:
-            result = stereo_analysis.analyze(staged, witness, rate, window, points)
-        except stereo_analysis.AnalysisFailed as exc:
-            if admission is not None and not admission.product:
-                return admission.after_refusal(exc, staged, dest, parameters, backend, witness, started_ns)
-            raise PublicationFailed("validation", f"the audio did not decode cleanly: {exc}") from exc
-        times, levels, left, right = result.times, result.envelope_db, result.samples_left, result.samples_right
-        identity, window = result.identity, getattr(result, "window_seconds", window)      # absent before r0174
-        tail, native_flac = getattr(result, "tail", None), getattr(result, "native_flac", None)    # absent in an older one
-    elif backend == "legacy":
-        try:
-            identity = audio_identity.compute(staged)
-        except audio_identity.IdentityUnavailable as exc:
-            if admission is not None and not admission.product and exc.code in stereo_analysis.CONTENT_CODES:
-                return admission.after_refusal(exc, staged, dest, parameters, backend, witness, started_ns)
-            raise PublicationFailed("validation", f"the audio did not decode cleanly: {exc}") from exc
-        times, levels = analyze_tracks.compute_envelope(
-            analyze_tracks.decode_audio_to_pcm(staged, rate) or b"", rate, window)
-        left, right = analyze_tracks.compute_stereo_waveform(
-            analyze_tracks.decode_audio_to_pcm_stereo(staged, rate) or b"", rate, window, points)
-    else:
-        raise PublicationFailed("configuration", f"unsupported TRACK_ANALYSIS_BACKEND {backend!r}")
+    try:
+        result = stereo_analysis.analyze(staged, witness, rate, window, points)
+    except stereo_analysis.AnalysisFailed as exc:
+        if admission is not None and not admission.product:
+            return admission.after_refusal(exc, staged, dest, parameters, witness, started_ns)
+        raise PublicationFailed("validation", f"the audio did not decode cleanly: {exc}") from exc
+    times, levels, left, right = result.times, result.envelope_db, result.samples_left, result.samples_right
+    identity, window = result.identity, getattr(result, "window_seconds", window)      # absent before r0174
+    tail, native_flac = getattr(result, "tail", None), getattr(result, "native_flac", None)    # absent in an older one
     if not times or not left or not right or not waveform_cache.identity_consistent(identity, times[-1], window):
         raise PublicationFailed("validation", "the audio is too short or its decoded length is inconsistent")
     if not audio_identity.same_witness(witness, audio_identity.stat_source(staged)):
         raise PublicationFailed("validation", "the staged file changed while it was validated")
-    return Prepared(dest, staged, witness, started_ns, backend, parameters, times, levels, left, right, identity,
+    return Prepared(dest, staged, witness, started_ns, "d4p", parameters, times, levels, left, right, identity,
                     window_seconds=window, tail=tail, native_flac=native_flac)
 
 
 def _prepare(source, dest: Path, folder: Path, *, mtime_after_ns=None, swap=None, admission=None) -> Prepared:
     from library.models import AnalysisConfig
-    from library.services import analysis_backend
 
     prior, prior_track_id = audio_identity.stat_source(dest), _track_at(dest)
     if swap is None and private(source):
@@ -451,9 +435,7 @@ def _prepare(source, dest: Path, folder: Path, *, mtime_after_ns=None, swap=None
         _fsync_dir(folder)
         config = AnalysisConfig.load()
         prepared = _decode(staged, dest, getattr(swap, "parameters", None) or (
-                               config.analysis_sample_rate, config.analysis_window_seconds, config.waveform_points),
-                           getattr(swap, "backend", None)
-                           or analysis_backend.for_category_code(dest.relative_to(_root()).parts[0]), admission)
+                               config.analysis_sample_rate, config.analysis_window_seconds, config.waveform_points), admission)
     except PublicationFailed as exc:
         exc.path, exc.fingerprint = dest, fingerprint
         raise

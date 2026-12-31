@@ -372,17 +372,12 @@ class Command(BaseCommand):
             f"inserted: {inserted}, updated: {updated}, skipped: {skipped}"
         )
 
-    @staticmethod
-    def _folder_category(filepath, root):
-        parts = filepath.relative_to(root).parts
-        return Category.objects.filter(code=parts[0]).first() if len(parts) > 1 else None
-
     def _process_file(self, filepath, root, dry_run, category_override=None):
         """The analysis of one file is the analyzer's work, done here: one file at a time, so that neither an update nor the
         background analyzer waits for the whole run. Without its lock the file is only validated and registered, as strictly,
         and the background analyzer does the rest."""
         from library.services import analyzer_admission, media_import
-        if dry_run or not media_import.applies(filepath, category_override or self._folder_category(filepath, root)):
+        if dry_run or not media_import.applies(filepath):
             return self._import_file(filepath, root, dry_run, category_override, analyze=False)
         try:
             with analyzer_admission.admitted(patience=0 if self.refused else None):

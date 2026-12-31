@@ -176,16 +176,6 @@ class ConversionTests(_Conversions):
         self.nothing_happened(track, before)
 
 
-class LegacyConversionTests(_Conversions):
-    backend = "legacy"
-
-    def test_a_category_with_legacy_analysis(self):
-        self.wav()
-        self.run_command()
-        new = self.flac()
-        self.assertEqual((waveform_cache.validate(new).status, new.ready2air), (waveform_cache.TRUSTED, True))
-
-
 class KilledConversionTests(_Conversions):
     def test_every_boundary_leaves_the_original_or_a_whole_new_track(self):
         mp = media_publication

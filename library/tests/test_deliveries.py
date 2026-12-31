@@ -635,15 +635,12 @@ class FinishedFileTests(Station):
                 source = RecurringDelivery.objects.get(folder=token)
                 self.assertEqual((source.state, list(source.evidence["refused"])), (S.REFUSED, [str(self.dest)]))
 
-    def test_a_truncated_flac_on_both_backends(self):
+    def test_a_truncated_flac(self):
         dest = self.lib / "Show" / "weekly.flac"
-        for backend in ("d4p", "legacy"):
-            with self.subTest(backend), mock.patch("library.services.analysis_backend.for_category_code", return_value=backend):
-                self.quiet()
-                done, answer = self.command((self.stopped_flac(), dest))
-                self.assertEqual((done, answer["code"]), (False, "integrity"))
-                self.assertIn("Audio is missing", answer["reason"])
-                self.assertTrue(self.command((make(self.src / f"{backend}.flac", seconds=6), self.lib / "Show" / f"{backend}.flac"))[0])
+        done, answer = self.command((self.stopped_flac(), dest))
+        self.assertEqual((done, answer["code"]), (False, "integrity"))
+        self.assertIn("Audio is missing", answer["reason"])
+        self.assertTrue(self.command((make(self.src / "whole.flac", seconds=6), self.lib / "Show" / "whole.flac"))[0])
 
     def test_a_clean_product_is_not_decoded_again(self):
         run, decodes = subprocess.Popen, []

@@ -437,10 +437,7 @@ No deletion, renaming, Track recreation or bypass of the guarded publisher is re
 
 ### Weather media analysis (D4-P)
 
-`Category.analysis_backend` (nullable) overrides the global analysis backend for one category, through one resolver
-(`library/services/analysis_backend.py`) used by guarded preparation, Track synchronization and every reanalysis entry
-point. Weather categories (including WxAlert) are set to D4-P when blank; an operator's explicit choice is kept. D4-P is
-not activated globally and existing media is not reanalyzed.
+Weather media is analyzed with D4-P, like all other audio since r0197 ([ANALYSIS_JOBS.md](ANALYSIS_JOBS.md#one-analysis)).
 
 ### Alerts without local observations
 

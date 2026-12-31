@@ -21,7 +21,7 @@ OVERFLOW = "document.documentElement.scrollWidth - document.documentElement.clie
 
 
 @unittest.skipIf(sync_playwright is None, "Playwright is not installed")
-@override_settings(SECURE_SSL_REDIRECT=False, SESSION_COOKIE_SECURE=False, CSRF_COOKIE_SECURE=False, TRACK_ANALYSIS_BACKEND="d4p")
+@override_settings(SECURE_SSL_REDIRECT=False, SESSION_COOKIE_SECURE=False, CSRF_COOKIE_SECURE=False)
 class ReviewBrowser(StaticLiveServerTestCase):
     serialized_rollback = True
 

@@ -9,7 +9,7 @@ from unittest import mock
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.db import connection
-from django.test import Client, TestCase, TransactionTestCase, override_settings
+from django.test import Client, TestCase, TransactionTestCase
 
 from library.models import Album, Track, UploadItem, UploadSession
 from library.services import library_registration, library_reconciliation as reconciliation, media_publication, media_review
@@ -91,8 +91,7 @@ class RegistrationTests(_Registration, TestCase):
         bad.write_bytes(bad.read_bytes()[:-9000])
         self.scanned()
         self.register("ROCK/good.flac", "ROCK/bad.flac")
-        with override_settings(TRACK_ANALYSIS_BACKEND="d4p"):
-            call_command("analyze_tracks", stdout=StringIO())
+        call_command("analyze_tracks", stdout=StringIO())
         good = Track.objects.get(filepath=str(path))
         self.assertEqual((good.analysis_job.state, good.ready2air), ("completed", False))
         self.assertIsNotNone(good.next_start_seconds)

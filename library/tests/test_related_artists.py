@@ -6,7 +6,7 @@ fallback metadata, and the API/UI-facing behavior (PATCH
 canonicalization, read-only enforcement, library search, and the
 autofill endpoint processing the complete filtered queryset)."""
 import json
-import struct
+import subprocess
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -117,14 +117,13 @@ class NormalizationAndMergingTests(TestCase):
         )
         with tempfile.TemporaryDirectory() as tmp:
             audio_path = Path(tmp) / "track.mp3"
-            audio_path.write_bytes(b"not real audio, decode is mocked")
+            _clip(audio_path)
+            Track.objects.filter(pk=track.pk).update(filepath=str(audio_path))
             wave_dir = Path(tmp) / "waveforms"
             wave_dir.mkdir()
             row = (track.id, str(audio_path), audio_path.name, None, track.title, "Solo Artist", track.related_artists)
             cfg_values = (8000, 0.05, 200, -26.0, -40.0, 0.1)
-            with patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_fake_pcm()), \
-                 patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", return_value=b""):
-                ok = analyze_tracks.analyze_one_track(row, cfg_values, wave_dir, force=True)
+            ok = analyze_tracks.analyze_one_track(row, cfg_values, wave_dir, force=True)
         self.assertTrue(ok)
         track.refresh_from_db()
         # Manual value survives...
@@ -141,14 +140,13 @@ class NormalizationAndMergingTests(TestCase):
         )
         with tempfile.TemporaryDirectory() as tmp:
             audio_path = Path(tmp) / "track.mp3"
-            audio_path.write_bytes(b"not real audio, decode is mocked")
+            _clip(audio_path)
+            Track.objects.filter(pk=track.pk).update(filepath=str(audio_path))
             wave_dir = Path(tmp) / "waveforms"
             wave_dir.mkdir()
             row = (track.id, str(audio_path), audio_path.name, None, track.title, "Solo Artist", track.related_artists)
             cfg_values = (8000, 0.05, 200, -26.0, -40.0, 0.1)
-            with patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_fake_pcm()), \
-                 patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", return_value=b""):
-                ok = analyze_tracks.analyze_one_track(row, cfg_values, wave_dir, force=True)
+            ok = analyze_tracks.analyze_one_track(row, cfg_values, wave_dir, force=True)
         self.assertTrue(ok)
         track.refresh_from_db()
         self.assertIn("Manually Entered Name", track.related_artists)
@@ -167,14 +165,13 @@ class NormalizationAndMergingTests(TestCase):
         track = make_track(title="Song feat. Someone", artist_name="Solo Artist")
         with tempfile.TemporaryDirectory() as tmp:
             audio_path = Path(tmp) / "track.mp3"
-            audio_path.write_bytes(b"not real audio, decode is mocked")
+            _clip(audio_path)
+            Track.objects.filter(pk=track.pk).update(filepath=str(audio_path))
             wave_dir = Path(tmp) / "waveforms"
             wave_dir.mkdir()
             row = (track.id, str(audio_path), audio_path.name, None, track.title, "Solo Artist", track.related_artists)
             cfg_values = (8000, 0.05, 200, -26.0, -40.0, 0.1)
-            with patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_fake_pcm()), \
-                 patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", return_value=b""), \
-                 patch.object(
+            with patch.object(
                      analyze_tracks, "load_existing_artist_names_casefolded",
                      side_effect=AssertionError("must not reload -- caller already supplied the lookup"),
                  ):
@@ -185,9 +182,8 @@ class NormalizationAndMergingTests(TestCase):
         self.assertTrue(ok)
 
 
-def _fake_pcm(seconds=1, sample_rate=8000, amplitude=3000):
-    n = seconds * sample_rate
-    return struct.pack(f"<{n}h", *([amplitude] * n))
+def _clip(path):
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=440:duration=1", str(path)], check=True)
 
 
 # =====================================================================

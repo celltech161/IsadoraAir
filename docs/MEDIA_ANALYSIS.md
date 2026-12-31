@@ -11,8 +11,6 @@ file. Nothing here says that a recording is complete, that GStreamer can play it
 
 ## `import_songs`
 
-With D4-P analysis for the Category:
-
 | File | Full decodes before | Now |
 |---|---|---|
 | new, clean | 2 (command, then background analyzer) | **1**; the Track is complete when the command ends |
@@ -34,7 +32,7 @@ are still validated as strictly and registered, and the background analyzer does
 analyzes, even if a file or its waveform changes while it is looked at, and neither does `--dry-run`. If an existing Track's waveform is not that of its
 file any more, a refresh is requested behind all other work; it keeps the cue points.
 
-The earlier way is kept, one strict decode and then the background analyzer, where the Category uses legacy analysis, for WAV and
+The earlier way is kept, one strict decode and then the background analyzer, for WAV and
 AIFF (the analysis converts them) and while the lock is not to be had.
 
 **Requests of others.** The import answers what was asked automatically before it began. An operator's waiting request, with its confirmed

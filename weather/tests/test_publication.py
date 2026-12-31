@@ -31,7 +31,7 @@ class PublicationTestCase(TransactionTestCase):
         self.library_root.mkdir()
         self.data_dir.mkdir()
         overrides = override_settings(LIBRARY_ROOT=str(self.library_root), WEATHER_DATA_DIR=str(self.data_dir),
-                                      WAVEFORMS_DIR=str(self.root / "waveforms"), TRACK_ANALYSIS_BACKEND="legacy")
+                                      WAVEFORMS_DIR=str(self.root / "waveforms"))
         overrides.enable()
         self.addCleanup(overrides.disable)
         self.kind, _ = CategoryKind.objects.get_or_create(code="imaging", defaults={"name": "Imaging"})
@@ -50,12 +50,10 @@ class PublicationTestCase(TransactionTestCase):
 
 
 class D4PAdoptionTests(PublicationTestCase):
-    """Weather media is analyzed with D4-P even on a station whose process-wide setting is legacy."""
+    """Weather media is analyzed with D4-P, whatever a station has in its retired settings."""
 
     def test_each_weather_category_is_given_d4p_and_gets_a_trusted_stereo_waveform(self):
         from isadoraair import wx_alert_state
-        from monitoring.models import SystemEvent
-
         forecast = Category.objects.create(code="WxFcst", name="Forecast", kind=self.kind)
         alert = Category.objects.create(code=wx_alert_state.CATEGORY_CODE, name="Weather Alert", kind=self.kind)
         for category, filename in ((self.category, "current.flac"), (forecast, "forecast.mp3"),
@@ -64,21 +62,17 @@ class D4PAdoptionTests(PublicationTestCase):
                 result = publish_weather_asset(self.make_candidate(f"{category.code}-{filename}"), category.code,
                                                filename)
                 category.refresh_from_db()
-                self.assertEqual(category.analysis_backend, "d4p")
+                self.assertIsNone(category.analysis_backend)        # nobody has to choose it any more
                 payload = self.assert_trusted(result)
                 self.assertEqual(payload["schema_version"], 3)
                 self.assertEqual(payload["analysis"]["envelope_method"], "stereo_m2_v1")
-        events = SystemEvent.objects.filter(category="weather", title__endswith="analysis backend set to D4-P")
-        self.assertEqual(events.count(), 3)
-        publish_weather_asset(self.make_candidate("again.flac", tone=550), "WxTemp", "current.flac")
-        self.assertEqual(events.count(), 3)                         # only a blank override is ever filled in
 
-    def test_an_explicit_operator_choice_is_kept(self):
+    def test_a_retired_choice_is_neither_used_nor_changed(self):
         Category.objects.filter(pk=self.category.pk).update(analysis_backend="legacy")
         result = publish_weather_asset(self.make_candidate("kept.flac"), "WxTemp", "current.flac")
         self.category.refresh_from_db()
         self.assertEqual(self.category.analysis_backend, "legacy")
-        self.assertEqual(self.assert_trusted(result)["schema_version"], 2)
+        self.assertEqual(self.assert_trusted(result)["schema_version"], 3)
 
 
 class RoutineRefreshRecoveryTests(PublicationTestCase):
@@ -211,7 +205,7 @@ class RoutinePublicationTests(PublicationTestCase):
         candidate = self.make_candidate("next.flac", seconds=4, tone=670)
         from library.management.commands import sync_track_file
 
-        for backend in ("legacy", "d4p"):
+        for backend in ("legacy", None):                 # retired: neither value changes anything
             Category.objects.filter(pk=self.category.pk).update(analysis_backend=backend)
             with self.subTest(backend=backend), patch.object(
                 sync_track_file, "analyze_one_track", wraps=sync_track_file.analyze_one_track,
@@ -225,8 +219,7 @@ class RoutinePublicationTests(PublicationTestCase):
                 self.assertAlmostEqual(result.track.duration_seconds, 4, delta=0.1)
                 self.assertEqual(result.final_path.read_bytes(), candidate.read_bytes())
                 verdict = self.assert_trusted(result)
-                if backend == "d4p":
-                    self.assertEqual(verdict["analysis"]["envelope_method"], "stereo_m2_v1")
+                self.assertEqual(verdict["analysis"]["envelope_method"], "stereo_m2_v1")
                 revision = result.track.cue_marker_revision
 
     def test_invalid_regeneration_keeps_file_track_waveform_and_provenance(self):

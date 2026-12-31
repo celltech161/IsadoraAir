@@ -24,6 +24,7 @@ from authz.models import Capability
 from library.management.commands import analyze_tracks, sync_track_file
 from library.models import AnalysisConfig, Artist, Category, CategoryKind, Track, TrackAnalysisJob
 from library.services import audio_identity, cue_markers, media_remediation, stereo_analysis, waveform_cache
+from library.tests.earlier_analysis import compute_stereo_waveform, earlier_analysis, pcm
 
 
 CFG = (4410, 0.05, 1000, -26.0, -32.0, 0.1)
@@ -55,10 +56,10 @@ class MediaTests(SimpleTestCase):
             with self.subTest(file=file):
                 path = make_audio(self.root / file, *args)
                 if file.startswith("mono"):               # its own samples, in both channels
-                    mono = analyze_tracks.decode_audio_to_pcm(path, 4410)
+                    mono = pcm(path, 4410, 1)
                     expected = b"".join(mono[at:at + 2] * 2 for at in range(0, len(mono), 2))
                 else:
-                    expected = analyze_tracks.decode_audio_to_pcm_stereo(path, 4410)
+                    expected = pcm(path, 4410, 2)
                 windows_add = stereo_analysis._StereoWindows.add
                 digest = hashlib.sha256()
 
@@ -75,7 +76,7 @@ class MediaTests(SimpleTestCase):
                 self.assertEqual(digest.digest(), hashlib.sha256(expected).digest())
                 self.assertEqual(result.stereo_frames, len(expected) // 4)
                 self.assertEqual((result.samples_left, result.samples_right),
-                                 analyze_tracks.compute_stereo_waveform(expected, 4410, 0.01, 1000))
+                                 compute_stereo_waveform(expected, 4410, 0.01, 1000))
                 self.assertEqual(result.strategy == "single", single)
                 self.assertEqual(decode.call_count + separate.call_count, 1 if single else 2)
 
@@ -95,7 +96,7 @@ class MediaTests(SimpleTestCase):
         ])
         self.assertEqual(result.stereo_frames, 7)
         self.assertEqual((result.samples_left, result.samples_right),
-                         analyze_tracks.compute_stereo_waveform(data, 20, 0.1, 4))
+                         compute_stereo_waveform(data, 20, 0.1, 4))
         self.assertEqual(analyze_tracks.detect_cue_in(result.times, result.envelope_db, 0.25, -32, 0.1), 0.15)
 
     def test_bad_media_missing_numpy_and_no_complete_window(self):
@@ -215,7 +216,6 @@ class MediaTests(SimpleTestCase):
                 self.assertEqual(len(os.listdir("/proc/self/fd")), count)
 
 
-@override_settings(TRACK_ANALYSIS_BACKEND="d4p")
 class PublicationTests(TransactionTestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -242,7 +242,7 @@ class PublicationTests(TransactionTestCase):
         return analyze_tracks.analyze_one_track(row, CFG, self.waves, force=True, **kwargs)
 
     def test_cache_versions_repick_and_legacy_rebuild(self):
-        with override_settings(TRACK_ANALYSIS_BACKEND="legacy"):
+        with earlier_analysis():
             self.assertTrue(self.analyze())
         self.track.refresh_from_db()
         previous = waveform_cache.validate(self.track)
@@ -254,12 +254,12 @@ class PublicationTests(TransactionTestCase):
         self.assertTrue(current.trusted, current)
         self.assertEqual(current.payload["schema_version"], 3)
         self.assertEqual(current.payload["analysis"]["envelope_method"], "stereo_m2_v1")
-        # The same display calculation on both backends; D4-P's window is shorter for short audio.
-        pcm = analyze_tracks.decode_audio_to_pcm_stereo(self.path, CFG[0])
+        # The same display calculation on both; D4-P's window is shorter for short audio.
+        stereo = pcm(self.path, CFG[0], 2)
         for payload, window in ((previous.payload, 0.05), (current.payload, 0.01)):
             self.assertEqual(payload["analysis"]["window_seconds"], window)
             self.assertEqual((payload["samples_left"], payload["samples_right"]),
-                             analyze_tracks.compute_stereo_waveform(pcm, CFG[0], window, CFG[2]))
+                             compute_stereo_waveform(stereo, CFG[0], window, CFG[2]))
         for payload in (previous.payload, current.payload):
             self.assertEqual(
                 analyze_tracks.repick_from_payload(payload, *CFG[3:]),
@@ -271,7 +271,7 @@ class PublicationTests(TransactionTestCase):
             self.assertIsNotNone(waveform_cache.check_payload(invalid, self.track.pk))
         self.cache.unlink()
         self.assertEqual(waveform_cache.validate(self.track).status, waveform_cache.MISSING)
-        with override_settings(TRACK_ANALYSIS_BACKEND="legacy"):
+        with earlier_analysis():
             self.assertTrue(self.analyze())
         self.track.refresh_from_db()
         self.assertEqual(waveform_cache.validate(self.track).payload["schema_version"], 2)

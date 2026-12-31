@@ -23,7 +23,8 @@ from django.test import Client, TestCase, override_settings
 
 from library.management.commands import analyze_tracks, check_waveform_integrity
 from library.models import Artist, Category, CategoryKind, Track
-from library.services import audio_identity, cue_markers, waveform_cache
+from library.services import audio_identity, cue_markers, stereo_analysis, waveform_cache
+from library.tests.earlier_analysis import earlier_analysis
 
 M = cue_markers.MARKERS
 #: quiet 0-0.5 s, a tone to 2.5 s, quiet to 3 s: Cue In ~0.5 s and Next Start ~2.5 s by detection
@@ -84,8 +85,7 @@ class _Base(TestCase):
         track = Track.objects.get(pk=track.pk)
         row = (track.pk, track.filepath, track.filename, track.duration_seconds, track.title, "A",
                track.related_artists)
-        with patch.object(analyze_tracks, "emit_event"):
-            outcome = analyze_tracks.analyze_one_track(row, self.CFG, self.waves, force=True, **kwargs)
+        outcome = analyze_tracks.analyze_one_track(row, self.CFG, self.waves, force=True, **kwargs)
         self.assertTrue(outcome, outcome.reason)
         return outcome
 
@@ -162,7 +162,8 @@ class AudioIdentityTests(_Base):
 class CacheFormatTests(_Base):
     def reanalyzed(self, **audio):
         track = self.track(**audio)
-        self.assertTrue(self.reanalyze(track).waveform_installed)
+        with earlier_analysis():                                  # version 2: what most Tracks of a station still have
+            self.assertTrue(self.reanalyze(track).waveform_installed)
         return Track.objects.get(pk=track.pk), json.loads(self.cache(track).read_text())
 
     def check(self, track, payload):
@@ -448,8 +449,7 @@ class PromotionTests(_Base):
 class AnalyzerTests(_Base):
     def analyze(self, track, **kwargs):
         row = (track.pk, track.filepath, track.filename, track.duration_seconds, track.title, "A", "")
-        with patch.object(analyze_tracks, "emit_event"):
-            return analyze_tracks.analyze_one_track(row, self.CFG, self.waves, force=True, **kwargs)
+        return analyze_tracks.analyze_one_track(row, self.CFG, self.waves, force=True, **kwargs)
 
     def test_analysis_of_current_media_produces_a_trusted_cache_and_audio_bound_markers(self):
         track = self.track(analyzed=False)
@@ -462,13 +462,13 @@ class AnalyzerTests(_Base):
 
     def test_a_source_changed_during_analysis_applies_nothing(self):
         track = self.track(analyzed=False)
-        real = analyze_tracks.decode_audio_to_pcm
+        real = stereo_analysis.analyze
 
-        def decode_then_replace(path, rate):
-            pcm = real(path, rate)
+        def decode_then_replace(*args, **kwargs):
+            result = real(*args, **kwargs)
             _audio(Path(track.filepath), freq=700, seconds=3.5)
-            return pcm
-        with patch.object(analyze_tracks, "decode_audio_to_pcm", side_effect=decode_then_replace):
+            return result
+        with patch.object(stereo_analysis, "analyze", side_effect=decode_then_replace):
             outcome = self.analyze(track)
         self.assertEqual((bool(outcome), outcome.reason), (False, "source changed during analysis"))
         self.assertEqual(_row(track.pk)["cue_marker_revision"], 0)

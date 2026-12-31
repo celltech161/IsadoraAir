@@ -7,6 +7,7 @@ from unittest import mock
 
 from library.models import Track
 from library.services import waveform_cache
+from library.tests.earlier_analysis import earlier_analysis
 from library.tests.test_cue_marker_controls_package_c import _Controls, _row
 
 ALL_VERDICTS = (waveform_cache.TRUSTED, waveform_cache.TRUSTED_STALE_MARKERS, waveform_cache.LEGACY,
@@ -85,10 +86,13 @@ class WaveformTrustDisplayTests(_Controls):
         moved = self.wave(track)
         self.assertEqual((moved["status"], moved["label"]), ("unverified_audio", "Audio not verified"))
         self.assertIn("changed or moved", moved["explanation"])
-        payload = json.loads(json.dumps(good))
+        other = self.track("other.flac")
+        with earlier_analysis():                                               # it could leave a waveform without an identity
+            self.reanalyze(other)
+        payload = json.loads(self.cache(other).read_text())
         payload["audio_identity"] = None
-        cache.write_text(json.dumps(payload))
-        self.assertIn("could not be identified", self.wave(track)["explanation"])
+        self.cache(other).write_text(json.dumps(payload))
+        self.assertIn("could not be identified", self.wave(other)["explanation"])
         cache.write_text(json.dumps(good))
         os.utime(track.filepath, ns=(1, 1))                                    # the file itself changed
         changed = self.wave(track)

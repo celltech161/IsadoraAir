@@ -19,7 +19,7 @@ display, and its cue points could only fall on a 50 ms grid.
   The same audio therefore always gets the same window. Exactly 20 s gets 20 ms; exactly 50 s gets 50 ms.
 - It applies only to the default settings, 4410 Hz and 0.05 s. A station that set another rate or window gets exactly that,
   for every length. The configured maximum number of waveform points always applies.
-- **Legacy analysis is unchanged** and uses the configured window for every length.
+- Waveforms of the analysis that r0197 retired have the configured window for every length. They stay valid.
 - The sample rate stays 4410 Hz: D4-P's single decode is qualified for that rate only.
 
 ## How it works

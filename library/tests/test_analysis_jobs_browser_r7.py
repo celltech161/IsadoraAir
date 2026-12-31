@@ -27,8 +27,7 @@ BROWSERS = Path(sys.prefix) / "browsers"
 
 
 @unittest.skipIf(sync_playwright is None, "Playwright is not installed")
-@override_settings(SECURE_SSL_REDIRECT=False, SESSION_COOKIE_SECURE=False, CSRF_COOKIE_SECURE=False,
-                   TRACK_ANALYSIS_BACKEND="d4p")
+@override_settings(SECURE_SSL_REDIRECT=False, SESSION_COOKIE_SECURE=False, CSRF_COOKIE_SECURE=False)
 class TrackDetailAnalysisTests(StaticLiveServerTestCase):
     serialized_rollback = True                                   # the pages need the rows migrations seed
 

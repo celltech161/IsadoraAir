@@ -15,7 +15,7 @@ from unittest import mock
 
 from django.contrib.auth.models import User
 from django.db import connection, transaction
-from django.test import SimpleTestCase, TransactionTestCase, override_settings
+from django.test import SimpleTestCase, TransactionTestCase
 from django.utils import timezone
 
 from library.management.commands import analyze_tracks
@@ -456,10 +456,7 @@ class WorkerTests(_Station):
             staged = self.scratch / "staged.mp3"
             shutil.copy(track.filepath, staged)
             with self.assertRaises(media_publication.PublicationFailed):
-                media_publication._decode(staged, Path(track.filepath), SETTINGS, "d4p")
-            with override_settings(TRACK_ANALYSIS_BACKEND="legacy"):
-                self.post(track)
-                self.run_worker()
+                media_publication._decode(staged, Path(track.filepath), SETTINGS)
             look.assert_not_called()
 
     def test_damage_is_final_and_looked_at_once(self):
@@ -826,7 +823,7 @@ class StrictConsumerTests(_Station):
         track = self.refused()
         self.post(track)
         self.run_worker()
-        prepared = media_publication._decode(self.folder / "base.mp3", Path(track.filepath), SETTINGS, "d4p")
+        prepared = media_publication._decode(self.folder / "base.mp3", Path(track.filepath), SETTINGS)
         self.assertEqual(prepared.identity["algorithm"], audio_identity.ALGORITHM)
         self.assertNotIn("Verdict.measurable", Path(media_publication.__file__).read_text())
 

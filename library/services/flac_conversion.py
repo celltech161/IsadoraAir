@@ -186,9 +186,9 @@ class _InPlace(_Converted):
     """The Track itself gets the FLAC. Its id, readiness, holds, approved cue points and everything that refers to it stay."""
     beside = True
 
-    def __init__(self, track, analyze, backend, parameters):
+    def __init__(self, track, analyze, parameters):
         super().__init__(track, track.artist.name if track.artist_id else "", track.title)
-        self.analyze, self.backend, self.parameters = analyze, backend, parameters
+        self.analyze, self.parameters = analyze, parameters
         self.converts = {"track_id": track.pk, "path": track.filepath, "witness": self.source}
         self.outcome = self.accepted = None
 
@@ -283,7 +283,7 @@ def convert(track, artist, title) -> Track:
     return owner.new
 
 
-def convert_in_place(row, analyze, *, revision, backend, parameters):
+def convert_in_place(row, analyze, *, revision, parameters, backend=None):
     """The Track of ``row`` (as of ``analyze_one_track``) gets a FLAC of its WAV or AIFF, with its analysis. ``analyze(row, prepared)``
     applies that in the publishing transaction. Returns its outcome, or raises Refused; the Track, its file and waveform are then
     as they were. Not inside a transaction."""
@@ -301,7 +301,7 @@ def convert_in_place(row, analyze, *, revision, backend, parameters):
             raise Refused(why, "on_air")
         try:
             with analyzer_admission.ensured():
-                owner = _InPlace(track, analyze, backend, parameters)
+                owner = _InPlace(track, analyze, parameters)
                 owner.publish("FLAC conversion")
         except analyzer_admission.NotAdmitted as exc:
             raise Refused(f"{exc} The analyzer converts it later.", "not_admitted") from exc

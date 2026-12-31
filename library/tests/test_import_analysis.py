@@ -114,15 +114,11 @@ class NewFileTests(_Import):
         self.assertFalse(Track.objects.exists())
         self.assertEqual(UploadItem.objects.get().result, "rejected")
 
-    def test_a_wav_file_and_legacy_analysis_go_the_earlier_way(self):
+    def test_a_wav_file_goes_the_earlier_way(self):
         self.put("old.wav")
         _, decodes = self.run_import()
         self.assertEqual(decodes, ["identity", "analysis"])          # and the conversion between them
         self.assertEqual(Track.objects.get().format, "flac")
-        with override_settings(TRACK_ANALYSIS_BACKEND="legacy"):
-            self.put("b.flac")
-            _, decodes = self.run_import()
-            self.assertNotIn("analysis", decodes)
 
     def test_a_missing_category_is_still_refused(self):
         other = self.media / "Nothing"

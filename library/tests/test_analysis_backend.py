@@ -1,116 +1,83 @@
-"""Category-scoped analysis backend: one resolver for guarded publication, synchronization and re-analysis."""
-import shutil
-import tempfile
+"""D4-P is the only analysis (r0197). What a station still has in its retired settings is neither used nor changed, and
+nothing is analyzed again because of them."""
+import re
+from io import StringIO
 from pathlib import Path
 
-from django.test import TestCase, TransactionTestCase, override_settings
+from django.conf import settings
+from django.contrib.admin.sites import site
+from django.core.management import call_command
+from django.test import SimpleTestCase, override_settings
 
-from library.management.commands import analyze_tracks
-from library.management.commands.sync_track_file import sync_track_file
-from library.models import Artist, Category, CategoryKind, Track
-from library.services import analysis_backend, media_publication as mp, waveform_cache
-from library.tests.test_media_publication import Fixture
-from library.tests.test_stereo_analysis_d4p import CFG, make_audio
-
-
-def schema(track):
-    track.refresh_from_db()
-    verdict = waveform_cache.validate(track)
-    return verdict.status, (verdict.payload or {}).get("schema_version")
+from library.models import AnalysisConfig, Category, Track, TrackAnalysisJob
+from library.services import analysis_backend, waveform_cache
+from library.tests.earlier_analysis import earlier_analysis
+from library.tests.test_analysis_jobs_r7 import _Jobs
 
 
-D4P, LEGACY = (waveform_cache.TRUSTED, 3), (waveform_cache.TRUSTED, 2)
+class RetiredSettingsTests(_Jobs):
+    def retired(self, value):
+        AnalysisConfig.load()
+        AnalysisConfig.objects.filter(pk=1).update(track_analysis_backend=value)
+        Category.objects.filter(pk=self.category.pk).update(analysis_backend=value)
+
+    def test_every_analysis_is_d4p_whatever_a_station_had_chosen(self):
+        self.retired("legacy")
+        track = self.track(analyzed=False)
+        with override_settings(TRACK_ANALYSIS_BACKEND="legacy"):         # left in an .env file, and loaded by nothing
+            self.assertEqual((analysis_backend.for_category_code(self.category.code), analysis_backend.for_category_code("NONE"),
+                              analysis_backend.for_track(track.pk)), ("d4p",) * 3)
+            self.run_worker()
+        track.refresh_from_db()
+        verdict = waveform_cache.validate(track)
+        self.assertEqual((verdict.status, verdict.payload["schema_version"]), (waveform_cache.TRUSTED, 3))
+        self.assertEqual(self.job(track).backend, "d4p")
+        self.category.refresh_from_db()
+        self.assertEqual((self.category.analysis_backend, AnalysisConfig.load().track_analysis_backend), ("legacy", "legacy"))
+
+    def test_the_update_analyzes_nothing_again(self):
+        """Tracks as the retired analysis left them: their waveform, cue points, readiness and finished or failed job stay."""
+        self.retired("legacy")
+        done, failed = self.track("done.flac", analyzed=False), self.track("failed.flac", analyzed=False)
+        with earlier_analysis():
+            self.run_worker()
+            self.post(failed)
+            with self.failing("undecodable"):
+                self.run_worker()
+        for job in TrackAnalysisJob.objects.all():                       # what the earlier release wrote
+            job.configuration = {**job.configuration, "backend": "legacy"}
+            job.save(update_fields=["configuration"])
+        waves = {path.name: path.read_bytes() for path in self.waves.glob("*.json")}
+        tracks, jobs = list(Track.objects.order_by("pk").values()), list(TrackAnalysisJob.objects.order_by("pk").values())
+        self.assertEqual({job["state"] for job in jobs}, {"completed", "failed"})
+        with self.analyses() as analyze:
+            for _ in range(2):
+                call_command("analyze_tracks", stdout=StringIO())
+        analyze.assert_not_called()
+        self.assertEqual({path.name: path.read_bytes() for path in self.waves.glob("*.json")}, waves)
+        self.assertEqual((list(Track.objects.order_by("pk").values()), list(TrackAnalysisJob.objects.order_by("pk").values())),
+                         (tracks, jobs))
+        done.refresh_from_db()
+        self.assertEqual(waveform_cache.validate(done).payload["schema_version"], 2)
+        self.assertTrue(waveform_cache.validate(done).trusted)
 
 
-class Resolver(TestCase):
-    def setUp(self):
-        kind, _ = CategoryKind.objects.get_or_create(code="music", defaults={"name": "Music"})
-        self.category = Category.objects.create(code="ABTEST", name="Backend test", kind=kind)
+class SourceTests(SimpleTestCase):
+    def test_no_operator_page_offers_it(self):
+        from django.test import RequestFactory
+        for model in (Category, AnalysisConfig):
+            admin = site._registry[model]
+            request = RequestFactory().get("/")
+            request.user = type("U", (), {"is_active": True, "is_staff": True, "is_superuser": True, "pk": 1,
+                                          "has_perm": lambda *a: True, "has_module_perms": lambda *a: True})()
+            names = str(admin.get_fieldsets(request)) + str(admin.get_list_display(request)) + str(admin.get_list_filter(request))
+            self.assertNotIn("analysis_backend", names)
 
-    def test_blank_inherits_the_process_setting_and_an_override_wins(self):
-        for process in ("legacy", "d4p"):
-            with self.subTest(process=process), override_settings(TRACK_ANALYSIS_BACKEND=process):
-                self.assertEqual(analysis_backend.for_category_code("ABTEST"), process)
-                self.assertEqual(analysis_backend.for_category_code("NO-SUCH"), process)
-                for override in ("legacy", "d4p"):
-                    Category.objects.filter(pk=self.category.pk).update(analysis_backend=override)
-                    self.assertEqual(analysis_backend.for_category_code("ABTEST"), override)
-                Category.objects.filter(pk=self.category.pk).update(analysis_backend=None)
-
-    def test_an_unsupported_process_setting_is_passed_on_so_analysis_still_refuses_it(self):
-        with override_settings(TRACK_ANALYSIS_BACKEND="bogus"):
-            self.assertEqual(analysis_backend.for_category_code("ABTEST"), "bogus")
-            Category.objects.filter(pk=self.category.pk).update(analysis_backend="d4p")
-            self.assertEqual(analysis_backend.for_category_code("ABTEST"), "d4p")
-
-    def test_a_track_resolves_through_its_category(self):
-        artist, _ = Artist.get_or_create_ci("Backend")
-        track = Track.objects.create(filepath="/x/ABTEST/a.flac", filename="a.flac", title="a", artist=artist,
-                                     category=self.category)
-        orphan = Track.objects.create(filepath="/x/b.flac", filename="b.flac", title="b", artist=artist)
-        with override_settings(TRACK_ANALYSIS_BACKEND="legacy"):
-            self.assertEqual(analysis_backend.for_track(track.pk), "legacy")
-            Category.objects.filter(pk=self.category.pk).update(analysis_backend="d4p")
-            self.assertEqual(analysis_backend.for_track(track.pk), "d4p")
-            self.assertEqual(analysis_backend.for_track(orphan.pk), "legacy")
-
-
-class GuardedPublication(Fixture, TransactionTestCase):
-    """The destination's category decides the strict decode, whatever the process setting."""
-    backend = "legacy"
-
-    def setUp(self):
-        self.station()
-
-    def test_a_d4p_category_gets_a_strict_stereo_decode_under_a_legacy_process(self):
-        Category.objects.filter(pk=self.category.pk).update(analysis_backend="d4p")
-        track = self.last_good()
-        self.assertEqual(schema(track), D4P)
-        self.consistent()
-        mp.publish([(self.new(), self.dest())])
-        self.assertEqual(schema(track), D4P)
-        self.consistent()
-
-    def test_a_blank_category_keeps_the_process_setting(self):
-        self.assertEqual(schema(self.last_good()), LEGACY)
-
-    @override_settings(TRACK_ANALYSIS_BACKEND="d4p")
-    def test_a_legacy_category_stays_legacy_under_a_d4p_process(self):
-        Category.objects.filter(pk=self.category.pk).update(analysis_backend="legacy")
-        self.assertEqual(schema(self.last_good()), LEGACY)
-
-
-@override_settings(TRACK_ANALYSIS_BACKEND="legacy")
-class Reanalysis(TransactionTestCase):
-    """Synchronization, periodic and manual analysis all go through analyze_one_track."""
-
-    def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix="isadoraair-backend-"))
-        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
-        self.lib, self.waves = self.root / "music", self.root / "waves"
-        self.waves.mkdir()
-        (self.lib / "WxTest").mkdir(parents=True)
-        override = override_settings(LIBRARY_ROOT=str(self.lib), WAVEFORMS_DIR=str(self.waves))
-        override.enable()
-        self.addCleanup(override.disable)
-        kind, _ = CategoryKind.objects.get_or_create(code="music", defaults={"name": "Music"})
-        self.category = Category.objects.create(code="WxTest", name="Weather test", kind=kind,
-                                                analysis_backend="d4p")
-        self.path = make_audio(self.lib / "WxTest" / "clip.flac")
-
-    def test_library_synchronization_uses_the_category_backend(self):
-        sync_track_file(str(self.path), wave_dir=self.waves)
-        self.assertEqual(schema(Track.objects.get(filepath=str(self.path))), D4P)
-
-    def test_reanalysis_follows_a_changed_override_and_nothing_else_is_touched(self):
-        sync_track_file(str(self.path), wave_dir=self.waves)
-        track = Track.objects.get(filepath=str(self.path))
-        artist, _ = Artist.get_or_create_ci("Elsewhere")
-        other = make_audio(self.root / "other.flac")
-        untouched = Track.objects.create(filepath=str(other), filename=other.name, title="o", artist=artist)
-        Category.objects.filter(pk=self.category.pk).update(analysis_backend="legacy")
-        row = (track.pk, track.filepath, track.filename, track.duration_seconds, track.title, track.artist.name,
-               track.related_artists)
-        self.assertTrue(analyze_tracks.analyze_one_track(row, CFG, self.waves, force=True))
-        self.assertEqual(schema(track), LEGACY)
-        self.assertFalse((self.waves / f"{untouched.pk}.json").exists())     # no mass re-analysis
+    def test_nothing_reads_the_retired_settings(self):
+        root = Path(settings.BASE_DIR)
+        found = [str(path.relative_to(root)) for app in ("library", "weather", "road_conditions", "aircheck", "active_messages",
+                                                         "monitoring", "production", "schedule", "webrequests", "isadoraair")
+                 for path in (root / app).rglob("*.py")
+                 if "tests" not in path.parts and "migrations" not in path.parts and path.name != "models.py"
+                 and re.search(r"settings\\.TRACK_ANALYSIS_BACKEND|\\.(track_)?analysis_backend\\b(?! import)", path.read_text())]
+        self.assertEqual(found, [])

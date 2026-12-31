@@ -685,13 +685,6 @@ class InPlaceTests(_InPlace):
         self.assertEqual(self.row(track)["analysis_requested_at"], when)
 
 
-class LegacyInPlaceTests(InPlaceTests):
-    backend = "legacy"
-
-    def test_two_decodes_the_conversion_and_the_proof(self):
-        self.skipTest("legacy analysis has decodes of its own")
-
-
 class UploadedWavTests(_Lock, _History):
     """Browser upload, and registration from Library Reconciliation: the analysis converts them like any other Track."""
 

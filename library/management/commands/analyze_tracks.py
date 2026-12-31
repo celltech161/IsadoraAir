@@ -1,10 +1,3 @@
-from contextlib import nullcontext
-import json
-import math
-import os
-import struct
-import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -12,10 +5,8 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from library.models import AnalysisConfig, Track
-from library.services import (analysis_backend, audio_identity, cue_markers, media_publication, stereo_analysis,
-                              waveform_cache)
+from library.services import audio_identity, cue_markers, media_publication, stereo_analysis, waveform_cache
 from library.services.related_artists import extract_credited_artists, merge_related_artists
-from monitoring.models import emit_event
 # Aliased on import: this file uses `existing_artist_names_casefolded`
 # as a parameter/local-variable name everywhere below (analyze_one_
 # track's own signature), so importing the loader under the SAME name
@@ -44,7 +35,7 @@ def repick_cue_points_from_json(json_path, next_start_db, cue_in_db, cue_in_min)
     load-envelope-apply-thresholds pipeline -- if we drift the two
     apart, cue points from the two paths could disagree, which would be
     a very frustrating bug to track down."""
-    import json as _json  # local alias; module imports it at top already
+    import json as _json
     payload = _json.loads(Path(json_path).read_text(encoding="utf-8"))
     next_start, cue_in = repick_from_payload(payload, next_start_db, cue_in_db, cue_in_min)
     payload["next_start"] = next_start
@@ -78,8 +69,6 @@ def repick_from_payload(payload, next_start_db, cue_in_db, cue_in_min):
 # FLAC at analysis time so the library ends up single-format and
 # tag-friendly. Kept in sync with fix_unknown_artists.TRANSCODE_EXTS.
 TRANSCODE_TO_FLAC_EXTS = {".wav", ".aif", ".aiff"}
-#: A stuck decoder must not stop the analyzer for good (the strict decode has the same limit of its own).
-FFMPEG_TIMEOUT_SECONDS = audio_identity.DEFAULT_TIMEOUT_SECONDS
 
 
 def apply_category_thresholds(base_cfg_values, next_start_override, cue_in_override):
@@ -105,152 +94,6 @@ def apply_category_thresholds(base_cfg_values, next_start_override, cue_in_overr
         cue_in_db = float(cue_in_override)
     return (sample_rate, window_seconds, target_points,
             next_start_db, cue_in_db, cue_in_min)
-
-
-def pcm_command(filepath, sample_rate, channels):
-    """The ffmpeg command both decoders below run: s16le at sample_rate (unchanged since r0122)."""
-    return [
-        "ffmpeg",
-        "-hide_banner", "-loglevel", "error",
-        "-i", str(filepath),
-        "-ac", str(channels),
-        "-ar", str(sample_rate),
-        "-f", "s16le",
-        "-",
-    ]
-
-
-def decode_audio_to_pcm(filepath, sample_rate):
-    cmd = pcm_command(filepath, sample_rate, 1)
-    try:
-        result = subprocess.run(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=FFMPEG_TIMEOUT_SECONDS,
-        )
-        return result.stdout
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-        print(f"  ffmpeg failed for {filepath}: {exc}", file=sys.stderr)
-        return b""
-
-
-def decode_audio_to_pcm_stereo(filepath, sample_rate):
-    """Same as decode_audio_to_pcm but keeps both channels (interleaved
-    L/R s16le) instead of downmixing to mono -- used only for the
-    optional stereo waveform display, never for cue-point detection
-    (that stays on the mono path, unchanged). A genuinely mono source
-    file just comes back with identical L/R here, which is the correct
-    behavior, not a bug."""
-    cmd = pcm_command(filepath, sample_rate, 2)
-    try:
-        result = subprocess.run(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=FFMPEG_TIMEOUT_SECONDS,
-        )
-        return result.stdout
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-        print(f"  ffmpeg (stereo) failed for {filepath}: {exc}", file=sys.stderr)
-        return b""
-
-
-def compute_stereo_waveform(raw_stereo, sample_rate, window_seconds, target_points):
-    """Per-channel windowed-RMS waveform (L and R separately), linear-
-    amplitude and peak-normalized against a peak SHARED across both
-    channels -- a real L/R level imbalance shows up as one side visually
-    smaller rather than getting normalized away. This is the sole
-    waveform display data stored per track (see analyze_one_track) --
-    independent decode/compute pass, never touches next_start/cue_in
-    detection, which stays on the mono envelope below."""
-    if not raw_stereo:
-        return [], []
-
-    frame_count = len(raw_stereo) // 4  # 2 channels * 2 bytes/sample
-    if frame_count == 0:
-        return [], []
-
-    window_size = max(1, int(sample_rate * window_seconds))
-    max_int16 = 32768.0
-
-    left_db, right_db = [], []
-    pos = 0
-    while pos + window_size <= frame_count:
-        window = raw_stereo[pos * 4: (pos + window_size) * 4]
-        acc_l, acc_r = 0.0, 0.0
-        for i in range(0, len(window), 4):
-            l = struct.unpack_from("<h", window, i)[0]
-            r = struct.unpack_from("<h", window, i + 2)[0]
-            norm_l = l / max_int16
-            norm_r = r / max_int16
-            acc_l += norm_l * norm_l
-            acc_r += norm_r * norm_r
-        rms_l = math.sqrt(acc_l / window_size) if window_size > 0 else 0.0
-        rms_r = math.sqrt(acc_r / window_size) if window_size > 0 else 0.0
-        left_db.append(20.0 * math.log10(rms_l) if rms_l > 0.0 else -120.0)
-        right_db.append(20.0 * math.log10(rms_r) if rms_r > 0.0 else -120.0)
-        pos += window_size
-
-    if not left_db:
-        return [], []
-
-    num_envelope = len(left_db)
-    if num_envelope <= target_points:
-        step = 1.0
-        points = num_envelope
-    else:
-        step = num_envelope / float(target_points)
-        points = target_points
-
-    left_linear = [10.0 ** (db / 20.0) if db > -120.0 else 0.0 for db in left_db]
-    right_linear = [10.0 ** (db / 20.0) if db > -120.0 else 0.0 for db in right_db]
-    max_linear = max(max(left_linear, default=0.0), max(right_linear, default=0.0))
-
-    def scale_linear(linear_envelope):
-        out = []
-        for i in range(points):
-            start = int(i * step)
-            end = int((i + 1) * step)
-            if start >= num_envelope:
-                break
-            end = max(end, start + 1)
-            end = min(end, num_envelope)
-            peak = max(linear_envelope[start:end])
-            level = int(round((peak / max_linear) * 255.0)) if max_linear > 0 else 0
-            out.append(level)
-        return out
-
-    return scale_linear(left_linear), scale_linear(right_linear)
-
-
-def compute_envelope(raw, sample_rate, window_seconds):
-    """Windowed-RMS dB envelope of a mono-decoded track -- feeds
-    next_start/cue_in detection only. No display waveform is produced
-    here; that's compute_stereo_waveform's job now."""
-    if not raw:
-        return [], []
-
-    sample_count = len(raw) // 2
-    if sample_count == 0:
-        return [], []
-
-    window_size = max(1, int(sample_rate * window_seconds))
-    max_int16 = 32768.0
-
-    envelope_db = []
-    times = []
-    pos = 0
-
-    while pos + window_size <= sample_count:
-        window = raw[pos * 2 : (pos + window_size) * 2]
-        acc = 0.0
-        for i in range(0, len(window), 2):
-            sample = struct.unpack_from("<h", window, i)[0]
-            norm = sample / max_int16
-            acc += norm * norm
-        rms = math.sqrt(acc / window_size) if window_size > 0 else 0.0
-        db = 20.0 * math.log10(rms) if rms > 0.0 else -120.0
-        t = (pos + window_size / 2.0) / float(sample_rate)
-        envelope_db.append(db)
-        times.append(t)
-        pos += window_size
-
-    return times, envelope_db
 
 
 def detect_next_start(times, envelope_db, duration, threshold_db):
@@ -384,20 +227,21 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     for: if it is no longer the one read here, the analysis goes on without the override. Returns an
     AnalysisOutcome (truthy when analyzed).
 
-    Both backends bind their outputs to a source witness. Legacy analysis keeps its historical
-    best-effort waveform policy. D4-P requires strict identity and a complete stereo result,
-    then pairs the M2 cache promotion with the marker and metadata transaction. If a Track
-    changes during decoding or publication, another pass can analyze the current file.
+    The outputs are bound to a source witness. The analysis (D4-P, library.services.stereo_analysis) requires
+    strict identity and a complete stereo result, then pairs the M2 cache promotion with the marker and
+    metadata transaction. If a Track changes during decoding or publication, another pass can analyze the
+    current file.
 
     ``prepared`` (library.services.media_publication) is a strict decode of exactly this file made
-    before it was published. Nothing is decoded here; on either backend the markers, metadata and
+    before it was published. Nothing is decoded here; the markers, metadata and
     waveform are then one publication, and the promotion is handed back to the caller, whose
     transaction decides it.
 
     ``cue_out_settings``: the automatic Cue Out settings (library.services.cue_out); default: the Track's own now.
-    Only a D4-P analysis can propose a Cue Out. One that finds none clears an earlier automatic one.
+    An analysis that finds none clears an earlier automatic one.
 
-    ``backend``: what the caller already resolved and recorded for this attempt; default: the Track's own now.
+    ``backend`` is ignored. There is one analysis since r0197, but a service that an update does not restart may still
+    name the retired one here.
 
     ``range_fallback``: if D4-P refuses the file's contents, analyze its audio range where that can be verified
     (library.services.range_analysis). Only the background worker asks for this, and it always starts with this
@@ -422,15 +266,10 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     if override_expired:
         override, override_confirmed = (), False
 
-    backend = prepared.backend if prepared is not None else backend or analysis_backend.for_track(track_id)
-    if backend not in ("legacy", "d4p"):
-        return AnalysisOutcome(False, reason=f"Unsupported TRACK_ANALYSIS_BACKEND {backend!r}",
-                               code="unsupported_settings")
+    backend = "d4p"
     fenced = None if prepared is not None else media_publication.blocked(filepath)
     if fenced:
         return AnalysisOutcome(False, reason=fenced, code="publication_pending")   # an explicit request stays pending
-    d4p = backend == "d4p"
-    paired = d4p or prepared is not None      # the waveform and the markers are one publication
 
     stage = on_stage or (lambda name: None)
     if Path(filepath).suffix.lower() in TRANSCODE_TO_FLAC_EXTS:
@@ -452,20 +291,20 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
         except flac_conversion.Refused as exc:
             print(f"  Track {track_id}: not converted: {exc}")
             if exc.code not in ("not_admitted", "publication_pending", "on_air", "source_changed"):
-                _clear_processed_analysis_request(track_id, basis, expected_path=filepath if d4p else None)
+                _clear_processed_analysis_request(track_id, basis, expected_path=filepath)
             return AnalysisOutcome(False, reason=str(exc), code=exc.code, source=audio_identity.stat_source(filepath), backend=backend)
     fp = Path(filepath)
 
     if not fp.is_file():
         print(f"  Missing file for track {track_id}: {filepath}")
-        _clear_processed_analysis_request(track_id, basis, expected_path=filepath if d4p else None)
+        _clear_processed_analysis_request(track_id, basis, expected_path=filepath)
         return AnalysisOutcome(False, reason="missing file", code="missing_file", backend=backend)
     started_ns = time.time_ns()
     witness_before = audio_identity.stat_source(fp)
     tried = {"source": witness_before, "backend": backend}
     stage("analyzing")
 
-    tail = flac = verification = report = None  # only D4-P measures the final silence and a FLAC's own checksum
+    tail = flac = verification = report = None
     if prepared is not None:
         if (sample_rate, window_seconds, target_points) != prepared.parameters:
             return AnalysisOutcome(False, reason="the analysis settings changed while the file was validated")
@@ -474,11 +313,11 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
         started_ns, witness = prepared.started_ns, witness_before
         times, envelope_db = prepared.times, prepared.envelope_db
         samples_left, samples_right = prepared.samples_left, prepared.samples_right
-        identity, identity_problem = prepared.identity, ""
+        identity = prepared.identity
         window_seconds = getattr(prepared, "window_seconds", None) or window_seconds
         tail, flac = getattr(prepared, "tail", None), getattr(prepared, "native_flac", None)
         verification = getattr(prepared, "verification", None)
-    elif d4p:
+    else:
         began, result = time.monotonic(), None
         try:
             result = stereo_analysis.analyze(fp, witness_before, sample_rate, window_seconds, target_points)
@@ -494,7 +333,7 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
                 tried["integrity_report"] = report
         if result is None:
             print(f"  Track {track_id}: D4-P analysis failed: {reason}")
-            # As in legacy analysis, consume only the request for the file that failed.
+            # Consume only the request for the file that failed.
             if audio_identity.same_witness(witness_before, audio_identity.stat_source(fp)):
                 _clear_processed_analysis_request(track_id, basis, expected_path=filepath)
             return AnalysisOutcome(False, reason=reason, audio_problem=reason, code=code, **tried)
@@ -503,7 +342,7 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
             return AnalysisOutcome(False, reason="source changed during analysis", code="source_changed", **tried)
         times, envelope_db = result.times, result.envelope_db
         samples_left, samples_right = result.samples_left, result.samples_right
-        identity, identity_problem = result.identity, ""
+        identity = result.identity
         # Shorter for short audio; recorded in the cache. An analyzer loaded before r0174 used the configured one.
         window_seconds = getattr(result, "window_seconds", window_seconds)
         tail, flac = getattr(result, "tail", None), getattr(result, "native_flac", None)
@@ -511,91 +350,6 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
             _clear_processed_analysis_request(track_id, basis, expected_path=filepath)
             return AnalysisOutcome(False, reason="strict audio identity and analysis lengths disagree",
                                    code="inconsistent_length", **tried)
-    else:
-        raw = decode_audio_to_pcm(fp, sample_rate)
-        if not raw:
-            _clear_processed_analysis_request(track_id, basis)
-            return AnalysisOutcome(False, reason="decode failed", code="unreadable", **tried)
-
-        times, envelope_db = compute_envelope(raw, sample_rate, window_seconds)
-        if not envelope_db:
-            _clear_processed_analysis_request(track_id, basis)
-            return AnalysisOutcome(False, reason="no envelope", code="no_audio", **tried)
-
-        # Stereo L/R linear waveform -- the sole display data stored, see
-        # compute_stereo_waveform. Independent decode pass, best-effort: any
-        # unexpected exception here is deliberately swallowed rather than
-        # propagated, since this is display-only and must never take down
-        # the mono analysis everything else (cue points, detection,
-        # rotation) depends on.
-        #
-        # Move-during-analysis recovery (2026-08 hardening): the ffmpeg
-        # stereo decode can legitimately return empty if the file was moved
-        # between the mono decode above and this call -- api_track_update in
-        # views.py does an atomic shutil.move + `track.filepath = new_path`
-        # + `track.save()` when the operator recategorizes a track through
-        # the UI, and the analyze timer running against a stale
-        # `.values_list("filepath", ...)` snapshot from before the move will
-        # try the old path and get ENOENT. When that happens, re-read the
-        # Track's current filepath from the DB and retry once with the new
-        # path. Without this recovery the mono cue-point work already
-        # persisted (`next_start_seconds`, etc.) means the track is no
-        # longer "unanalyzed" and won't be re-picked by the timer's default
-        # filter -- leaving a permanently empty waveform display until a
-        # manual reanalyze.
-        samples_left, samples_right = [], []
-        try:
-            raw_stereo = decode_audio_to_pcm_stereo(fp, sample_rate)
-            if not raw_stereo:
-                current_filepath = (
-                    Track.objects.filter(id=track_id)
-                    .values_list("filepath", flat=True)
-                    .first()
-                )
-                if current_filepath and current_filepath != filepath:
-                    new_fp = Path(current_filepath)
-                    if new_fp.is_file():
-                        print(
-                            f"  Track {track_id} moved mid-analysis "
-                            f"({filepath!r} -> {current_filepath!r}); "
-                            f"retrying stereo decode with new path"
-                        )
-                        raw_stereo = decode_audio_to_pcm_stereo(new_fp, sample_rate)
-                        if raw_stereo:
-                            # Adopt the new path so the payload write and
-                            # any subsequent DB writes below reference
-                            # reality; the mono-derived cue points are
-                            # unaffected (same audio content, unchanged).
-                            fp = new_fp
-                            filepath = current_filepath
-                            filename = new_fp.name
-                            emit_event(
-                                category="library", level="info",
-                                title="Track waveform recovered after mid-analysis move",
-                                detail={
-                                    "track_id": track_id,
-                                    "old_filepath": row[1],
-                                    "new_filepath": current_filepath,
-                                },
-                                dedupe_key=f"library|analyze-waveform-recover|{track_id}",
-                            )
-            if raw_stereo:
-                samples_left, samples_right = compute_stereo_waveform(
-                    raw_stereo, sample_rate, window_seconds, target_points,
-                )
-        except Exception as exc:
-            print(f"  Stereo waveform failed for track {track_id} (non-fatal): {exc}")
-
-        identity, identity_problem = audio_identity.compute_or_none(fp)
-        witness = audio_identity.stat_source(fp)
-        if not audio_identity.same_content_witness(witness_before, witness):
-            print(f"  Track {track_id}: the audio file changed while it was analyzed; nothing applied")
-            _clear_processed_analysis_request(track_id, basis)
-            return AnalysisOutcome(False, reason="source changed during analysis", code="source_changed", **tried)
-        if identity is not None and not waveform_cache.identity_consistent(identity, times[-1], window_seconds):
-            identity, identity_problem = None, "the identified audio's length disagrees with the decoded envelope"
-        if identity is None:
-            print(f"  Track {track_id}: audio identity unavailable ({identity_problem}); the cache will not be trusted")
 
     analysis_duration = times[-1]
     effective_duration = analysis_duration if analysis_duration else (float(duration) if duration else None)
@@ -649,7 +403,7 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
                 "waveform_points": int(target_points)},
             writer="analysis", started_ns=started_ns, analysis_duration=analysis_duration, times=times,
             envelope_db=envelope_db, samples_left=samples_left, samples_right=samples_right,
-            envelope_method=stereo_analysis.ENVELOPE_METHOD if d4p else None,
+            envelope_method=stereo_analysis.ENVELOPE_METHOD,
         )
         if tail is not None:
             payload["tail"] = tail       # an extra key: earlier releases read such a cache unchanged
@@ -661,30 +415,15 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     promotion, waveform_error = None, ""
     stage("publishing")
     try:
-        # D4-P treats the cache and the calculated markers as one publication.
+        # The cache and the calculated markers are one publication.
         # The lease keeps another writer from replacing the cache before we
         # either commit the database changes or restore the previous cache.
-        with transaction.atomic() if paired else nullcontext():
-            if paired:
-                current = (Track.objects.select_for_update().filter(pk=track_id)
-                           .values_list("filepath", flat=True).first())
-                if current != filepath or not audio_identity.same_witness(witness, audio_identity.stat_source(fp)):
-                    return AnalysisOutcome(False, reason="Track source changed before publication",
-                                           code="source_changed", **tried)
-            else:
-                # The row lock orders this with a delivery of the same file: one that committed meanwhile is
-                # seen in the file, one that is unsettled in its journal. Neither gets this audio's duration.
-                with transaction.atomic():
-                    current = (Track.objects.select_for_update().filter(pk=track_id)
-                               .values_list("filepath", flat=True).first())
-                    now = audio_identity.stat_source(fp)
-                    fenced = media_publication.blocked(current or filepath)
-                    if fenced or (now is not None and not audio_identity.same_content_witness(witness, now)):
-                        return AnalysisOutcome(False, reason=fenced or "Track source changed before publication",
-                                               code="publication_pending" if fenced else "source_changed", **tried)
-                    if "duration_seconds" in update_fields:
-                        Track.objects.filter(id=track_id).update(
-                            duration_seconds=update_fields.pop("duration_seconds"))
+        with transaction.atomic():
+            current = (Track.objects.select_for_update().filter(pk=track_id)
+                       .values_list("filepath", flat=True).first())
+            if current != filepath or not audio_identity.same_witness(witness, audio_identity.stat_source(fp)):
+                return AnalysisOutcome(False, reason="Track source changed before publication",
+                                       code="source_changed", **tried)
 
             marker_result = cue_markers.Result(track_id=track_id) if keep_markers else cue_markers.apply_calculation(
                 track_id, calculated, basis_revision=basis["cue_marker_revision"], source=source,
@@ -692,7 +431,7 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
                 media_replaced=media_replaced, audio_revision=audio_revision, duration=effective_duration,
             )
             if not marker_result.ok:
-                if paired and (marker_result.error or prepared is not None):
+                if marker_result.error or prepared is not None:
                     raise waveform_cache.PromotionRefused(
                         "marker_authority", marker_result.error or marker_result.conflict)
                 print(f"  Track {track_id}: calculated cue markers not applied: "
@@ -700,30 +439,22 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
             if payload is None:
                 waveform_error = "stereo audio did not decode into a displayable waveform"
             else:
-                try:
-                    promotion = waveform_cache.promote(
-                        track_id, payload, wave_dir, expected_source=witness,
-                        keep_previous=(paired or keep_previous_waveform),
-                    )
-                    update_fields["waveform_path"] = str(promotion.path)
-                except (waveform_cache.PromotionRefused, waveform_cache.WaveformBusy, OSError) as exc:
-                    if paired:
-                        raise
-                    waveform_error = str(exc) or type(exc).__name__
+                promotion = waveform_cache.promote(track_id, payload, wave_dir, expected_source=witness, keep_previous=True)
+                update_fields["waveform_path"] = str(promotion.path)
             if update_fields:
                 Track.objects.filter(id=track_id).update(**update_fields)
             _clear_processed_analysis_request(track_id, basis)
     except BaseException as exc:
-        if (paired or keep_previous_waveform) and promotion is not None:
+        if promotion is not None:
             promotion.undo()
-        if paired and isinstance(exc, (waveform_cache.PromotionRefused, waveform_cache.WaveformBusy, OSError)):
+        if isinstance(exc, (waveform_cache.PromotionRefused, waveform_cache.WaveformBusy, OSError)):
             return AnalysisOutcome(
                 False, reason="waveform publication failed", waveform_error=str(exc), **tried,
                 code="marker_refused" if getattr(exc, "code", "") == "marker_authority" else "operational")
         raise
     if prepared is not None:
         prepared.promotion = promotion
-    elif d4p and promotion is not None and not keep_previous_waveform:
+    elif promotion is not None and not keep_previous_waveform:
         try:
             promotion.discard()
         except OSError as exc:
@@ -732,7 +463,6 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     if waveform_error:
         print(f"  Waveform cache for track {track_id} not replaced: {waveform_error}")
     return AnalysisOutcome(True, markers=marker_result, promotion=promotion, waveform_error=waveform_error,
-                           audio_problem="" if identity is not None else (identity_problem or "unidentified"),
                            duration=effective_duration, audio_revision=audio_revision, source=witness,
                            backend=backend, override_expired=override_expired, verification=verification,
                            integrity_report=report)

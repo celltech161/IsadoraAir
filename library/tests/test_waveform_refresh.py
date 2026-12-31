@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from django.contrib.auth.models import Group, User
-from django.test import Client, override_settings
+from django.test import Client
 from django.utils import timezone
 
 from library.models import AnalysisConfig, IntegrityCensus, MediaRemediation, Track, TrackAnalysisJob, TrackIntegrityCheck
@@ -78,13 +78,6 @@ class OneTrackTests(_Refresh):
         result = self.result(track)
         self.assertEqual((result["refresh"], result["outcome"], result["differences"]), ("refreshed", "verified", []))
         self.assertTrue(self.status(track)["refresh_only"])
-
-    def test_it_measures_with_d4p_whatever_the_category_uses(self):
-        with override_settings(TRACK_ANALYSIS_BACKEND="legacy"):
-            track = self.old()
-            self.refresh_now(track)
-            self.assertEqual(self.verdict(track).status, waveform_cache.TRUSTED)
-            self.assertEqual(self.job(track).backend, "d4p")
 
     def test_audio_verified_only_as_a_range(self):
         track = self.old("tagged.mp3")

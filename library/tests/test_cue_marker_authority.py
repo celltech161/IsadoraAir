@@ -7,7 +7,7 @@ import hashlib
 import json
 from io import StringIO
 import math
-import struct
+import subprocess
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -22,7 +22,7 @@ from django.test import Client, RequestFactory, TestCase, TransactionTestCase, o
 from library.admin import TrackAdmin
 from library.management.commands import analyze_tracks
 from library.models import Artist, Category, CategoryKind, PlayEvent, Track, TrackWriteRefused
-from library.services import audio_identity, cue_markers, waveform_cache
+from library.services import audio_identity, cue_markers, stereo_analysis, waveform_cache
 from monitoring.models import SystemEvent
 
 M = cue_markers.MARKERS
@@ -303,9 +303,8 @@ class GuardTests(_Fixture):
 
 # ------------------------------------------------------------------ analysis
 
-def _pcm(seconds=1, rate=8000, amplitude=3000, channels=1):
-    frames = seconds * rate * channels
-    return struct.pack(f"<{frames}h", *([amplitude] * frames))
+def _clip(path):
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=440:duration=1", str(path)], check=True)
 
 
 class AnalyzerTests(_Fixture):
@@ -315,10 +314,8 @@ class AnalyzerTests(_Fixture):
         wave_dir = self.dir / "waves"
         wave_dir.mkdir(exist_ok=True)
         row = (track.id, track.filepath, track.filename, track.duration_seconds, track.title, "A", "")
-        with patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_pcm()), \
-                patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", return_value=_pcm(channels=2)), \
-                patch.object(analyze_tracks, "emit_event"):
-            return analyze_tracks.analyze_one_track(row, self.CFG, wave_dir, force=True, **kwargs), wave_dir
+        _clip(track.filepath)
+        return analyze_tracks.analyze_one_track(row, self.CFG, wave_dir, force=True, **kwargs), wave_dir
 
     def test_historical_markers_survive_analysis_and_the_cache_never_claims_unapplied_values(self):
         before = {name: getattr(self.legacy, name) for name in M}
@@ -329,9 +326,7 @@ class AnalyzerTests(_Fixture):
         self.assertEqual({name: row[name] for name in M}, before)
         payload = json.loads((wave_dir / f"{self.legacy.pk}.json").read_text())
         self.assertEqual((payload["cue_in_seconds"], payload["next_start"]), (1.0, 190.0))
-        # r0123 Package B: a version-2 cache, untrusted here because the fixture file is not audio.
-        self.assertEqual(waveform_cache.validate(Track.objects.get(pk=self.legacy.pk)).status,
-                         waveform_cache.UNVERIFIED_AUDIO)
+        self.assertEqual(waveform_cache.validate(Track.objects.get(pk=self.legacy.pk)).status, waveform_cache.TRUSTED)
 
     def test_a_new_track_gets_its_markers_and_its_request_is_cleared(self):
         fresh = _make_track(self.dir, duration=None)
@@ -347,15 +342,16 @@ class AnalyzerTests(_Fixture):
     def test_an_operator_edit_during_analysis_wins(self):
         fresh = _make_track(self.dir, duration=None)
 
-        def decode_and_meanwhile_edit(*_args):
+        _clip(fresh.filepath)
+        real = stereo_analysis.analyze
+
+        def decode_and_meanwhile_edit(*args, **kwargs):
             cue_markers.operator_edit(fresh.pk, expected_revision=0, user=self.user, values={"next_start_seconds": 0.5})
-            return _pcm()
+            return real(*args, **kwargs)
         wave_dir = self.dir / "waves"
         wave_dir.mkdir(exist_ok=True)
         row = (fresh.id, fresh.filepath, fresh.filename, None, fresh.title, "A", "")
-        with patch.object(analyze_tracks, "decode_audio_to_pcm", side_effect=decode_and_meanwhile_edit), \
-                patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", return_value=_pcm(channels=2)), \
-                patch.object(analyze_tracks, "emit_event"):
+        with patch.object(stereo_analysis, "analyze", side_effect=decode_and_meanwhile_edit):
             outcome = analyze_tracks.analyze_one_track(row, self.CFG, wave_dir, force=True)
         self.assertIn("stale", outcome.markers.conflict)
         self.assertEqual(_row(fresh)["next_start_seconds"], 0.5)
@@ -561,10 +557,9 @@ class EndpointTests(_Fixture):
             self.assertEqual(_row(Track.objects.get(pk=pk)), before)   # skipped: nothing touched or queued
 
     def test_reanalyze_preserves_protected_markers_unless_an_override_is_confirmed(self):
-        with patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_pcm()), \
-                patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", return_value=_pcm(channels=2)), \
-                patch.object(analyze_tracks, "get_waveforms_dir", return_value=self.dir), \
-                patch.object(analyze_tracks, "emit_event"):
+        _clip(self.legacy.filepath)
+        self.audio_hashes[self.legacy.pk] = _sha(self.legacy.filepath)
+        with patch.object(analyze_tracks, "get_waveforms_dir", return_value=self.dir):
             url = f"/api/tracks/{self.legacy.pk}/reanalyze/"
 
             def analyze(**body):

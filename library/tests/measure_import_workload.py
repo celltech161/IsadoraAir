@@ -158,7 +158,7 @@ class Workload(TransactionTestCase):
         self.dir = Path(temp.name)
         (self.dir / "waveforms").mkdir()
         self.enterContext(override_settings(WAVEFORMS_DIR=str(self.dir / "waveforms"), SECURE_SSL_REDIRECT=False,
-                                            TRACK_ANALYSIS_BACKEND="d4p", LIBRARY_ROOT=str(self.dir / "library")))
+                                            LIBRARY_ROOT=str(self.dir / "library")))
         self.enterContext(patch.object(analysis_jobs, "WAKE_PATH", self.dir / "analysis.wake"))
         self.user = User.objects.create_superuser("bench-op", "bench-op@example.invalid", "pw")
         kind, _ = models.CategoryKind.objects.get_or_create(code="music", defaults={"name": "Music"})

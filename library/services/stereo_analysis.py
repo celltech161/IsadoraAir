@@ -121,7 +121,7 @@ class _StereoWindows:
     """Accumulate complete windows with bounded PCM and int32 scratch storage."""
 
     def __init__(self, rate, seconds, target, *, adaptive=True):
-        # Load only for the opted-in backend. A broken install fails D4-P analysis.
+        # Loaded only when audio is analyzed. A broken install fails the analysis, not the application.
         import numpy
 
         self.numpy = numpy

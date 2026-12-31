@@ -130,7 +130,7 @@ def structural_finding(path) -> Finding | None:
 
 def decoded_finding(prepared) -> Finding | None:
     """Of a staged file that decoded strictly as a whole. Nothing is decoded again: a FLAC's length and checksum were compared
-    by that analysis, or its length is compared with the decoded one here (the other backend); others tell by their structure."""
+    by that analysis, or, where that could not be done, its length is compared with the decoded one here; others tell by their structure."""
     from library.services import media_structure, native_flac
     if prepared.staged.suffix.lower() != ".flac":
         return structural_finding(prepared.staged)
@@ -207,14 +207,14 @@ class Admission:
 
     # -- while the files are prepared (media_publication._decode)
 
-    def after_refusal(self, exc, staged, dest, parameters, backend, witness, started_ns):
+    def after_refusal(self, exc, staged, dest, parameters, witness, started_ns):
         """In place of a strict analysis: the analysis of the verified range, or none, and always the finding."""
         from library.services import range_analysis, stereo_analysis
         rate, window, points = parameters
         found = None
         if not staged.stat().st_size:
             finding = Finding(DAMAGED, "The file is empty.")
-        elif backend == "d4p":
+        else:
             if exc.code not in {*stereo_analysis.CONTENT_CODES, "inconsistent_length"}:
                 raise publication.PublicationFailed("operational", f"the audio could not be checked: {exc}") from exc
             found = range_analysis.after_refusal(exc, staged, witness, rate, window, points,
@@ -222,11 +222,7 @@ class Admission:
             if found.result is None and (found.report is None or found.code == "waveform_failed"):
                 raise publication.PublicationFailed("operational", f"the audio could not be checked: {found.reason}") from exc
             finding = wav_finding(staged) or judge(found.report, str(exc))
-        else:
-            finding = wav_finding(staged) or judge(integrity.inspect(staged, witness=witness, refusal=str(exc)), str(exc))
-            if finding.level == UNKNOWN:
-                raise publication.PublicationFailed("operational", f"the audio could not be checked: {finding.reason}") from exc
-        prepared = publication.Prepared(dest, staged, witness, started_ns, backend, parameters, [], [], [], [], {})
+        prepared = publication.Prepared(dest, staged, witness, started_ns, "d4p", parameters, [], [], [], [], {})
         if found is not None and found.result is not None:
             result = found.result
             prepared.times, prepared.envelope_db, prepared.identity = result.times, result.envelope_db, result.identity

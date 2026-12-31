@@ -39,15 +39,17 @@ the watcher, the timer and the service do not start while that file exists. Ever
 at work ends after the operation under way. Requests stay in the database and continue after the update. Never delete the
 file by hand: it stays when an update ended with code and database possibly apart (docs/UPDATE_CENTER.md).
 
-## Which backend
+## One analysis
 
-The category's own **Analysis backend**, or else **Track analysis backend** in Django Admin > Analysis Configuration: D4-P,
-Legacy, or Follow legacy configuration (the default), which means `TRACK_ANALYSIS_BACKEND` in the environment or `.env` of
-the process doing the analysis. It is resolved once, when an analysis begins, and recorded with the job; an analysis that is
-already running finishes with what it began with. Every caller uses `library/services/analysis_backend.py`.
+D4-P (`library/services/stereo_analysis.py`) is the only analysis since r0197. The choice between it and the earlier one is gone from Django Admin.
+`Category.analysis_backend`, `AnalysisConfig.track_analysis_backend` and `TRACK_ANALYSIS_BACKEND` in a station's `.env` are ignored; the two columns stay for
+services that an update does not restart. The management commands and their options are unchanged.
 
-Changing it never repeats a successful analysis. It counts as a change of settings below, so failed Tracks, and Tracks in
-which no Next Start was found, are tried once with the new backend.
+A station that used the earlier analysis keeps every waveform, cue point, approval and finished or failed job it made: retiring it analyzes nothing
+again. Such waveforms go on being shown, checked and used for cue points; **Refresh Waveform** renews them where wanted ([WAVEFORM_REFRESH.md](WAVEFORM_REFRESH.md)).
+
+One difference to know: the earlier analysis drew a waveform, marked as unverified, even for a file whose audio does not decode cleanly. D4-P does not. It verifies
+the audio inside the file as a range where that is possible ([RANGE_ANALYSIS.md](RANGE_ANALYSIS.md)), and otherwise reports the file in Media Review.
 
 ## Failures and retries
 
@@ -64,7 +66,7 @@ which no Next Start was found, are tried once with the new backend.
 A **failed** Track is not decoded again until
 
 - its file changes, and has then been left alone for 5 minutes;
-- its effective settings change (backend, analysis settings, category thresholds; not the Cue Out settings alone); or
+- its effective settings change (analysis settings, category thresholds; not the Cue Out settings alone); or
 - an operator clicks **Reanalyze Track**, which also restores the full retry allowance.
 
 Finding out costs one `stat` per failed job per run, no decoding.

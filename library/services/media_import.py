@@ -2,8 +2,7 @@
 
 ``read`` decodes the file once (``media_analysis.measure``) and reads its tags; ``analyze`` uses that decode for the Track the
 caller has just made or updated, in the caller's transaction, so that the background analyzer has nothing left to do. Both are
-the analyzer's work and need its lock. ``read_only`` is the same admission without it: the strict decode alone, for a Category with
-legacy analysis, for WAV and AIFF (the analysis converts them), for a dry run and while an update or another analyzer has the
+the analyzer's work and need its lock. ``read_only`` is the same admission without it: the strict decode alone, for WAV and AIFF (the analysis converts them), for a dry run and while an update or another analyzer has the
 lock. It never analyzes, whatever happens to the file meanwhile; ``defer`` leaves that to the background analyzer.
 
 Admission is strict either way: the whole file must decode. That the audio inside a file could be verified is another
@@ -21,7 +20,7 @@ from pathlib import Path
 from django.utils import timezone
 
 from library.models import Track, TrackAnalysisJob
-from library.services import (analysis_backend, analysis_jobs, analyzer_admission, audio_identity, library_audit,
+from library.services import (analysis_jobs, analyzer_admission, audio_identity, library_audit,
                               media_analysis, media_remediation, upload_history, waveform_cache)
 
 #: What ``analyze`` did.
@@ -58,10 +57,9 @@ class Read:
         return self.measured.length if self.measured else self.identity["frames"] / self.identity["sample_rate"]
 
 
-def applies(path, category) -> bool:
+def applies(path) -> bool:
     from library.management.commands.analyze_tracks import TRANSCODE_TO_FLAC_EXTS
-    return (Path(path).suffix.lower() not in TRANSCODE_TO_FLAC_EXTS
-            and analysis_backend.resolve(getattr(category, "analysis_backend", None)) == "d4p")
+    return Path(path).suffix.lower() not in TRANSCODE_TO_FLAC_EXTS
 
 
 def current(track, source) -> bool:
@@ -129,7 +127,7 @@ def read_only(path, track=None) -> Read:
     """``read`` for whoever does not have the analyzer's lock: it must not call ``read`` or ``media_analysis.measure``."""
     from library.management.commands.import_songs import NOT_DECODABLE, read_decodable
     began, found = timezone.now(), {}
-    if applies(path, track.category if track else None):
+    if applies(path):
         if known := _known(path, track, audio_identity.stat_source(path), began):
             return known
     source = audio_identity.stat_source(path)            # as it is now: it may have changed while the tags were read
@@ -216,7 +214,7 @@ def defer(track, how) -> None:
     """In the caller's transaction: the Track keeps its cue points, but its waveform is not that of the file any more, and it could
     not be measured here. The background analyzer does it, as Refresh Waveform would. Other audio is analyzed completely
     instead (``review``), and a new Track without being asked for."""
-    if how in (SAME, UNKNOWN) and applies(track.filepath, track.category) and not waveform_cache.validate(track).measurable:
+    if how in (SAME, UNKNOWN) and applies(track.filepath) and not waveform_cache.validate(track).measurable:
         analysis_jobs.request_refresh(track, None, automatic=True)
 
 

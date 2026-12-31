@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from django.db import DatabaseError, ProgrammingError, connection
+from django.db import DatabaseError, connection
 from django.utils import timezone
 
 from library.models import (AnalysisConfig, IntegrityCensus, MediaRemediation, RecurringDelivery, Track, TrackAnalysisJob, TrackIntegrityCheck,
@@ -132,7 +132,7 @@ class _Worker:
         config = jobs.configuration(values, track.category, settings)
         source = audio_identity.stat_source(track.filepath)
         TrackAnalysisJob.objects.filter(pk=job.pk).update(source=source, configuration=config,
-                                                          backend="d4p" if job.refresh_only else config["backend"])
+                                                          backend=config["backend"])
         if job.refresh_only:
             self.refresh(job, track, source, config)
             return
@@ -150,7 +150,7 @@ class _Worker:
         row = (track.pk, track.filepath, track.filename, track.duration_seconds, track.title,
                track.artist.name if track.artist_id else "", track.related_artists)
         # Not again for a file already found damaged or unproven, unless an operator asks.
-        look = config["backend"] == "d4p" and (operator or not integrity_checks.known_refusal(track.pk, source))
+        look = operator or not integrity_checks.known_refusal(track.pk, source)
         began = timezone.now()
         extra = {"requested_by": job.requested_by, "override": tuple(job.override),
                  "override_confirmed": bool(job.override),
@@ -161,7 +161,7 @@ class _Worker:
             outcome = analyze_tracks.analyze_one_track(
                 row, values, analyze_tracks.get_waveforms_dir(), operator,
                 existing_artist_names_casefolded=self.names, on_stage=lambda name: jobs.set_stage(job, name),
-                cue_out_settings=cue_out.settings_for(track.category, settings), backend=config["backend"], range_fallback=look,
+                cue_out_settings=cue_out.settings_for(track.category, settings), range_fallback=look,
                 **extra)
         except Exception as exc:                         # one Track's fault never ends the queue
             if not connection.is_usable():
@@ -206,7 +206,6 @@ class _Worker:
     def refresh(self, job, track, source, config):
         """Refresh Waveform: no cue point is calculated and nothing about the Track changes (``waveform_refresh``)."""
         from library.services import waveform_refresh
-        config = {**config, "backend": "d4p"}
         jobs.set_stage(job, "analyzing")
         try:
             found = waveform_refresh.refresh(track.pk)

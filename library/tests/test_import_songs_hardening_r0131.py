@@ -15,7 +15,7 @@ from django.core.management import call_command
 from django.test import TestCase
 
 from library.models import Album, Artist, Category, CategoryKind, Genre, Track
-from library.services import audio_identity
+from library.services import audio_identity, stereo_analysis
 from library.services.related_artists import resolve_fallback_metadata
 
 COMMAND = "library.management.commands.import_songs"
@@ -193,11 +193,11 @@ class ExistingTrackPreservationTests(_ImportFixture):
         self.assertIn("inserted: 0, updated: 1, skipped: 0", out)
 
     def test_6_a_file_that_disappears_or_is_replaced_during_validation_is_skipped(self):
-        real = audio_identity.compute_fd_or_none
+        real = stereo_analysis.analyze
 
         def scenario(mutate):
-            def decode(fd, **kwargs):
-                result = real(fd, **kwargs)
+            def decode(*args, **kwargs):
+                result = real(*args, **kwargs)
                 mutate()
                 return result
             return decode
@@ -218,7 +218,7 @@ class ExistingTrackPreservationTests(_ImportFixture):
         for name, (mutate, message) in cases.items():
             with self.subTest(file=name):
                 self.path.write_bytes(self.BYTES["tagged"])
-                with patch(f"{COMMAND}.audio_identity.compute_fd_or_none", side_effect=scenario(mutate)):
+                with patch.object(stereo_analysis, "analyze", side_effect=scenario(mutate)):
                     out, err = self.run_import()
                 self.assertIn(message, err)
                 self.assertIn("inserted: 0, updated: 0, skipped: 1", out)
@@ -258,7 +258,7 @@ class CategoryBehaviourTests(_ImportFixture):
         self.put("Rock/._a.mp3", "apple_double")
         self.put("__MACOSX/Rock/a.mp3", "tagless")
         self.put("Rock/cover.jpg", "random")
-        with patch(f"{COMMAND}.audio_identity.compute_fd_or_none",
-                   side_effect=audio_identity.compute_fd_or_none) as decode:
+        with patch.object(stereo_analysis, "analyze", side_effect=stereo_analysis.analyze) as analysis, \
+                patch(f"{COMMAND}.audio_identity.compute_fd_or_none", side_effect=audio_identity.compute_fd_or_none) as decode:
             self.run_import()
-        self.assertEqual(decode.call_count, 1)
+        self.assertEqual((analysis.call_count, decode.call_count), (1, 0))          # one decode for admission and analysis

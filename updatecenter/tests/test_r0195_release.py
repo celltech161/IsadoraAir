@@ -80,7 +80,8 @@ PRODUCT = {
 }
 RESTARTS = ("isadoraair-gunicorn",)
 # Migrations introduced by later releases. They are not part of r0195's contract and are not applied at its baseline.
-LATER_MIGRATIONS = (("library", "0122_waveform_refresh"), ("library", "0123_registration_source"),)
+LATER_MIGRATIONS = (("library", "0122_waveform_refresh"), ("library", "0123_registration_source"),
+                    ("library", "0124_analysis_backend_retired"))
 LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)
 
 

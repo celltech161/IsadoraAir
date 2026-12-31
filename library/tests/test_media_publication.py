@@ -48,8 +48,6 @@ MP3 = ("-c:a", "libmp3lame", "-b:a", "128k")
 
 
 class Fixture:
-    backend = "d4p"
-
     def station(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -57,8 +55,7 @@ class Fixture:
         self.lib, self.waves, self.src = root / "music", root / "waves", root / "src"
         for path in (self.lib, self.waves, self.src, self.lib / "Show"):
             path.mkdir()
-        override = override_settings(LIBRARY_ROOT=str(self.lib), WAVEFORMS_DIR=str(self.waves),
-                                     TRACK_ANALYSIS_BACKEND=self.backend)
+        override = override_settings(LIBRARY_ROOT=str(self.lib), WAVEFORMS_DIR=str(self.waves))
         override.enable()
         self.addCleanup(override.disable)
         config = AnalysisConfig.load()
@@ -254,10 +251,6 @@ class Replacement(Fixture, TransactionTestCase):
             with self.subTest(str(dest)), self.assertRaises(mp.PublicationFailed) as caught:
                 mp.publish([(source, dest)])
             self.assertEqual(caught.exception.code, "configuration")
-
-
-class LegacyReplacement(Replacement):
-    backend = "legacy"
 
 
 class Episodes(Fixture, TransactionTestCase):
@@ -794,25 +787,6 @@ class OrdinaryWriters(Interrupted, TransactionTestCase):
         os.replace(self.new("foreign.mp3", tone=999), self.dest())
         self.assertEqual(list(mp.recover_all().values()), [mp.UNRESOLVED])
         self.assertIsInstance(self.admit()[1], mp.Busy)
-
-
-class LegacyOrdinaryWriters(OrdinaryWriters):
-    backend = "legacy"
-
-    def test_an_analysis_overtaken_by_a_delivery_leaves_it_alone(self):
-        mp.recover_all()
-        row, values = self.analysis_row()
-        real, once = analyze_tracks.detect_cue_in, []
-
-        def after_the_last_look_at_the_file(*args):
-            if not once:
-                once.append(1)
-                mp.publish([(self.new(), self.dest())])
-            return real(*args)
-        with patch.object(analyze_tracks, "detect_cue_in", after_the_last_look_at_the_file):
-            outcome = analyze_tracks.analyze_one_track(row, values, self.waves, True)
-        self.assertFalse(outcome)
-        self.consistent()
 
 
 class UnknownOutcome(Interrupted, TransactionTestCase):

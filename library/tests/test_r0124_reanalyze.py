@@ -21,13 +21,13 @@ from django.test import Client
 
 from library.management.commands import analyze_tracks
 from library.models import Track
-from library.services import audio_identity, cue_markers, waveform_cache
-from library.tests.test_waveform_integrity_package_b import _audio, _Base, _row
+from library.services import audio_identity, cue_markers, stereo_analysis, waveform_cache
+from library.tests.earlier_analysis import earlier_analysis
+from library.tests.test_waveform_integrity_package_b import _Base, _row
 
 CUE_IN, NEXT = "cue_in_seconds", "next_start_seconds"
 OTHER_SIX = ("cue_out_seconds", "intro_until_seconds", "sweep_start_seconds", "outro_starts_seconds",
              "hook_in_seconds", "hook_out_seconds")
-INVALID_SYNC = "the audio does not decode cleanly: [flac @ 0x5555] invalid sync code"
 
 
 def _sha(path):
@@ -65,43 +65,25 @@ class _Reanalyze(_Base):
                                            user=self.user, values=values)
         self.assertTrue(result.ok, result.error or result.conflict)
 
-    def unverifiable(self):
-        """The production condition: the analyzer's own decode works; the strict identity does not."""
-        return patch.object(audio_identity, "compute_or_none", return_value=(None, INVALID_SYNC))
 
-
-class Track35884Tests(_Reanalyze):
-    def test_a_file_the_analyzer_reads_but_cannot_identify_regenerates_an_unverified_waveform(self):
+class EarlierWaveformTests(_Reanalyze):
+    def test_a_waveform_without_an_audio_identity_from_the_earlier_analysis_is_shown_and_replaced(self):
+        """The earlier analysis drew such a waveform for audio that did not decode strictly. Stations still have them."""
         track = self.track()
         self.lock(track, **{CUE_IN: 0.4, NEXT: 2.2})                          # both locked by the operator
+        with earlier_analysis():
+            self.analyze(track)
+        self.cache(track).write_text(json.dumps({**json.loads(self.cache(track).read_text()), "audio_identity": None}))
         sha, state = _sha(track.filepath), _row(track.pk)["cue_marker_state"]
-        with self.unverifiable():
-            status, body = self.analyze(track)
-        self.assertEqual(status, "completed", body)
-        self.assertEqual(body["outcome"], "unverified")
-        waveform = body["waveform"]
-        self.assertEqual((waveform["regenerated"], waveform["audio_verified"], waveform["status"],
-                          waveform["displayable"], waveform["trusted"], waveform["audio_problem"]),
-                         (True, False, "unverified_audio", True, False, INVALID_SYNC))
+        state_api = self.client.get(f"/api/tracks/{track.pk}/cue-markers/").json()
+        self.assertEqual((state_api["audio_verified"], state_api["repick_available"]), (False, False))
+        self.assertIn("could not be identified", state_api["waveform"]["explanation"])
+        status, body = self.analyze(track)
+        self.assertEqual((status, body["outcome"]), ("completed", "verified"))
         self.assertEqual(body["cue_markers"]["preserved"], {CUE_IN: "locked", NEXT: "locked"})
         row = _row(track.pk)
         self.assertEqual((row[CUE_IN], row[NEXT], row["cue_marker_state"]), (0.4, 2.2, state))   # untouched
         self.assertEqual(_sha(track.filepath), sha)                          # source bytes unchanged
-        cache = json.loads(self.cache(track).read_text())
-        self.assertIsNone(cache["audio_identity"])                           # no bogus audio revision
-        self.assertTrue(cache["samples_left"])                               # a real, displayable waveform
-        state_api = self.client.get(f"/api/tracks/{track.pk}/cue-markers/").json()
-        self.assertEqual((state_api["audio_verified"], state_api["repick_available"]), (False, False))
-        self.assertIn("could not be identified", state_api["waveform"]["explanation"])
-        self.assertNotIn("Reanalyze Track to re-verify", state_api["waveform"]["explanation"])
-
-    def test_no_audio_revision_is_recorded_for_markers_calculated_from_unidentified_audio(self):
-        track = self.track(analyzed=False)                                    # nothing protected yet
-        with self.unverifiable():
-            status, body = self.analyze(track)
-        self.assertEqual((status, body["outcome"]), ("completed", "unverified"))
-        entry = _row(track.pk)["cue_marker_state"][NEXT]
-        self.assertEqual((entry["source"], entry["audio_revision"]), ("analysis", None))
 
 
 class MarkerProtectionTests(_Reanalyze):
@@ -159,13 +141,13 @@ class MarkerProtectionTests(_Reanalyze):
 
     def test_e_an_operator_edit_during_analysis_wins(self):
         track = self.track(analyzed=False)
-        real = analyze_tracks.decode_audio_to_pcm
+        real = stereo_analysis.analyze
 
-        def decode_and_meanwhile_edit(path, rate):
-            pcm = real(path, rate)
+        def decode_and_meanwhile_edit(*args, **kwargs):
+            result = real(*args, **kwargs)
             cue_markers.operator_edit(track.pk, expected_revision=0, user=self.user, values={NEXT: 1.5})
-            return pcm
-        with patch.object(analyze_tracks, "decode_audio_to_pcm", side_effect=decode_and_meanwhile_edit):
+            return result
+        with patch.object(stereo_analysis, "analyze", side_effect=decode_and_meanwhile_edit):
             status, body = self.analyze(track)
         self.assertEqual((status, body["outcome"]), ("completed", "verified"))      # the waveform still regenerated
         self.assertIn("stale", body["cue_markers"]["conflict"])               # ... the calculation was refused
@@ -187,24 +169,23 @@ class MarkerProtectionTests(_Reanalyze):
         with patch.object(waveform_cache, "promote",
                           side_effect=waveform_cache.PromotionRefused("superseded", "injected promotion failure")):
             status, body = self.analyze(track)
-        self.assertEqual(status, "completed")
+        self.assertEqual(status, "retry")
         self.assertEqual((body["outcome"], body["waveform"]["regenerated"]), ("not_regenerated", False))
-        self.assertIn("injected promotion failure", body["waveform"]["error"])
+        self.assertIn("injected promotion failure", body["reason"])
         self.assertEqual((self.cache(track).read_bytes(), _sha(track.filepath)), (old, sha))
-        self.assertEqual(_row(track.pk)[CUE_IN], 0.4)
-        self.assertEqual(body["cue_markers"]["preserved"], {CUE_IN: "locked"})
+        row = _row(track.pk)
+        self.assertEqual((row[CUE_IN], row["cue_marker_state"][CUE_IN]["protection"]), (0.4, "locked"))
 
     def test_g2_a_failed_stereo_decode_never_replaces_or_claims_the_waveform(self):
         track = self.track()
         self.lock(track, **{CUE_IN: 0.4, NEXT: 2.2})
         old, source_sha = self.cache(track).read_bytes(), _sha(track.filepath)
         before = _row(track.pk)
-        with patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", return_value=b""):
+        with patch.object(stereo_analysis, "analyze", side_effect=stereo_analysis.AnalysisFailed("cannot be decoded")):
             status, body = self.analyze(track)
-        self.assertEqual(status, "completed", body)
+        self.assertEqual(status, "retry", body)
         self.assertEqual((body["outcome"], body["waveform"]["regenerated"]),
                          ("not_regenerated", False))
-        self.assertIn("displayable waveform", body["waveform"]["error"])
         self.assertEqual(self.cache(track).read_bytes(), old)
         self.assertEqual(_sha(track.filepath), source_sha)
         after = _row(track.pk)
@@ -219,8 +200,9 @@ class MarkerProtectionTests(_Reanalyze):
         with patch.object(waveform_cache, "promote",
                           side_effect=waveform_cache.PromotionRefused("failed", reason)):
             status, body = self.analyze(track)
-        error = body["waveform"]["error"]
-        self.assertEqual((status, body["outcome"]), ("completed", "not_regenerated"))
+        error = body["reason"]
+        self.assertIn("publication failed", error)
+        self.assertEqual((status, body["outcome"]), ("retry", "not_regenerated"))
         self.assertNotIn("/srv/private", error)
         self.assertNotIn("Station Audio", error)
         self.assertNotIn("O'Brien", error)
@@ -267,19 +249,6 @@ class MarkerProtectionTests(_Reanalyze):
 
 
 class PreservationTests(_Reanalyze):
-    def test_the_analyzer_ffmpeg_commands_are_exactly_r0122s(self):
-        path = Path("/x/song.flac")
-        for channels, decoder in ((1, analyze_tracks.decode_audio_to_pcm), (2, analyze_tracks.decode_audio_to_pcm_stereo)):
-            expected = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(path), "-ac", str(channels),
-                        "-ar", "4410", "-f", "s16le", "-"]
-            with self.subTest(channels=channels):
-                self.assertEqual(analyze_tracks.pcm_command(path, 4410, channels), expected)
-                with patch.object(analyze_tracks.subprocess, "run") as run:
-                    run.return_value.stdout = b""
-                    decoder(path, 4410)
-                self.assertEqual(run.call_args.args[0], expected)
-                self.assertEqual(run.call_args.kwargs["check"], True)          # same failure handling
-
     def test_the_retired_service_and_command_are_gone(self):
         import importlib.util
         self.assertIsNone(importlib.util.find_spec("library.services.waveform_generation"))
@@ -351,12 +320,10 @@ class LongFormQueueTests(_Reanalyze):
                 source_sha = _sha(track.filepath)
                 with patch.object(analyze_tracks, "analyze_one_track",
                                   side_effect=AssertionError("analysis ran in request")), \
-                        patch.object(analyze_tracks, "decode_audio_to_pcm") as mono_decode, \
-                        patch.object(analyze_tracks, "decode_audio_to_pcm_stereo") as stereo_decode:
+                        patch.object(stereo_analysis, "analyze") as decode:
                     status, body = self.post(track)
                 self.assertEqual((status, body["outcome"], body["queued"]), (202, "queued", True))
-                mono_decode.assert_not_called()
-                stereo_decode.assert_not_called()
+                decode.assert_not_called()
                 after = _row(track.pk)
                 self.assertEqual(track.analysis_job.state, "pending")
                 for name in (*cue_markers.MARKERS, "cue_marker_state", "cue_marker_revision"):
@@ -397,17 +364,17 @@ class LongFormQueueTests(_Reanalyze):
             with self.subTest(producer=producer):
                 track = self.long_track(name=f"again-{producer}.flac")
                 self.assertEqual(self.post(track)[0], 202)
-                real, calls = analyze_tracks.decode_audio_to_pcm, []
+                real, calls = stereo_analysis.analyze, []
 
-                def decode_and_request_again(path, rate):
+                def decode_and_request_again(path, *args, **kwargs):
                     calls.append(path)
                     if len(calls) == 1:
                         if producer:
                             cue_markers.request_analysis(Track.objects.filter(pk=track.pk))
                         else:
                             self.post(track)
-                    return real(path, rate)
-                with patch.object(analyze_tracks, "decode_audio_to_pcm", side_effect=decode_and_request_again):
+                    return real(path, *args, **kwargs)
+                with patch.object(stereo_analysis, "analyze", side_effect=decode_and_request_again):
                     call_command("analyze_tracks", stdout=StringIO())
                 self.assertEqual(len(calls), 2)
                 self.assertEqual(Track.objects.get(pk=track.pk).analysis_job.state, "completed")
@@ -418,7 +385,7 @@ class LongFormQueueTests(_Reanalyze):
         before, old_cache = _row(track.pk), self.cache(track).read_bytes()
         status, body = self.post(track)
         self.assertEqual((status, body["outcome"]), (202, "queued"))
-        with patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=b""):
+        with patch.object(stereo_analysis, "analyze", side_effect=stereo_analysis.AnalysisFailed("cannot be decoded")):
             call_command("analyze_tracks", stdout=StringIO())
         after = _row(track.pk)
         self.assertIsNone(after["analysis_requested_at"])

@@ -1,4 +1,4 @@
-"""2.29: the analysis backend and Cue Out playout are station settings in Django Admin > Analysis Configuration.
+"""2.29: Cue Out playout is a station setting in Django Admin > Analysis Configuration; the analysis backend was one until r0197.
 
 Generated audio, temporary directories and an isolated test database only."""
 import importlib
@@ -18,16 +18,12 @@ from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
-from library.management.commands import analyze_tracks
-from library.models import AnalysisConfig, Category, CategoryKind, Track, TrackAnalysisJob
-from library.services import analysis_backend, analysis_jobs, engine as eng_module, engine_restart_safety, \
-    media_publication as mp, playout_end, stereo_analysis
+from library.models import AnalysisConfig, Track, TrackAnalysisJob
+from library.services import analysis_jobs, engine as eng_module, engine_restart_safety, playout_end
 from library.tests.cue_marker_support import set_markers
-from library.tests.test_analysis_backend import D4P, LEGACY, schema
 from library.tests.test_analysis_jobs_r7 import _Jobs
 from library.tests.test_cue_out import OUT, Station
 from library.tests.test_cue_out_playout import NEXT, _Playout, pump, wait_until
-from library.tests.test_media_publication import Fixture
 from monitoring.models import SystemEvent
 
 
@@ -36,51 +32,33 @@ def choose(**values):
     AnalysisConfig.objects.filter(pk=1).update(**values)
 
 
-def env(backend="legacy", cue_out=False):
-    return override_settings(TRACK_ANALYSIS_BACKEND=backend, PLAYOUT_CUE_OUT_ENABLED=cue_out)
+def env(cue_out=False):
+    return override_settings(PLAYOUT_CUE_OUT_ENABLED=cue_out)
 
 
 class PrecedenceTests(TestCase):
-    def both(self):
-        return analysis_backend.station_default(), playout_end.setting()
-
     def test_follow_is_the_default_and_keeps_what_the_environment_says(self):
         for row in (False, True):                                   # before and after the settings row exists
             if row:
-                config = AnalysisConfig.load()
-                self.assertEqual((config.track_analysis_backend, config.cue_out_playout), ("follow", "follow"))
-            for backend, cue_out in (("d4p", True), ("legacy", False), ("d4p", False), ("legacy", True)):
-                with self.subTest(row=row, backend=backend, cue_out=cue_out), env(backend, cue_out):
-                    self.assertEqual(self.both(), ((backend, "env"), (cue_out, "env")))
+                self.assertEqual(AnalysisConfig.load().cue_out_playout, "follow")
+            for cue_out in (True, False):
+                with self.subTest(row=row, cue_out=cue_out), env(cue_out):
+                    self.assertEqual(playout_end.setting(), (cue_out, "env"))
         with override_settings():
-            del settings.TRACK_ANALYSIS_BACKEND, settings.PLAYOUT_CUE_OUT_ENABLED
-            self.assertEqual(self.both(), (("legacy", "env"), (False, "env")))
+            del settings.PLAYOUT_CUE_OUT_ENABLED
+            self.assertEqual(playout_end.setting(), (False, "env"))
 
     def test_an_admin_choice_supersedes_the_environment(self):
-        for backend in ("d4p", "legacy"):
-            for word, on in (("enabled", True), ("disabled", False)):
-                choose(track_analysis_backend=backend, cue_out_playout=word)
-                for other, other_on in (("legacy", False), ("d4p", True), ("bogus", True)):
-                    with self.subTest(backend=backend, word=word, other=other), env(other, other_on):
-                        self.assertEqual(self.both(), ((backend, "admin"), (on, "admin")))
-
-    def test_a_category_override_supersedes_both(self):
-        kind, _ = CategoryKind.objects.get_or_create(code="music", defaults={"name": "Music"})
-        category = Category.objects.create(code="CFGRAD", name="x", kind=kind)
-        for own in ("d4p", "legacy"):
-            Category.objects.filter(pk=category.pk).update(analysis_backend=own)
-            for station in ("follow", "d4p", "legacy"):
-                choose(track_analysis_backend=station)
-                self.assertEqual(analysis_backend.for_category_code(category.code), own)
-        category.refresh_from_db()
-        self.assertEqual(category.analysis_backend, "legacy")       # and is itself never changed
+        for word, on in (("enabled", True), ("disabled", False)):
+            choose(cue_out_playout=word)
+            for other in (True, False):
+                with self.subTest(word=word, other=other), env(other):
+                    self.assertEqual(playout_end.setting(), (on, "admin"))
 
     def test_an_older_settings_class_without_the_fields_follows_the_environment(self):
         """A service that an update did not restart loads these files beside its older models."""
-        old = SimpleNamespace(pk=1)
-        with env("d4p", True):
-            self.assertEqual((analysis_backend.station_default(old), playout_end.setting(old)),
-                             (("d4p", "env"), (True, "env")))
+        with env(True):
+            self.assertEqual(playout_end.setting(SimpleNamespace(pk=1)), (True, "env"))
 
 
 class MigrationTests(TransactionTestCase):
@@ -103,9 +81,9 @@ class MigrationTests(TransactionTestCase):
         config = AnalysisConfig.objects.get()
         self.assertEqual((config.track_analysis_backend, config.cue_out_playout), ("follow", "follow"))
         self.assertEqual((config.cue_out_mode, config.next_start_threshold_db), ("threshold", -21))
-        for backend, cue_out in (("d4p", True), ("legacy", False)):
-            with env(backend, cue_out):
-                self.assertEqual((analysis_backend.station_default()[0], playout_end.setting()[0]), (backend, cue_out))
+        for cue_out in (True, False):
+            with env(cue_out):
+                self.assertEqual(playout_end.setting()[0], cue_out)
 
     def test_only_columns_are_added(self):
         module = importlib.import_module(f"library.migrations.{self.AFTER}")
@@ -138,42 +116,6 @@ class MigrationTests(TransactionTestCase):
 
 
 class JobTests(_Jobs):
-    """The environment says d4p here (_Jobs); the Admin choice says otherwise."""
-
-    def test_the_next_analysis_uses_the_choice_and_records_it(self):
-        track = self.track()
-        for chosen, trusted in (("legacy", LEGACY), ("d4p", D4P), ("follow", D4P)):
-            choose(track_analysis_backend=chosen)
-            self.post(track)
-            self.run_worker()
-            job = self.job(track)
-            self.assertEqual((job.state, job.configuration["backend"]),
-                             ("completed", "d4p" if chosen == "follow" else chosen))
-            self.assertEqual(schema(track), trusted)
-
-    def test_a_queued_request_is_analyzed_with_what_holds_when_it_starts(self):
-        track = self.track()
-        self.post(track)
-        choose(track_analysis_backend="legacy")
-        self.run_worker()
-        self.assertEqual((schema(track), self.job(track).configuration["backend"]), (LEGACY, "legacy"))
-
-    def test_a_running_analysis_keeps_the_backend_it_recorded(self):
-        track = self.track()
-        self.post(track)
-        real, seen = analyze_tracks.analyze_one_track, []
-
-        def change_first(*args, **kwargs):                          # after the job recorded its settings
-            seen.append(kwargs.get("backend"))
-            choose(track_analysis_backend="legacy")
-            return real(*args, **kwargs)
-        with patch.object(analyze_tracks, "analyze_one_track", side_effect=change_first):
-            self.run_worker()
-        self.assertEqual((seen, schema(track), self.job(track).configuration["backend"]), (["d4p"], D4P, "d4p"))
-        with self.analyses() as again:                              # and the change alone repeats nothing
-            self.run_worker()
-        again.assert_not_called()
-
     def test_changing_the_settings_reanalyzes_no_finished_track(self):
         tracks = [self.track(f"{n}.flac") for n in range(3)]
         for track in tracks:
@@ -182,29 +124,12 @@ class JobTests(_Jobs):
         for track in tracks:
             set_markers(track, next_start_seconds=1.0)
         jobs = list(TrackAnalysisJob.objects.order_by("pk").values())
-        for values in ({"track_analysis_backend": "legacy"}, {"track_analysis_backend": "d4p"},
-                       {"cue_out_playout": "enabled"}, {"cue_out_playout": "disabled"}):
+        for values in ({"cue_out_playout": "enabled"}, {"cue_out_playout": "disabled"}):
             choose(**values)
             with self.analyses() as analyze:
                 self.run_worker()
             analyze.assert_not_called()
         self.assertEqual(list(TrackAnalysisJob.objects.order_by("pk").values()), jobs)
-
-    def test_a_failed_track_is_tried_with_another_backend_but_not_for_cue_out_playout(self):
-        track = self.track()
-        self.post(track)
-        with self.failing("undecodable"):
-            self.run_worker()
-            self.assertEqual(self.job(track).state, "failed")
-            for values, runs in (({"cue_out_playout": "enabled"}, 0), ({"track_analysis_backend": "d4p"}, 0)):
-                choose(**values)                                    # d4p is what the environment said already
-                with self.analyses() as analyze:
-                    self.run_worker()
-                self.assertEqual(analyze.call_count, runs, values)
-            choose(track_analysis_backend="legacy")
-            with self.analyses() as analyze:
-                self.run_worker()
-        self.assertEqual((analyze.call_count, self.job(track).state), (1, "completed"))
 
     def test_looking_over_many_finished_jobs_reads_the_settings_once(self):
         counts = []
@@ -218,44 +143,6 @@ class JobTests(_Jobs):
                 analysis_jobs.sweep()
             counts.append(sum("library_analysisconfig" in q["sql"] for q in queries))
         self.assertEqual(counts[0], counts[1])
-
-    def test_the_command_line_and_direct_callers_use_it(self):
-        track = self.track()
-        choose(track_analysis_backend="legacy")
-        row = (track.pk, track.filepath, track.filename, 3.0, track.title, "A", [])
-        self.assertTrue(analyze_tracks.analyze_one_track(row, self.CFG, self.waves, True))
-        self.assertEqual(schema(track), LEGACY)
-        self.assertTrue(analyze_tracks.analyze_one_track(row, self.CFG, self.waves, True, backend="d4p"))
-        self.assertEqual(schema(track), D4P)                        # an explicit choice of the caller stays
-
-
-class PublicationTests(Fixture, TransactionTestCase):
-    backend = "legacy"
-
-    def setUp(self):
-        self.station()
-
-    def test_a_long_running_publisher_follows_the_choice_without_a_restart(self):
-        self.assertEqual(schema(self.last_good()), LEGACY)
-        for chosen, trusted in (("d4p", D4P), ("legacy", LEGACY), ("follow", LEGACY)):
-            choose(track_analysis_backend=chosen)
-            mp.publish([(self.new(), self.dest())])
-            self.assertEqual(schema(Track.objects.get(filepath=str(self.dest()))), trusted, chosen)
-            self.consistent()
-
-    def test_a_prepared_publication_keeps_its_backend(self):
-        self.last_good()
-        choose(track_analysis_backend="d4p")
-        real = mp._prepare
-
-        def then_change(*args, **kwargs):
-            prepared = real(*args, **kwargs)
-            choose(track_analysis_backend="legacy")
-            return prepared
-        with patch.object(mp, "_prepare", side_effect=then_change):
-            mp.publish([(self.new(), self.dest())])
-        self.assertEqual(schema(Track.objects.get(filepath=str(self.dest()))), D4P)
-        self.consistent()
 
 
 class IndependenceTests(Station, TestCase):
@@ -388,17 +275,11 @@ class AdminTests(TestCase):
         return " ".join(re.sub(r"<[^>]+>", " ", part[:part.index("</table>")]).split())
 
     def test_the_page_says_what_is_in_effect_and_who_decided(self):
-        with env("d4p", True):
-            self.assertIn("Backend D4-P Decided by the station&#x27;s .env file", self.status("backend_status"))
+        with env(True):
             self.assertIn("Cue Out playout enabled Decided by the station&#x27;s .env file",
                           self.status("cue_out_playout_status"))
-            self.save(track_analysis_backend="legacy", cue_out_playout="disabled")
-            self.assertIn("Backend Legacy Decided by this page .env file (this web process) D4-P",
-                          self.status("backend_status"))
+            self.save(cue_out_playout="disabled")
             self.assertIn("Cue Out playout disabled Decided by this page", self.status("cue_out_playout_status"))
-        with env("bogus"):
-            choose(track_analysis_backend="follow")
-            self.assertIn("not supported, analysis is refused", self.status("backend_status"))
 
     def test_it_shows_what_the_engine_last_read(self):
         self.assertIn("not reporting", self.status("cue_out_playout_status"))
@@ -411,17 +292,11 @@ class AdminTests(TestCase):
             self.state.write_text(broken)
             self.assertIn("not reporting", self.status("cue_out_playout_status"))
 
-    def test_categories_with_their_own_backend_are_listed(self):
-        self.assertIn("Categories with their own none", self.status("backend_status"))
-        kind, _ = CategoryKind.objects.get_or_create(code="music", defaults={"name": "Music"})
-        Category.objects.create(code="OWN", name="own", kind=kind, analysis_backend="legacy")
-        self.assertIn("OWN (Legacy)", self.status("backend_status"))
-
     def test_saving_requests_no_analysis_and_is_recorded(self):
         with self.captureOnCommitCallbacks(execute=True):
-            self.save(track_analysis_backend="d4p", cue_out_playout="enabled")
+            self.save(cue_out_playout="enabled")
         config = AnalysisConfig.objects.get()
-        self.assertEqual((config.track_analysis_backend, config.cue_out_playout), ("d4p", "enabled"))
+        self.assertEqual((config.track_analysis_backend, config.cue_out_playout), ("follow", "enabled"))
         self.assertFalse(TrackAnalysisJob.objects.exists())
         self.assertEqual(SystemEvent.objects.filter(title="Analysis configuration updated").count(), 1)
 
@@ -433,12 +308,11 @@ class AdminTests(TestCase):
 
 
 class SourceTests(SimpleTestCase):
-    def test_nothing_else_reads_the_two_environment_settings(self):
-        root = Path(settings.BASE_DIR)
-        for name, owner in (("TRACK_ANALYSIS_BACKEND", "analysis_backend.py"), ("PLAYOUT_CUE_OUT_ENABLED", "playout_end.py")):
-            readers = {path.name for app in ("library", "weather", "road_conditions", "aircheck", "active_messages",
-                                             "monitoring", "production", "schedule", "isadoraair")
-                       for path in (root / app).rglob("*.py")
-                       if "tests" not in path.parts and "migrations" not in path.parts
-                       and (f"settings.{name}" in path.read_text() or f'getattr(settings, "{name}"' in path.read_text())}
-            self.assertEqual(readers, {owner})
+    def test_nothing_else_reads_the_environment_setting(self):
+        root, name = Path(settings.BASE_DIR), "PLAYOUT_CUE_OUT_ENABLED"
+        readers = {path.name for app in ("library", "weather", "road_conditions", "aircheck", "active_messages",
+                                         "monitoring", "production", "schedule", "isadoraair")
+                   for path in (root / app).rglob("*.py")
+                   if "tests" not in path.parts and "migrations" not in path.parts
+                   and (f"settings.{name}" in path.read_text() or f'getattr(settings, "{name}"' in path.read_text())}
+        self.assertEqual(readers, {"playout_end.py"})

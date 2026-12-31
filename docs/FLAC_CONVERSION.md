@@ -26,7 +26,7 @@ a Track that may be on the air: a deck opens the file again after a seek, so the
 be read, only Tracks that were never analyzed or approved are converted.
 
 It takes two full decodes: one to convert, one to prove and analyze the result. Before, the conversion and the analysis took as many without
-any proof. With legacy analysis that has its own decodes, as before.
+any proof.
 
 Both need the analyzer's lock ([ANALYSIS_JOBS.md](ANALYSIS_JOBS.md)). `sync_track_file` takes it for the conversion; if it cannot, the Track is
 registered and the background analyzer converts it later, and the command reports that the analysis was not made.

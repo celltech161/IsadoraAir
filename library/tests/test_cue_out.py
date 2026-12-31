@@ -22,6 +22,7 @@ from library.models import AnalysisConfig, Artist, Category, CategoryKind, Track
 from library.services import (analysis_jobs, analysis_worker, audio_identity, cue_markers, cue_out, media_publication,
                               range_analysis,
                               stereo_analysis, waveform_cache)
+from library.tests.earlier_analysis import earlier_analysis
 from monitoring.models import SystemEvent
 
 RATE, FULL = 44100, 2 ** 31
@@ -264,7 +265,7 @@ class Station:
         self.waves = self.root / "waves"
         self.waves.mkdir()
         self.enterContext(override_settings(LIBRARY_ROOT=str(self.root / "music"), WAVEFORMS_DIR=str(self.waves),
-                                            TRACK_ANALYSIS_BACKEND="d4p", SECURE_SSL_REDIRECT=False))
+                                            SECURE_SSL_REDIRECT=False))
         self.enterContext(patch.object(analysis_jobs, "WAKE_PATH", self.root / "analysis.wake"))
         kind, _ = CategoryKind.objects.get_or_create(code="music", defaults={"name": "Music"})
         self.category = Category.objects.create(code="Tail", name="Tail", kind=kind)
@@ -389,10 +390,10 @@ class StationTests(Station, TestCase):
         self.repick()
         self.assertAlmostEqual(self.row().cue_out_seconds, 8.05, delta=0.0011)
 
-    def test_legacy_analysis_proposes_none_and_keeps_the_value_of_the_same_audio(self):
+    def test_an_earlier_analysis_proposed_none_and_keeps_the_value_of_the_same_audio(self):
         self.analyze()
         value = self.row().cue_out_seconds
-        with override_settings(TRACK_ANALYSIS_BACKEND="legacy"):
+        with earlier_analysis():
             self.assertTrue(self.analyze())
             self.assertEqual(self.row().cue_out_seconds, value)
             self.assertNotIn("tail", self.cache())
@@ -485,7 +486,7 @@ class StationTests(Station, TestCase):
         self.new_media(20, 20)
         self.assertIsNone(self.row().cue_out_seconds)
         self.new_media(8)
-        with override_settings(TRACK_ANALYSIS_BACKEND="legacy"):
+        with earlier_analysis():
             self.new_media(20, 20)
         self.assertIsNone(self.row().cue_out_seconds)
         self.new_media(8)
@@ -553,7 +554,7 @@ class StationTests(Station, TestCase):
         for again in (self.analyze, self.repick):
             again()
             self.assertEqual(self.row().cue_marker_revision, after.cue_marker_revision)
-        with override_settings(TRACK_ANALYSIS_BACKEND="legacy"):           # cannot tell, but knows it is the same audio
+        with earlier_analysis():           # cannot tell, but knows it is the same audio
             self.analyze()
         self.assertEqual(self.row().cue_out_seconds, before.cue_out_seconds)
 
@@ -696,11 +697,6 @@ class StationTests(Station, TestCase):
         self.assertFalse(self.settled())
         self.analyze()
         self.assertTrue(self.settled())
-
-    def test_legacy_requests_do_not_wait_for_evidence_legacy_never_has(self):
-        with override_settings(TRACK_ANALYSIS_BACKEND="legacy"):
-            self.analyze()
-            self.assertTrue(self.settled())
 
     def test_the_job_records_the_settings_and_a_changed_one_reopens_nothing(self):
         def job():

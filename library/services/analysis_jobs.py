@@ -24,7 +24,7 @@ from django.db.models.functions import Least
 from django.utils import timezone
 
 from library.models import AnalysisConfig, Track, TrackAnalysisJob
-from library.services import analysis_backend, audio_identity, cue_markers, cue_out, integrity_checks, waveform_cache
+from library.services import audio_identity, cue_markers, cue_out, integrity_checks, waveform_cache
 
 logger = logging.getLogger(__name__)
 S, O = TrackAnalysisJob.State, TrackAnalysisJob.Origin
@@ -230,7 +230,7 @@ def analysis_values(config: AnalysisConfig, category) -> tuple:
 def configuration(values, category, config=None) -> dict:
     """``config``: the AnalysisConfig, when the caller has it already."""
     names = ("sample_rate", "window_seconds", "waveform_points", "next_start_db", "cue_in_db", "cue_in_min_seconds")
-    return {"backend": analysis_backend.resolve(category.analysis_backend if category else None, config),
+    return {"backend": "d4p",
             **{name: float(value) for name, value in zip(names, values)},
             **cue_out.job_settings(cue_out.settings_for(category, config))}
 
@@ -258,15 +258,13 @@ def analyzed_since(track, values, config, requested_at):
     payload, analysis = verdict.payload, verdict.payload["analysis"]
     if payload["generation"]["started_ns"] < requested_at.timestamp() * 1e9:
         return None
-    window = config["window_seconds"]
-    if config["backend"] == "d4p":          # the settings name the window for long audio; D4-P shortens it by one rule
-        from library.services import stereo_analysis
-        window = stereo_analysis.effective_window(
-            config["sample_rate"], window, stereo_analysis.audio_seconds(payload["audio_identity"]))
+    from library.services import stereo_analysis
+    window = stereo_analysis.effective_window(    # the settings name the window for long audio; one rule shortens it
+        config["sample_rate"], config["window_seconds"], stereo_analysis.audio_seconds(payload["audio_identity"]))
     if (float(analysis["sample_rate"]), float(analysis["window_seconds"]), float(analysis["waveform_points"])) != (
             config["sample_rate"], window, config["waveform_points"]):
         return None
-    if ("envelope_method" in analysis) != (config["backend"] == "d4p"):
+    if "envelope_method" not in analysis:
         return None
     try:
         next_start, cue_in = repick_from_payload(payload, *values[3:])
@@ -279,7 +277,7 @@ def analyzed_since(track, values, config, requested_at):
         return None
     identity = payload["audio_identity"]
     proposed = cue_out.calculation(payload.get("tail"), identity, settings)
-    if not proposed and config["backend"] == "d4p":
+    if not proposed:
         return None
     if row is not None and cue_markers.protection_of(cue_markers.CUE_OUT, row) not in cue_markers.PROTECTED:
         revision = waveform_cache.measured_revision_of(verdict)
@@ -324,8 +322,10 @@ def _needs_another_look(job, config) -> bool:
     if not _same_file(job.source, current):
         return _quiet(current)
     # Another Cue Out setting is no reason: it changes markers only when an operator asks, and mends no failure.
-    return cue_out.without_job_settings(job.configuration) != cue_out.without_job_settings(
-        configuration(analysis_values(config, category), category, config))
+    # Nor is the analysis it was made with: that the legacy one was retired reanalyzes nothing.
+    def settings(configuration):
+        return {name: value for name, value in cue_out.without_job_settings(configuration).items() if name != "backend"}
+    return settings(job.configuration) != settings(configuration(analysis_values(config, category), category, config))
 
 
 # ------------------------------------------------------------------ attempts (the worker only)

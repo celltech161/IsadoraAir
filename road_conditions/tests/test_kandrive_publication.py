@@ -29,7 +29,7 @@ from django.utils import timezone as dj_timezone
 from isadoraair.tts.models import StationTTSVoice
 from library.management.commands.analyze_tracks import AnalysisOutcome
 from library.models import Artist, Category, CategoryKind, Track
-from library.services import cue_markers
+from library.services import cue_markers, stereo_analysis
 from monitoring.models import SystemEvent
 from road_conditions import synthesis as synthesis_module, trigger
 from road_conditions.api import CarsApiTimeout
@@ -1237,7 +1237,7 @@ class RealMediaPublicationTests(TransactionTestCase):
         generate()
         before = self.state()
         self.change_to_a_longer_report()
-        with patch("library.management.commands.analyze_tracks.decode_audio_to_pcm", return_value=b""):
+        with patch("library.services.stereo_analysis._measure", side_effect=stereo_analysis.AnalysisFailed("simulated")):
             with self.assertRaises(CommandError):
                 generate()
         self.assert_whole_again(before)

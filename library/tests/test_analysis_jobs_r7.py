@@ -40,7 +40,6 @@ class _Jobs(_Base):
         super().setUp()
         self.wake = self.dir / "analysis.wake"
         self.enterContext(patch.object(analysis_jobs, "WAKE_PATH", self.wake))
-        self.enterContext(override_settings(TRACK_ANALYSIS_BACKEND="d4p"))
         self.client = Client()
         self.client.force_login(self.user)
 
@@ -126,13 +125,10 @@ class LifecycleTests(_Jobs):
         self.run_worker()
         self.assertIsNotNone(Track.objects.get(pk=track.pk).next_start_seconds)
 
-    def test_both_backends_and_the_category_override(self):
-        with override_settings(TRACK_ANALYSIS_BACKEND="legacy"):
-            track = self.track()
-            self.post(track)
-            self.run_worker()
-            self.assertEqual((self.job(track).state, self.job(track).backend), (S.COMPLETED, "legacy"))
-            Category.objects.filter(pk=self.category.pk).update(analysis_backend="d4p")
+    def test_a_retired_category_choice_is_ignored(self):
+        track = self.track()
+        for kept in ("legacy", "d4p", None):                         # what a station may have in its database
+            Category.objects.filter(pk=self.category.pk).update(analysis_backend=kept)
             self.post(track)
             self.run_worker()
             self.assertEqual((self.job(track).state, self.job(track).backend), (S.COMPLETED, "d4p"))
@@ -250,10 +246,8 @@ class RetryTests(_Jobs):
             _audio(Path(track.filepath), seconds=3.5)
             self.assertEqual((attempts(), attempts()), (1, 0))
         Category.objects.filter(pk=self.category.pk).update(analysis_backend="legacy")
-        with self.analyses() as analyze:                             # the legacy decoder is not the failing one
-            self.run_worker()
-        self.assertEqual((analyze.call_count, self.job(track).state), (1, S.COMPLETED))
-        self.assertEqual(self.job(track).origin, "change")
+        with self.failing("undecodable"):
+            self.assertEqual(attempts(), 0)                          # a retired setting is no reason either
 
     def test_an_operator_retry_restores_the_allowance(self):
         track = self.track()
@@ -684,8 +678,8 @@ class MixedVersionTests(_Jobs):
         names = {alias.name for node in tree.body if isinstance(node, ast.ImportFrom)
                  and node.module.startswith(("library", "monitoring")) for alias in node.names}
         self.assertEqual(names, {
-            "AnalysisConfig", "Track", "analysis_backend", "audio_identity", "cue_markers", "media_publication",
-            "stereo_analysis", "waveform_cache", "extract_credited_artists", "merge_related_artists", "emit_event",
+            "AnalysisConfig", "Track", "audio_identity", "cue_markers", "media_publication",
+            "stereo_analysis", "waveform_cache", "extract_credited_artists", "merge_related_artists",
             "existing_artist_names_casefolded"})
         lazy = [node for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
                 and any(alias.name in ("analysis_worker", "analysis_jobs", "TrackAnalysisJob") for alias in node.names)]

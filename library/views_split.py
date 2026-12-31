@@ -13,7 +13,7 @@ from django.views.decorators.http import require_http_methods
 
 from authz.evaluator import authorize
 from library.models import Category, MediaRemediation, Track
-from library.services import analysis_backend, media_remediation, track_split
+from library.services import media_remediation, track_split
 from library.views import _optional_json, _ranged_audio, _require_track_manager
 
 #: The pages a split is started from, and what the way back is called.
@@ -83,8 +83,7 @@ def track_split_page(request, pk):
     if denied is not None:
         return denied
     track = get_object_or_404(Track.objects.select_related("artist", "category"), pk=pk)
-    categories = [{"id": c.pk, "code": c.code, "name": c.name} for c in Category.objects.order_by("name")
-                  if analysis_backend.for_category_code(c.code) == "d4p"]
+    categories = [{"id": c.pk, "code": c.code, "name": c.name} for c in Category.objects.order_by("name")]
     back, name = origin(request.GET.get("return"))
     return render(request, "library/track_split.html", {
         "track": track, "categories": categories, "back": back or reverse("library:track-detail", args=[pk]),

@@ -28,8 +28,7 @@ its retries. If only the waveform part of a decode failed, the strict decoder is
 the audio; if it passes, the job says `waveform_failed`.
 
 **Only the background worker and recurring deliveries do this**, the latter as [DELIVERY_ADMISSION.md](DELIVERY_ADMISSION.md) says. Weather, road
-reports, OGRemote and Urgent PA, Active Messages, announcements, Aircheck, imports and `analyze_tracks --force` stay strict. So do files with several audio streams, and the
-legacy backend.
+reports, OGRemote and Urgent PA, Active Messages, announcements, Aircheck, imports and `analyze_tracks --force` stay strict. So do files with several audio streams.
 
 ## An incomplete last MP3 frame
 

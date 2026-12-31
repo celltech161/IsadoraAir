@@ -61,9 +61,6 @@ def why_not(track) -> str:
         return "Only FLAC Tracks can be split."
     if MediaRemediation.objects.filter(track_id=track.pk, state__in=MediaRemediation.OPEN).exists():
         return "A repair, replacement or split of this Track is already in progress."
-    from library.services import analysis_backend
-    if analysis_backend.for_track(track.pk) != "d4p":
-        return "Splitting needs the D4-P analysis for this Track's category."
     if audio_identity.stat_source(track.filepath) is None:
         return "The audio file is missing."
     verdict = waveform_cache.validate(track)
@@ -300,7 +297,6 @@ def check_plan(track, data) -> dict:
     seen = _seen(data.get("references"))
     if seen is None or new_uses(seen, found["references"]):
         raise Refused("What uses this Track changed since this page was opened. Reload the page and choose again.")
-    from library.services import analysis_backend
     for part, portion in portions.items():
         category = Category.objects.filter(pk=portion["category_id"]).first()
         if category is None:
@@ -313,8 +309,6 @@ def check_plan(track, data) -> dict:
                 if refusal := media_review.approval_refusal(track.pk):
                     raise Refused(refusal)
         else:
-            if analysis_backend.for_category_code(category.code) != "d4p":
-                raise Refused(f"The category {category.code} is not analyzed with D4-P.", 400)
             if portion["ready2air"] and found["held"]:
                 raise Refused("The recording is on hold, so a part of it cannot be Ready to Air.")
     confirmed = data.get("confirm_markers") or []

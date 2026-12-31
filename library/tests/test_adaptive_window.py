@@ -14,6 +14,7 @@ from library.management.commands import analyze_tracks, sync_track_file
 from library.models import AnalysisConfig, Artist, Category, CategoryKind, Track
 from library.services import (analysis_jobs, audio_identity, cue_markers, media_publication, stereo_analysis,
                               waveform_cache)
+from library.tests.earlier_analysis import compute_stereo_waveform, pcm
 
 RATE, WINDOW, POINTS = SETTINGS = (4410, 0.05, 1000)
 
@@ -60,12 +61,12 @@ class RuleTests(SimpleTestCase):
                         stereo_analysis, "_decode", wraps=stereo_analysis._decode) as decode:
                     result = analyze(path)
                     self.assertEqual(decode.call_count, 1)
-                    pcm = analyze_tracks.decode_audio_to_pcm_stereo(path, RATE)
+                    stereo = pcm(path, RATE, 2)
                     window = {3: 0.01, 30: 0.02, 55: 0.05}[seconds]
                     self.assertEqual(result.window_seconds, window)
                     self.assertEqual((result.samples_left, result.samples_right),
-                                     analyze_tracks.compute_stereo_waveform(pcm, RATE, window, POINTS))
-                    self.assertEqual(len(result.times), len(pcm) // 4 // int(RATE * window))
+                                     compute_stereo_waveform(stereo, RATE, window, POINTS))
+                    self.assertEqual(len(result.times), len(stereo) // 4 // int(RATE * window))
                     self.assertLessEqual(len(result.samples_left), POINTS)
 
     def test_other_settings_are_used_exactly_and_the_point_limit_is_kept(self):
@@ -102,8 +103,7 @@ class CallerTests(TransactionTestCase):
         self.root = Path(folder.name).resolve()
         self.waves = self.root / "waves"
         self.waves.mkdir()
-        settings = override_settings(LIBRARY_ROOT=str(self.root / "music"), WAVEFORMS_DIR=str(self.waves),
-                                     TRACK_ANALYSIS_BACKEND="d4p")
+        settings = override_settings(LIBRARY_ROOT=str(self.root / "music"), WAVEFORMS_DIR=str(self.waves))
         settings.enable()
         self.addCleanup(settings.disable)
         kind, _ = CategoryKind.objects.get_or_create(code="music", defaults={"name": "Music"})
@@ -143,7 +143,7 @@ class CallerTests(TransactionTestCase):
         self.assertTrue(self.analyze())
         direct = self.cache()
         source = make(self.root / "new.flac", 12 * 44100, bursts=((1.0, 11.0),))
-        prepared = media_publication._decode(source, self.path, SETTINGS, "d4p")
+        prepared = media_publication._decode(source, self.path, SETTINGS)
         self.assertEqual((prepared.parameters, prepared.window_seconds), (SETTINGS, 0.01))
         self.assertEqual((prepared.times, prepared.envelope_db), (direct["envelope_times"], direct["envelope_db"]))
         media_publication.publish([(source, self.path)])
@@ -151,14 +151,6 @@ class CallerTests(TransactionTestCase):
         self.assertEqual(self.cache()["envelope_db"], direct["envelope_db"])
         sync_track_file.sync_track_file(str(self.path))
         self.assertEqual(self.cache()["analysis"], direct["analysis"])
-
-    def test_legacy_analysis_keeps_the_configured_window(self):
-        with override_settings(TRACK_ANALYSIS_BACKEND="legacy"):
-            self.assertTrue(self.analyze())
-            self.assertEqual(self.cache()["analysis"], {"sample_rate": 4410, "window_seconds": 0.05, "waveform_points": 1000})
-            prepared = media_publication._decode(self.path, self.path, SETTINGS, "legacy")
-            self.assertEqual((prepared.window_seconds, len(prepared.times)), (0.05, 240))
-            self.assertTrue(self.settled())
 
     def settled(self):
         config = analysis_jobs.configuration(self.values(), self.category)
@@ -192,7 +184,7 @@ class CallerTests(TransactionTestCase):
             self.assertTrue(self.analyze())
             payload = self.cache()
             self.assertEqual((payload["analysis"]["window_seconds"], len(payload["envelope_times"])), (0.05, 240))
-            prepared = media_publication._decode(self.path, self.path, SETTINGS, "d4p")
+            prepared = media_publication._decode(self.path, self.path, SETTINGS)
             self.assertEqual((prepared.window_seconds, len(prepared.times)), (0.05, 240))
         self.assertFalse(self.settled())              # a waiting request still gets the finer analysis
         self.assertTrue(self.analyze())

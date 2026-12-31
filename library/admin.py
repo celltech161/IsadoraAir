@@ -419,7 +419,7 @@ class CategoryAdmin(admin.ModelAdmin):
         }),
         ("Cue-point Analysis Overrides", {
             "fields": ["next_start_threshold_db_override", "cue_in_threshold_db_override",
-                       "cue_out_mode_override", "cue_out_threshold_db_override", "analysis_backend"],
+                       "cue_out_mode_override", "cue_out_threshold_db_override"],
             "description": (
                 "Per-category dBFS thresholds for the automatic cue-point "
                 "analyzer (analyze_tracks). Leave blank to use the global "
@@ -858,9 +858,8 @@ class PlaylistLogAdmin(admin.ModelAdmin):
     inlines = [LogItemInline]
 
 
-_ANALYSIS_CONFIG_AUDIT_FIELDS = ("track_analysis_backend", "cue_out_playout")
+_ANALYSIS_CONFIG_AUDIT_FIELDS = ("cue_out_playout",)
 _ANALYSIS_CONFIG_APPLY_MODES = {
-    "track_analysis_backend": "next_analysis",
     # The engine reads it when it loads a Track and keeps the answer for that occurrence.
     "cue_out_playout": "next_track_loaded_by_engine",
 }
@@ -868,15 +867,9 @@ _ANALYSIS_CONFIG_APPLY_MODES = {
 
 @admin.register(AnalysisConfig)
 class AnalysisConfigAdmin(admin.ModelAdmin):
-    readonly_fields = ("backend_status", "cue_out_playout_status")
-    radio_fields = {"track_analysis_backend": admin.VERTICAL, "cue_out_playout": admin.VERTICAL}
+    readonly_fields = ("cue_out_playout_status",)
+    radio_fields = {"cue_out_playout": admin.VERTICAL}
     fieldsets = [
-        ("Track Analysis Backend", {
-            "fields": ["track_analysis_backend", "backend_status"],
-            "description": "Follow legacy configuration uses TRACK_ANALYSIS_BACKEND from the station's .env file. "
-                            "D4-P and Legacy ignore that file. A category with an analysis backend of its own always "
-                            "keeps it.",
-        }),
         ("Detection Thresholds", {
             "fields": [
                 "next_start_threshold_db",
@@ -908,7 +901,7 @@ class AnalysisConfigAdmin(admin.ModelAdmin):
                 "analysis_window_seconds",
                 "waveform_points",
             ],
-            "description": "With the default 4410 Hz and 0.05 s, D4-P analysis uses a shorter window for short "
+            "description": "With the default 4410 Hz and 0.05 s, analysis uses a shorter window for short "
                             "audio: 0.01 s under 20 seconds and 0.02 s under 50 seconds. If either value is "
                             "changed, the values here are used for every length.",
         }),
@@ -951,22 +944,6 @@ class AnalysisConfigAdmin(admin.ModelAdmin):
     @staticmethod
     def _saved():
         return AnalysisConfig.objects.filter(pk=1).first()
-
-    @admin.display(description="In effect")
-    def backend_status(self, obj):
-        from library.services import analysis_backend
-
-        names = {"d4p": "D4-P", "legacy": "Legacy"}
-        backend, source = analysis_backend.station_default(self._saved())
-        env = analysis_backend.environment_default()
-        own = [f"{code} ({names.get(value, value)})" for code, value in Category.objects.filter(
-            analysis_backend__isnull=False).order_by("code").values_list("code", "analysis_backend")]
-        return self._status([
-            ("Backend", names.get(backend, f"{backend!r}: not supported, analysis is refused")),
-            ("Decided by", self._SOURCES[source]),
-            (".env file (this web process)", names.get(env, repr(env))),
-            ("Categories with their own", ", ".join(own) or "none"),
-        ])
 
     @admin.display(description="In effect")
     def cue_out_playout_status(self, obj):

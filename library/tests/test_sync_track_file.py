@@ -3,38 +3,27 @@ sync_track_file() function (extracted from the command's own handle()
 so other callers can use it directly; the retired Legacy Aircheck recorder was
 one).
 
-ffmpeg decode is mocked (same idiom as
-test_analyze_waveform_move_recovery.py) so these tests don't need a
-real playable audio file -- test fixtures use .mp3 (not .wav/.aif) so
-no conversion to FLAC is involved
-correctly rather than needing its own mock.
+The clips are real, short MP3 files.
 """
 import json
 import shutil
-import struct
+import subprocess
 import tempfile
 from io import StringIO
 from pathlib import Path
-from unittest.mock import patch
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import TestCase, override_settings
 
 from isadoraair import test_isolation
-from library.management.commands import analyze_tracks
 from library.management.commands.sync_track_file import sync_track_file
 from library.models import Category, CategoryKind, Track
 
 
-def _fake_mono_pcm(seconds=1, sample_rate=8000, amplitude=3000):
-    n = seconds * sample_rate
-    return struct.pack(f"<{n}h", *([amplitude] * n))
-
-
-def _fake_stereo_pcm(seconds=1, sample_rate=8000, amplitude=3000):
-    n_frames = seconds * sample_rate
-    return struct.pack(f"<{n_frames * 2}h", *([amplitude] * (n_frames * 2)))
+def _clip(path):
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=440:duration=1", str(path)], check=True)
+    return path
 
 
 class SyncTrackFileTests(TestCase):
@@ -61,8 +50,7 @@ class SyncTrackFileTests(TestCase):
         d = self.root / subdir
         d.mkdir(parents=True, exist_ok=True)
         path = d / name
-        path.write_bytes(b"not really an mp3 -- decode is mocked")
-        return path
+        return _clip(path)
 
     def assert_waveform_written_under_scratch(self, track):
         """The analysis-produced waveform exists, only under this test's scratch directory."""
@@ -79,9 +67,7 @@ class SyncTrackFileTests(TestCase):
         self.assertEqual(sorted(p.name for p in self.waveforms.iterdir() if p.name != ".locks"), [expected.name])
 
     def _sync(self, path, **kwargs):
-        with patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_fake_mono_pcm()), \
-             patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", return_value=_fake_stereo_pcm()):
-            return sync_track_file(str(path), **kwargs)
+        return sync_track_file(str(path), **kwargs)
 
     def test_creates_track_with_ready2air_true_by_default(self):
         path = self._write_file("Aircheck")
@@ -135,18 +121,14 @@ class SyncTrackFileTests(TestCase):
     def test_cli_wrapper_creates_track_and_reports(self):
         path = self._write_file("Aircheck", name="clip4.mp3")
         out = StringIO()
-        with patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_fake_mono_pcm()), \
-             patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", return_value=_fake_stereo_pcm()):
-            call_command("sync_track_file", str(path), stdout=out)
+        call_command("sync_track_file", str(path), stdout=out)
         self.assertIn("Created track", out.getvalue())
         track = Track.objects.get(filepath=str(path))
         self.assertTrue(track.ready2air)  # CLI default unchanged by this refactor
 
     def test_cli_wrapper_writes_its_waveform_under_the_scratch_directory(self):
         path = self._write_file("Aircheck", name="clip5.mp3")
-        with patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_fake_mono_pcm()), \
-             patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", return_value=_fake_stereo_pcm()):
-            call_command("sync_track_file", str(path), stdout=StringIO())
+        call_command("sync_track_file", str(path), stdout=StringIO())
         self.assert_waveform_written_under_scratch(Track.objects.get(filepath=str(path)))
 
 
@@ -169,7 +151,7 @@ class ProtectedWaveformCollisionTests(TestCase):
         kind, _ = CategoryKind.objects.get_or_create(code="music", defaults={"name": "Music"})
         Category.objects.create(code="Aircheck", name="Aircheck", kind=kind)
         self.clip = self.library / "Aircheck" / "collide.mp3"
-        self.clip.write_bytes(b"not really an mp3 -- decode is mocked")
+        _clip(self.clip)
         # Deliberate refusals below must not be counted as isolation failures by the runner;
         # only the ones this test causes are discarded.
         self.mark = test_isolation.blocked_mark()
@@ -181,9 +163,7 @@ class ProtectedWaveformCollisionTests(TestCase):
 
     def _sync(self, **overrides):
         settings_override = override_settings(LIBRARY_ROOT=str(self.library), **overrides)
-        with settings_override, \
-             patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_fake_mono_pcm()), \
-             patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", return_value=_fake_stereo_pcm()):
+        with settings_override:
             return sync_track_file(str(self.clip), ready2air=False)
 
     def _plant_sentinel(self, track_id):

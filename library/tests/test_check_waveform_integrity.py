@@ -124,7 +124,7 @@ class WaveformIntegrityCheckTests(TestCase):
         before_db = list(Track.objects.order_by("id").values())
         with mock.patch.object(analyze_tracks, "analyze_one_track", side_effect=AssertionError("analysis called")), \
              mock.patch.object(analyze_tracks, "repick_cue_points_from_json", side_effect=AssertionError("repick called")), \
-             mock.patch.object(analyze_tracks, "decode_audio_to_pcm", side_effect=AssertionError("decoded audio")), \
+             mock.patch("library.services.stereo_analysis.analyze", side_effect=AssertionError("decoded audio")), \
              mock.patch("os.remove", side_effect=AssertionError("removed")), \
              mock.patch("os.rename", side_effect=AssertionError("renamed")), \
              mock.patch("pathlib.Path.write_text", side_effect=AssertionError("wrote")), \

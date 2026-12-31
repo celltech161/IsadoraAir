@@ -14,6 +14,7 @@ from library.management.commands import analyze_tracks, sync_track_file
 from library.models import AnalysisConfig, Category, Track, TrackAnalysisJob
 from library.services import (analysis_jobs, audio_identity, cue_markers, cue_out, media_publication, playout_end,
                               stereo_analysis, waveform_cache)
+from library.tests.earlier_analysis import compute_envelope, earlier_analysis, pcm
 from library.tests.test_cue_out import NEXT, RATE, SETTINGS, Station, silence, tone, write
 
 DROP = 20 * math.log10(math.sqrt(2))
@@ -59,7 +60,7 @@ class MeasurementTests(SimpleTestCase):
         return path, before, analyze(path)
 
     def native(self, path, window):
-        return analyze_tracks.compute_envelope(analyze_tracks.decode_audio_to_pcm(path, 4410), 4410, window)
+        return compute_envelope(pcm(path, 4410, 1), 4410, window)
 
     def test_mono_equals_its_own_samples_on_both_decoding_paths(self):
         for name, options, strategy in (("a.flac", ("-sample_fmt", "s16"), "single"), ("a.wav", (), "fallback"),
@@ -217,7 +218,7 @@ class StationTests(Station, TestCase):
             self.assertEqual(self.repick().status_code, 200)
             self.assertEqual(self.cues(), wrong)
 
-        with self.settings(TRACK_ANALYSIS_BACKEND="legacy"):
+        with earlier_analysis():
             self.assertTrue(self.analyze())
             legacy = self.cues()
             self.repick()
