@@ -104,7 +104,7 @@ def _standing(code):
 
 def _sources() -> dict:
     """code -> the Tracks it applies to, from the database alone. A FLAC mismatch is known only to the waveform file: listed
-    are those of the last reconciliation scan that were not analyzed since. A missing file is seen when a page is shown."""
+    are those of the last reconciliation scan that nothing has settled since (``integrity_evidence.flac_mismatches``). A missing file is seen when a page is shown."""
     from library.services import integrity_evidence
     jobs = TrackAnalysisJob.objects.filter(state="failed")
     damaged = _checks(report__completeness=media_integrity.INCOMPLETE)
@@ -123,9 +123,7 @@ def _sources() -> dict:
     sources = {code: Q(pk__in=rows.order_by().values("track_id")) for code, rows in sets.items()}
     for code in STANDING:
         sources[code] |= Q(pk__in=_standing(code).order_by().values("track_id"))
-    mismatches, scanned = integrity_evidence.flac_mismatches()
-    sources["flac_mismatch"] = Q(pk__in=mismatches) & ~Q(pk__in=TrackAnalysisJob.objects.filter(
-        track_id__in=mismatches, state="completed", finished_at__gt=scanned).values("track_id")) if mismatches else Q(pk__in=())
+    sources["flac_mismatch"] = Q(pk__in=integrity_evidence.flac_mismatches())
     return sources
 
 
@@ -186,9 +184,15 @@ def findings(track, witness, *, flac=True, incidents=None, waveform=None) -> lis
             incident.detected_at, incident.file_size_snapshot, incident.file_mtime_ns_snapshot)))
     waveform = waveform or (waveform_cache.validate(track) if flac else None)
     if flac and native_flac.is_flac(track):
-        wrong = [f"{answer['label']}: {answer['text']}" for answer in _flac_answers(track, waveform) if answer["tone"] == "warn"]
+        from library.services import integrity_evidence
+        live = [f"{answer['label']}: {answer['text']}" for answer in _flac_answers(track, waveform) if answer["tone"] == "warn"]
+        known = integrity_evidence.flac_findings(track, waveform)
+        now = {code for code, old in known if not old}
+        # What an earlier scan found and no comparison has settled since, if the waveform file does not say it itself.
+        wrong = live + [f"Found earlier: {integrity_evidence.CONDITIONS[code][1]}." for code in sorted({code for code, _old in known})
+                  if code not in integrity_evidence._flac_codes(native_flac.current(track, waveform))]
         if wrong:
-            found.append(_entry("flac_mismatch", detail=" ".join(wrong)))
+            found.append(_entry("flac_mismatch", detail=" ".join(wrong), outdated=not (live or now)) | {"short": "flac_short" in now})
     if waveform is not None and (waveform.range_verified or _in_range(check, witness)):
         if not any(f["code"] in ("damaged", "last_frame", "unproven") and not f["outdated"] for f in found):
             # An incomplete last frame stays a finding when all audio in front of it has been analyzed.
@@ -266,7 +270,7 @@ def condition(track, witness, *, found=None, waveform=None) -> dict:
     codes = {f["code"]: f for f in found if not f["outdated"]}
     if "refused" in codes and answered(codes["refused"]) and not audio_identity.same_witness(track.analysis_job.source, witness):
         del codes["refused"]                                 # not known to be about this file, e.g. repaired in place since
-    if "flac_mismatch" in codes and (native_flac.current(track, waveform) or {}).get("samples") == native_flac.SHORTER:
+    if "flac_mismatch" in codes and codes["flac_mismatch"]["short"]:
         codes["flac_short"] = codes["flac_mismatch"]
     if plays and "playback_failed" in codes and (codes["playback_failed"]["at"] or "") < played.finished_at.isoformat():
         del codes["playback_failed"]                         # the same file has played to its end since

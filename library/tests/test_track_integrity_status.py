@@ -332,7 +332,8 @@ class ConditionTests(_Status):
         for samples, expected in ((native_flac.MATCHES, "needs_review"), (native_flac.LONGER, "needs_review"),
                                   (native_flac.SHORTER, "damaged")):
             with patch.object(media_review, "_flac_answers", return_value=wrong), \
-                    patch.object(native_flac, "current", return_value={"samples": samples}), \
+                    patch.object(native_flac, "current", return_value={
+                        "samples": samples, "checksum": native_flac.MISMATCH, "audio_sha256": "0" * 64}), \
                     patch.object(native_flac, "describe", return_value=wrong):
                 self.assertEqual(self.shown(track)[0], expected)
 

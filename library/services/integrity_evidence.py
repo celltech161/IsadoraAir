@@ -32,6 +32,8 @@ SCHEMA, FILENAME = "isadoraair.integrity_evidence", "integrity-evidence.json"
 VERSION = 1
 #: Reading the waveform files of one scan. What is left is read by the next one.
 MAX_SECONDS = 900
+#: Looking again at the Tracks with a FLAC discrepancy, for one list of Media review.
+LOOK_SECONDS = 1.5
 PAGE_SIZE = 25
 
 #: What of a Track decides its row, beside the two files.
@@ -45,6 +47,7 @@ CONDITIONS = {
     "flac_short": (FINDING, "FLAC holds less audio than it states", "error"),
     "flac_checksum": (FINDING, "FLAC checksum does not match", "warn"),
     "flac_long": (FINDING, "FLAC holds more audio than it states", "warn"),
+    "flac_earlier": (FINDING, "FLAC discrepancy found earlier, not settled since", "warn"),
     "decode_failed": (FINDING, "Strict decoding failed", "warn"),
     "last_frame": (FINDING, "Last MP3 frame incomplete", "warn"),
     "unproven": (FINDING, "Extent of a problem unknown", "warn"),
@@ -99,10 +102,32 @@ def read(track) -> tuple[tuple, object]:
         table = native_flac.current(track, verdict)
         if table is None or table["checksum"] in (native_flac.NOT_VERIFIED, native_flac.FAILED):
             codes += ("flac_unchecked",)
-        else:
-            codes += (("flac_checksum",) if table["checksum"] == native_flac.MISMATCH else ()) + {
-                native_flac.SHORTER: ("flac_short",), native_flac.LONGER: ("flac_long",)}.get(table["samples"], ())
+        codes += _flac_codes(table)                      # each answer for itself: the length counts without the checksum
     return codes, verdict
+
+
+FLAC = {"flac_checksum": "checksum", "flac_short": "samples", "flac_long": "samples"}
+
+
+def _flac_codes(table) -> tuple:
+    return () if table is None else (("flac_checksum",) if table["checksum"] == native_flac.MISMATCH else ()) + {
+        native_flac.SHORTER: ("flac_short",), native_flac.LONGER: ("flac_long",)}.get(table["samples"], ())
+
+
+def _flac_findings(track, verdict, source, before=()) -> list:
+    """``[code, status of the file, its decoded audio]`` of each FLAC discrepancy that counts: those the waveform file names
+    now, and those of ``before`` that nothing has settled. One is settled by a later comparison of the same kind that gave an
+    answer, or by an analysis that found other audio in the file. An analysis that could not compare, a waveform that is
+    gone or a file that merely changed settle nothing."""
+    if not native_flac.is_flac(track):
+        return []
+    table = native_flac.current(track, verdict)
+    now = [[code, list(source), table["audio_sha256"][:16]] for code in _flac_codes(table)] if source else []
+
+    def settled(code, audio):
+        return table is not None and (table[FLAC[code]] not in (native_flac.NOT_VERIFIED, native_flac.FAILED)
+                                      or table["audio_sha256"][:16] != audio)
+    return now + [[code, list(seen), audio] for code, seen, audio in before if not settled(code, audio)]
 
 
 def _provenance(verdict) -> tuple:
@@ -138,7 +163,11 @@ def collect(directory, scan_id, entries, *, max_seconds=MAX_SECONDS, progress=No
     A row whose Track and two files are unchanged is kept without reading anything (``everything``: read all the same).
     Returns the numbers for the scan's report."""
     began = clock()
-    old = {} if everything else {row[0]: row for row in (_load(directory) or {}).get("rows", ())}
+    known = {row[0]: row for row in (_load(directory) or {}).get("rows", ())}
+    old = {} if everything else known
+
+    def earlier(pk):
+        return known[pk][6] if pk in known else ()
     decoders = list((_load(directory) or {}).get("decoders", ())) if old else []
     rows, counts, reads = [], Counter(), Counter()
     waiting = []
@@ -154,7 +183,8 @@ def collect(directory, scan_id, entries, *, max_seconds=MAX_SECONDS, progress=No
             progress("waveforms", number)
     for number, (track, source) in enumerate(waiting, 1):
         if clock() - began >= max_seconds:
-            rows.append([track.pk, "", ["not_read"], list(source), None, -1])
+            left = earlier(track.pk)
+            rows.append([track.pk, "", ["not_read", *(["flac_earlier"] if left else [])], list(source), None, -1, left])
             reads["not_read"] += 1
             continue
         # The key is taken before reading: what changes meanwhile is read again by the next scan.
@@ -170,7 +200,10 @@ def collect(directory, scan_id, entries, *, max_seconds=MAX_SECONDS, progress=No
         when, decoder = _provenance(verdict)
         if decoder and decoder not in decoders:
             decoders.append(decoder)
-        rows.append([track.pk, key, list(codes), list(source), when, decoders.index(decoder) if decoder else -1])
+        flac = _flac_findings(track, verdict, source, earlier(track.pk))
+        if len(flac) > len(FLAC.keys() & set(codes)):
+            codes += ("flac_earlier",)
+        rows.append([track.pk, key, list(codes), list(source), when, decoders.index(decoder) if decoder else -1, flac])
         reads["read"] += 1
         if progress and number % 500 == 0:
             progress("waveforms", reads["reused"] + number)
@@ -212,13 +245,45 @@ def _load(directory=None) -> dict | None:
 _INTERNED: dict = {}
 
 
-def flac_mismatches() -> tuple[list, object]:
-    """``(Tracks, when)`` whose FLAC did not match its own checksum or length at the last scan, for Media review."""
+def _stored(pk) -> list | None:
+    """The row of one Track."""
     data = _load()
     if data is None:
-        return [], None
-    wrong = {"flac_checksum", "flac_short", "flac_long"}
-    return [row[0] for row in data["rows"] if wrong.intersection(row[2])], datetime.fromisoformat(data["scanned_at"])
+        return None
+    if _CACHE.get("numbers") is None:
+        _CACHE["numbers"] = {row[0]: row for row in data["rows"]}
+    return _CACHE["numbers"].get(pk)
+
+
+def flac_findings(track, verdict) -> list:
+    """The FLAC discrepancies of a Track that count at this moment: ``(code, whether about an earlier file)``."""
+    row, source = _stored(track.pk), _status(track.filepath)
+    return [(code, source is None or tuple(seen) != source) for code, seen, _audio in _flac_findings(
+        track, verdict, source, row[6] if row else ())]
+
+
+def flac_mismatches() -> list:
+    """Tracks with a FLAC discrepancy at the last scan that nothing has settled since, for Media review. The waveform file of
+    one is read again if it or the audio file changed since the scan, once for each such change; no audio is read. What the
+    time limit leaves out stays listed."""
+    data = _load()
+    if data is None:
+        return []
+    listed = {row[0]: row for row in data["rows"] if row[6]}
+    settled, seen, deadline = set(), _CACHE.setdefault("settled", {}), time.monotonic() + LOOK_SECONDS
+    for values in Track.objects.filter(pk__in=listed).values_list(*COLUMNS) if listed else ():
+        if time.monotonic() > deadline:
+            break
+        track = SimpleNamespace(**dict(zip(FIELDS, values)))
+        source, row = _status(track.filepath), listed[track.pk]
+        key = _key(track, source, _status(track.waveform_path))
+        if key == row[1]:
+            continue
+        if seen.get(track.pk, ("",))[0] != key:
+            seen[track.pk] = key, not _flac_findings(track, read(track)[1], source, row[6])
+        if seen[track.pk][1]:
+            settled.add(track.pk)
+    return [pk for pk in listed if pk not in settled]
 
 
 # ------------------------------------------------------------------ the database's part
@@ -354,6 +419,9 @@ def _row(track, listed) -> dict:
     """A Track as it is at this moment. ``listed``: its codes in the list, which can be older."""
     codes, verdict = read(track)
     source = _status(track.filepath)
+    earlier = [(code, old) for code, old in flac_findings(track, verdict) if code not in codes or old]
+    if earlier:
+        codes += ("flac_earlier",)
     check, job = getattr(track, "integrity_check", None), getattr(track, "analysis_job", None)
     notes, checked = [], None
     if check is None:
@@ -382,13 +450,15 @@ def _row(track, listed) -> dict:
         table = native_flac.current(track, verdict)
         if table:
             notes += [f"{a['label']}: {a['text']}" for a in native_flac.describe(table)]
+    notes += [f"Found earlier, not settled since: {CONDITIONS[code][1]}" + (", in the file as it was then." if old else ".")
+              for code, old in earlier]
     codes = tuple(dict.fromkeys(codes))
     when, decoder = _provenance(verdict)
     return {"id": track.pk, "title": track.title, "artist": track.artist.name if track.artist_id else "",
             "category": track.category.code if track.category_id else "", "format": track.format,
             "duration_seconds": track.duration_seconds, "ready2air": track.ready2air, "file_missing": source is None,
             "standing": standing_of(codes), "conditions": [code for code in CONDITIONS if code in codes],
-            "changed_since_listed": set(codes) != set(listed),
+            "changed_since_listed": set(codes) != set(listed), "listed_conditions": [code for code in CONDITIONS if code in listed],
             "verified_at": datetime.fromtimestamp(when, utc.utc).isoformat() if when else None, "decoder": decoder,
             "checked_at": checked, "check_decoder": check.report.get("decoder", "") if checked else "",
             "eligible": _eligible(codes, check), "notes": notes}

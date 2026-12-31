@@ -14,7 +14,7 @@ from django.utils import timezone
 from library.models import IntegrityCensus, MediaReview, Track, TrackAnalysisJob, TrackIntegrityCheck
 from library.services import (analysis_jobs, analyzer_admission, audio_identity, hidden_track_detection, integrity_census as census,
                               integrity_checks, integrity_evidence as evidence, library_reconciliation as reconciliation,
-                              media_integrity, media_review)
+                              media_integrity, media_review, native_flac)
 from library.tests import media_integrity_fixtures
 from library.tests.test_integrity_checks import _Checks
 from library.tests.test_native_flac import edit
@@ -145,7 +145,7 @@ class ScanTests(_Evidence):
         self.assertIn("integrity evidence", report["errors"][0])
         self.assertEqual(self.rows()["total"], 1)
         (reconciliation.report_dir() / evidence.FILENAME).write_text('{"schema": 1, "rows": [[')
-        self.assertEqual((self.rows()["scanned_at"], evidence.flac_mismatches()), (None, ([], None)))
+        self.assertEqual((self.rows()["scanned_at"], evidence.flac_mismatches()), (None, []))
         self.scan()
         self.assertEqual(self.rows()["tracks"][0]["id"], track.pk)
 
@@ -220,6 +220,101 @@ class ScanTests(_Evidence):
         self.post(track)
         self.run_worker()
         self.assertEqual(review(finding="flac_mismatch")["total"], 0)
+
+
+class UnresolvedFlacTests(_Evidence):
+    """A FLAC discrepancy stays in Media review until newer evidence settles it."""
+    def setUp(self):
+        super().setUp()
+        self.one = self.track()
+        self.whole = Path(self.one.filepath).read_bytes()
+
+    def wrong(self, **what):
+        edit(Path(self.one.filepath), **(what or {"md5": b"\1" * 16}))
+        self.reanalyze(self.one, backend="d4p")
+        self.scan()
+        self.assertEqual(self.listed(), [False])
+
+    def listed(self):
+        """Whether each listed finding is about an earlier file."""
+        with self.no_audio_read():
+            rows = self.client.get("/api/tracks/media-review/", {"finding": "flac_mismatch"}).json()["tracks"]
+        return [f["outdated"] for row in rows for f in row["findings"] if f["code"] == "flac_mismatch"]
+
+    def no_checksum(self):
+        return patch.object(native_flac.Check, "_add", side_effect=RuntimeError("injected"))
+
+    def condition(self):
+        track = media_review._load(self.one.pk)
+        return media_review.condition(track, audio_identity.stat_source(track.filepath))["status"]
+
+    def test_analyzing_the_same_file_again_settles_nothing(self):
+        self.wrong()
+        self.post(self.one)
+        self.run_worker()
+        self.assertEqual(self.job(self.one).state, "completed")
+        self.assertEqual(self.listed(), [False])
+        self.assertEqual(self.condition(), "needs_review")
+
+    def test_an_analysis_that_could_not_compare_settles_nothing_and_a_repair_does(self):
+        self.wrong()
+        with self.no_checksum():
+            self.reanalyze(self.one, backend="d4p")
+        self.assertEqual(self.listed(), [False])
+        self.scan()                                                  # nor does the next scan forget it
+        self.assertEqual(self.listed(), [False])
+        self.assertEqual(self.rows(condition="flac_earlier")["total"], 1)
+        self.scan(all_evidence=True)
+        self.assertEqual(self.listed(), [False])
+        self.assertEqual(self.condition(), "needs_review")
+        Path(self.one.filepath).write_bytes(self.whole)
+        self.assertEqual(self.listed(), [True])                      # another file, and nothing is known about it yet
+        self.reanalyze(self.one, backend="d4p")
+        self.assertEqual(self.listed(), [])
+        self.scan()
+        self.assertEqual((self.listed(), self.rows(condition="flac_earlier")["total"]), ([], 0))
+        self.assertEqual(self.condition(), "excellent")
+
+    def test_a_changed_or_missing_waveform_settles_nothing(self):
+        self.wrong(samples=44100 * 9)
+        self.assertEqual(self.condition(), "damaged")
+        self.cache(self.one).unlink()
+        self.assertEqual(self.listed(), [False])
+        self.assertEqual(self.condition(), "damaged")
+        self.scan()
+        self.assertEqual(self.listed(), [False])
+        Path(self.one.filepath).touch()
+        self.assertEqual(self.listed(), [True])
+        self.scan()
+        self.assertEqual(self.listed(), [True])
+        self.assertEqual(self.condition(), "needs_review")
+
+    def test_the_sample_count_does_not_depend_on_the_checksum(self):
+        for samples, code, status in ((44100 * 9, "flac_short", "damaged"), (44100, "flac_long", "needs_review")):
+            with self.subTest(code), self.no_checksum():
+                self.wrong(samples=samples)
+                self.assertTrue({code, "flac_unchecked"} <= self.codes(self.one))
+                self.assertEqual(self.condition(), status)
+
+    def test_another_recording_supersedes_it_even_without_a_checksum(self):
+        self.wrong()
+        other = self.track("other.flac", seconds=2)
+        Path(self.one.filepath).write_bytes(Path(other.filepath).read_bytes())
+        Track.objects.filter(pk=self.one.pk).update(duration_seconds=2)
+        with self.no_checksum():
+            self.reanalyze(self.one, backend="d4p")
+        self.assertEqual(self.listed(), [])
+
+    def test_the_page_tells_the_last_scan_from_now(self):
+        self.wrong()
+        Path(self.one.filepath).write_bytes(self.whole)
+        self.reanalyze(self.one, backend="d4p")
+        answer = self.rows(condition="flac_checksum")
+        self.assertEqual((answer["total"], answer["conditions"]["flac_checksum"]), (1, 1))      # as the scan found it
+        row = answer["tracks"][0]
+        self.assertTrue(row["changed_since_listed"])
+        self.assertNotIn("flac_checksum", row["conditions"])                                    # as it is now
+        self.assertIn("flac_checksum", row["listed_conditions"])
 
 
 class CheckEvidenceTests(_Evidence):

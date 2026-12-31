@@ -88,7 +88,8 @@ function evidenceCard(t) {
   panel.dataset.panel = '';
   card.append(head, codes, mrEl('p', facts.join(' · '), 'rv-facts'));
   if (t.file_missing) card.append(mrEl('p', 'The audio file is missing now.', 'mr-error'));
-  if (t.changed_since_listed) card.append(mrEl('p', 'This changed since the last scan; shown as it is now.', 'mr-muted'));
+  if (t.changed_since_listed) card.append(mrEl('p', 'This changed since the last scan; shown as it is now. Listed for: ' +
+    t.listed_conditions.map(code => EVIDENCE_CONDITIONS.find(c => c[0] === code)[2]).join(', ') + '.', 'mr-muted'));
   if (list.children.length) card.append(details);
   card.append(panel);
   return card;
@@ -108,7 +109,7 @@ async function loadEvidence() {
   evidence.page = data.page;
   evidence.total = data.total;
   evGet('evScan').textContent = data.scanned_at
-    ? `Waveform files as of the scan of ${mrWhen(data.scanned_at)}; checks as they are now. This list reads no audio and starts no check.` +
+    ? `All numbers and filters use the waveform files as of the scan of ${mrWhen(data.scanned_at)}. Each Track below is shown as it is now, which can differ. This list reads no audio and starts no check.` +
       (data.not_in_scan ? ` ${data.not_in_scan.toLocaleString()} matching Track(s) are not in that scan: added since, missing, or managed by another part of the system.` : '')
     : 'No scan has collected this yet. Use Run reconciliation under Files and duplicates; it reads the waveform files, not the audio.';
   evGet('evStandings').replaceChildren(...[['', 'All'], ...EVIDENCE_STANDINGS].map(([code, text]) => {
