@@ -173,14 +173,11 @@ def _delete(track_id, seen, path, user, need, reason) -> dict:
                              detail={"track_id": track_id, "title": row["title"], "artist": row["artist"],
                                      "finding": row["summary"]})
 
-    cleanup, reasons = guarded_deletion.delete(track_id, check=check, deleted=record)
+    cleanup, reasons = guarded_deletion.delete(track_id, check=check, deleted=record, user=user)
     if cleanup is None:
         return _outcome(track_id, "blocked", "; ".join(reasons))
     # The source file is removed after the commit, so only now is it known what became of it.
-    said = {"removed": "Track and audio file deleted.", "missing": "Track deleted; its audio file was already gone.",
-            "failed": "Track deleted, but its audio file could not be removed.", "pending": "Track deleted."}
-    return _outcome(track_id, "done", said.get(cleanup.status, "Track deleted; its audio file was kept (see Library "
-                                                                "Reconciliation)."), cleanup=cleanup.status)
+    return _outcome(track_id, "done", cleanup.message, cleanup=cleanup.outcome)
 
 
 def select(selection) -> dict:

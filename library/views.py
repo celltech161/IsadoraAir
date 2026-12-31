@@ -2020,7 +2020,8 @@ def api_reconciliation_summary(request):
     from library.services import library_reconciliation as reconciliation
     report = reconciliation.load_report()
     status = reconciliation.scan_status()
-    body = {"status": status, "report": None}
+    from library.services import unregistered_deletion
+    body = {"status": status, "report": None, "left": unregistered_deletion.left()}
     if report is not None:
         body["report"] = {key: report.get(key) for key in (
             "scan_id", "status", "status_reason", "started_at", "finished_at", "library_root", "counts", "budgets",
@@ -2255,6 +2256,9 @@ def api_reconciliation_findings(request):
         finding["pending_deletion_decisions_truncated"] = (
             finding["pending_deletion_decision_count"] > pending_take)
         pending_budget -= pending_take
+    from library.services import unregistered_deletion
+    for finding_id, note in unregistered_deletion.notes(window).items():
+        next(f for f in window if f["id"] == finding_id)["deleted_track"] = note
     from library.services import library_duplicate_resolution as duplicate_resolution
     for f in window:
         if f["type"] == "duplicate":
@@ -2456,11 +2460,11 @@ def api_reconciliation_relink_apply(request):
     return _relink_response(lambda: library_relink.apply(token, user=request.user))
 
 
-def _registration(request, call):
+def _registration(request, call, *, deleting=False):
     denied = _require_track_manager(request)
     if denied is not None:
         return denied
-    from library.services import library_registration
+    from library.services import library_registration, unregistered_deletion
     try:
         body = json.loads(request.body)
         if not isinstance(body, dict):
@@ -2468,7 +2472,7 @@ def _registration(request, call):
     except ValueError:
         return JsonResponse({"error": "Invalid JSON"}, status=400)
     try:
-        return JsonResponse(call(library_registration, body))
+        return JsonResponse(call(unregistered_deletion if deleting else library_registration, body))
     except library_registration.Refused as exc:
         return JsonResponse({"error": str(exc)}, status=exc.status)
 
@@ -2476,13 +2480,39 @@ def _registration(request, call):
 @require_http_methods(["POST"])
 def api_reconciliation_register_preview(request):
     """What would be recorded for the selected unregistered files, from their tags, names and folders. Changes nothing."""
-    def call(registration, body):
+    return _registration(request, _of_this_scan(request))
+
+
+def _of_this_scan(request):
+    def call(service, body):
         from library.services import library_reconciliation as reconciliation
         report = reconciliation.load_report()
         if report is None or report["scan_id"] != body.get("scan_id"):
-            raise registration.Refused("A newer scan replaced the one this page shows. Reload the page.")
-        return registration.preview(report, body.get("finding_ids"), user=request.user)
-    return _registration(request, call)
+            raise service.Refused("A newer scan replaced the one this page shows. Reload the page.")
+        return service.preview(report, body.get("finding_ids"), user=request.user)
+    return call
+
+
+@require_http_methods(["POST"])
+def api_reconciliation_delete_preview(request):
+    """Which of the selected unregistered files can be deleted from the disk. Changes nothing."""
+    return _registration(request, _of_this_scan(request), deleting=True)
+
+
+@require_http_methods(["POST"])
+def api_reconciliation_delete_apply(request):
+    """Delete previewed unregistered files, after everything has been checked again; each has its own answer."""
+    return _registration(request, lambda deletion, body: deletion.apply(
+        body.get("token"), body.get("confirm"), user=request.user), deleting=True)
+
+
+@require_http_methods(["POST"])
+def api_reconciliation_left(request):
+    """The file of a deleted Track that is still there: keep it, or try again to remove it."""
+    def call(deletion, body):
+        deletion.decide(body.get("id"), body.get("action"), user=request.user)
+        return {"ok": True}
+    return _registration(request, call, deleting=True)
 
 
 @require_http_methods(["POST"])
@@ -2651,7 +2681,7 @@ def api_track_bulk(request):
             if not body.get("token"):
                 return JsonResponse({"error": "Deleting is previewed first. Reload the page and delete again.",
                                      "retired": True}, status=410)
-            return JsonResponse(_delete_previewed(guarded_deletion.signed(body["token"], request.user)))
+            return JsonResponse(_delete_previewed(guarded_deletion.signed(body["token"], request.user), request.user))
     except guarded_deletion.Refused as exc:
         return JsonResponse({"error": str(exc)}, status=exc.status)
     return JsonResponse({"error": "Unknown action"}, status=400)
@@ -2813,63 +2843,25 @@ def track_detail_page(request, pk):
     })
 
 
-def _cleanup_warning(cleanup, *, say_pending=False):
-    """What an operator must be told about the file of a Track that has been deleted, or None."""
-    warning = None
-    if cleanup.status == "failed":
-        warning = (
-            "Track database deletion committed, but source file cleanup failed "
-            f"({cleanup.error}); operator cleanup is required."
-        )
-    elif cleanup.status == "pending" and say_pending:
-        warning = (
-            "Track database deletion committed; source file cleanup is pending "
-            "and will be recorded in application logs."
-        )
-    elif cleanup.status == "retained_invalid_path":
-        warning = (
-            "Track database deletion committed, but source media was retained because "
-            "its stored path was not a canonical absolute path."
-        )
-    elif cleanup.status == "retained_unverified":
-        warning = (
-            "Track database deletion committed, but source media was retained because "
-            "its file identity could not be verified."
-        )
-    elif cleanup.status == "retained_recent":
-        warning = (
-            "Track database deletion committed, but the source file was changed within the last minute "
-            "and was kept in case it is a delivery in progress; remove it manually if it is not needed."
-        )
-    elif cleanup.status == "retained_busy":
-        warning = (
-            "Track database deletion committed, but the source file was kept because another operation "
-            "was registering the same path; remove it manually if it is not needed."
-        )
-    return warning
-
-
-def _delete_previewed(seen) -> dict:
+def _delete_previewed(seen, user) -> dict:
     """Delete what an operator confirmed, one transaction each: a refusal for one Track neither undoes nor stops
     another."""
     from library.services import guarded_deletion
 
     deleted, blocked, cleanup_warnings = 0, [], []
-    counts = {"completed": 0, "pending": 0, "retained": 0, "failed": 0}
+    counts = {"deleted": 0, "missing": 0, "pending": 0, "retained": 0, "failed": 0}
     for track_id, revision in seen:
         track = Track.objects.select_related("artist").filter(pk=track_id).first()
         named = {"id": track_id, "title": track.title if track else "",
                  "artist": track.artist.name if track and track.artist_id else ""}
-        cleanup, reasons = guarded_deletion.delete(track_id, check=guarded_deletion.operator_check(revision))
+        cleanup, reasons = guarded_deletion.delete(track_id, check=guarded_deletion.operator_check(revision), user=user)
         if cleanup is None:
             blocked.append({**named, "reason": "; ".join(reasons)})
             continue
         deleted += 1
-        # "retained": nothing was to be removed, or keeping the file was the safe completed act.
-        counts[{"removed": "completed", "missing": "completed", "pending": "pending",
-                "failed": "failed"}.get(cleanup.status, "retained")] += 1
-        if warning := _cleanup_warning(cleanup, say_pending=True):
-            cleanup_warnings.append({**named, "status": cleanup.status, "reason": warning})
+        counts[cleanup.outcome] += 1
+        if cleanup.outcome != "deleted":
+            cleanup_warnings.append({**named, "status": cleanup.status, "outcome": cleanup.outcome, "reason": cleanup.message})
     return {"ok": True, "deleted": deleted, "blocked": blocked, "cleanup": counts, "cleanup_warnings": cleanup_warnings}
 
 
@@ -2930,13 +2922,10 @@ def api_track_detail(request, pk):
 
         # A page says which file it was showing; a script that does not is checked for use only.
         cleanup, reasons = guarded_deletion.delete(
-            track.pk, check=guarded_deletion.operator_check(request.headers.get("X-Track-Revision")))
+            track.pk, check=guarded_deletion.operator_check(request.headers.get("X-Track-Revision")), user=request.user)
         if cleanup is None:
             return JsonResponse({"error": f"Cannot delete: {'; '.join(reasons)}"}, status=409)
-        response = {"ok": True}
-        if warning := _cleanup_warning(cleanup):
-            response["warning"] = warning
-        return JsonResponse(response)
+        return JsonResponse({"ok": True, "outcome": cleanup.outcome, "message": cleanup.message})
 
     try:
         body = json.loads(request.body)

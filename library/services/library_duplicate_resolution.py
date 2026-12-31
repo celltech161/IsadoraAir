@@ -987,25 +987,9 @@ def _parse_choice(raw) -> dict:
             "acknowledge_manual": raw.get("acknowledge_manual") is True}
 
 
-CLEANUP_TEXT = {
-    "removed": ("completed", "The discarded file was removed."),
-    "missing": ("completed", "The discarded file was already gone."),
-    "not_requested": ("retained", "No file removal was requested for this Track."),
-    "pending": ("pending", "File removal is pending; its outcome is recorded in the application log."),
-    "failed": ("failed", "The Track was deleted, but removing its file failed; remove the file by hand."),
-    "retained_live_owner": ("retained", "The file was kept: another Track now uses the same path."),
-    "retained_replaced": ("retained", "The file was kept: it changed or was replaced at the moment of deletion."),
-    "retained_recent": ("retained", "The file was kept: it changed within the last minute."),
-    "retained_busy": ("retained", "The file was kept: another operation was registering the same path."),
-    "retained_unverified": ("retained", "The file was kept: its identity could not be verified."),
-    "retained_invalid_path": ("retained", "The file was kept: its stored path is not canonical."),
-}
-
-
 def _cleanup(result) -> dict:
-    status = getattr(result, "status", "not_requested")
-    kind, text = CLEANUP_TEXT.get(status, ("retained", f"The file was kept ({status})."))
-    return {"status": status, "outcome": kind, "message": text}
+    """``outcome``: ``deleted``, ``missing``, ``pending``, ``retained`` or ``failed``, as on every page that deletes a Track."""
+    return {"status": result.status, "outcome": result.outcome, "message": result.message}
 
 
 SETTLED = ("deleted", "recorded", "already_decided")
@@ -1155,7 +1139,8 @@ def _apply_delete(report, finding, entry, choice, *, user, protection, engine, e
                 added = sorted(chosen)
             discard = inspection.discard
             rel = _relative(discard.filepath)
-            cleanup = delete_track(discard, remove_source=True, cleanup_lock_timeout=CLEANUP_LOCK_TIMEOUT_SECONDS)
+            cleanup = delete_track(discard, remove_source=True, cleanup_lock_timeout=CLEANUP_LOCK_TIMEOUT_SECONDS,
+                                   requested_by=user.username)
             library_audit.record(
                 "reconciliation.duplicate_delete", user=user, outcome="deleted",
                 title=f"Library duplicate resolved: Track {discard_id} deleted, Track {keep_id} kept",

@@ -399,8 +399,14 @@ class Command(BaseCommand):
             self.stderr.write(f"  [WARN] Skipping {filepath}: {fenced}")
             return False, "skipped"
         # Imported here: other ingest tools import parse_tags from this module.
-        from library.services import media_analysis, media_import
+        from library.services import media_analysis, media_import, track_deletion
         track = Track.objects.select_related("analysis_job").filter(filepath=str(filepath)).first()
+        if track is None and (note := track_deletion.left_behind(filepath)):
+            self.stderr.write(f"  [WARN] Skipping {filepath}: it was to be deleted with Track {note.deleted_track_id}, by "
+                              f"{note.requested_by_name or 'a program'}. Library Reconciliation lists it; keep it there to import it."
+                              if note.deleted_track_id else
+                              f"  [WARN] Skipping {filepath}: it is to be deleted. Library Reconciliation lists it.")
+            return False, "skipped"
         # One decode for validation and analysis, or none if this very file has been analyzed.
         reading = (media_import.read if analyze else media_import.read_only)(filepath, track)
         read, tags, info, problem = reading.source, reading.tags, reading.info, reading.problem

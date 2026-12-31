@@ -76,7 +76,7 @@ TABLES = ("library_mediaremediation", "library_mediaadmissionconfig")
 LATER_MIGRATIONS = (("library", "0118_recurring_deliveries"),
                     ("library", "0119_upload_history"), ("library", "0120_track_split"),
                     ("library", "0121_integrity_census"), ("library", "0122_waveform_refresh"), ("library", "0123_registration_source"),
-                    ("library", "0124_analysis_backend_retired"))
+                    ("library", "0124_analysis_backend_retired"), ("library", "0125_deleted_track_file"))
 LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)
 
 

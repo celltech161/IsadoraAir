@@ -16,7 +16,7 @@ from django.core import signing
 from django.db import DatabaseError, transaction
 from django.urls import reverse
 
-from library.models import Album, Artist, Category, Genre, Track, UploadItem, UploadSession
+from library.models import Album, Artist, Category, DeletedTrackFile, Genre, Track, UploadItem, UploadSession
 from library.services import audio_identity, library_audit, library_reconciliation as reconciliation, media_publication, source_paths
 
 TOKEN_SALT = "library.reconciliation.register.v1"
@@ -32,11 +32,14 @@ class Refused(Exception):
 
 
 def outstanding(findings) -> list:
-    """Without the unregistered files that have a Track by now, so that a registration needs no new scan."""
+    """Without the unregistered files that have a Track by now, or were deleted here, so that neither needs a new scan."""
     paths = [f["file"]["path"] for f in findings if f["type"] == "unregistered" and f.get("file")]
     taken = set()
     for start in range(0, len(paths), 5000):
         taken.update(Track.objects.filter(filepath__in=paths[start:start + 5000]).values_list("filepath", flat=True))
+        taken.update(path for path in DeletedTrackFile.objects.filter(
+            filepath__in=paths[start:start + 5000], outcome__in=("removed", "missing")).values_list("filepath", flat=True)
+            if not os.path.lexists(path))
     return [f for f in findings if not (f["type"] == "unregistered" and f.get("file") and f["file"]["path"] in taken)] if taken else findings
 
 

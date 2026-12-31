@@ -496,6 +496,10 @@
     .cue-detail { margin-left: 0; }
     .cue-bulk .cue-bulk-actions { margin-left: 0; }
   }
+  #deletedNotice { max-width: 46rem; margin: 2rem auto; overflow-wrap: anywhere; }
+  #deletedNotice p { margin-top: 1rem; }
+  #deletedNotice a { margin-right: 1.5rem; color: var(--accent); }
+  .deleted-warning { color: #ffb74d; }
 </style>
 {% endblock %}
 
@@ -859,7 +863,7 @@
       </a>
     </div>
     <div class="card-actions danger-zone">
-      <button type="button" class="save-btn small danger" onclick="deleteTrack()" id="deleteTrackBtn" title="Permanently delete this track's DB row AND remove the audio file from disk. Cannot be undone.">Delete Track</button>
+      <button type="button" class="save-btn small danger" onclick="deleteTrack()" id="deleteTrackBtn" title="Permanently delete this Track and its audio file. Cannot be undone.">Delete Track</button>
     </div>
     {% else %}
     <div class="field-row">
@@ -2380,7 +2384,7 @@ async function deleteTrack() {
   const msg =
     `Delete this track permanently?\n\n` +
     `  • ${title}${filepathHint}\n\n` +
-    `This removes the DB row AND the audio file from disk. Cannot be undone.`;
+    `This deletes the Track and its audio file. Cannot be undone.`;
   if (!confirm(msg)) return;
 
   const btn = document.getElementById('deleteTrackBtn');
@@ -2388,6 +2392,7 @@ async function deleteTrack() {
   const prevLabel = btn.textContent;
   btn.textContent = 'Deleting…';
 
+  let answer;
   try {
     const resp = await fetch(`/api/tracks/${TRACK_ID}/`, {
       method: 'DELETE',
@@ -2401,16 +2406,37 @@ async function deleteTrack() {
       btn.textContent = prevLabel;
       return;
     }
+    answer = data;
   } catch (e) {
-    alert('Delete failed');
+    alert('The server did not answer. Reload the page to see whether the Track was deleted.');
     btn.disabled = false;
     btn.textContent = prevLabel;
     return;
   }
 
-  // Success -- go back to the library. Deleted row is gone; the
-  // library list will re-render without it.
-  window.location.href = '/library/';
+  if (answer.outcome === 'deleted') { window.location.href = '/library/'; return; }
+  // The Track is gone and there is something to say about its file: say it here, in place of a page about nothing.
+  const box = document.createElement('div'), title2 = document.createElement('h1'), said = document.createElement('p');
+  const links = document.createElement('p');
+  box.id = 'deletedNotice';
+  box.setAttribute('role', 'alert');
+  box.tabIndex = -1;
+  title2.textContent = `“${title}” was deleted`;
+  said.textContent = answer.message || 'What became of its audio file is not known. See Library Reconciliation.';
+  said.className = answer.outcome === 'missing' ? '' : 'deleted-warning';
+  [['/library/', 'Back to the Library'], ...(answer.outcome === 'missing' || !CAN_MANAGE_CUES ? [] : [['/library/reconciliation/', 'Library Reconciliation']])]
+    .forEach(([href, text]) => {
+      const a = document.createElement('a');
+      a.href = href; a.textContent = text; links.append(a);
+    });
+  box.append(title2, said, links);
+  const page = document.getElementById('deleteTrackBtn').closest('main') || document.body;
+  document.querySelectorAll('audio').forEach(player => player.pause());
+  // Hidden, not removed: scripts of this page that still wait for an answer expect its elements.
+  [...page.children].forEach(part => { part.style.display = 'none'; });
+  page.prepend(box);
+  window.onbeforeunload = null;
+  box.focus();
 }
 </script>
 {% endblock %}

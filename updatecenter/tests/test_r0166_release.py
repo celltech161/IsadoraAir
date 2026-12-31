@@ -73,7 +73,7 @@ LATER_MIGRATIONS = (("library", "0111_trackanalysisjob"),
                     ("rbds", "0017_alter_rbdsmessage_source_type"),
                     ("library", "0119_upload_history"), ("library", "0120_track_split"),
                     ("library", "0121_integrity_census"), ("library", "0122_waveform_refresh"), ("library", "0123_registration_source"),
-                    ("library", "0124_analysis_backend_retired"))
+                    ("library", "0124_analysis_backend_retired"), ("library", "0125_deleted_track_file"))
 LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)
 RESTARTS = ("isadoraair-gunicorn", "isadoraair-engine", "isadoraair-monitoring")
 NOT_RESTARTED = (

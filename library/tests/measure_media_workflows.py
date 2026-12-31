@@ -1,4 +1,4 @@
-"""Measures the media workflows of r0196 on generated audio: full decodes, processor time, wall time, memory, bytes read. Run by hand,
+"""Measures the media workflows (r0196, r0197) on generated audio: full decodes, processor time, wall time, memory, bytes read. Run by hand,
 through the validation service: ``manage.py test library.tests.measure_media_workflows`` (it also runs on r0195, which lacks some of the
 workflows). ``MEASURE_LONG`` is the length of the long recording in minutes, ``MEASURE_FILES`` the size of the scanned Library."""
 import os
@@ -16,9 +16,11 @@ from django.test import TransactionTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 
 from library.models import Artist, Track, TrackAnalysisJob
-from library.services import library_reconciliation as reconciliation, media_remediation
+from library.services import guarded_deletion, library_reconciliation as reconciliation, media_remediation, track_deletion
+from library.tests.engine_fixtures import fresh_engine
 from library.tests.test_media_publication import Fixture
 
+NOTES = hasattr(track_deletion, "run_due")                      # r0197 remembers the file of each deleted Track
 DECODERS, REAL = ("ffmpeg", "flac"), subprocess.Popen.__init__
 
 
@@ -104,6 +106,11 @@ class MeasureMediaWorkflows(Fixture, TransactionTestCase):
             analysis_jobs.request_refresh(track, user)
         self.measured("waveform refresh, FLAC 4 min", lambda: call_command("analyze_tracks", stdout=StringIO()))
         self.assertEqual(TrackAnalysisJob.objects.get(track=track).state, "completed")
+        TrackAnalysisJob.objects.all().delete()
+        with transaction.atomic():
+            analysis_jobs.request_by_operator(track, user)
+        self.measured("full analysis, FLAC 4 min", lambda: call_command("analyze_tracks", stdout=StringIO()))
+        self.assertEqual(TrackAnalysisJob.objects.get(track=track).state, "completed")
 
     def test_conversion(self):
         path = self.audio("Band - Tune.wav", 4)
@@ -116,6 +123,32 @@ class MeasureMediaWorkflows(Fixture, TransactionTestCase):
             call_command("analyze_tracks", stdout=StringIO())
         self.measured("WAV to FLAC with its analysis, 4 min", convert)
         self.assertTrue(Track.objects.filter(format="flac").exists())
+
+    def test_sync(self):
+        path = self.audio("e.mp3", 4, "-b:a", "320k")
+        self.measured("sync_track_file, MP3 4 min", lambda: call_command("sync_track_file", str(path), stdout=StringIO()))
+
+    def test_deletion(self):
+        """What the Library page asks for, with the files older than a minute."""
+        fresh_engine(self)
+        user = get_user_model().objects.create_superuser("measure")
+        artist, _ = Artist.get_or_create_ci("Someone")
+        self.enterContext(patch.object(track_deletion, "_now_ns", lambda: time.time_ns() + 300 * 10 ** 9))
+        for count in (1, 10, 200):
+            ids = []
+            for number in range(count):
+                path = self.folder / f"{number}.flac"
+                path.write_bytes(b"x" * 5000)
+                ids.append(Track.objects.create(filepath=str(path), filename=path.name, format="flac", title=f"Song {number}", artist=artist,
+                                                category=self.category, duration_seconds=10).pk)
+
+            def delete():
+                for pk in ids:
+                    guarded_deletion.delete(pk, check=guarded_deletion.operator_check(), **({"user": user} if NOTES else {}))
+            with CaptureQueriesContext(connection) as asked:
+                self.measured(f"deletion of {count} Track(s)", delete)
+            print(f"MEASURED   database statements per Track: {len(asked) / count:.1f}", flush=True)
+            self.assertFalse(any(self.folder.iterdir()) or Track.objects.exists())
 
     def test_scan(self):
         count = int(os.environ.get("MEASURE_FILES", "20000"))

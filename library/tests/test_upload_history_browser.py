@@ -14,7 +14,6 @@ from django.utils import timezone
 from library.models import MediaReview, Playlist, PlaylistItem, Track, UploadItem, UploadSession
 from library.services import media_review, track_deletion, upload_history
 from library.tests.test_media_review_browser import OVERFLOW, ReviewBrowser
-from library.tests.test_upload_history import RestoresOverContentTypes
 from library.tests.test_waveform_integrity_package_b import _audio
 from webrequests import services as engine_status
 
@@ -23,7 +22,7 @@ from webrequests import services as engine_status
 EVERY_DAY = "/reports/uploads/?date_from=&date_to="
 
 
-class UploadHistoryBrowserTests(RestoresOverContentTypes, ReviewBrowser):
+class UploadHistoryBrowserTests(ReviewBrowser):
     def setUp(self):
         super().setUp()
         self.enterContext(patch.object(track_deletion, "SOURCE_FRESHNESS_GRACE_SECONDS", 0))

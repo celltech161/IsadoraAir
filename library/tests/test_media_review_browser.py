@@ -15,6 +15,7 @@ from django.utils import timezone
 from library.models import Artist, Category, CategoryKind, MediaReview, Track, TrackAnalysisJob, TrackIntegrityCheck
 from library.services import analysis_jobs, audio_identity, media_integrity, media_review
 from library.tests.test_analysis_jobs_browser_r7 import BROWSERS, sync_playwright
+from library.tests.test_upload_history import RestoresOverContentTypes
 from library.tests.test_waveform_integrity_package_b import _audio
 
 OVERFLOW = "document.documentElement.scrollWidth - document.documentElement.clientWidth"
@@ -22,7 +23,7 @@ OVERFLOW = "document.documentElement.scrollWidth - document.documentElement.clie
 
 @unittest.skipIf(sync_playwright is None, "Playwright is not installed")
 @override_settings(SECURE_SSL_REDIRECT=False, SESSION_COOKIE_SECURE=False, CSRF_COOKIE_SECURE=False)
-class ReviewBrowser(StaticLiveServerTestCase):
+class ReviewBrowser(RestoresOverContentTypes, StaticLiveServerTestCase):
     serialized_rollback = True
 
     def setUp(self):

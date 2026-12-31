@@ -4,7 +4,8 @@ Phase B compares the Library database with the managed media tree, groups possib
 review, and lets an operator reconnect a missing-media Track to its moved file. It does this when, and only
 when, the moved file's decoded audio is provably the Track's.
 
-The governing principle is **recover and reconcile; never delete.** No part of Phase B deletes or moves
+The governing principle is **recover and reconcile; never delete by itself.** Only an operator deletes a file here, by name
+(see *Deleting unregistered files*). No other part of Phase B deletes or moves
 media, deletes or merges Tracks, replaces audio, reanalyzes, or changes cue points or readiness.
 
 The local roadmap entry for 3.11 is not in this repository or in `PROJECT_NOTES.md`. This document follows the
@@ -16,7 +17,7 @@ Phase B workorder.
 
 | Existing code | Contract | Phase B use |
 |---|---|---|
-| `find_orphaned_tracks` | `--apply` deletes every Track whose path is not a file | **Not used.** Unsafe for an operator workflow: with the Library storage unmounted, every Track is "missing". |
+| `find_orphaned_tracks` | `--apply` deletes Tracks whose path is not a file | **Not used.** Until r0197 it was unsafe with the storage unmounted. Since then it has the checks of [TRACK_DELETION.md](TRACK_DELETION.md). |
 | `DuplicateCandidate` (`exact`/`probable`, `keep_a`/`keep_b`/`keep_both`) | Recorded pair decisions | Phase B shows existing decisions on its groups. It records only **"not a duplicate" (`keep_both`)**, through `get_or_create`, never downgrading or replacing an existing decision. It never records a deletion decision. No choices change, so no migration. |
 | `find_category_drift` | `--apply` moves files into `LIBRARY_ROOT/<code>/` | Its folder convention is reused for the read-only **category drift** finding; the scan never moves files. |
 | `import_songs`, `sync_track_file` | Register files (`SUPPORTED_EXT`, `spoken-<hex>.flac` excluded) | `SUPPORTED_EXT` and the spoken-name rule are reused. **Not used to relink:** sync refreshes metadata and analysis, which would overwrite a recovered Track's protected edits. Importing an unregistered file is the operator's explicit choice (below). |
@@ -729,6 +730,14 @@ format can be edited. Nothing is recorded before **Import**. `library.services.l
   A report of an earlier release has no file identities; run a new scan first.
 
 `POST /api/tracks/reconciliation/register/preview/` and `…/apply/`, CSRF-protected, `library.manage_tracks`.
+
+
+## Deleting unregistered files (r0197)
+
+*Unregistered file* findings also have **Delete File…** and **Delete Selected…**. The page lists the files of deleted Tracks that are still
+on the disk. Both are described in [TRACK_DELETION.md](TRACK_DELETION.md).
+
+`POST /api/tracks/reconciliation/delete/preview/`, `…/delete/apply/` and `…/left/`, CSRF-protected, `library.manage_tracks`.
 
 ## Operating it
 

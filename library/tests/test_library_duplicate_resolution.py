@@ -594,12 +594,12 @@ class CleanupReportingTests(_Pairs, TransactionTestCase):
                 mock.patch.object(Path, "unlink", unlink):
             results = self.apply_all(body)
         outcomes = [(r["outcome"], r["cleanup"]["status"], r["cleanup"]["outcome"]) for r in results]
-        self.assertEqual(outcomes, [("deleted", "removed", "completed"), ("deleted", "retained_recent", "retained"),
+        self.assertEqual(outcomes, [("deleted", "removed", "deleted"), ("deleted", "retained_recent", "pending"),
                                     ("deleted", "failed", "failed")])
         self.assertFalse(Path(pairs[0][1].filepath).exists())
         self.assertTrue(Path(pairs[1][1].filepath).exists())
         self.assertTrue(failing.exists())
-        self.assertIn("remove the file by hand", results[2]["cleanup"]["message"])
+        self.assertIn("could not be removed (PermissionError)", results[2]["cleanup"]["message"])
         self.assertEqual(Track.objects.count(), 3)
 
 
@@ -874,7 +874,7 @@ console.log(JSON.stringify({
   applyBodies.push(JSON.parse(applyReq.body));
   respond(applyReq, 200, { scan_id: 'A', rescan_recommended: true, item:
     { finding_id: 'F1', action: 'delete', keep: 1, discard: 2, outcome: 'deleted', message: 'Track #2 deleted; Track #1 kept.',
-      file: 'X/2.flac', categories_added: [], voicetracks_deleted: 0, cleanup: { status: 'removed', outcome: 'completed', message: 'The discarded file was removed.' } } });
+      file: 'X/2.flac', categories_added: [], voicetracks_deleted: 0, cleanup: { status: 'removed', outcome: 'deleted', message: 'The discarded file was removed.' } } });
   await flush();
   applyReq = open(r => r.url === APPLY)[0];
   applyBodies.push(JSON.parse(applyReq.body));

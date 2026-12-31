@@ -7,10 +7,10 @@ import time
 from django.db import DatabaseError, connection
 from django.utils import timezone
 
-from library.models import (AnalysisConfig, IntegrityCensus, MediaRemediation, RecurringDelivery, Track, TrackAnalysisJob, TrackIntegrityCheck,
+from library.models import (AnalysisConfig, DeletedTrackFile, IntegrityCensus, MediaRemediation, RecurringDelivery, Track, TrackAnalysisJob, TrackIntegrityCheck,
                             TrackPlaybackCheck, UploadItem)
 from library.services import (analysis_jobs as jobs, analyzer_admission, audio_identity, cue_out, deliveries, integrity_census,
-                              integrity_checks, media_publication, media_remediation, playback_checks, upload_history)
+                              integrity_checks, media_publication, media_remediation, playback_checks, track_deletion, upload_history)
 
 #: After this the worker hands over to a new process, which runs the code installed by then.
 MAX_RUN_SECONDS = 600
@@ -29,7 +29,8 @@ def run(*, stdout, limit=0) -> None:
             media_publication.recover_all()
             try:
                 ready = {m._meta.db_table for m in (TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck, MediaRemediation,
-                                                    RecurringDelivery, UploadItem, IntegrityCensus)} <= set(connection.introspection.table_names())
+                                                    RecurringDelivery, UploadItem, IntegrityCensus,
+                                                    DeletedTrackFile)} <= set(connection.introspection.table_names())
             except DatabaseError:
                 ready = False
             if not ready:
@@ -59,6 +60,7 @@ class _Worker:
         playback_checks.recover()
         media_remediation.recover()
         deliveries.tidy()
+        track_deletion.tidy()
         jobs.intake()
         jobs.sweep()
         self.qualify_uploads()
@@ -71,6 +73,7 @@ class _Worker:
                     jobs._touch()
                     self.stdout.write("An update holds the analyzer; the rest waits until it is done.")
                     break
+                track_deletion.run_due()                 # files of deleted Tracks that could not be removed at once
                 # The wake file goes first: a request that arrives after this look leaves a new one, which
                 # starts the next worker.
                 woken = jobs.consume_wake()

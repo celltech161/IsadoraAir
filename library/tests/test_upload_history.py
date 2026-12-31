@@ -752,7 +752,7 @@ class BulkTests(_History):
         self.assertFalse(Track.objects.filter(pk=free.pk).exists())
         self.assertEqual(Track.objects.count(), len(tracks) - 1)
         # ("pending" here only because a TestCase never commits; the browser test sees the finished answer.)
-        self.assertIn(results[0]["cleanup"], ("removed", "pending"), results)
+        self.assertIn(results[0]["cleanup"], ("deleted", "pending"), results)
         self.assertFalse(Path(free.filepath).exists())
         self.assertFalse((self.waves / f"{free.pk}.json").exists())
         self.assertEqual(PlayEvent.objects.get().track_title, free.title)

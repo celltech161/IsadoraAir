@@ -17,8 +17,14 @@ from library.services import guarded_deletion, track_deletion
 from library.tests.engine_fixtures import fresh_engine
 
 
-class GuardedDeletionTests(TestCase):
+class _Deletions:
+    """A library, waveforms, an engine and an operator of the test's own. ``commit``: in a TestCase nothing ever commits."""
+
+    def commit(self):
+        return self.captureOnCommitCallbacks(execute=True)
+
     def setUp(self):
+        super().setUp()
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
@@ -48,7 +54,7 @@ class GuardedDeletionTests(TestCase):
         return track
 
     def post(self, body, status=200, client=None):
-        with self.captureOnCommitCallbacks(execute=True):
+        with self.commit():
             answer = (client or self.client).post(reverse("library:api-track-bulk"), data=json.dumps(body),
                                                   content_type="application/json")
         self.assertEqual(answer.status_code, status, answer.content)
@@ -58,7 +64,7 @@ class GuardedDeletionTests(TestCase):
         return self.post({"action": "delete_preview", "ids": [t.pk for t in tracks]})
 
     def remove(self, track, **headers):
-        with self.captureOnCommitCallbacks(execute=True):
+        with self.commit():
             return self.client.delete(reverse("library:api-track-detail", args=[track.pk]), headers=headers)
 
     def uses(self):
@@ -82,6 +88,8 @@ class GuardedDeletionTests(TestCase):
                 "carted": "sound effects cart", "repairing": "repair or replacement", "played": "started playing recently"}
         return made, said
 
+
+class GuardedDeletionTests(_Deletions, TestCase):
     def test_nothing_in_use_is_deleted_by_either_page(self):
         made, said = self.uses()
         free = self.track("free")

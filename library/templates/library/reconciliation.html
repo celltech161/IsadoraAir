@@ -79,6 +79,7 @@
   .rg-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr)); gap: 0.5rem; }
   .rg-fields label { display: flex; flex-direction: column; font-size: 0.76rem; color: var(--text-muted); min-width: 0; }
   .rg-fields input, .rg-fields select { width: 100%; box-sizing: border-box; }
+  .lf-row { border-top: 1px solid var(--border-subtle); padding: 0.4rem 0; margin-top: 0.4rem; overflow-wrap: anywhere; }
   #registerBar { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
   #registerBar[hidden], #resolveBar[hidden] { display: none !important; }
   #resolveBar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
@@ -187,6 +188,7 @@
 </div>
 <div class="rc-box" id="scanStatus" role="status" aria-live="polite">Loading…</div>
 <div class="rc-box rc-dialog" id="actionPanel" hidden></div>
+<div class="rc-box" id="leftBox" hidden></div>
 <div class="rc-chips" id="counts" aria-label="Findings by type"></div>
 
 <div class="rc-filters">
@@ -301,6 +303,7 @@ async function loadSummary(gen) {
     return null;
   }
   box.replaceChildren();
+  showLeft(data.left || []);
   const st = data.status || {}, report = data.report;
   if (st.running) {
     box.append(el('p', st.running.alive
@@ -751,7 +754,7 @@ function renderDuplicate(card, finding) {
     if (unregistered) card.append(el('p',
       'Unregistered files have the same bytes as the files listed with them. That does not mean they should be ' +
       'deleted: one may be a delivery awaiting import, a retained or backup copy, or another subsystem\'s audio. ' +
-      'This page never deletes, imports or merges files; review them by hand.', 'rc-muted'));
+      'Nothing is deleted, imported or merged by itself; each can be under the type "unregistered".', 'rc-muted'));
   }
   if (finding.audio_verification) audioVerificationNodes(finding.audio_verification).forEach(n => card.append(n));
   if (finding.tracks && finding.tracks.length) {
@@ -1390,7 +1393,7 @@ function renderResults(data) {
       if (r.voicetracks_deleted) card.append(el('p', `${r.voicetracks_deleted} voice track(s) were deleted with it.`, 'rc-warn'));
       const cleanup = r.cleanup || {};
       card.append(el('p', `File ${r.file || ''}: ${cleanup.message || 'outcome unknown.'}`,
-                     cleanup.outcome === 'completed' ? 'rc-muted' : cleanup.outcome === 'failed' ? 'rc-bad' : 'rc-warn'));
+                     ['deleted', 'missing'].includes(cleanup.outcome) ? 'rc-muted' : cleanup.outcome === 'failed' ? 'rc-bad' : 'rc-warn'));
     }
     (r.reasons || []).forEach(reason => card.append(el('p', reason, 'rc-bad')));
     nodes.push(card);
@@ -1849,21 +1852,107 @@ function renderUnregistered(card, head, f) {
   head.prepend(pick);
   const row = el('div', undefined, 'rc-actions'), button = actionButton('Import Track…', () => previewRegistration([f.id]));
   button.setAttribute('aria-label', `Import ${f.file.rel} as a Track`);
-  row.append(button);
+  const remove = actionButton('Delete File…', () => previewDeletion([f.id]));
+  remove.setAttribute('aria-label', `Delete ${f.file.rel} from the disk`);
+  row.append(button, remove);
+  if (f.deleted_track) card.append(el('p', leftText(f.deleted_track), 'rc-warn'));
   card.append(row);
+}
+// ---- What is left of deleted Tracks, and deleting files that no Track has. The server checks each file again.
+function leftText(note) {
+  const who = `${note.artist ? note.artist + ' — ' : ''}${note.title || ''}`.trim();
+  return `Left over from ${note.track_id ? `Track #${note.track_id}${who ? ` (${who})` : ''}, deleted` : 'a file deletion'} ` +
+    `${new Date(note.at).toLocaleString()}${note.by ? ` by ${note.by}` : ''}. Its file is still there: ${note.reason}.` +
+    (note.waiting ? ' It is tried again automatically.' : '');
+}
+let leftShown = '';
+function showLeft(rows) {
+  const box = document.getElementById('leftBox'), now = JSON.stringify(rows);
+  if (now === leftShown) return;                 // a refresh does not take away a button that has the focus
+  leftShown = now;
+  box.hidden = !rows.length;
+  if (!rows.length) { box.replaceChildren(); return; }
+  const waiting = rows.filter(row => row.waiting).length, list = el('details');
+  list.open = rows.length > waiting;
+  list.append(el('summary', `Files of deleted Tracks that are still there: ${rows.length}` + (waiting ? ` (${waiting} tried again automatically)` : '')));
+  rows.forEach(row => {
+    const item = el('div', undefined, 'lf-row'), said = el('p'), actions = el('div', undefined, 'rc-actions');
+    said.setAttribute('role', 'alert');
+    const send = async (action, button) => {
+      button.disabled = true;
+      const { resp, data } = await postJSON('/api/tracks/reconciliation/left/', { id: row.id, action });
+      if (!resp.ok) { said.textContent = data.error || 'The server did not answer. Try again.'; said.className = 'rc-bad'; button.disabled = false; return; }
+      refreshRun();
+    };
+    item.append(el('p', row.rel, 'rc-code'), el('p', leftText(row), row.waiting ? 'rc-muted' : 'rc-warn'));
+    if (!row.exact) item.append(el('p', 'The file there now is not the one that was to be deleted, so it is never removed automatically.', 'rc-warn'));
+    if (row.retry) {
+      const again = actionButton('Try again', () => send('retry', again));
+      again.setAttribute('aria-label', `Try again to delete ${row.rel}`);
+      actions.append(again);
+    }
+    const keep = actionButton('Keep the file', () => send('keep', keep));
+    keep.setAttribute('aria-label', `Keep ${row.rel}`);
+    actions.append(keep);
+    item.append(actions, said);
+    list.append(item);
+  });
+  box.replaceChildren(list);
+}
+async function previewDeletion(ids) {
+  showRegisterPanel([el('p', 'Checking the files…')]);
+  const { resp, data } = await postJSON('/api/tracks/reconciliation/delete/preview/', { scan_id: scanId, finding_ids: ids });
+  const close = actionButton('Cancel', () => showRegisterPanel([]));
+  if (!resp.ok) { showRegisterPanel([el('p', data.error || 'The server did not answer. Try again.', 'rc-bad'), close]); return; }
+  const good = data.files.filter(file => !file.error), message = el('p');
+  message.setAttribute('role', 'alert');
+  const go = actionButton(good.length === 1 ? 'Delete this file permanently' : `Delete these ${good.length} files permanently`,
+    () => applyDeletion(data.token, go, message));
+  go.id = 'deleteFilesGo';
+  go.disabled = !good.length;
+  const row = el('div', undefined, 'rc-actions');
+  row.append(go, close);
+  showRegisterPanel([el('h2', 'Delete unregistered files', 'cn-title'),
+    el('p', 'These files are removed from the disk for good. No Track has them. This cannot be undone.', 'rc-warn'),
+    ...data.files.flatMap(file => [el('p', `${file.rel} (${fmtSize(file.size)})`, 'rc-code'),
+      ...(file.error ? [el('p', 'Cannot be deleted: ' + file.error, 'rc-bad')] : []),
+      ...(file.deleted_track ? [el('p', leftText(file.deleted_track), 'rc-muted')] : []),
+      ...(file.relink ? [el('p', 'This looks like the moved file of a Track whose file is missing. Relink that Track instead of deleting its audio.', 'rc-bad')] : [])]),
+    message, row]);
+}
+async function applyDeletion(token, button, message) {
+  button.disabled = true;
+  message.className = '';
+  message.textContent = 'Deleting…';
+  const { resp, data } = await postJSON('/api/tracks/reconciliation/delete/apply/', { token, confirm: true });
+  if (!resp.ok) {
+    button.disabled = false;
+    message.className = 'rc-bad';
+    message.textContent = data.error || 'The server did not answer. Reload the page to see which files were deleted.';
+    return;
+  }
+  data.results.forEach(result => { if (['deleted', 'missing'].includes(result.outcome)) registering.picked.delete(result.finding); });
+  showRegisterPanel([el('h2', `${data.deleted} of ${data.results.length} deleted`, 'cn-title'),
+    ...data.results.map(result => el('p', `${result.rel}: ${result.message}`,
+      ['deleted', 'missing'].includes(result.outcome) ? 'rc-code' : result.outcome === 'pending' ? 'rc-warn' : 'rc-bad')),
+    actionButton('Close', () => showRegisterPanel([]))]);
+  showRegisterBar();
+  refreshRun();
+  loadFindings();
 }
 function showRegisterBar(note) {
   const bar = document.getElementById('registerBar'), count = registering.picked.size, over = count > registering.max;
   bar.hidden = !count && !note;
   const go = actionButton('Import Selected…', () => previewRegistration([...registering.picked.keys()]));
-  go.disabled = over;
+  const remove = actionButton('Delete Selected…', () => previewDeletion([...registering.picked.keys()]));
+  go.disabled = remove.disabled = over;
   const clear = actionButton('Clear the selection', () => {
     registering.picked.clear();
     document.querySelectorAll('.rg-pick').forEach(box => { box.checked = false; });
     showRegisterBar();
   });
   bar.replaceChildren(el('span', note || `${count} file${count === 1 ? '' : 's'} selected` +
-    (over ? `. At most ${registering.max} at a time.` : ''), note || over ? 'rc-warn' : ''), ...(count ? [go, clear] : []));
+    (over ? `. At most ${registering.max} at a time.` : ''), note || over ? 'rc-warn' : ''), ...(count ? [go, remove, clear] : []));
 }
 function showRegisterPanel(nodes) {
   const panel = document.getElementById('registerPanel');

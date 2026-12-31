@@ -14,12 +14,11 @@ from library.models import MediaRemediation, Playlist, PlaylistItem, Track, Uplo
 from library.services import library_duplicate_resolution as engine_view, media_publication as mp, upload_history
 from library.tests.test_media_review_browser import OVERFLOW, ReviewBrowser
 from library.tests.test_track_split import HIDDEN, generate, pcm
-from library.tests.test_upload_history import RestoresOverContentTypes
 
 SIZES = {"desktop": (1366, 900), "tablet": (820, 1180), "phone": (390, 844)}
 
 
-class TrackSplitChromiumTests(RestoresOverContentTypes, ReviewBrowser):
+class TrackSplitChromiumTests(ReviewBrowser):
     def setUp(self):
         super().setUp()
         lib, src = self.folder / "lib", self.folder / "src"

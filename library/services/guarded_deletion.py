@@ -1,6 +1,7 @@
 """Deleting a Track because an operator asked: the one set of checks and the one locked transaction for it.
 
-Used by the Library's Delete, Track Detail's Delete Track and the damaged-track bulk delete. It adds no rule of its own:
+Used by the Library's Delete, Track Detail's Delete Track, the damaged-track bulk delete, Django Admin and
+``find_orphaned_tracks``. It adds no rule of its own:
 the protections are duplicate resolution's (``deletion_blockers``, playlist and rotation references, the lock budget) and the
 deletion and file cleanup are ``track_deletion.delete_track``.
 """
@@ -59,11 +60,12 @@ def blockers(track, *, ownership=True) -> list:
     return reasons
 
 
-def delete(track_id, *, check, deleted=None):
+def delete(track_id, *, check, deleted=None, user=None, on_done=None, remove_source=True):
     """One transaction: lock the row, ask ``check(track)`` what stands in the way, and delete only if nothing does.
 
     Returns ``(cleanup, reasons)``: ``cleanup`` is None when nothing was deleted, and is final (the file has been dealt
-    with) once this has returned outside any other transaction. ``deleted(track_id)`` runs inside the transaction."""
+    with) once this has returned outside any other transaction; inside one, ``on_done(cleanup)`` is told when it is.
+    ``deleted(track_id)`` runs inside the transaction."""
     # The budget covers what can wait for a lock: the row and the deletion. Not the checks in between, one of which streams
     # from a server-side cursor that the wrapper's extra statement cannot share.
     budget = _LockBudget(CLEANUP_LOCK_TIMEOUT_SECONDS)
@@ -76,7 +78,8 @@ def delete(track_id, *, check, deleted=None):
             if reasons := check(track):
                 return None, list(reasons)
             with connection.execute_wrapper(budget):
-                cleanup = delete_track(track, remove_source=True, cleanup_lock_timeout=CLEANUP_LOCK_TIMEOUT_SECONDS)
+                cleanup = delete_track(track, remove_source=remove_source, cleanup_lock_timeout=CLEANUP_LOCK_TIMEOUT_SECONDS,
+                                       requested_by=getattr(user, "username", ""), on_done=on_done)
             if deleted is not None:
                 deleted(track_id)
     except ProtectedError:

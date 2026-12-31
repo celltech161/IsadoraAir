@@ -25,6 +25,7 @@ from library.models import (Artist, Category, CategoryKind, LogItem, MediaAdmiss
                             Track, TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck)
 from library.services import (audio_identity, integrity_checks, media_health, media_integrity, media_relocation,
                               media_review, playback_checks)
+from library.tests.engine_fixtures import fresh_engine
 from library.tests.test_integrity_checks import _Checks
 from library.tests.test_waveform_integrity_package_b import _Base
 from monitoring.models import SystemEvent
@@ -688,6 +689,7 @@ class ApprovalTests(_Review):
         self.act(track, "hold", need="replace", reason="Skips at 1:20")
         self.assertContains(self.client.get(reverse("admin:library_mediareview_changelist")), "Skips at 1:20")
         self.assertEqual(self.client.get(reverse("admin:library_mediareview_add")).status_code, 403)
+        fresh_engine(self)                                                          # nothing is deleted while its state is unknown
         page = self.client.post(reverse("admin:library_track_delete", args=[track.pk]), {"post": "yes"})
         self.assertEqual(page.status_code, 302)                                     # the history does not block it
         self.assertFalse(Track.objects.filter(pk=track.pk).exists() or MediaReview.objects.exists())

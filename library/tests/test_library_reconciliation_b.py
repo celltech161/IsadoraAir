@@ -760,13 +760,12 @@ class UnregisteredDuplicateVisibilityTests(_Recon):
                 self.assertEqual(response.status_code, 400, (group["members"], a, b))
         self.assertFalse(DuplicateCandidate.objects.exists())
 
-    def test_the_page_states_the_file_review_and_offers_no_file_action(self):
+    def test_the_page_states_the_file_review_and_calls_exactly_its_endpoints(self):
         html = self.client.get(reverse("library:library-reconciliation")).content.decode()
         self.assertIn("unregistered — requires review", html)
         self.assertIn("does not mean they should be ", html)
         self.assertIn("File review only", html)
-        # The page calls exactly the reconciliation endpoints: no import, cleanup or merge action, and no action on
-        # a file. (3.11: plus Run reconciliation, which starts the same read-only scan. 3.12: plus the previewed
+        # The page calls exactly the reconciliation endpoints: no cleanup or merge action. (3.11: plus Run reconciliation, which starts the same read-only scan. 3.12: plus the previewed
         # duplicate resolution, which deletes only a registered Track of an exact two-Track pair, never an
         # unregistered file -- library.tests.test_library_duplicate_resolution. 3.11 category drift: plus the
         # previewed drift repair, which moves a registered Track's own file or changes its primary Category, never
@@ -774,7 +773,8 @@ class UnregisteredDuplicateVisibilityTests(_Recon):
         # decisions change a review record and Ready to Air, never a file -- library.tests.test_media_review. R0187: plus
         # the refused deliveries, whose kept copies belong to no Track -- library.tests.test_deliveries. R0196: plus the
         # previewed registration, which makes a Track of an unregistered file and leaves the file as it is --
-        # library.tests.test_library_registration.)
+        # library.tests.test_library_registration. R0197: plus the previewed deletion of an unregistered file, by name, and the
+        # decision about the file of a deleted Track -- library.tests.test_deleted_track_files.)
         endpoints = set(re.findall(r"'(/api/[^'?]+)", html))
         self.assertEqual(endpoints, {
             "/api/tracks/reconciliation/", "/api/tracks/reconciliation/findings/",
@@ -784,7 +784,9 @@ class UnregisteredDuplicateVisibilityTests(_Recon):
             "/api/tracks/reconciliation/drift/preview/", "/api/tracks/reconciliation/drift/apply/",
             "/api/tracks/media-review/", "/api/deliveries/refused/",
             "/api/tracks/integrity-evidence/", "/api/tracks/integrity-census/",
-            "/api/tracks/reconciliation/register/preview/", "/api/tracks/reconciliation/register/apply/"})
+            "/api/tracks/reconciliation/register/preview/", "/api/tracks/reconciliation/register/apply/",
+            "/api/tracks/reconciliation/delete/preview/", "/api/tracks/reconciliation/delete/apply/",
+            "/api/tracks/reconciliation/left/"})
 
 
 class _RelinkSetup:

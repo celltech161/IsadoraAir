@@ -21,6 +21,7 @@ from django.test import TestCase, TransactionTestCase, override_settings
 from library import voicetrack_guard
 from library.models import Track, VoiceTrack, VoiceTrackQuerySet
 from library.services import voicetrack_media as vtm
+from library.tests.engine_fixtures import fresh_engine
 from library.tests.test_voicetrack_production_media import ingest_take, make_legacy_vt, make_track
 from production.services import layout, retention
 from production.tests.support import IsolatedMediaRootMixin
@@ -283,7 +284,7 @@ class RemovalTests(IsolatedMediaRootMixin, TestCase):
         self.assert_media_survives()
         self.assertEqual(retention.find_references(self.media), [])
 
-    def test_queryset_track_deletion_and_the_track_admin_still_cascade(self):
+    def test_queryset_track_deletion_still_cascades_and_the_track_admin_refuses(self):
         other = make_track("other")
         vtm.bind_media(track_id=other.pk, position="intro", media_id=ingest_take().pk, user=None,
                        expected_revision=vtm.ABSENT)
@@ -292,10 +293,10 @@ class RemovalTests(IsolatedMediaRootMixin, TestCase):
 
         admin = User.objects.create_superuser("root", password="x")
         self.client.force_login(admin)
+        fresh_engine(self)                                   # r0197: Admin refuses what the Library refuses
         response = self.client.post(f"/admin/library/track/{self.track.pk}/delete/", {"post": "yes"})
-        self.assertEqual(response.status_code, 302)
-        self.assertFalse(Track.objects.filter(pk=self.track.pk).exists())
-        self.assertFalse(VoiceTrack.objects.filter(pk=self.vt.pk).exists())
+        self.assertContains(response, "it has voice tracks")
+        self.assertTrue(Track.objects.filter(pk=self.track.pk).exists() and VoiceTrack.objects.filter(pk=self.vt.pk).exists())
         self.assert_media_survives()
 
     def test_deleting_the_recording_user_still_nulls_recorded_by(self):

@@ -113,7 +113,7 @@ class TrackDeletionWorkflowTests(_DeletionFixture, TestCase):
         with self.captureOnCommitCallbacks(execute=True):
             response = self.client.delete(reverse("library:api-track-detail", args=[track.pk]))
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"ok": True})
+        self.assertTrue(response.json()["ok"])
         self.assertFalse(source.exists())
         self.assertFalse(wave.exists())
 
@@ -150,7 +150,8 @@ class TrackDeletionWorkflowTests(_DeletionFixture, TestCase):
         self.assertEqual(response.status_code, 200)
         body = response.json()
         self.assertEqual(body["cleanup"], {
-            "completed": 0,
+            "deleted": 0,
+            "missing": 0,
             "pending": 1,
             "retained": 0,
             "failed": 0,
@@ -162,6 +163,7 @@ class TrackDeletionWorkflowTests(_DeletionFixture, TestCase):
         track = self.track()
         source, wave = self.paths(track)
         source.unlink()
+        (self.media / "another").write_text("the storage is there")
         with self.captureOnCommitCallbacks(execute=True):
             call_command("find_orphaned_tracks", "--apply", stdout=StringIO(), stderr=StringIO())
         self.assertFalse(Track.objects.filter(pk=track.pk).exists())
@@ -542,14 +544,16 @@ class BulkDeletionReportingTests(RestoresOverContentTypes, _DeletionFixture, Tra
         body = response.json()
         self.assertEqual(body["deleted"], 2)
         self.assertEqual(body["cleanup"], {
-            "completed": 1,
+            "deleted": 1,
+            "missing": 0,
             "pending": 0,
             "retained": 0,
             "failed": 1,
         })
         self.assertEqual(len(body["cleanup_warnings"]), 1)
         self.assertEqual(body["cleanup_warnings"][0]["status"], "failed")
-        self.assertIn("database deletion committed", body["cleanup_warnings"][0]["reason"])
+        self.assertIn("Track deleted", body["cleanup_warnings"][0]["reason"])
+        self.assertIn("PermissionError", body["cleanup_warnings"][0]["reason"])
         # The one in a playlist is refused when it is shown, so it is never sent to be deleted.
         self.assertEqual([row["id"] for row in shown["rows"] if row["reasons"]], [blocked_id])
         self.assertEqual(body["blocked"], [])

@@ -62,7 +62,7 @@ LATER_MIGRATIONS = (("library", "0109_mediapublicationreceipt"), ("library", "01
                     ("weather", "0014_weatherconfig_rbds_weather_radiotext"),
                     ("rbds", "0017_alter_rbdsmessage_source_type"),
                     ("library", "0121_integrity_census"), ("library", "0122_waveform_refresh"), ("library", "0123_registration_source"),
-                    ("library", "0124_analysis_backend_retired"))
+                    ("library", "0124_analysis_backend_retired"), ("library", "0125_deleted_track_file"))
 # Apps whose current leaf is a later release's migration are held at their state before it.
 LATER_BASELINE_MIGRATIONS = (("weather", "0009_weatherconfig_alert_sound_trigger_events_and_more"),
                              ("rbds", "0016_rename_dynamic_ps_mode_4"))

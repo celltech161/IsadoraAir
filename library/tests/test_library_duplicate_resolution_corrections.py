@@ -516,7 +516,7 @@ class LockBudgetTests(_Threads):
         self.assertLess(elapsed, 6.0)                              # 2 s + 2 s (CLEANUP_LOCK_TIMEOUT_SECONDS), margin
         self.assertEqual(results[0]["outcome"], "deleted")
         self.assertEqual((results[0]["cleanup"]["status"], results[0]["cleanup"]["outcome"]),
-                         ("retained_busy", "retained"))
+                         ("retained_busy", "pending"))
         self.assertTrue(Path(b.filepath).exists())
         self.assertEqual(self.exists(a, b), [True, False])
 
@@ -549,7 +549,7 @@ function confirmAndApply() {
 }
 const deletedItem = (f, outcome = 'deleted') => ({ finding_id: f, action: 'delete', outcome,
   message: outcome === 'deleted' ? 'Deleted.' : 'Not applied: one of the Tracks is busy. Preview again and retry.',
-  cleanup: { status: 'removed', outcome: 'completed', message: 'The discarded file was removed.' }, file: 'x' });
+  cleanup: { status: 'removed', outcome: 'deleted', message: 'The discarded file was removed.' }, file: 'x' });
 function answerApply(req, outcomeFor) {
   const body = JSON.parse(req.body);
   if (body.choices) {                       // the starting implementation's batch request

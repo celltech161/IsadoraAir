@@ -3554,6 +3554,45 @@ class TrackIntegrityCheck(models.Model):
         return f"Track {self.track_id}: {self.state}"
 
 
+class DeletedTrackFile(models.Model):
+    """An audio file that an operator or a program asked to be deleted, usually together with its Track. Written in the transaction
+    that deletes the Track, so that a file which could not be removed at once is not forgotten (``library.services.track_deletion``,
+    docs/TRACK_DELETION.md). ``witness`` names exactly the file that was meant: no other file at the same place is ever removed."""
+
+    class State(models.TextChoices):
+        PENDING = "pending", "Cleanup pending"
+        ATTENTION = "attention", "File kept: needs a decision"
+        DONE = "done", "Settled"
+
+    class Origin(models.TextChoices):
+        TRACK = "track", "Track deleted"
+        FILE = "file", "Unregistered file deleted"
+
+    state = models.CharField(max_length=10, choices=State.choices, default=State.PENDING, db_index=True)
+    origin = models.CharField(max_length=8, choices=Origin.choices, default=Origin.TRACK)
+    deleted_track_id = models.BigIntegerField(null=True, blank=True, db_index=True, help_text="The number the Track had.")
+    title = models.CharField(max_length=500, blank=True)
+    artist = models.CharField(max_length=500, blank=True)
+    filepath = models.CharField(max_length=1024, db_index=True)
+    witness = models.JSONField(null=True, blank=True, help_text="The file when its deletion was asked for.")
+    grace = models.BooleanField(default=True, help_text="Not within a minute of the file's last change.")
+    waveform = models.BooleanField(default=False, help_text="The Track's waveform goes with it.")
+    requested_by_name = models.CharField(max_length=150, blank=True)
+    created_at = models.DateTimeField()
+    attempts = models.PositiveSmallIntegerField(default=0)
+    next_attempt_at = models.DateTimeField(null=True, blank=True)
+    outcome = models.CharField(max_length=24, blank=True)
+    error = models.CharField(max_length=64, blank=True)
+    settled_at = models.DateTimeField(null=True, blank=True)
+    settled_by_name = models.CharField(max_length=150, blank=True, help_text="Who decided to keep the file.")
+
+    class Meta:
+        verbose_name = "Deleted Track's file"
+
+    def __str__(self):
+        return f"{self.filepath}: {self.outcome or self.state}"
+
+
 class IntegrityCensus(models.Model):
     """One run over many Tracks, asked for by an operator: integrity checks (docs/INTEGRITY_EVIDENCE.md) or waveform refreshes
     (docs/WAVEFORM_REFRESH.md). Written only by ``library.services.integrity_census``. It holds where the run is and what it may

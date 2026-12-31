@@ -1,9 +1,10 @@
 from pathlib import Path
 
 from django.core.management.base import BaseCommand
-from django.db.models import ProtectedError
 
 from library.models import Track
+from library.services import guarded_deletion
+from library.services.bulk_remediation import _storage_problem
 
 
 class Command(BaseCommand):
@@ -14,10 +15,11 @@ class Command(BaseCommand):
         "that only reports what it would do; pass --apply to actually "
         "delete the Track rows. Historical LogItem play history is safe "
         "either way (track_title/track_artist are a snapshot, independent "
-        "of the Track row -- see LogItem.track's SET_NULL). A track still "
-        "referenced by an active Playlist is left alone and reported as "
-        "blocked (PlaylistItem.track is PROTECT), since that's a real "
-        "problem to fix by hand, not something to silently skip."
+        "of the Track row -- see LogItem.track's SET_NULL). A Track that is "
+        "in use (a playlist, a fixed rotation slot, a current or upcoming log, "
+        "a deck, a repair) or belongs to another part of the system is left "
+        "alone and reported as blocked, as in the Library, and nothing is "
+        "deleted while the storage looks unmounted."
     )
 
     def add_arguments(self, parser):
@@ -47,24 +49,29 @@ class Command(BaseCommand):
         orphaned = [t for t in qs.iterator() if not t.filepath or not Path(t.filepath).is_file()]
         self.stdout.write(f"Scanned {qs.count()} track(s), found {len(orphaned)} orphaned (file missing on disk).\n")
 
+        def check(track):
+            """Again, with the Track locked, and what an operator's deletion in the Library is refused for."""
+            reasons = [reason for reason in (guarded_deletion.repair_reason(track.pk),) if reason]
+            if track.filepath and Path(track.filepath).is_file():
+                reasons.append("its file is there again")
+            elif track.filepath and (problem := _storage_problem(track.filepath)):
+                reasons.append(problem)
+            return reasons + guarded_deletion.blockers(track)
+
         deleted = 0
         blocked = 0
         for track in orphaned:
             label = f"{track} (id={track.id}, category={track.category.code if track.category else '—'})"
             self.stdout.write(f"  {label} -- file missing: {track.filepath}")
             if apply:
-                try:
-                    from library.services.track_deletion import delete_track
-                    delete_track(track, remove_source=False)
-                    deleted += 1
-                except ProtectedError:
+                cleanup, reasons = guarded_deletion.delete(track.pk, check=check, remove_source=False)
+                if cleanup is None:
                     blocked += 1
-                    self.stderr.write(
-                        f"    [BLOCKED] Still referenced by an active PlaylistItem -- "
-                        f"fix or remove it from the playlist first, then re-run."
-                    )
+                    self.stderr.write(f"    [BLOCKED] {'; '.join(reasons)}")
+                else:
+                    deleted += 1
 
         if apply:
-            self.stdout.write(f"\nDeleted {deleted} track row(s). {blocked} blocked by an active playlist reference.")
+            self.stdout.write(f"\nDeleted {deleted} track row(s). {blocked} blocked.")
         else:
             self.stdout.write(self.style.WARNING("\nNothing was actually deleted -- re-run with --apply to act on this."))

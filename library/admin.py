@@ -589,39 +589,64 @@ class TrackAdmin(admin.ModelAdmin):
                 messages.warning(request, text)
 
     def get_deleted_objects(self, objs, request):
+        from library.services import guarded_deletion
+
         # The review history is read-only in Admin, and goes with its Track all the same.
         to_delete, counts, perms_needed, protected = super().get_deleted_objects(objs, request)
+        # What uses a Track keeps it from being deleted here as in the Library. Django then offers no confirmation.
+        tracks = list(objs[:guarded_deletion.SELECTION_MAX + 1])
+        if len(tracks) > guarded_deletion.SELECTION_MAX:
+            protected = [*protected, f"Delete at most {guarded_deletion.SELECTION_MAX} Tracks at a time."]
+        else:
+            check = guarded_deletion.operator_check()
+            protected = [*protected, *(f"{track}: {'; '.join(reasons)}" for track in tracks if (reasons := check(track)))]
         return to_delete, counts, set(perms_needed) - {MediaReview._meta.verbose_name}, protected
+
+    def delete_view(self, request, object_id, extra_context=None):
+        try:
+            return super().delete_view(request, object_id, extra_context)
+        except _TrackInUse as exc:                       # undone as a whole, with the entry in Admin's history
+            messages.error(request, str(exc))
+            return HttpResponseRedirect(reverse("admin:library_track_change", args=[object_id]))
+
+    @staticmethod
+    def _delete(request, track, said):
+        """``said``: gets every result, once the transaction around this has committed."""
+        from library.services import guarded_deletion
+
+        cleanup, reasons = guarded_deletion.delete(track.pk, check=guarded_deletion.operator_check(), user=request.user,
+                                                   on_done=said)
+        if cleanup is None:
+            raise _TrackInUse(f"“{track}” was not deleted: {'; '.join(reasons)}.")
 
     def delete_model(self, request, obj):
         # Single-object delete (after Django's own confirmation page).
-        from library.services.track_deletion import delete_track
-
-        delete_track(
-            obj,
-            remove_source=True,
-            on_source_error=lambda _path, exc: messages.error(
-                request,
-                "Track was deleted, but source cleanup failed "
-                f"({type(exc).__name__}); operator cleanup is required.",
-            ),
-        )
+        def said(cleanup):
+            if cleanup.outcome != "deleted":
+                messages.warning(request, f"“{obj}”: {cleanup.message}")
+        self._delete(request, obj, said)
 
     def delete_queryset(self, request, queryset):
-        # Bulk "Delete selected" action (after Django's own confirmation
-        # page, which already blocks the whole batch if anything in it is
-        # PROTECTed -- e.g. still referenced by an active Playlist).
-        from library.services.track_deletion import delete_tracks
+        # Bulk "Delete selected" action, after Django's own confirmation page, which shows no button if anything blocks one.
+        lines = []
+        for track in list(queryset):
+            def said(cleanup, track=track):
+                if cleanup.outcome != "deleted":
+                    lines.append((messages.WARNING, f"“{track}”: {cleanup.message}"))
+            try:
+                self._delete(request, track, said)
+            except _TrackInUse as exc:
+                lines.append((messages.ERROR, str(exc)))
+        def tell():
+            for level, text in lines[:20]:
+                messages.add_message(request, level, text)
+            if len(lines) > 20:
+                messages.warning(request, f"{len(lines) - 20} more like these. Library Reconciliation lists the files that are still there.")
+        transaction.on_commit(tell)
 
-        delete_tracks(
-            queryset,
-            remove_sources=True,
-            on_source_error=lambda _path, exc: messages.error(
-                request,
-                "A Track was deleted, but source cleanup failed "
-                f"({type(exc).__name__}); operator cleanup is required.",
-            ),
-        )
+
+class _TrackInUse(Exception):
+    pass
 
 
 @admin.register(MediaReview)
