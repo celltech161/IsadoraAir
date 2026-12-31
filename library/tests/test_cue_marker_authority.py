@@ -315,8 +315,7 @@ class AnalyzerTests(_Fixture):
         wave_dir = self.dir / "waves"
         wave_dir.mkdir(exist_ok=True)
         row = (track.id, track.filepath, track.filename, track.duration_seconds, track.title, "A", "")
-        with patch.object(analyze_tracks, "transcode_lossless_to_flac", side_effect=lambda t, fp, fn: (fp, fn)), \
-                patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_pcm()), \
+        with patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_pcm()), \
                 patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", return_value=_pcm(channels=2)), \
                 patch.object(analyze_tracks, "emit_event"):
             return analyze_tracks.analyze_one_track(row, self.CFG, wave_dir, force=True, **kwargs), wave_dir
@@ -354,8 +353,7 @@ class AnalyzerTests(_Fixture):
         wave_dir = self.dir / "waves"
         wave_dir.mkdir(exist_ok=True)
         row = (fresh.id, fresh.filepath, fresh.filename, None, fresh.title, "A", "")
-        with patch.object(analyze_tracks, "transcode_lossless_to_flac", side_effect=lambda t, fp, fn: (fp, fn)), \
-                patch.object(analyze_tracks, "decode_audio_to_pcm", side_effect=decode_and_meanwhile_edit), \
+        with patch.object(analyze_tracks, "decode_audio_to_pcm", side_effect=decode_and_meanwhile_edit), \
                 patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", return_value=_pcm(channels=2)), \
                 patch.object(analyze_tracks, "emit_event"):
             outcome = analyze_tracks.analyze_one_track(row, self.CFG, wave_dir, force=True)
@@ -563,8 +561,7 @@ class EndpointTests(_Fixture):
             self.assertEqual(_row(Track.objects.get(pk=pk)), before)   # skipped: nothing touched or queued
 
     def test_reanalyze_preserves_protected_markers_unless_an_override_is_confirmed(self):
-        with patch.object(analyze_tracks, "transcode_lossless_to_flac", side_effect=lambda t, fp, fn: (fp, fn)), \
-                patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_pcm()), \
+        with patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_pcm()), \
                 patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", return_value=_pcm(channels=2)), \
                 patch.object(analyze_tracks, "get_waveforms_dir", return_value=self.dir), \
                 patch.object(analyze_tracks, "emit_event"):

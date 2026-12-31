@@ -6,7 +6,7 @@ one).
 ffmpeg decode is mocked (same idiom as
 test_analyze_waveform_move_recovery.py) so these tests don't need a
 real playable audio file -- test fixtures use .mp3 (not .wav/.aif) so
-transcode_lossless_to_flac's real, unmocked no-op path is exercised
+no conversion to FLAC is involved
 correctly rather than needing its own mock.
 """
 import json

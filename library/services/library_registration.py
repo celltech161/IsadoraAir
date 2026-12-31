@@ -92,7 +92,8 @@ def _described(path, root) -> dict:
     category = Category.objects.filter(code=folder[0]).first() if len(folder) > 1 else None
     notes = []
     if Path(path).suffix.lower() in TRANSCODE_TO_FLAC_EXTS:
-        notes.append("Its analysis converts this file to FLAC and removes the original file, as for every imported WAV or AIFF.")
+        notes.append("Its analysis converts this file to FLAC, as for every imported WAV or AIFF. The original is removed once the FLAC is proven to hold "
+                     "the same audio and has been analyzed.")
     if category is None:
         notes.append("Its folder is no Category. Choose one.")
     return {"rel": str(Path(path).relative_to(root)), "format": Path(path).suffix.lower().lstrip("."), "notes": notes,

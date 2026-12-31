@@ -82,103 +82,6 @@ TRANSCODE_TO_FLAC_EXTS = {".wav", ".aif", ".aiff"}
 FFMPEG_TIMEOUT_SECONDS = audio_identity.DEFAULT_TIMEOUT_SECONDS
 
 
-def flac_bit_depth(path):
-    """The precision of a FLAC just converted from another file, from its STREAMINFO (None if unreadable).
-
-    It is not always the source's: ffmpeg writes 32-bit integer and float WAV as 24-bit FLAC."""
-    from mutagen.flac import FLAC
-    try:
-        return FLAC(str(path)).info.bits_per_sample or None
-    except Exception:
-        return None
-
-
-def transcode_lossless_to_flac(track_id, filepath, filename):
-    """If `filepath` is a WAV/AIF/AIFF, transcode to sibling .flac,
-    copy the current DB row's artist/title/album/genre/year onto the
-    FLAC as tags, update the Track row's filepath/filename/format in
-    place, and delete the original source. Returns the (new_filepath,
-    new_filename) tuple whether or not we transcoded -- callers use
-    the returned values for the rest of the analysis pass.
-
-    On any failure returns None so the caller can skip the track and
-    let a future analyze pass retry. Never raises. Called at the top
-    of analyze_one_track so all three of its entry points (bulk
-    analyze_tracks, sync_track_file, api_track_reanalyze) inherit
-    the behavior -- fresh WAV uploads land as FLAC once the analyze
-    timer catches them (~1 min after upload), same DB row, same track
-    id, no dual-row weeding to do afterwards."""
-    src = Path(filepath)
-    if src.suffix.lower() not in TRANSCODE_TO_FLAC_EXTS:
-        return (filepath, filename)
-
-    dst = src.with_suffix(".flac")
-    if dst.exists():
-        print(f"  [transcode] track {track_id}: target FLAC already exists, "
-              f"cannot swap: {dst}")
-        return None
-
-    # Converted under a hidden name of this Track's own: a process killed here leaves no partial file at the
-    # target, which would refuse every later attempt. The next attempt overwrites it.
-    partial = dst.with_name(f".analysis-{int(track_id)}.partial.flac")
-    try:
-        subprocess.run(
-            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-             "-i", str(src), "-c:a", "flac", "-compression_level", "5",
-             str(partial)],
-            check=True, timeout=FFMPEG_TIMEOUT_SECONDS,
-        )
-        os.link(partial, dst)                       # never replaces a file that appeared meanwhile
-    except (subprocess.SubprocessError, OSError) as exc:
-        print(f"  [transcode] conversion failed for track {track_id}: {exc}")
-        return None
-    finally:
-        try:
-            partial.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-    # Write tags into the new FLAC from the current DB row's fields.
-    # `parse_tags` already ran at upload time, so the row is the
-    # authoritative source; if an operator has since edited artist/
-    # title in the DB, this call preserves those edits into the FLAC.
-    try:
-        from mutagen.flac import FLAC
-        db_row = (Track.objects
-                  .select_related("artist", "album", "genre")
-                  .filter(id=track_id)
-                  .first())
-        if db_row:
-            audio = FLAC(str(dst))
-            audio["artist"] = db_row.artist.name
-            audio["title"] = db_row.title
-            if db_row.album:
-                audio["album"] = db_row.album.title
-            if db_row.genre:
-                audio["genre"] = db_row.genre.name
-            if db_row.year:
-                audio["date"] = str(db_row.year)
-            if db_row.track_number:
-                audio["tracknumber"] = str(db_row.track_number)
-            audio.save()
-    except Exception as exc:
-        print(f"  [transcode] tag write failed for track {track_id} "
-              f"(non-fatal, DB still authoritative): {exc}")
-
-    Track.objects.filter(id=track_id).update(
-        filepath=str(dst), filename=dst.name, format="flac", bit_depth=flac_bit_depth(dst),
-    )
-
-    try:
-        src.unlink()
-    except Exception as exc:
-        print(f"  [transcode] failed to delete source {src} "
-              f"(non-fatal, disk cleanup): {exc}")
-
-    print(f"  [transcode] track {track_id}: {src.name} -> {dst.name}")
-    return (str(dst), dst.name)
-
-
 def apply_category_thresholds(base_cfg_values, next_start_override, cue_in_override):
     """Overlay per-Category `next_start_threshold_db_override` and
     `cue_in_threshold_db_override` on top of the base AnalysisConfig
@@ -529,23 +432,28 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
     d4p = backend == "d4p"
     paired = d4p or prepared is not None      # the waveform and the markers are one publication
 
-    # Auto-transcode WAV/AIF/AIFF to FLAC before analysis. No-op for
-    # already-FLAC/MP3/etc tracks. Failure returns None -- skip this
-    # track and let the next analyze pass retry from a clean slate.
     stage = on_stage or (lambda name: None)
     if Path(filepath).suffix.lower() in TRANSCODE_TO_FLAC_EXTS:
+        # A WAV or AIFF becomes a FLAC, and that is analyzed. The original stays until all of it is published.
+        def analyze(new_row, prepared):
+            return analyze_one_track(
+                new_row, cfg_values, wave_dir, force, existing_artist_names_casefolded, media_replaced=media_replaced,
+                source=source, requested_by=requested_by, override=override, override_confirmed=override_confirmed,
+                update_track_metadata=update_track_metadata, prepared=prepared, on_stage=on_stage,
+                override_revision=override_revision, cue_out_settings=cue_out_settings, keep_markers=keep_markers)
         stage("converting")
-    swap = transcode_lossless_to_flac(track_id, filepath, filename)
-    if swap is None:
-        _clear_processed_analysis_request(track_id, basis, expected_path=filepath if d4p else None)
-        source = audio_identity.stat_source(filepath)
-        if source is None:
-            return AnalysisOutcome(False, reason="missing file", code="missing_file", backend=backend)
-        if Path(filepath).with_suffix(".flac").exists():
-            return AnalysisOutcome(False, reason="a FLAC file with the same name already exists beside it",
-                                   code="conversion_blocked", source=source, backend=backend)
-        return AnalysisOutcome(False, reason="transcode failed", code="unreadable", source=source, backend=backend)
-    filepath, filename = swap
+        from library.services import flac_conversion
+        try:
+            outcome = flac_conversion.convert_in_place(
+                row, analyze, revision=basis["cue_marker_revision"], backend=backend,
+                parameters=(sample_rate, window_seconds, target_points))
+            outcome.override_expired = outcome.override_expired or override_expired
+            return outcome
+        except flac_conversion.Refused as exc:
+            print(f"  Track {track_id}: not converted: {exc}")
+            if exc.code not in ("not_admitted", "publication_pending", "source_changed"):
+                _clear_processed_analysis_request(track_id, basis, expected_path=filepath if d4p else None)
+            return AnalysisOutcome(False, reason=str(exc), code=exc.code, source=audio_identity.stat_source(filepath), backend=backend)
     fp = Path(filepath)
 
     if not fp.is_file():

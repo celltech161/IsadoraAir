@@ -122,8 +122,7 @@ class NormalizationAndMergingTests(TestCase):
             wave_dir.mkdir()
             row = (track.id, str(audio_path), audio_path.name, None, track.title, "Solo Artist", track.related_artists)
             cfg_values = (8000, 0.05, 200, -26.0, -40.0, 0.1)
-            with patch.object(analyze_tracks, "transcode_lossless_to_flac", side_effect=lambda tid, fp, fn: (fp, fn)), \
-                 patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_fake_pcm()), \
+            with patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_fake_pcm()), \
                  patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", return_value=b""):
                 ok = analyze_tracks.analyze_one_track(row, cfg_values, wave_dir, force=True)
         self.assertTrue(ok)
@@ -147,8 +146,7 @@ class NormalizationAndMergingTests(TestCase):
             wave_dir.mkdir()
             row = (track.id, str(audio_path), audio_path.name, None, track.title, "Solo Artist", track.related_artists)
             cfg_values = (8000, 0.05, 200, -26.0, -40.0, 0.1)
-            with patch.object(analyze_tracks, "transcode_lossless_to_flac", side_effect=lambda tid, fp, fn: (fp, fn)), \
-                 patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_fake_pcm()), \
+            with patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_fake_pcm()), \
                  patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", return_value=b""):
                 ok = analyze_tracks.analyze_one_track(row, cfg_values, wave_dir, force=True)
         self.assertTrue(ok)
@@ -174,8 +172,7 @@ class NormalizationAndMergingTests(TestCase):
             wave_dir.mkdir()
             row = (track.id, str(audio_path), audio_path.name, None, track.title, "Solo Artist", track.related_artists)
             cfg_values = (8000, 0.05, 200, -26.0, -40.0, 0.1)
-            with patch.object(analyze_tracks, "transcode_lossless_to_flac", side_effect=lambda tid, fp, fn: (fp, fn)), \
-                 patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_fake_pcm()), \
+            with patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_fake_pcm()), \
                  patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", return_value=b""), \
                  patch.object(
                      analyze_tracks, "load_existing_artist_names_casefolded",

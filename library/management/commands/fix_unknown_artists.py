@@ -4,7 +4,7 @@ from django.core.management.base import BaseCommand
 from django.db import transaction
 
 from library.models import Artist, Track
-from library.services import flac_conversion, media_publication
+from library.services import analyzer_admission, flac_conversion, media_publication
 # parse_artist_title used to be defined here; it's now the single
 # shared implementation in related_artists.py (also used by the
 # upload/import fallback-metadata path) -- re-imported under the same
@@ -175,10 +175,15 @@ class Command(BaseCommand):
                     counts["would_transcode"] += 1
                 else:
                     try:
-                        new = flac_conversion.convert(track, artist_name, new_title)
+                        # The analyzer's work, one file at a time, so that an update never waits for the whole run.
+                        with analyzer_admission.admitted():
+                            new = flac_conversion.convert(track, artist_name, new_title)
                         self.stdout.write(f"    new Track {new.pk}, {'ready to air' if new.ready2air else 'not ready to air'}; "
                                           f"the original stays, not ready to air")
                         counts["transcoded"] += 1
+                    except analyzer_admission.NotAdmitted as exc:
+                        self.stdout.write(f"    [error] not converted: {exc} Run the command again later.")
+                        counts["errors"] += 1
                     except Exception as exc:
                         self.stdout.write(f"    [error] {exc}")
                         counts["errors"] += 1

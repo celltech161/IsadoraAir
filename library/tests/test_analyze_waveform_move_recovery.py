@@ -89,8 +89,7 @@ class WaveformMoveRecoveryTests(TestCase):
                     return b""
                 return _fake_stereo_pcm()
 
-            with patch.object(analyze_tracks, "transcode_lossless_to_flac", side_effect=lambda tid, fp, fn: (fp, fn)), \
-                 patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_fake_mono_pcm()), \
+            with patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_fake_mono_pcm()), \
                  patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", side_effect=stereo_side_effect), \
                  patch.object(analyze_tracks, "emit_event") as emit_mock:
                 ok = analyze_tracks.analyze_one_track(row, self.CFG, wave_dir, force=True)
@@ -142,8 +141,7 @@ class WaveformMoveRecoveryTests(TestCase):
                 calls.append(str(fp))
                 return b""
 
-            with patch.object(analyze_tracks, "transcode_lossless_to_flac", side_effect=lambda tid, fp, fn: (fp, fn)), \
-                 patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_fake_mono_pcm()), \
+            with patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_fake_mono_pcm()), \
                  patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", side_effect=stereo_side_effect), \
                  patch.object(analyze_tracks, "emit_event") as emit_mock:
                 outcome = analyze_tracks.analyze_one_track(row, self.CFG, wave_dir, force=True)
@@ -177,8 +175,7 @@ class WaveformMoveRecoveryTests(TestCase):
                 calls.append(str(fp))
                 return b""
 
-            with patch.object(analyze_tracks, "transcode_lossless_to_flac", side_effect=lambda tid, fp, fn: (fp, fn)), \
-                 patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_fake_mono_pcm()), \
+            with patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_fake_mono_pcm()), \
                  patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", side_effect=stereo_side_effect), \
                  patch.object(analyze_tracks, "emit_event") as emit_mock:
                 outcome = analyze_tracks.analyze_one_track(row, self.CFG, wave_dir, force=True)
@@ -213,8 +210,7 @@ class WaveformMoveRecoveryTests(TestCase):
                 calls.append(str(fp))
                 return b""  # both calls fail
 
-            with patch.object(analyze_tracks, "transcode_lossless_to_flac", side_effect=lambda tid, fp, fn: (fp, fn)), \
-                 patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_fake_mono_pcm()), \
+            with patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_fake_mono_pcm()), \
                  patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", side_effect=stereo_side_effect), \
                  patch.object(analyze_tracks, "emit_event") as emit_mock:
                 outcome = analyze_tracks.analyze_one_track(row, self.CFG, wave_dir, force=True)
@@ -246,8 +242,7 @@ class WaveformMoveRecoveryTests(TestCase):
                 calls.append(str(fp))
                 return _fake_stereo_pcm()
 
-            with patch.object(analyze_tracks, "transcode_lossless_to_flac", side_effect=lambda tid, fp, fn: (fp, fn)), \
-                 patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_fake_mono_pcm()), \
+            with patch.object(analyze_tracks, "decode_audio_to_pcm", return_value=_fake_mono_pcm()), \
                  patch.object(analyze_tracks, "decode_audio_to_pcm_stereo", side_effect=stereo_side_effect), \
                  patch.object(analyze_tracks, "emit_event") as emit_mock:
                 ok = analyze_tracks.analyze_one_track(row, self.CFG, wave_dir, force=True)

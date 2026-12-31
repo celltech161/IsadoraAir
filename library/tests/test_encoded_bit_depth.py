@@ -73,24 +73,24 @@ class EncodedBitDepthTests(TestCase):
         self.assertEqual((track.bit_depth, track.sample_rate, track.channels), (24, 44100, 2))
 
     def test_conversion_records_the_precision_of_the_new_flac(self):
-        for name, expected in (("w16.wav", 16), ("w24.wav", 24), ("w32.wav", 24), ("wfloat.wav", 24)):
+        for name, expected in (("w16.wav", 16), ("w24.wav", 24), ("w32.wav", None), ("wfloat.wav", None)):
             source = self.folder / name
             make(source, FORMATS[name][0])
             artist, _ = Artist.get_or_create_ci("Tone")
             track = Track.objects.create(
                 filepath=str(source), filename=name, format="wav", title=name, artist=artist, category=self.category,
-                bit_depth=FORMATS[name][1], sample_rate=44100, channels=2, duration_seconds=1.0, ready2air=True,
-                cue_out_seconds=0.9)
-            before = Track.objects.filter(pk=track.pk).values(
-                "duration_seconds", "sample_rate", "channels", "cue_out_seconds", "cue_marker_revision",
-                "ready2air").get()
-            new_path, new_name = analyze_tracks.transcode_lossless_to_flac(track.pk, str(source), name)
+                bit_depth=FORMATS[name][1], sample_rate=44100, channels=2, duration_seconds=1.0, ready2air=True)
+            row = (track.pk, str(source), name, 1.0, name, "Tone", "")
+            outcome = analyze_tracks.analyze_one_track(row, (8000, 0.05, 800, -30.0, -30.0, 0.1), self.root / "waveforms", True)
             track.refresh_from_db()
-            self.assertEqual((track.filepath, track.format, track.bit_depth), (new_path, "flac", expected), name)
-            self.assertEqual(Track.objects.filter(pk=track.pk).values(*before).get(), before)
-
-    def test_an_unreadable_conversion_result_is_unknown_not_the_source_value(self):
-        self.assertIsNone(analyze_tracks.flac_bit_depth(self.folder / "absent.flac"))
+            if expected is None:                     # a FLAC would keep only 24 of the 32 bits
+                self.assertEqual((bool(outcome), outcome.code), (False, "not_convertible"))
+                self.assertEqual((track.filepath, track.format, track.bit_depth, source.exists()), (str(source), "wav", 32, True))
+                continue
+            self.assertTrue(outcome, outcome.reason)
+            self.assertEqual((track.filepath, track.format, track.bit_depth, source.exists()),
+                             (str(source.with_suffix(".flac")), "flac", expected, False), name)
+            self.assertEqual((track.sample_rate, track.channels, track.ready2air), (44100, 2, True))
 
     def test_fix_unknown_artists_uses_the_converted_files_precision(self):
         source = self.folder / "Band - Tune.wav"

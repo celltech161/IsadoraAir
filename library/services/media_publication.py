@@ -354,7 +354,7 @@ def authorize_open(track, scope, *, on_lock=None):
 
 # ------------------------------------------------------------------ prepare
 
-def _destination(dest) -> Path:
+def _destination(dest, swap=None) -> Path:
     from library.management.commands.analyze_tracks import TRANSCODE_TO_FLAC_EXTS
     from library.models import Category
 
@@ -364,9 +364,11 @@ def _destination(dest) -> Path:
         parts = dest.relative_to(root).parts
     except ValueError:
         raise PublicationFailed("configuration", "the destination is outside the Library", path=dest) from None
-    if len(parts) < 2 or any(part.startswith(".") for part in parts):
+    if getattr(swap, "beside", False) and not any(part.startswith(".") for part in parts):
+        pass                                 # in the folder its Track's file is in already, whatever that is
+    elif len(parts) < 2 or any(part.startswith(".") for part in parts):
         raise PublicationFailed("configuration", "the destination is not a file in a category folder", path=dest)
-    if not Category.objects.filter(code=parts[0]).exists():
+    elif not Category.objects.filter(code=parts[0]).exists():
         raise PublicationFailed("configuration", f"no Category exists for folder {parts[0]!r}", path=dest)
     if dest.suffix.lower() in TRANSCODE_TO_FLAC_EXTS:
         raise PublicationFailed(
@@ -448,9 +450,10 @@ def _prepare(source, dest: Path, folder: Path, *, mtime_after_ns=None, swap=None
         _fsync(staged)
         _fsync_dir(folder)
         config = AnalysisConfig.load()
-        prepared = _decode(staged, dest, (config.analysis_sample_rate, config.analysis_window_seconds,
-                                          config.waveform_points),
-                           analysis_backend.for_category_code(dest.relative_to(_root()).parts[0]), admission)
+        prepared = _decode(staged, dest, getattr(swap, "parameters", None) or (
+                               config.analysis_sample_rate, config.analysis_window_seconds, config.waveform_points),
+                           getattr(swap, "backend", None)
+                           or analysis_backend.for_category_code(dest.relative_to(_root()).parts[0]), admission)
     except PublicationFailed as exc:
         exc.path, exc.fingerprint = dest, fingerprint
         raise
@@ -505,7 +508,10 @@ def swap_audio(source, dest, swap, program=""):
     * ``original``: where the replaced file is kept, as a second name of it, or None. Its folder exists;
     * ``edit(staged)``: may change the staged copy before it is validated;
     * ``authorize(prepared)``: under the locks, before anything is replaced; raises PublicationFailed to refuse;
-    * ``register(prepared)``: in place of ``sync_track_file``; returns ``(track, created)``."""
+    * ``register(prepared)``: in place of ``sync_track_file``; returns ``(track, created)``.
+
+    A conversion (``flac_conversion``) gives an existing Track a file with another name. Its swap also has ``converts``: the
+    ``track_id``, ``path`` and ``witness`` of the file the Track had, which is removed only when the publication is certain."""
     return publish([(source, dest)], program, swap=swap)
 
 
@@ -524,7 +530,7 @@ def publish(items, program="", *, mtime_after_ns=None, swap=None, admission=None
     """
     stage = "checking the request"
     try:
-        items = [(Path(source), _destination(dest)) for source, dest in items]
+        items = [(Path(source), _destination(dest, swap)) for source, dest in items]
         destinations = [dest for _source, dest in items]
         if not items or len(set(destinations)) != len(items):
             raise PublicationFailed("configuration", "no files, or the same destination twice")
@@ -602,7 +608,9 @@ def _keep_cache(prepared):
 
     copy = _file(prepared.dest, "cache")
     copy.unlink(missing_ok=True)
-    track = Track.objects.filter(pk=prepared.prior_track_id).first() if prepared.prior_track_id else None
+    converts = getattr(prepared.swap, "converts", None)
+    owner = prepared.prior_track_id or converts and converts["track_id"]
+    track = Track.objects.filter(pk=owner).first() if owner else None
     if track is None:
         return None
     try:
@@ -681,6 +689,11 @@ def _commit(batch, admission=None):
     else:
         for prepared in batch:
             _release(prepared, committed=True)
+            if converts := getattr(prepared.swap, "converts", None):
+                try:
+                    _drop_converted(converts)
+                except (DatabaseError, OSError):
+                    log.warning("Track %s was converted, but %s is still there", converts["track_id"], converts["path"], exc_info=True)
             try:
                 _finish(key(prepared.dest))
             except OSError:
@@ -763,6 +776,7 @@ def _journal(prepared, xid, kept):
         "timing": _timing(prepared.prior_track_id), "publication": prepared.token,
         "program": prepared.program, "started": time.time(),
         **({"unanalyzed": True} if prepared.unanalyzed else {}),
+        **({"converts": prepared.swap.converts} if getattr(prepared.swap, "converts", None) else {}),
         **({} if prepared.swap is None else {
             "operation": prepared.swap.operation,
             "original": str(prepared.swap.original) if prepared.swap.original and prepared.prior is not None else ""})})
@@ -852,6 +866,32 @@ def _keep_original(name, journal):
     _fsync_dir(original.parent.parent)
 
 
+def _drop_converted(converts):
+    """Its Track has the converted file for certain. The original goes only if it is still the file that was converted and no
+    Track names it."""
+    from library.models import Track
+
+    path, using = Path(converts["path"]), router.db_for_write(Track)
+    with transaction.atomic(using=using):
+        source_paths.acquire(path, using, timeout_ms=source_paths.CLEANUP_LOCK_TIMEOUT_MS)
+        if Track.objects.filter(filepath=str(path)).exists() \
+                or not audio_identity.same_witness(converts["witness"], audio_identity.stat_source(path)):
+            return
+        path.unlink()
+        _fsync_dir(path.parent)
+
+
+def _restore_converted(name, journal):
+    """The conversion did not happen: its Track still has the original, which nothing touched, and gets its waveform back."""
+    from library.models import Track
+    from library.services import waveform_cache
+
+    converts = journal["converts"]
+    track = Track.objects.filter(pk=converts["track_id"], filepath=converts["path"]).first()
+    if track is not None and not waveform_cache.validate(track).measurable:
+        _restore_cache(name, Path(converts["path"]), track.pk, journal["cache"], _kept_cache(name, track.pk, journal["cache"]))
+
+
 def _receipt(name, token, using):
     from library.models import MediaPublicationReceipt
 
@@ -928,6 +968,8 @@ def _settle(name, journal, path, state, owner, receipt) -> str:
             raise _Damaged("the published file is missing")
         _complete(owner, unanalyzed=journal.get("unanalyzed") is True)
         _keep_original(name, journal)
+        if journal.get("converts"):
+            _drop_converted(journal["converts"])
         return COMPLETED
     if state == "committed":
         raise _Damaged("the transaction number reports committed but has no matching publication receipt")
@@ -938,6 +980,8 @@ def _settle(name, journal, path, state, owner, receipt) -> str:
         raise _Damaged("the Track's timing changed although the delivery was not committed")
     outcome = _Restored(RESTORED)
     outcome.replaced = _restore(name, journal, path, live, owner)
+    if journal.get("converts"):
+        _restore_converted(name, journal)
     return outcome
 
 

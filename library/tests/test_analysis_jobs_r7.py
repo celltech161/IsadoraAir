@@ -138,6 +138,7 @@ class LifecycleTests(_Jobs):
             self.assertEqual((self.job(track).state, self.job(track).backend), (S.COMPLETED, "d4p"))
 
     def test_a_wav_is_converted_and_the_job_is_bound_to_the_flac(self):
+        self.enterContext(override_settings(LIBRARY_ROOT=str(self.media)))
         track = self.track(name="tone.wav", analyzed=False)
         self.run_worker()
         track.refresh_from_db()
@@ -145,11 +146,12 @@ class LifecycleTests(_Jobs):
         self.assertEqual((self.job(track).state, self.job(track).source["path"]), (S.COMPLETED, track.filepath))
 
     def test_a_killed_conversion_does_not_block_the_next_attempt(self):
+        self.enterContext(override_settings(LIBRARY_ROOT=str(self.media)))
         track = self.track(name="tone.wav", analyzed=False)
         (self.media / f".analysis-{track.pk}.partial.flac").write_bytes(b"half a file")
         self.run_worker()
         self.assertEqual(self.job(track).state, S.COMPLETED)
-        self.assertEqual([p.name for p in self.media.iterdir()], ["tone.flac"])
+        self.assertEqual([p.name for p in self.media.iterdir() if not p.name.startswith(".")], ["tone.flac"])
         blocked = self.track(name="other.wav", analyzed=False)
         (self.media / "other.flac").write_bytes(b"someone else's file")
         self.run_worker()

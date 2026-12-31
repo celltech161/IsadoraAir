@@ -332,15 +332,15 @@ class PublicationTests(TransactionTestCase):
         Track.objects.filter(pk=self.track.pk).update(analysis_requested_at=request_time)
         before = self.cache.read_bytes()
         moved = self.root / "relocated.flac"
-        actual_transcode = analyze_tracks.transcode_lossless_to_flac
+        actual_blocked = analyze_tracks.media_publication.blocked
 
         def relocate(*args):
             if self.path.exists():
                 self.path.rename(moved)
-            Track.objects.filter(pk=self.track.pk).update(filepath=str(moved), filename=moved.name)
-            return actual_transcode(*args)
+                Track.objects.filter(pk=self.track.pk).update(filepath=str(moved), filename=moved.name)
+            return actual_blocked(*args)
 
-        with patch.object(analyze_tracks, "transcode_lossless_to_flac", side_effect=relocate):
+        with patch.object(analyze_tracks.media_publication, "blocked", side_effect=relocate):
             poll = StringIO()
             call_command("analyze_tracks", stdout=poll)
         # R7: the same run tries the Track again at its new place.
@@ -471,7 +471,8 @@ class PublicationTests(TransactionTestCase):
 
         wav = make_audio(self.path.with_name("legacy.wav"), "-metadata", "title=Source tag")
         Track.objects.filter(pk=self.track.pk).update(filepath=str(wav), filename=wav.name, format="wav")
-        self.assertTrue(self.analyze())
+        with override_settings(LIBRARY_ROOT=str(self.root)):
+            self.assertTrue(self.analyze())
         self.track.refresh_from_db()
         expected = wav.with_suffix(".flac")
         self.assertEqual(self.track.filepath, str(expected))
