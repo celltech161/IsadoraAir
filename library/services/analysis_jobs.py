@@ -460,19 +460,27 @@ def note_other_audio(track_id, how, *, source, revision, was_ready, analyze) -> 
             wake()
 
 
-def is_new_audio(job, source) -> bool:
-    """Whether exactly this file was noted as other audio that has not been analyzed yet."""
-    note = (job.outstanding or {}).get(OTHER_AUDIO)
-    return bool(note and note["analyze"]) and audio_identity.same_witness(note["source"], source)
+def replaced_audio(job) -> dict | None:
+    """The note that the Track's file holds other audio than the Track had (not that it only may)."""
+    note = ((job.outstanding or {}) if job is not None else {}).get(OTHER_AUDIO)
+    return note if note and note["how"] != "unknown" else None
+
+
+def is_new_audio(job) -> bool:
+    """Whether the Track's audio was replaced and has not been analyzed since. The file may be another again by now: no
+    approval of an earlier cue point holds for that one either, unless it names its audio."""
+    note = replaced_audio(job)
+    return bool(note and note["analyze"])
 
 
 def new_audio_analyzed(track_id, source, revision) -> None:
+    """``revision``: of the installed waveform, if that is of the present file. Without one the analysis is still owed."""
     with transaction.atomic():
         job = TrackAnalysisJob.objects.select_for_update(of=("self",)).filter(track_id=track_id).first()
-        note = (job.outstanding or {}).get(OTHER_AUDIO) if job else None
-        if note:
+        note = replaced_audio(job)
+        if note and revision:
             TrackAnalysisJob.objects.filter(pk=job.pk).update(outstanding={
-                **job.outstanding, OTHER_AUDIO: {**note, "analyze": False, "source": source, "revision": revision or ""}})
+                **job.outstanding, OTHER_AUDIO: {**note, "analyze": False, "source": source, "revision": revision}})
 
 
 def recover_interrupted(report=None) -> int:

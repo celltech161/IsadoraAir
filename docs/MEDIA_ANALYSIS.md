@@ -30,7 +30,9 @@ the decoding, the strict decode alone decides, and the analysis is left to the b
 **The analyzer's lock.** Analyzing here is the analyzer's work, so the command takes the same process-lifetime file lock as the background analyzer,
 one file at a time: an update or the analyzer gets in between two files. The lock is no database lock, so a new database connection does
 not release it, and `media_analysis.apply` refuses to run without it. If an update holds the analyzer, or another one is at work, the files
-are still validated as strictly and registered, and the background analyzer does the rest later.
+are still validated as strictly and registered, and the background analyzer does the rest later. Without the lock the command never
+analyzes, even if a file or its waveform changes while it is looked at, and neither does `--dry-run`. If an existing Track's waveform is not that of its
+file any more, a refresh is requested behind all other work; it keeps the cue points.
 
 The earlier way is kept, one strict decode and then the background analyzer, where the Category uses legacy analysis, for WAV and
 AIFF (the analysis converts them) and while the lock is not to be had.
@@ -44,13 +46,14 @@ choices, and any request made meanwhile stay for the background analyzer.
 |---|---|---|---|
 | same audio, other tags | kept, approvals too | kept | nothing |
 | proven to be other audio | calculated again; approved ones go to *review* | **taken away** | *The file holds other audio than this Track had* |
-| no record of the earlier audio, and another length | kept, waveform too | **taken away** | the same |
+| no record of the earlier audio, and another length | calculated again; approved ones go to *review* | **taken away** | the same |
 | no record of the earlier audio, the length fits | kept, waveform renewed | kept | *Whether it is still the same audio is not known* |
 
 An approval was given for the audio somebody heard, so it does not pass to other audio. Taking Ready to Air away keeps the Track from being chosen
 or approved unheard; a deck that has it loaded plays on, and a place in a playlist that is built already is not removed. The last row
 stays on air because it is no evidence of a change: older waveforms name no audio, and withdrawing them all after a tag
-edit of many files could empty a rotation. Both findings stay until an operator accepts, holds or replaces the file; no analysis settles them,
+edit of many files could empty a rotation. Both findings stay until an operator accepts, holds or replaces the file, and other audio can only be accepted once it has been analyzed completely
+([MEDIA_REVIEW.md](MEDIA_REVIEW.md)); no analysis settles them,
 because none knows which recording was meant. The same audio is not reported twice. Without the analyzer's lock the comparison is the same, and
 the new audio is analyzed *as new audio* later. This is recorded in `TrackAnalysisJob.outstanding`.
 

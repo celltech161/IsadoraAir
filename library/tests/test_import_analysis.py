@@ -202,7 +202,7 @@ class ExistingTrackTests(_Import):
         self.assertEqual(cue_markers.protection_of("intro_until_seconds", self.full_row(after)), "review")
 
     def test_audio_that_cannot_be_compared(self):
-        """A legacy waveform names no audio. The same length: refreshed with the cue points kept, and said. Another: left."""
+        """A legacy waveform names no audio. The same length: refreshed with the cue points kept, and said. Another: it counts as other audio."""
         track = self.lock(self.imported("song.flac"), intro_until_seconds=1.0)
         cache = self.cache(track)
 
@@ -217,11 +217,13 @@ class ExistingTrackTests(_Import):
         after = Track.objects.get(pk=track.pk)
         self.assertEqual((after.intro_until_seconds, self.verdict(after).status), (1.0, waveform_cache.TRUSTED))
         legacy()
-        kept = cache.read_bytes()
         self.put(seconds=9)
-        said, _ = self.run_import()
+        said, decodes = self.run_import()
         self.assertIn("is not as long as this Track's audio was", said)
-        self.assertEqual((cache.read_bytes(), Track.objects.get(pk=track.pk).duration_seconds), (kept, after.duration_seconds))
+        after = Track.objects.get(pk=track.pk)
+        self.assertEqual((decodes, self.verdict(after).status), (["analysis"], waveform_cache.TRUSTED))
+        self.assertAlmostEqual(after.duration_seconds, 9, delta=0.1)
+        self.assertEqual((after.intro_until_seconds, cue_markers.protection_of("intro_until_seconds", self.full_row(after))), (1.0, "review"))
 
     def test_during_a_repair_only_the_details_are_updated(self):
         track = self.imported("song.flac")

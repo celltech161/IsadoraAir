@@ -130,7 +130,8 @@ class MediaReviewPanel {
     const busy = [data.integrity.state, data.playback.state].some(s => s === 'pending' || s === 'running');
     clearTimeout(this.timer);
     const moving = data.remediation.operation && MR_MOVING.includes(data.remediation.operation.state);
-    if (moving || busy && !this.options.page) this.timer = setTimeout(() => this.refresh(), 2000);
+    const analyzed = data.analysis_owed && !data.can_analyze && !data.managed_by;      // waits for the background analyzer
+    if (moving || (busy || analyzed) && !this.options.page) this.timer = setTimeout(() => this.refresh(), 2000);
   }
   showSummary() {
     const d = this.data, out = [], [label, cls] = MEDIA_REVIEW_STATE[d.state];
@@ -163,6 +164,7 @@ class MediaReviewPanel {
     if (!this.options.page) out.push(mrLine('Ready to Air', d.ready2air ? 'Yes' : 'No'));
     if (d.managed_by) out.push(mrEl('p', `This audio is managed elsewhere (${d.managed_by}) and is not reviewed here.`, 'mr-muted'));
     if (d.cannot_accept) out.push(mrEl('p', d.cannot_accept + ' It cannot be accepted as it is.', 'mr-error'));
+    if (!this.options.page) out.push(...this.owed());
     this.parts.summary.replaceChildren(...out);
   }
   showListen(before) {
@@ -216,6 +218,11 @@ class MediaReviewPanel {
       ...(p.state === 'done' && p.finished_at ? [mrEl('p', `Checked ${mrWhen(p.finished_at)}.`, 'mr-muted')] : []), row,
       mrEl('p', 'Playing in the browser and playing on air are two different tests. Neither shows that the recording is complete.', 'mr-muted'));
   }
+  owed() {                         // why replaced audio cannot be accepted yet
+    const d = this.data;
+    return d.analysis_owed ? [mrEl('p', d.analysis_owed + ' It can be accepted when the analysis has succeeded.' +
+      (d.can_analyze || d.managed_by ? '' : ' The background analyzer does it; nothing else is needed.'), 'mr-warn')] : [];
+  }
   actionButtons() {                // only what this operator can do with this Track now
     const d = this.data, buttons = [];
     const add = (text, run) => {
@@ -225,6 +232,7 @@ class MediaReviewPanel {
       buttons.push(b);
     };
     if (d.can_accept) add('Accept as-is…', () => this.open('accept'));
+    if (d.can_analyze) add('Analyze this file now', () => this.ask(`/api/tracks/${this.id}/reanalyze/`));
     if (d.can_compare) add('Compare with the accepted file', () => this.decide({action: 'confirm_same_file'}, d.token));
     if (d.can_hold || d.held_but_ready && !d.managed_by) add('Hold: needs repair or replacement…', () => this.open('hold'));
     if (d.can_release) add('Release hold…', () => this.open('release'));
@@ -253,6 +261,8 @@ class MediaReviewPanel {
       need.id = label.htmlFor = name + 'need';
       [['replace', 'Replacement'], ['repair', 'Repair']].forEach(([v, t]) => { const o = mrEl('option', t); o.value = v; need.append(o); });
       form.append(label, need, this.limits());
+    } else if (action === 'release' && d.needs_acceptance) {
+      form.append(mrEl('p', 'Ready to Air stays off: the file holds other audio than this Track had. To approve it, accept it instead.', 'mr-muted'));
     } else if (!d.ready2air && d.file_present) {
       const label = mrEl('label');
       ready = mrEl('input');

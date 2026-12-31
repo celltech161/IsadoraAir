@@ -440,10 +440,9 @@ class ReplacedAudioTests(_Locked):
         track = self.ready()
         self.legacy(track)
         self.put(seconds=9)
-        kept = self.cache(track).read_bytes()
         self.command()
         after = Track.objects.get(pk=track.pk)
-        self.assertEqual((after.ready2air, after.intro_until_seconds, self.cache(track).read_bytes()), (False, 1.0, kept))
+        self.assertEqual((after.ready2air, after.intro_until_seconds, self.verdict(after).status), (False, 1.0, waveform_cache.TRUSTED))
         self.assertIn("other_audio", self.codes(track))
         self.accept(track, ready=True)
         self.command()                                               # still the file that was accepted

@@ -20,7 +20,7 @@ Each milestone is one commit with its own tests.
 2. **A refresh that contradicts the Track's length keeps the earlier waveform** and says so. Publishing it would only have produced a waveform the
    station does not trust, and writing the length would be a correction.
 3. **Replaced audio in `import_songs`** is new media to the cue-point authority, takes Ready to Air away, and stands in Media Review until an operator
-   decides. The same audio with other tags keeps everything. See *Open policy decision*.
+   decides. The same audio with other tags keeps everything. See *Policy for replaced audio*.
 4. **Command admission is strict, as before.** A file whose audio could only be verified as a range is refused.
 5. **A conversion no longer grants Ready to Air.** The new Track has the original's.
 6. **Registered files are analyzed by the background analyzer,** not in the web request. Damage is therefore found after the registration, exactly as for a
@@ -41,12 +41,24 @@ Each milestone is one commit with its own tests.
 
 On a host with the updater installed, tests that run the analyzer could take its real lock. The test runner now gives every run a lock of its own.
 
-## Open policy decision
+## Corrections after the second engineering review
 
-**Should an import take Ready to Air away from a Track whose file holds other audio?** Implemented and qualified: yes, if it is proven; no, if nothing
-on record can tell. The consequence: a re-encoded collection has other audio, sample for sample, so importing it takes every such Track off air until it is
-accepted in Media Review. `--dry-run` does not announce that. The alternative is to leave Ready to Air and only list the Track; that is one condition in
-`media_import.review`. Neither approves cue points or passes an approval on.
+| | Was | Is |
+|---|---|---|
+| B5 | without the analyzer's lock, an import looked twice whether an analysis was current, and analyzed if that changed in between; `--dry-run` analyzed without the lock, too | one look that only answers or does not; `media_import.read` refuses to run without the lock; what is out of date goes to the background analyzer |
+| B6 | replaced audio could be accepted, or simply switched to Ready to Air, before its analysis; with another length and no record none was even requested | a succeeded complete analysis of exactly this audio first, then an operator's acceptance, on every way to Ready to Air |
+
+## Policy for replaced audio (decided)
+
+| The audio | Ready to Air | Media Review |
+|---|---|---|
+| proven identical | kept, approval too | nothing |
+| proven different | taken away; needs its analysis and an operator's acceptance | listed |
+| earlier audio unknown, the length fits | kept | listed as uncertain |
+| earlier audio unknown, clearly another length | taken away; as for proven different | listed |
+
+A re-encoded collection is other audio, sample for sample: importing it takes every such Track off air until it is accepted. `--dry-run` does not announce that.
+The rules are `media_import.review` and `media_review.analysis_owed`.
 
 ## Measured
 
@@ -73,7 +85,10 @@ that was not measured.
 
 - `sync_track_file` is unchanged except for WAV and AIFF: its callers replace files that are on the air, and each needs its own move to guarded publication.
 - A WAV or AIFF with 32-bit or floating-point samples, or more than two channels, is no longer converted. It is imported, and its analysis fails with the reason.
-- Taking Ready to Air away does not remove a Track from a playlist that is already built. A hold in Media Review does keep it from a deck.
+- Taking Ready to Air away does not remove a Track from an hour that is already built: it can still be played there. A hold in Media Review does keep it from a deck.
+- The rule for replaced audio works where `import_songs` noticed the replacement. A new file path entered in Admin keeps its own earlier rule (a
+  warning), and recurring deliveries and `sync_track_file` keep theirs.
+- An automatic refresh is skipped if the Track is on a deck at that moment. The next import, or *Refresh Waveform*, renews the waveform.
 - `sync_track_file` analyzes FLAC and MP3 without the analyzer's lock, as before.
 - `fix_unknown_artists` writes names into FLAC and MP3 files in place, as before. The waveform's record of the file is outdated then; a refresh or an
   import renews it.

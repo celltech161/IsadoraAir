@@ -135,9 +135,21 @@ without a review only with the file it had then.
 One thing takes Ready to Air away without an operator: `import_songs` finds that the file of a Track holds other audio than the Track had
 ([MEDIA_ANALYSIS.md](MEDIA_ANALYSIS.md)). The approval was for the earlier audio. *Replaced file* stays listed until somebody accepts, holds or replaces it.
 
+**Replaced audio needs its own analysis and its own acceptance, in this order.** An operator approves a recording, and its cue points with it.
+
+- Until a complete analysis of exactly the present audio has succeeded, the file cannot be accepted, and nothing else switches Ready to Air
+  on: Track Detail, bulk edit, Admin, or releasing a hold. The panel says whether the analysis waits, failed or is of an earlier file. Unless one waits already,
+  it offers *Analyze this file now*. *Refresh Waveform* is not enough, because it calculates no cue point.
+- A finished analysis approves nothing. Somebody has to listen and choose *Accept as-is*, which can switch Ready to Air on. After that the
+  Track is an ordinary one again, also with other tags. This holds whatever *Require review* says.
+- If the file is replaced once more, both are needed again.
+- Where nothing is on record about the earlier audio and the length fits, the Track is only listed. It keeps Ready to Air and can be
+  accepted at once.
+- **Limit:** a Track that loses Ready to Air stays in the hours that are already built, and a deck that has it plays on. To keep it from being loaded, hold it.
+
 *Require review* counts from the next approval on, without a restart. It only looks at the step from not ready to ready: no Track that is
 Ready to Air loses that, and none is held. With it on, a file that is missing, empty, without audio or refused by the on-air decoder cannot
-be approved at all, only replaced. An unfinished analysis, or a check without an answer, is a warning and no obstacle. Deliveries and
+be approved at all, only replaced. An unfinished analysis (except of replaced audio, above), or a check without an answer, is a warning and no obstacle. Deliveries and
 automatic publication do not ask; recurring deliveries have their own setting on the same page ([DELIVERY_ADMISSION.md](DELIVERY_ADMISSION.md)). What can be done about a bad file is in [MEDIA_REPAIR.md](MEDIA_REPAIR.md).
 
 ## Technical

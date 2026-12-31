@@ -1486,7 +1486,8 @@ async function savePage() {
   }
 
   // Only a reminder: approval stays the operator's decision, and nothing is refused because of a finding.
-  if (body.ready2air && !readyStored) {
+  // Replaced audio that nobody has accepted is refused by the server, which says why.
+  if (body.ready2air && !readyStored && !(reviewPanel && reviewPanel.data && reviewPanel.data.needs_acceptance)) {
     const reasons = [];
     if (reviewPanel && reviewPanel.data && reviewPanel.data.state === 'needs_review') {
       reasons.push('This Track needs media review:\n' + reviewPanel.data.findings.filter(f => f.adverse).map(f => `  • ${f.label}: ${f.text}`).join('\n'));
@@ -2300,8 +2301,9 @@ class TrackReview extends MediaReviewPanel {
     items.append(...this.actionButtons());
     items.addEventListener('click', () => { menu.open = false; });
     menu.open = !!wasOpen;
-    place.replaceChildren(...(buttons.length ? [...buttons, menu] : []));
+    place.replaceChildren(...this.owed(), ...(buttons.length ? [...buttons, menu] : []));
   }
+  async ask(url) { await super.ask(url); followAnalysis(); }
 }
 document.addEventListener('click', event => {
   document.querySelectorAll('.review-menu[open]').forEach(menu => { if (!menu.contains(event.target)) menu.open = false; });

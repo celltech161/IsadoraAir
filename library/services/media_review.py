@@ -25,7 +25,7 @@ from django.utils import timezone
 
 from library.models import (LogItem, MediaAdmissionConfig, MediaPlaybackIncident, MediaReview, PlaylistItem, RotationSlot, Track,
                             TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck)
-from library.services import (audio_identity, integrity_checks, library_audit, media_holds, media_integrity, native_flac,
+from library.services import (analysis_jobs, audio_identity, integrity_checks, library_audit, media_holds, media_integrity, native_flac,
                               waveform_cache)
 
 log = logging.getLogger(__name__)
@@ -462,6 +462,7 @@ def describe(track_id) -> dict | None:
     played = getattr(track, "playback_check", None)
     managed = owner(track)
     acceptable = any(f["adverse"] or f["code"] == "range" for f in found)
+    owed = analysis_owed(track, witness)
     return {
         "track_id": track.pk, "title": track.title, "artist": track.artist.name if track.artist_id else "",
         "format": track.format, "duration_seconds": track.duration_seconds, "ready2air": track.ready2air,
@@ -474,8 +475,10 @@ def describe(track_id) -> dict | None:
             "file_unchanged": bool(played) and audio_identity.same_witness(played.source, witness)},
         "managed_by": managed, "current": _decision(review) if review else None,
         "history": [_decision(r) for r in MediaReview.objects.filter(track_id=track.pk).order_by("-id")[:10]],
-        "can_accept": managed is None and (acceptable or state == D.HELD) and _unusable(track, found, witness) is None,
+        "can_accept": managed is None and (acceptable or state == D.HELD) and _unusable(track, found, witness) is None and owed is None,
         "cannot_accept": _unusable(track, found, witness),
+        "analysis_owed": owed or "", "can_analyze": owed is not None and managed is None and not analysis_waits(track),
+        "needs_acceptance": _unapproved(track, review, witness),
         "can_hold": managed is None and state != D.HELD, "can_release": managed is None and state == D.HELD,
         "can_compare": state != D.HELD and stale and bool(review.file_sha256) and witness is not None
         and witness["size"] == review.source["size"],
@@ -504,6 +507,42 @@ def _unusable(track, found, witness) -> str | None:
     if job is not None and job.state == "failed" and job.error_code == "no_audio" and _same(job.source, witness) and not plays:
         return "No usable audio was found in the file. Run the on-air playback check; if it plays, it can be accepted."
     return None
+
+
+def analysis_owed(track, witness) -> str | None:
+    """Why the audio that replaced the Track's cannot be approved yet, or None. An operator approves a recording, and its
+    cue points with it: they must come from a complete analysis of exactly this audio, and that must have succeeded."""
+    job = getattr(track, "analysis_job", None)
+    note = analysis_jobs.replaced_audio(job)
+    if note is None or witness is None:
+        return None
+    if analysis_waits(track):
+        why = "has not finished" if not job.error_code else f"has not succeeded yet and is tried again ({job.reason})"
+    elif job.state == "failed" and not job.refresh_only:
+        why = f"did not succeed ({job.reason})"
+    elif analysis_jobs.FULL in job.outstanding:
+        why = "did not succeed"
+    elif note["analyze"]:
+        why = "is missing"
+    elif waveform_cache.measured_audio_revision(track) != note["revision"]:
+        why = "is of an earlier file: it was changed or replaced since"
+    else:
+        return None
+    return f"The file holds other audio than this Track had, and its complete analysis {why}."
+
+
+def analysis_waits(track) -> bool:
+    """Whether a complete analysis of the Track waits or runs."""
+    job = getattr(track, "analysis_job", None)
+    return track.analysis_requested_at is not None or bool(
+        job and not job.refresh_only and job.state in ("pending", "running", "retry"))
+
+
+def _unapproved(track, review, witness) -> bool:
+    """Whether the Track's audio was replaced, and no operator has accepted what it is now. A finished analysis does not say
+    that somebody has listened."""
+    return analysis_jobs.replaced_audio(getattr(track, "analysis_job", None)) is not None and not (
+        review is not None and review.decision == D.ACCEPTED and still_applies(review, track, witness))
 
 
 # --------------------------------------------------------------- decisions
@@ -548,11 +587,17 @@ def decide(track_id, action, *, user, token, reason="", need="", ready=None) -> 
             why = _unusable(track, found, witness)
             if why:
                 raise Refused(why)
+            why = analysis_owed(track, witness)
+            if why:
+                raise Refused(f"{why} It can be accepted when the analysis has succeeded.")
             if state != D.HELD and not any(f["adverse"] or f["code"] == "range" for f in found):
                 raise Refused("There is no finding to accept.")
         if ready and witness is None:
             raise Refused("The audio file is missing, so Ready to Air cannot be switched on. Release the hold without "
                           "switching Ready to Air on.")
+        if ready and action == "release" and _unapproved(track, review, witness):
+            raise Refused("The file holds other audio than this Track had, and nobody has accepted it. Accept it as-is instead, or "
+                          "release the hold without switching Ready to Air on.")
         if not ready or action != "release" or not MediaAdmissionConfig.requires_review():
             return
         why = _unusable(track, found, witness)
@@ -665,18 +710,27 @@ HELD_REFUSAL = "On hold for repair or replacement. Release the hold in Media rev
 
 
 def approval_refusal(track_id, *, new_source=False, approved=False) -> str | None:
-    """Why an operator's ordinary edit cannot switch Ready to Air on: another operator's hold and, only if the station requires
+    """Why an operator's ordinary edit cannot switch Ready to Air on: another operator's hold, replaced audio that has not been
+    analyzed completely or that nobody has accepted, and, only if the station requires
     review (``MediaAdmissionConfig``), a file that needs one or cannot be played at all. Ask it while holding the Track's
     row lock, and only for the step from off to on: a Track that is Ready to Air is never asked. An analysis that has not
-    finished, or a check without an answer, is no reason; ``approval_warnings`` names it. ``new_source``: the same edit gave
+    finished, or a check without an answer, is otherwise no reason; ``approval_warnings`` names it. ``new_source``: the same edit gave
     the Track this file, so only what is known about this one counts, and not what was found in the one before. ``approved``: the Track was Ready to Air already, so
     only a file that cannot be played ends that."""
     if held_among([track_id]):
         return HELD_REFUSAL
-    track = _load(track_id) if MediaAdmissionConfig.requires_review() else None
+    required = MediaAdmissionConfig.requires_review()
+    track = _load(track_id) if required or TrackAnalysisJob.objects.filter(
+        track_id=track_id, outstanding__other_audio__isnull=False).exists() else None
     if track is None:
         return None
     witness = audio_identity.stat_source(track.filepath)
+    if owed := analysis_owed(track, witness):
+        return f"{owed} It can be approved in Media Review when the analysis has succeeded."
+    if _unapproved(track, current(track_id), witness):
+        return "The file holds other audio than this Track had. Listen to it, then accept it in Media Review."
+    if not required:
+        return None
     found = findings(track, witness)
     unusable = _unusable(track, found, witness)
     if unusable:

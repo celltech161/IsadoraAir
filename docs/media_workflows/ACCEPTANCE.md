@@ -34,8 +34,9 @@ It ends without errors and changes nothing.
 the WAV is gone. A 32-bit or floating-point WAV stays as it is, and the Track says why. Do not make a disk full or stop a service to test more.
 
 **5b. A replaced file: read this before importing over existing Tracks.** If the file of a Track was exchanged outside the Library and `import_songs` runs over
-it, the Track is no longer Ready to Air, and *Media review* lists it under *Replaced file*. Listen, check the cue points, then accept it there with Ready to
-Air. Other tags alone change nothing. After re-encoding many files, do not import them all at once: every one of them would go off air until accepted.
+it, the Track is no longer Ready to Air, and *Media review* lists it under *Replaced file*. It cannot be accepted, or made Ready to Air anywhere else, until its new
+audio has been analyzed. The panel says so; if the analysis failed, click *Analyze this file now*. Then listen, check the cue points, and accept it there with Ready to
+Air. Hours that are already built still contain the Track: hold it if it must not play there. Other tags alone change nothing. After re-encoding many files, do not import them all at once: every one of them would go off air until accepted.
 
 **6. A scan.** *Run reconciliation* names each phase, what is done of how much, the hash allowance and the time since it began. The numbers move
 every few seconds; while one very large file is read, the gigabytes move.

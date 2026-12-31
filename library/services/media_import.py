@@ -31,12 +31,13 @@ NEW, SAME, REPLACED, UNKNOWN, LEFT = "new", "same", "replaced", "unknown", "left
 SAID = {
     REPLACED: "The file holds other audio than this Track had. Its cue points are calculated again, and it is no longer Ready to "
               "Air. Listen to it, then accept it in Media Review",
-    LEFT: "The file is not as long as this Track's audio was. Its cue points and waveform were kept, and it is no longer Ready to "
-          "Air. Listen to it. Reanalyze Track calculates its cue points; then accept it in Media Review",
+    LEFT: "The file is not as long as this Track's audio was, so it counts as other audio. Its cue points are calculated again, and "
+          "it is no longer Ready to Air. Listen to it, then accept it in Media Review",
     UNKNOWN: "The file was replaced, and nothing on record tells whether it is still the same audio. Its cue points and Ready to Air "
              "were kept. Listen to it, then accept it in Media Review",
 }
-#: Proven to be other audio, so an approval of the earlier audio says nothing about it.
+#: Other audio (proven, or nothing is on record and the length is clearly another), so an approval of the earlier audio says
+#: nothing about it.
 OTHER = (REPLACED, LEFT)
 
 
@@ -161,15 +162,14 @@ def relation(track, reading) -> str:
         return REPLACED
     if track.duration_seconds is not None and waveform_cache._duration_mismatch(track.duration_seconds, reading.length):
         return LEFT
-    return UNKNOWN
+    # The Track may have the length of a file that was replaced before, and then nothing speaks for this one.
+    return LEFT if analysis_jobs.is_new_audio(job) else UNKNOWN
 
 
 def analyze(track_id, reading, how, held=None) -> str:
     """Give the Track what ``read`` measured, inside the caller's transaction (``media_analysis.publishing``, which gives
     ``held``), which must have made sure that the file is the one that was read. ``how``: ``relation`` of the earlier Track.
     Returns an explanation if nothing was applied; the background analyzer, or the next import, then does it."""
-    if how == LEFT:
-        return ""
     keep = how in (SAME, UNKNOWN)
 
     def check(track):
@@ -180,7 +180,7 @@ def analyze(track_id, reading, how, held=None) -> str:
         if not keep:
             media_analysis.finish_job(track, outcome, reading.began)
     try:
-        media_analysis.apply(track_id, reading.measured, media_replaced=how == REPLACED, keep_markers=keep,
+        media_analysis.apply(track_id, reading.measured, media_replaced=how in OTHER, keep_markers=keep,
                              update_track_metadata=not keep, check=check, then=finish, held=held)
     except media_analysis.NotApplied as exc:
         return f"its analysis was not saved ({exc})"
@@ -205,7 +205,7 @@ def review(track, reading, how, *, analyzed) -> None:
         Track.objects.filter(pk=track.pk).update(ready2air=False, updated_at=timezone.now())
     analysis_jobs.note_other_audio(
         track.pk, how, source=reading.source, revision=revision, was_ready=track.ready2air,
-        analyze=how == REPLACED and not analyzed)
+        analyze=how in OTHER and not analyzed)
     library_audit.record("media_import.replaced", user=None, level="warning", outcome=how,
                          title=f"The file of Track {track.pk} was replaced outside the Library",
                          detail={"track_id": track.pk, "title": track.title, "message": SAID[how],

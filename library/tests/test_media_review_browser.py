@@ -13,7 +13,7 @@ from django.test import Client, override_settings
 from django.utils import timezone
 
 from library.models import Artist, Category, CategoryKind, MediaReview, Track, TrackAnalysisJob, TrackIntegrityCheck
-from library.services import analysis_jobs, audio_identity, media_integrity
+from library.services import analysis_jobs, audio_identity, media_integrity, media_review
 from library.tests.test_analysis_jobs_browser_r7 import BROWSERS, sync_playwright
 from library.tests.test_waveform_integrity_package_b import _audio
 
@@ -197,6 +197,35 @@ class MediaReviewBrowserTests(ReviewBrowser):
         other.wait_for_function("document.getElementById('saveMsg').textContent.includes('hold')")
         track.refresh_from_db()
         self.assertFalse(track.ready2air)
+        self.assertEqual(self.errors, [])
+
+    def test_replaced_audio_waits_for_its_analysis(self):
+        track = self.suspect("replaced", ready2air=False)
+        TrackIntegrityCheck.objects.all().delete()
+        now, source = timezone.now(), audio_identity.stat_source(track.filepath)
+        TrackAnalysisJob.objects.filter(track=track).update(
+            error_code="waveform_failed", reason="simulated", outstanding={"other_audio": {
+                "how": "replaced", "source": source, "revision": "sha256:x", "was_ready": True, "analyze": True, "at": now.isoformat()}})
+        page = self.open(f"/track/{track.pk}/")
+        button = page.get_by_role("button", name="Analyze this file now")
+        button.wait_for()
+        panel = page.locator("#waveformWrap")
+        self.assertIn("its complete analysis did not succeed (simulated)", panel.inner_text())
+        self.assertEqual(page.get_by_role("button", name="Accept as-is…").count(), 0)
+        self.shot(page, "replaced-owed")
+        page.check("#f_ready2air")
+        page.locator(".js-save").first.click()
+        page.wait_for_function("document.getElementById('saveMsg').textContent.includes('complete analysis')")
+        self.assertFalse(Track.objects.get().ready2air)
+        button.click()
+        panel.get_by_text("The background analyzer does it").wait_for()
+        self.assertEqual(TrackAnalysisJob.objects.get().state, "pending")
+        self.assertEqual(page.get_by_role("button", name="Accept as-is…").count(), 0)
+        # The analysis has succeeded, and somebody still has to listen.
+        with patch.object(media_review, "analysis_owed", return_value=None):
+            TrackAnalysisJob.objects.update(state="completed", finished_at=timezone.now(), error_code="", reason="")
+            page.reload()
+            page.get_by_role("button", name="Accept as-is…").wait_for()
         self.assertEqual(self.errors, [])
 
     def test_a_phone_and_a_contributor(self):
