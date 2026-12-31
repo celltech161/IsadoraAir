@@ -4,6 +4,9 @@ It is not a second checker. The background analyzer runs it, one file at a time 
 the check is ``media_integrity.inspect`` and its answer is stored by ``integrity_checks.record``, as for a single Track. This
 module keeps the place, the limits and the numbers.
 
+A run of kind ``refresh`` goes the same way with the same limits and safeguards, but each step is ``waveform_refresh.refresh``
+(docs/WAVEFORM_REFRESH.md). There is one open run of either kind. What follows is about the census proper.
+
 It reads. It holds no Track, withdraws no Ready to Air, repairs nothing and moves no cue point. An answer that already
 exists about exactly the present file, by today's rules and decoder, is used and not made again; so another census of the same
 Tracks looks only at what is changed, new or was left without an answer."""
@@ -16,16 +19,16 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import F
 from django.utils import timezone
 
 from library.models import IntegrityCensus, Track, TrackIntegrityCheck, TrackPlaybackCheck
 from library.services import (analysis_jobs, analyzer_admission, audio_identity, integrity_checks, integrity_evidence,
-                              library_audit, media_integrity, media_remediation)
+                              library_audit, media_analysis, media_integrity, media_remediation, upload_history, waveform_cache, waveform_refresh)
 
 log = logging.getLogger(__name__)
-S = IntegrityCensus.State
+S, K = IntegrityCensus.State, IntegrityCensus.Kind
 
 DEFAULT_FILES, DEFAULT_MINUTES = 200, 60
 MAX_FILES, MAX_MINUTES = 5000, 24 * 60
@@ -37,6 +40,7 @@ MAX_ATTEMPTS = 2                                         # a file that ended the
 REST_SECONDS = 20.0
 #: Tracks passed over in one step because their answer is still good.
 STEP = 200
+REFRESH_STEP = 25                                        # here the waveform file of each is read
 #: Between giving way and looking again, so that something that cannot be served yet does not keep a processor busy.
 YIELD_SECONDS = 0.2
 UNANSWERED_KEPT = 200
@@ -48,6 +52,14 @@ OUTCOMES = {
     "incomplete_or_damaged": "Damaged or cut short", "unproven": "Not proven", "not_assessed": "Format not assessed",
     "unanswered": "Without an answer", "missing": "File missing", "gone": "Track deleted",
 }
+REFRESHED = {
+    "refreshed": "Waveform refreshed", "differs": "Refreshed, but something does not fit the Track", "current": "Nothing to refresh",
+    "kept": "Length contradicts the Track; earlier waveform kept", "refused": "Audio does not decode; see Media review",
+    "not_refreshable": "Not refreshed here", "unanswered": "Could not be done", "missing": "File missing", "gone": "Track deleted",
+}
+
+
+OPEN = "There is an open census or waveform refresh already. Cancel it first, or let it finish."
 
 
 class Refused(Exception):
@@ -68,12 +80,14 @@ def _limits(max_files, max_minutes) -> dict:
 
 
 def _audit(census, action, user) -> None:
-    library_audit.record(f"integrity_census.{action}", user=user, outcome="completed", title=f"Integrity census {census.pk}: {action}",
+    refresh = census.kind == K.REFRESH
+    library_audit.record(f"{'waveform_refresh' if refresh else 'integrity_census'}.{action}", user=user, outcome="completed",
+                         title=f"{K(census.kind).label} {census.pk}: {action}",
                          detail={"census": census.pk, "scope": census.scope, "tracks": census.total, "position": census.position,
                                  "max_files": census.max_files, "max_minutes": census.max_minutes})
 
 
-def start(user, *, filters, track_ids=None, max_files=None, max_minutes=None) -> IntegrityCensus:
+def start(user, *, filters, track_ids=None, max_files=None, max_minutes=None, kind=K.CHECK) -> IntegrityCensus:
     """``track_ids``: these Tracks. Otherwise all that ``filters`` list in the integrity evidence."""
     limits = _limits(max_files, max_minutes)
     if track_ids is not None:
@@ -89,12 +103,12 @@ def start(user, *, filters, track_ids=None, max_files=None, max_minutes=None) ->
     now = timezone.now()
     with transaction.atomic():
         if IntegrityCensus.objects.select_for_update().filter(slot=1).exists():
-            raise Refused("There is an open census already. Cancel it first, or let it finish.")
+            raise Refused(OPEN)
         census, created = IntegrityCensus.objects.get_or_create(slot=1, defaults=dict(
             requested_by=user, requested_by_name=user.get_username()[:150], created_at=now, updated_at=now, scope=scope,
-            track_ids=ids, total=len(ids), **limits))
+            track_ids=ids, total=len(ids), kind=kind, **limits))
         if not created:                                  # another request was first
-            raise Refused("There is an open census already. Cancel it first, or let it finish.")
+            raise Refused(OPEN)
         _audit(census, "start", user)
         analysis_jobs.wake()
     return census
@@ -104,7 +118,7 @@ def _change(pk, user, action, states, **values) -> None:
     with transaction.atomic():
         census = IntegrityCensus.objects.select_for_update().defer("track_ids").filter(pk=pk if type(pk) is int else 0).first()
         if census is None or census.state not in states:
-            raise Refused("The census has changed meanwhile. Reload the page.")
+            raise Refused("It has changed meanwhile. Reload the page.")
         for name, value in values.items():
             setattr(census, name, value)
         census.updated_at = timezone.now()
@@ -133,8 +147,9 @@ def status() -> dict:
     limits = {"default_files": DEFAULT_FILES, "default_minutes": DEFAULT_MINUTES, "max_files": MAX_FILES, "max_minutes": MAX_MINUTES}
     if census is None:
         return {"census": None, "limits": limits}
-    done = sum(census.counts.get(code, 0) for code in OUTCOMES)
-    answered = done - sum(census.counts.get(code, 0) for code in ("unanswered", "missing", "gone"))
+    outcomes = REFRESHED if census.kind == K.REFRESH else OUTCOMES
+    done = sum(census.counts.get(code, 0) for code in outcomes)
+    answered = done - sum(census.counts.get(code, 0) for code in ("unanswered", "missing", "gone", "kept", "refused", "not_refreshable"))
     scope = dict(census.scope)
     if scope.get("category"):
         from library.models import Category
@@ -144,11 +159,11 @@ def status() -> dict:
     if scope.get("standing"):
         scope["standing"] = integrity_evidence.STANDINGS[scope["standing"]]
     return {"limits": limits, "census": {
-        "id": census.pk, "state": census.state, "label": census.get_state_display(), "by": census.requested_by_name,
+        "id": census.pk, "kind": census.kind, "state": census.state, "label": census.get_state_display(), "by": census.requested_by_name,
         "created_at": census.created_at.isoformat(), "updated_at": census.updated_at.isoformat(),
         "finished_at": census.finished_at.isoformat() if census.finished_at else None, "scope": scope,
         "total": census.total, "position": census.position, "answered": answered, "reused": census.counts.get("reused", 0),
-        "outcomes": [{"code": code, "label": label, "count": census.counts.get(code, 0)} for code, label in OUTCOMES.items()
+        "outcomes": [{"code": code, "label": label, "count": census.counts.get(code, 0)} for code, label in outcomes.items()
                      if census.counts.get(code)],
         "unanswered": census.unanswered, "max_files": census.max_files, "max_minutes": census.max_minutes,
         "files_used": census.files_used, "minutes_used": round(census.seconds_used / 60, 1),
@@ -173,19 +188,22 @@ def run_next() -> bool:
     if census.files_used >= census.max_files or census.seconds_used >= census.max_minutes * 60:
         _save(census, state=S.PAUSED)
         return False
-    here = census.position
-    ids = IntegrityCensus.objects.filter(pk=census.pk).values_list(f"track_ids__{here}_{here + STEP}", flat=True).first() or []
-    counts, passed = dict(census.counts), 0
+    refresh = census.kind == K.REFRESH
+    here, step = census.position, REFRESH_STEP if refresh else STEP
+    ids = IntegrityCensus.objects.filter(pk=census.pk).values_list(f"track_ids__{here}_{here + step}", flat=True).first() or []
+    counts, passed, noted = dict(census.counts), 0, census.unanswered
     for pk in ids:
-        outcome, track, witness = _known(pk)
+        outcome, track, why = _refreshed(pk) if refresh else _known(pk)
         if outcome is None:
             break
-        _count(counts, outcome, reused=track is not None and outcome != "missing")
+        if refresh and why:
+            noted = _noted(noted, pk, why)
+        _count(counts, outcome, reused=track is not None and outcome != "missing" and not (refresh and why))
         passed += 1
     else:
         track = None
     if passed:
-        _save(census, position=here + passed, counts=counts, attempts=0)
+        _save(census, position=here + passed, counts=counts, attempts=0, **({"unanswered": noted} if noted is not census.unanswered else {}))
     if track is None or passed == len(ids):
         if here + passed >= census.total:
             _save(census, state=S.DONE, slot=None, finished_at=timezone.now())
@@ -195,7 +213,7 @@ def run_next() -> bool:
     if census.attempts >= MAX_ATTEMPTS:
         _count(counts, "unanswered")
         _save(census, position=here + 1, counts=counts, attempts=0,
-              unanswered=_noted(census, track.pk, "the analyzer stopped each time it read this file"))
+              unanswered=_noted(noted, track.pk, "the analyzer stopped each time it read this file"))
         return True
     with ThreadPoolExecutor(1, "integrity-census") as thread:
         problem = thread.submit(_lower_priority).result()
@@ -208,14 +226,18 @@ def run_next() -> bool:
             time.sleep(YIELD_SECONDS)
             return True
         began, clock = timezone.now(), time.monotonic()
-        report = _quietly(track.filepath, thread)
-    outcome, reason = _record(track, report, began)
+        if refresh:
+            outcome, reason = _refresh(track, thread)
+        else:
+            report = _quietly(track.filepath, thread)
+    if not refresh:
+        outcome, reason = _record(track, report, began)
     _count(counts, outcome)
     _rest(time.monotonic() - clock)
     with transaction.atomic():
         # Only to the allowance it was admitted under: continuing a paused census resets ``attempts`` and starts another.
         IntegrityCensus.objects.filter(pk=census.pk, attempts=claim).update(seconds_used=F("seconds_used") + time.monotonic() - clock)
-        _save(census, position=here + 1, counts=counts, attempts=0, **({"unanswered": _noted(census, track.pk, reason)} if reason else {}))
+        _save(census, position=here + 1, counts=counts, attempts=0, **({"unanswered": _noted(noted, track.pk, reason)} if reason else {}))
     return True
 
 
@@ -259,8 +281,8 @@ def _count(counts, outcome, *, reused=False) -> None:
         counts["reused"] = counts.get("reused", 0) + 1
 
 
-def _noted(census, track_id, reason) -> list:
-    return [*census.unanswered, {"track": track_id, "reason": reason[:200]}][:UNANSWERED_KEPT]
+def _noted(kept, track_id, reason) -> list:
+    return [*kept, {"track": track_id, "reason": reason[:200]}][:UNANSWERED_KEPT]
 
 
 def _outcome(completeness, only_last_frame) -> str:
@@ -283,6 +305,50 @@ def _known(pk) -> tuple:
             and kept.get("decoder") == audio_identity.decoder_version() and audio_identity.same_witness(check.source, witness):
         return _outcome(kept["completeness"], kept.get("only_last_frame")), track, witness
     return None, track, witness
+
+
+def _refreshed(pk) -> tuple:
+    """As ``_known``, for a refresh: ``(outcome, Track, why it is passed over)``; no outcome if the file must be measured."""
+    track = Track.objects.select_related("analysis_job", "integrity_check").filter(pk=pk).first()
+    if track is None:
+        return "gone", None, ""
+    witness = audio_identity.stat_source(track.filepath)
+    if witness is None:
+        return "missing", track, ""
+    if why := waveform_refresh.why_not(track):
+        return "not_refreshable", track, why
+    if waveform_refresh.is_current(track, waveform_cache.validate(track)):
+        return "current", track, ""
+    if integrity_checks.known_refusal(pk, witness):
+        return "refused", track, "Its audio could not be verified when it was last checked."
+    return None, track, ""
+
+
+def _refresh(track, thread) -> tuple[str, str]:
+    """``(outcome, what to tell)``. Only the decoding is done in the thread whose priority was lowered."""
+    def measure(path, **options):
+        return thread.submit(media_analysis.measure, path, timeout=TIMEOUT_SECONDS, **options).result()
+    try:
+        found = waveform_refresh.refresh(track.pk, measure=measure, finish=waveform_refresh.settle_job)
+    except Exception as exc:
+        if not connection.is_usable():
+            raise
+        log.exception("waveform refresh: Track %s", track.pk)
+        return "unanswered", analysis_jobs.operator_text(f"{type(exc).__name__}: {exc}")
+    text = " ".join(found.differences) or analysis_jobs.operator_text(found.reason)
+    if found.state == waveform_refresh.REFRESHED:
+        upload_history.qualify_safely(track.pk, getattr(found.outcome.promotion, "payload", None))
+        return ("differs" if found.differences else "refreshed"), text
+    if found.state == waveform_refresh.KEPT:
+        return "kept", text
+    if found.code == "track_gone":
+        return "gone", ""
+    if found.code == "missing_file":
+        return "missing", ""
+    if found.code == "not_refreshable":
+        return "not_refreshable", text
+    refused = found.state == waveform_refresh.FAILED and analysis_jobs.CLASSES.get(found.code) == "source"
+    return ("refused" if refused else "unanswered"), text
 
 
 def _lower_priority() -> str:

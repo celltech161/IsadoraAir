@@ -17,7 +17,7 @@
 const EVIDENCE_CONDITIONS = [{% for code, entry in evidence_conditions.items %}['{{ code|escapejs }}', '{{ entry.0|escapejs }}', '{{ entry.1|escapejs }}', '{{ entry.2|escapejs }}'], {% endfor %}];
 const EVIDENCE_STANDINGS = [{% for code, text in evidence_standings.items %}['{{ code|escapejs }}', '{{ text|escapejs }}'], {% endfor %}];
 const evidence = {standing: '', page: 1, generation: 0, loaded: false, panel: null, opened: null, debounce: null, timer: null, total: 0, census: null,
-  shown: false};
+  shown: false, picked: new Set()};
 const evGet = id => document.getElementById(id);
 
 (function fillConditions() {
@@ -54,6 +54,11 @@ function openEvidence() {
 }
 function evidenceCard(t) {
   const card = mrEl('div', null, 'rc-card'), head = mrEl('h3'), link = mrEl('a', `#${t.id}`), open = mrEl('button', 'Review', 'rc-btn');
+  const pick = mrEl('input');
+  pick.type = 'checkbox';
+  pick.checked = evidence.picked.has(t.id);
+  pick.setAttribute('aria-label', `Select Track ${t.id}`);
+  pick.addEventListener('change', () => { evidence.picked[pick.checked ? 'add' : 'delete'](t.id); showPicked(); });
   link.href = `/track/${encodeURIComponent(t.id)}/`;
   open.type = 'button';
   open.dataset.open = '';
@@ -70,7 +75,7 @@ function evidenceCard(t) {
     evidence.panel = new MediaReviewPanel(box, t.id, {showIntegrity: true});
     evidence.panel.refresh();
   });
-  head.append(mrEl('span', EVIDENCE_STANDINGS.find(s => s[0] === t.standing)[1], 'rc-badge'), link,
+  head.append(pick, mrEl('span', EVIDENCE_STANDINGS.find(s => s[0] === t.standing)[1], 'rc-badge'), link,
     mrEl('span', `${t.title}${t.artist ? ' — ' + t.artist : ''}`), open);
   const codes = mrEl('ul', null, 'ev-codes');
   t.conditions.forEach(code => {
@@ -130,7 +135,14 @@ async function loadEvidence() {
 }
 function censusButton() {
   evGet('cnGo').textContent = `Start a census of ${evidence.total.toLocaleString()} Track(s)`;
-  evGet('cnGo').disabled = !evidence.total;
+  evGet('cnRefresh').textContent = `Refresh waveforms of ${evidence.total.toLocaleString()} Track(s)`;
+  evGet('cnGo').disabled = evGet('cnRefresh').disabled = !evidence.total;
+  showPicked();
+}
+function showPicked() {
+  const open = evidence.census && ['running', 'paused'].includes(evidence.census.state);
+  evGet('cnSelection').hidden = !evidence.picked.size || Boolean(open);
+  evGet('cnSelected').textContent = `${evidence.picked.size} Track(s) selected`;
 }
 async function loadCensus(body) {
   clearTimeout(evidence.timer);
@@ -163,11 +175,12 @@ function showCensus(data) {
     if (!evGet(id).value) evGet(id).value = value;
     evGet(id).max = most;
   }
-  evGet('cnStart').querySelector('p').hidden = Boolean(open);
-  evGet('cnGo').hidden = Boolean(open);
+  evGet('cnStart').querySelectorAll('p').forEach(p => { p.hidden = Boolean(open); });
+  evGet('cnGo').hidden = evGet('cnRefresh').hidden = Boolean(open);
   evGet('cnStart').hidden = Boolean(c && c.state === 'running');
   const ended = evidence.census && evidence.census.state === 'running' && c && c.state !== 'running';
   evidence.census = c;
+  showPicked();
   if (!c) { box.replaceChildren(); return; }
   const scope = c.scope.selected ? `${c.scope.selected} selected Track(s)` : [c.scope.condition, c.scope.standing, c.scope.category && `Category ${c.scope.category}`,
     c.scope.q && `“${c.scope.q}”`].filter(Boolean).join(', ') || 'all Tracks of the scan';
@@ -177,8 +190,9 @@ function showCensus(data) {
   const bar = mrEl('progress', null, 'cn-bar'), row = mrEl('div', null, 'mr-row');
   bar.max = c.total; bar.value = c.position;
   bar.setAttribute('aria-label', 'Tracks looked at');
-  box.replaceChildren(mrEl('p', `${said} Asked for by ${c.by || 'a former user'}, ${mrWhen(c.created_at)}: ${scope}.`), bar,
-    mrEl('p', `${c.position.toLocaleString()} of ${c.total.toLocaleString()} Tracks; ${c.answered.toLocaleString()} have a current answer, ` +
+  const refresh = c.kind === 'refresh', what = refresh ? 'the refresh' : 'the census';
+  box.replaceChildren(mrEl('p', `${refresh ? 'Waveform refresh' : 'Integrity census'}: ${said} Asked for by ${c.by || 'a former user'}, ${mrWhen(c.created_at)}: ${scope}.`), bar,
+    mrEl('p', `${c.position.toLocaleString()} of ${c.total.toLocaleString()} Tracks; ${c.answered.toLocaleString()} have a ${refresh ? 'current waveform' : 'current answer'}, ` +
       `${c.reused.toLocaleString()} of them from before. This allowance: ${c.files_used} of ${c.max_files} files, ${c.minutes_used} of ${c.max_minutes} minutes.`));
   if (c.outcomes.length) box.append(mrEl('p', c.outcomes.map(o => `${o.label}: ${o.count.toLocaleString()}`).join(' · ')));
   if (c.unanswered.length) {
@@ -189,17 +203,23 @@ function showCensus(data) {
       item.append(link, mrEl('span', ` ${u.reason}`));
       list.append(item);
     });
-    details.append(mrEl('summary', 'Without an answer'), list);
+    details.append(mrEl('summary', refresh ? 'What to look at' : 'Without an answer'), list);
     box.append(details);
-    if (!open) row.append(mrButton('Try these again', () => loadCensus({action: 'start', track_ids: c.unanswered.map(u => u.track), ...censusLimits()})));
+    if (!open) row.append(mrButton('Try these again', () => loadCensus({action: 'start', kind: c.kind, track_ids: c.unanswered.map(u => u.track), ...censusLimits()})));
   }
   if (c.state === 'running') row.append(mrButton('Pause', () => loadCensus({action: 'pause', census: c.id})));
   if (c.state === 'paused') row.append(mrButton('Continue', () => loadCensus({action: 'resume', census: c.id, ...censusLimits()})));
-  if (open) row.append(mrButton('Cancel the census', () => loadCensus({action: 'cancel', census: c.id})));
+  if (open) row.append(mrButton(`Cancel ${what}`, () => loadCensus({action: 'cancel', census: c.id})));
   box.append(row);
   if (ended) loadEvidence();
 }
 evGet('cnGo').addEventListener('click', () => loadCensus({action: 'start', filters: evidenceFilters(), ...censusLimits()}));
+evGet('cnRefresh').addEventListener('click', () => loadCensus({action: 'start', kind: 'refresh', filters: evidenceFilters(), ...censusLimits()}));
+evGet('cnRefreshSelected').addEventListener('click', async () => {
+  await loadCensus({action: 'start', kind: 'refresh', track_ids: [...evidence.picked], ...censusLimits()});
+  if (evidence.census && evidence.census.state === 'running') { evidence.picked.clear(); loadEvidence(); }
+});
+evGet('cnClear').addEventListener('click', () => { evidence.picked.clear(); loadEvidence(); });
 ['evCondition', 'evCategory', 'evSort'].forEach(id => evGet(id).addEventListener('change', () => { evidence.page = 1; loadEvidence(); }));
 evGet('evSearch').addEventListener('input', () => {
   clearTimeout(evidence.debounce);

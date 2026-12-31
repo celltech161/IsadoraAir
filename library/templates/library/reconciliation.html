@@ -106,15 +106,23 @@
     <input type="text" id="evSearch" placeholder="Track ID, title, artist or file name" aria-label="Search integrity evidence">
   </div>
   <div class="rc-box" id="cnBox">
-    <h2 class="cn-title">Integrity census</h2>
+    <h2 class="cn-title">Integrity census and waveform refresh</h2>
     <div id="cnState" role="status" aria-live="polite"></div>
     <div id="cnStart">
-      <p>Checks the files of the Tracks listed below one by one in the background. It <strong>reads all of the audio</strong>, after everything else the
-         analyzer has to do, and stops when its allowance is used; you can then continue it. It only reports: no Track is held, repaired or taken off the air.</p>
+      <p>Both take the Tracks listed below one by one in the background. They <strong>read all of the audio</strong>, after everything else the
+         analyzer has to do, and stop when the allowance is used; you can then continue.</p>
+      <p>A <strong>census</strong> looks for damage and only reports. <strong>Refresh waveforms</strong> replaces older or unverified waveforms and compares a
+         FLAC with its own checksum; Tracks with nothing to refresh are passed over. Neither changes a cue point, Ready to Air, a hold, Track details or an audio file.</p>
       <div class="rc-filters">
         <label class="rc-muted">Files at most <input type="number" id="cnFiles" min="1" inputmode="numeric"></label>
         <label class="rc-muted">Minutes at most <input type="number" id="cnMinutes" min="1" inputmode="numeric"></label>
         <button class="rc-btn" type="button" id="cnGo">Start a census</button>
+        <button class="rc-btn" type="button" id="cnRefresh">Refresh waveforms</button>
+      </div>
+      <div class="rc-filters" id="cnSelection" hidden>
+        <span class="rc-muted" id="cnSelected" role="status"></span>
+        <button class="rc-btn" type="button" id="cnRefreshSelected">Refresh the selected waveforms</button>
+        <button class="rc-btn" type="button" id="cnClear">Clear the selection</button>
       </div>
     </div>
     <p id="cnMessage" role="alert"></p>

@@ -702,12 +702,14 @@
     {% if not is_library_read_only %}
     <div class="card-actions">
       <button type="button" class="save-btn small" onclick="reanalyzeTrack()" id="reanalyzeBtn" aria-describedby="reanalyzeHint">Reanalyze Track</button>
+      <button type="button" class="save-btn small" onclick="refreshTrackWaveform()" id="refreshWaveformBtn" aria-describedby="refreshHint">Refresh Waveform</button>
       <button type="button" class="save-btn small" onclick="repickCuePoints()" id="repickCueBtn" title="Fast re-pick of Cue In, Next Start and automatic Cue Out from the saved analysis with this track's category settings (or global defaults). No audio decode.">Reset Cue Points</button>
       <button type="button" class="save-btn small js-save" onclick="saveTrack()">Save Changes</button>
       <span class="save-msg js-save-msg" id="saveMsg"></span>
       <span class="save-msg" id="reanalyzeMsg"></span>
       <span class="reanalyze-hint" id="reanalyzeStatus" role="status" aria-live="polite"></span>
       <span class="reanalyze-hint" id="reanalyzeHint">Reanalyze Track regenerates the waveform and re-detects Cue In, Next Start and, if automatic Cue Out is on, Cue Out. Locked and historical cue points keep their values, and the other five cue points are never changed.</span>
+      <span class="reanalyze-hint" id="refreshHint">Refresh Waveform only measures the audio again: a new waveform and a new look at the file. It changes no cue point, no setting and no audio.</span>
     </div>
     {% endif %}
   </div>
@@ -2042,6 +2044,15 @@ function describeAnalysis(job) {
   }
   if (job.state === 'completed') {
     const result = job.result || {};
+    if (result.refresh) {
+      const odd = result.differences || [];
+      return [[(result.refresh === 'refreshed' ? 'Waveform refreshed ' : 'Waveform not replaced, measured ') +
+               (job.finished_at ? new Date(job.finished_at).toLocaleString() : '') + '. Cue points were not changed.',
+               result.refresh === 'refreshed' ? REANALYZE_WAVEFORM_TEXT[result.outcome] || '' : '',
+               result.outcome === 'range_verified' ? ANALYSIS_COMPLETENESS_TEXT[result.completeness] || '' : '',
+               ...(odd.length ? odd : result.refresh === 'refreshed' ? [] : ['Reason: ' + result.waveform_error])].filter(Boolean).join(' '),
+              odd.length || result.refresh !== 'refreshed' ? 'warn' : 'ok'];
+    }
     return [['Analyzed ' + (job.finished_at ? new Date(job.finished_at).toLocaleString() : '') + ' (' +
              facts([backend, analysisDuration(job.elapsed_seconds), attempt]) + ').',
              REANALYZE_WAVEFORM_TEXT[result.outcome] || '',
@@ -2068,7 +2079,10 @@ function showAnalysis(job) {
   reanalyzeStatus(job.state === 'failed' ? 'Analysis failed. ' + (job.analysis_kept ? 'The earlier waveform and cue points are kept. ' : '') +
                   'See Integrity under File Info.' : job.state === 'retry' ? text.split(' Reason: ')[0] + ' See Integrity under File Info.' : text, tone);
   const btn = document.getElementById('reanalyzeBtn');
-  if (btn) btn.disabled = job.state === 'pending' && !job.never_analyzed || job.state === 'running';
+  const busy = job.state === 'pending' && !job.never_analyzed || job.state === 'running';
+  if (btn) btn.disabled = busy;
+  const refresh = document.getElementById('refreshWaveformBtn');
+  if (refresh) refresh.disabled = busy;
 }
 
 // The new waveform and markers, without touching cue points being edited.
@@ -2221,6 +2235,13 @@ async function verifyIntegrity() {
   followAnalysis();
 }
 
+// Cue points being edited do not matter here: none is calculated or shown anew.
+async function refreshTrackWaveform() {
+  const btn = document.getElementById('refreshWaveformBtn');
+  if (btn.disabled) return;
+  await requestAnalysis(btn, 'refresh-waveform', 'The refresh could not be requested; nothing was changed.');
+}
+
 async function reanalyzeTrack() {
   const btn = document.getElementById('reanalyzeBtn');
   if (btn.disabled) return;
@@ -2230,17 +2251,21 @@ async function reanalyzeTrack() {
                     ' before reanalyzing.', 'warn');
     return;
   }
+  await requestAnalysis(btn, 'reanalyze', 'The reanalysis could not be requested; nothing was changed.');
+}
+
+async function requestAnalysis(btn, action, refused) {
   btn.disabled = true;
   clearTimeout(analysisTimer);
   analysisCheck++;
   try {
-    const resp = await fetch(`/api/tracks/${TRACK_ID}/reanalyze/`, {
+    const resp = await fetch(`/api/tracks/${TRACK_ID}/${action}/`, {
       method: 'POST',
       headers: { 'X-CSRFToken': getCookie('csrftoken') },
     });
     const data = await resp.json().catch(() => ({}));
     if (resp.status !== 202) {
-      reanalyzeStatus(data.error || 'The reanalysis could not be requested; nothing was changed.', 'error');
+      reanalyzeStatus(data.error || refused, 'error');
       btn.disabled = false;
       return;
     }

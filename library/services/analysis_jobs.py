@@ -40,9 +40,9 @@ QUIET_SECONDS = 300
 #: error code -> class.
 CLASSES = {
     "undecodable": "source", "no_audio": "source", "inconsistent_length": "source", "conversion_blocked": "source",
-    "unsupported_settings": "source", "marker_refused": "source", "waveform_failed": "ambiguous",
+    "unsupported_settings": "source", "marker_refused": "source", "not_refreshable": "source", "waveform_failed": "ambiguous",
     "unreadable": "ambiguous", "missing_file": "missing", "source_changed": "changed",
-    "publication_pending": "waiting", "interrupted": "interrupted",
+    "publication_pending": "waiting", "on_air": "waiting", "interrupted": "interrupted",
 }                                                        # any other code: operational
 #: class -> seconds before each further attempt; one more failure of that class is final.
 RETRIES = {
@@ -102,7 +102,7 @@ def consume_wake() -> bool:
 
 # ------------------------------------------------------------------ requests
 
-def _request_values(*, priority, origin, requested_at, user=None, override=(), override_revision=None) -> dict:
+def _request_values(*, priority, origin, requested_at, user=None, override=(), override_revision=None, refresh_only=False) -> dict:
     """An update that asks again. An attempt already running finishes first; whatever waits starts afresh."""
     waiting = Q(state__in=(S.PENDING, S.RETRY))
     return {
@@ -112,7 +112,7 @@ def _request_values(*, priority, origin, requested_at, user=None, override=(), o
         "origin": origin, "requested_at": requested_at, "requested_by": user,
         "override": list(override), "override_revision": override_revision,
         "attempts": Case(When(state=S.RUNNING, then=F("attempts")), default=Value(0)),
-        "failures": {}, "next_attempt_at": None,
+        "failures": {}, "next_attempt_at": None, "refresh_only": refresh_only,
     }
 
 
@@ -126,6 +126,25 @@ def request_by_operator(track, user, *, override=()) -> TrackAnalysisJob:
             [TrackAnalysisJob(track_id=track.pk, origin=O.OPERATOR, requested_at=now, request_serial=0)],
             ignore_conflicts=True)
         TrackAnalysisJob.objects.filter(track_id=track.pk).update(**_request_values(user=user, **asked))
+        wake()
+    return TrackAnalysisJob.objects.get(track_id=track.pk)
+
+
+def request_refresh(track, user) -> TrackAnalysisJob:
+    """An authorized operator's Refresh Waveform (``waveform_refresh``). A complete analysis that already waits stays one: it
+    brings a new waveform, too, and somebody asked for its cue points."""
+    now = timezone.now()
+    with transaction.atomic():
+        TrackAnalysisJob.objects.bulk_create(
+            [TrackAnalysisJob(track_id=track.pk, origin=O.OPERATOR, requested_at=now, request_serial=0, refresh_only=True)],
+            ignore_conflicts=True)
+        job = TrackAnalysisJob.objects.select_for_update(of=("self",)).get(track_id=track.pk)
+        if job.state in (S.PENDING, S.RETRY) and not job.refresh_only:
+            TrackAnalysisJob.objects.filter(pk=job.pk).update(
+                priority=OPERATOR, state=S.PENDING, next_attempt_at=None, request_serial=F("request_serial") + 1)
+        else:
+            TrackAnalysisJob.objects.filter(pk=job.pk).update(**_request_values(
+                user=user, priority=OPERATOR, origin=O.OPERATOR, requested_at=now, refresh_only=True))
         wake()
     return TrackAnalysisJob.objects.get(track_id=track.pk)
 
@@ -149,7 +168,7 @@ def intake() -> int:
             for (at, priority), pks in groups.items():
                 # An operator's own request that is still waiting keeps its name, override and place.
                 jobs = TrackAnalysisJob.objects.filter(track_id__in=pks)
-                jobs.exclude(origin=O.OPERATOR, state=S.PENDING).update(
+                jobs.exclude(origin=O.OPERATOR, state=S.PENDING, refresh_only=False).update(
                     **_request_values(priority=priority, origin=O.REQUEST, requested_at=at))
                 Track.objects.filter(pk__in=pks, analysis_requested_at=at).update(analysis_requested_at=None)
             taken += len(rows)
@@ -363,7 +382,7 @@ def finish_published(track, *, source, config, result) -> None:
     values = dict(state=S.COMPLETED, requested_at=now, finished_at=now, started_at=None, next_attempt_at=None, stage="",
                   attempt_token=None, attempts=1, failures={}, source=source, configuration=config, backend=config["backend"],
                   result=result, error_class="", error_code="", reason="", reported_episode="", override=[],
-                  override_revision=None)
+                  override_revision=None, refresh_only=False)
     TrackAnalysisJob.objects.update_or_create(track_id=track.pk, defaults=values,
                                               create_defaults={**values, "origin": O.OPERATOR})
 
@@ -427,7 +446,7 @@ def status(track) -> dict:
         "track_id": track.pk, "state": state, "analysis_kept": kept, "origin": job.origin,
         "requested_at": job.requested_at.isoformat(),
         "requested_by": job.requested_by.get_username() if job.requested_by else "",
-        "attempts": job.attempts, "stage": job.stage, "backend": job.backend,
+        "attempts": job.attempts, "stage": job.stage, "backend": job.backend, "refresh_only": job.refresh_only,
         "started_at": job.started_at and job.started_at.isoformat(),
         "finished_at": job.finished_at and job.finished_at.isoformat(),
         "elapsed_seconds": round(max(0.0, (end - job.started_at).total_seconds()), 1)

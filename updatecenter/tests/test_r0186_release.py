@@ -75,7 +75,7 @@ TABLES = ("library_mediaremediation", "library_mediaadmissionconfig")
 # Migrations introduced by later releases. They are not part of r0186's contract and are not applied at its baseline.
 LATER_MIGRATIONS = (("library", "0118_recurring_deliveries"),
                     ("library", "0119_upload_history"), ("library", "0120_track_split"),
-                    ("library", "0121_integrity_census"))
+                    ("library", "0121_integrity_census"), ("library", "0122_waveform_refresh"))
 LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)
 
 

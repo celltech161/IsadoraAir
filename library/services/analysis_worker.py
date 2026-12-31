@@ -132,7 +132,10 @@ class _Worker:
         config = jobs.configuration(values, track.category, settings)
         source = audio_identity.stat_source(track.filepath)
         TrackAnalysisJob.objects.filter(pk=job.pk).update(source=source, configuration=config,
-                                                          backend=config["backend"])
+                                                          backend="d4p" if job.refresh_only else config["backend"])
+        if job.refresh_only:
+            self.refresh(job, track, source, config)
+            return
         settled = None if operator else jobs.analyzed_since(track, values, config, job.requested_at)
         if settled:
             self.settled += 1
@@ -188,6 +191,40 @@ class _Worker:
             note = ("The cue points changed after this was requested, so protected ones were kept."
                     if getattr(outcome, "override_expired", False) else "")
             jobs.finish_success(job, source=source, config=config, result=self.result(after, outcome, markers, note))
+
+    def refresh(self, job, track, source, config):
+        """Refresh Waveform: no cue point is calculated and nothing about the Track changes (``waveform_refresh``)."""
+        from library.services import waveform_refresh
+        config = {**config, "backend": "d4p"}
+        jobs.set_stage(job, "analyzing")
+        try:
+            found = waveform_refresh.refresh(track.pk)
+        except Exception as exc:                         # as for any other analysis
+            if not connection.is_usable():
+                raise
+            self.stdout.write(f"  Track {track.pk}: {type(exc).__name__}: {exc}")
+            self.refuse(job, "unexpected", f"{type(exc).__name__}: {exc}", source, config)
+            return
+        after = Track.objects.filter(pk=track.pk).first()
+        if after is None:
+            TrackAnalysisJob.objects.filter(pk=job.pk).delete()
+            return
+        source = found.source or source
+        if found.code == "on_air":
+            jobs.finish_failure(job, "on_air", found.reason, source=source, config=config)
+            return
+        if found.state in (waveform_refresh.FAILED, waveform_refresh.SKIPPED):
+            self.refuse(job, found.code or "operational", found.reason, source, config)
+            return
+        self.analyzed += 1
+        if found.state == waveform_refresh.REFRESHED:
+            result = self.result(after, found.outcome, None, "")
+            self.payload = getattr(found.outcome.promotion, "payload", None)
+        else:
+            result = {"outcome": "not_regenerated", "waveform_error": jobs.operator_text(found.reason), "audio_problem": "",
+                      "no_next_start": after.next_start_seconds is None, "note": "", "cue_markers": None}
+        jobs.finish_success(job, source=source, config=config, result={
+            **result, "refresh": found.state, "differences": found.differences})
 
     def refuse(self, job, code, reason, source, config):
         self.skipped += 1

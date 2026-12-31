@@ -3500,6 +3500,7 @@ class TrackAnalysisJob(models.Model):
     request_serial = models.PositiveIntegerField(default=1)
     override = models.JSONField(default=list, blank=True)
     override_revision = models.PositiveIntegerField(null=True, blank=True)
+    refresh_only = models.BooleanField(default=False, db_default=False, help_text="Refresh Waveform: no cue point is calculated.")
 
     # The attempt: only the holder of attempt_token may finish it.
     attempts = models.PositiveIntegerField(default=0)
@@ -3558,9 +3559,9 @@ class TrackIntegrityCheck(models.Model):
 
 
 class IntegrityCensus(models.Model):
-    """One run of integrity checks over many Tracks, asked for by an operator (docs/INTEGRITY_EVIDENCE.md). Written only by
-    ``library.services.integrity_census``. It holds where the run is and what it may use; every answer is kept in
-    ``TrackIntegrityCheck`` like that of any other check."""
+    """One run over many Tracks, asked for by an operator: integrity checks (docs/INTEGRITY_EVIDENCE.md) or waveform refreshes
+    (docs/WAVEFORM_REFRESH.md). Written only by ``library.services.integrity_census``. It holds where the run is and what it may
+    use; every answer is kept in ``TrackIntegrityCheck`` or the waveform file, as for a single Track."""
 
     class State(models.TextChoices):
         RUNNING = "running", "Running"
@@ -3568,7 +3569,12 @@ class IntegrityCensus(models.Model):
         DONE = "done", "Finished"
         CANCELLED = "cancelled", "Cancelled"
 
+    class Kind(models.TextChoices):
+        CHECK = "check", "Integrity census"
+        REFRESH = "refresh", "Waveform refresh"
+
     slot = models.PositiveSmallIntegerField(null=True, unique=True, default=1, help_text="1 while it is open: there is only one.")
+    kind = models.CharField(max_length=8, choices=Kind.choices, default=Kind.CHECK, db_default="check")
     state = models.CharField(max_length=10, choices=State.choices, default=State.RUNNING)
     requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
                                      related_name="+")

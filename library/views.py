@@ -1885,8 +1885,9 @@ def api_integrity_evidence(request):
 
 @require_http_methods(["GET", "POST"])
 def api_integrity_census(request):
-    """The integrity census (docs/INTEGRITY_EVIDENCE.md): its progress, or start, pause, resume and cancel it. Only a request
-    is recorded here; the background analyzer reads the files."""
+    """The integrity census (docs/INTEGRITY_EVIDENCE.md), or with ``kind`` "refresh" the waveform refresh of many Tracks
+    (docs/WAVEFORM_REFRESH.md): its progress, or start, pause, resume and cancel it. Only a request is recorded here; the
+    background analyzer reads the files."""
     denied = _require_track_manager(request)
     if denied is not None:
         return denied
@@ -1904,7 +1905,10 @@ def api_integrity_census(request):
                 if isinstance(body.get("filters") or {}, dict) else None
             if filters is None or ids is not None and (not isinstance(ids, list) or not all(type(pk) is int for pk in ids)):
                 return JsonResponse({"error": "Invalid request"}, status=400)
-            census.start(request.user, filters=filters, track_ids=ids, **limits)
+            kind = body.get("kind") or "check"
+            if kind not in ("check", "refresh"):
+                return JsonResponse({"error": "Invalid request"}, status=400)
+            census.start(request.user, filters=filters, track_ids=ids, kind=kind, **limits)
         elif action == "resume":
             census.resume(body.get("census"), request.user, **limits)
         elif action in ("pause", "cancel"):
@@ -3340,6 +3344,26 @@ def api_track_reanalyze(request, pk):
     analysis_jobs.request_by_operator(track, request.user, override=override)
     return JsonResponse({"track_id": track.pk, "outcome": "queued", "queued": True,
                          "analysis": analysis_jobs.status(track)}, status=202)
+
+
+@require_http_methods(["POST"])
+def api_track_refresh_waveform(request, pk):
+    """Refresh Waveform (docs/WAVEFORM_REFRESH.md): ask the background analyzer to measure this Track's file again and replace
+    the waveform and what is known about the audio. No cue point, protection, readiness, hold or detail changes, nor the
+    file. Returns 202 at once; ``api_track_analysis`` follows it."""
+    result = authorize(request.user, "library.manage_tracks")
+    if not result:
+        return forbidden_response(result, user=request.user, capability_slug="library.manage_tracks")
+    from library.services import analysis_jobs, library_audit, waveform_refresh
+    track = get_object_or_404(Track.objects.select_related("analysis_job"), pk=pk)
+    reason = waveform_refresh.why_not(track)
+    if reason:
+        return JsonResponse({"error": reason}, status=409)
+    with transaction.atomic():
+        analysis_jobs.request_refresh(track, request.user)
+        library_audit.record("waveform_refresh.request", user=request.user, outcome="completed",
+                             title=f"Waveform refresh of Track {track.pk} requested", detail={"track": track.pk})
+    return JsonResponse({"track_id": track.pk, "analysis": analysis_jobs.status(track)}, status=202)
 
 
 @require_http_methods(["GET"])
