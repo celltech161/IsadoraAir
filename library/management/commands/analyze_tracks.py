@@ -451,7 +451,7 @@ def analyze_one_track(row, cfg_values, wave_dir, force, existing_artist_names_ca
             return outcome
         except flac_conversion.Refused as exc:
             print(f"  Track {track_id}: not converted: {exc}")
-            if exc.code not in ("not_admitted", "publication_pending", "source_changed"):
+            if exc.code not in ("not_admitted", "publication_pending", "on_air", "source_changed"):
                 _clear_processed_analysis_request(track_id, basis, expected_path=filepath if d4p else None)
             return AnalysisOutcome(False, reason=str(exc), code=exc.code, source=audio_identity.stat_source(filepath), backend=backend)
     fp = Path(filepath)

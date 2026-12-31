@@ -18,8 +18,8 @@ from mutagen.flac import FLAC
 
 from library.management.commands import analyze_tracks
 from library.models import MediaPublicationReceipt, MediaReview, Track, TrackAnalysisJob, UploadItem
-from library.services import (analysis_jobs, audio_identity, cue_markers, flac_conversion, media_analysis, media_publication, media_review,
-                              stereo_analysis, waveform_cache)
+from library.services import (analysis_jobs, audio_identity, cue_markers, flac_conversion, library_duplicate_resolution, media_analysis,
+                              media_publication, media_review, stereo_analysis, waveform_cache)
 from library.tests import media_integrity_fixtures
 from library.tests.test_analyzer_admission import _Lock
 from library.tests.test_flac_conversion import _Conversions
@@ -28,6 +28,13 @@ from library.tests.test_library_registration import _Registration
 from library.tests.test_upload_history import _History
 from library.tests.test_waveform_integrity_package_b import _audio
 from library.tests.test_waveform_refresh import _Refresh
+
+
+def idle_engine():
+    """The playout engine runs and has nothing loaded."""
+    return patch.object(library_duplicate_resolution, "_engine_state", side_effect=lambda: (
+        {"timestamp": time.time(), "decks": {"A": None, "B": None}, "queue": [], "log_id": None}, ""))
+
 
 LOCKED = {"protection": "locked", "source": "operator"}
 
@@ -461,6 +468,7 @@ class _InPlace(_Lock, _Conversions):
     def setUp(self):
         super().setUp()
         self.updater()
+        self.enterContext(idle_engine())
 
     def analyze(self):
         said = StringIO()
@@ -604,6 +612,41 @@ class InPlaceTests(_InPlace):
                 patch.object(audio_identity, "compute_fd", wraps=audio_identity.compute_fd) as compute:
             self.analyze()
         self.assertEqual((encode.call_count, analyze.call_count, compute.call_count), (1, 1, 0))
+
+    def test_a_track_on_a_deck_waits(self):
+        track = self.wav()                                           # Ready to Air
+        path, before = Path(track.filepath), self.row(track)
+        deck = {"track_id": track.pk}
+        state = {"timestamp": time.time(), "decks": {"A": deck, "B": None}, "queue": [], "log_id": None}
+        with patch.object(library_duplicate_resolution, "_engine_state", side_effect=lambda: (state, "")):
+            self.analyze()
+            self.assertEqual((self.job(track).state, self.job(track).error_code, path.exists()), ("retry", "on_air", True))
+            self.nothing_happened(track, before)
+            state["decks"]["A"] = None
+            real = media_publication._decode
+
+            def loaded_meanwhile(*args, **kwargs):
+                state["decks"]["B"] = deck
+                return real(*args, **kwargs)
+            TrackAnalysisJob.objects.update(next_attempt_at=timezone.now())
+            with patch.object(media_publication, "_decode", side_effect=loaded_meanwhile):
+                self.analyze()
+            self.assertEqual((self.job(track).error_code, path.exists()), ("on_air", True))
+            state["decks"]["B"] = None
+            TrackAnalysisJob.objects.update(next_attempt_at=timezone.now())
+            self.analyze()
+        self.assertEqual((self.job(track).state, path.exists(), self.flac().pk), ("completed", False, track.pk))
+
+    def test_without_the_engines_state_only_new_tracks_are_converted(self):
+        track = self.wav()                                           # Ready to Air
+        unknown = patch.object(library_duplicate_resolution, "_engine_state", return_value=(None, "simulated"))
+        with unknown:
+            self.analyze()
+            self.assertEqual((self.job(track).error_code, Path(track.filepath).exists()), ("on_air", True))
+            TrackAnalysisJob.objects.all().delete()
+            Track.objects.filter(pk=track.pk).update(ready2air=False)
+            self.analyze()
+        self.assertFalse(Path(track.filepath).exists())
 
     def test_holds_and_decisions_stay(self):
         from django.contrib.auth.models import User

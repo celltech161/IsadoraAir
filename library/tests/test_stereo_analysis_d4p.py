@@ -23,7 +23,7 @@ from django.utils import timezone
 from authz.models import Capability
 from library.management.commands import analyze_tracks, sync_track_file
 from library.models import AnalysisConfig, Artist, Category, CategoryKind, Track, TrackAnalysisJob
-from library.services import audio_identity, cue_markers, stereo_analysis, waveform_cache
+from library.services import audio_identity, cue_markers, media_remediation, stereo_analysis, waveform_cache
 
 
 CFG = (4410, 0.05, 1000, -26.0, -32.0, 0.1)
@@ -471,7 +471,7 @@ class PublicationTests(TransactionTestCase):
 
         wav = make_audio(self.path.with_name("legacy.wav"), "-metadata", "title=Source tag")
         Track.objects.filter(pk=self.track.pk).update(filepath=str(wav), filename=wav.name, format="wav")
-        with override_settings(LIBRARY_ROOT=str(self.root)):
+        with override_settings(LIBRARY_ROOT=str(self.root)), patch.object(media_remediation, "loaded", return_value=""):
             self.assertTrue(self.analyze())
         self.track.refresh_from_db()
         expected = wav.with_suffix(".flac")

@@ -1,4 +1,37 @@
-# WAV and AIFF to FLAC in `fix_unknown_artists` (roadmap 2.29, R8)
+# WAV and AIFF to FLAC (roadmap 2.29, R8)
+
+The station keeps no WAV or AIFF: they cannot carry tags reliably. `library/services/flac_conversion.py` converts them in two situations, with
+the same proof and the same recovery.
+
+## In place: every analysis of a WAV or AIFF Track
+
+Browser upload, `import_songs`, registration of an unregistered file, `sync_track_file` and Reanalyze Track all end in
+`analyze_one_track`, and that converts. The Track stays the same Track, with its id, Ready to Air, holds, media review, cue points and their
+protection, details, and everything that refers to it; its file becomes the FLAC beside the original.
+
+1. The original is copied to private staging, and the copy converted in one strict decode, which also identifies its audio.
+2. The FLAC is tagged and decoded strictly. It must hold the original's audio, sample for sample, at its sample rate, channels and precision.
+   The same decode is the analysis.
+3. File, Track, cue points and waveform are published together, with the journal of every guarded publication.
+4. **Only when that is certain is the original deleted**, and only if it is still exactly the file that was converted and no Track names it.
+
+A process killed at any point leaves the original with its Track and earlier waveform, or the finished FLAC; recovery deletes an original that
+is left over. Until this release the original was deleted before the FLAC had been analyzed.
+
+**Refused, with everything left as it was**, and the reason with the analysis: 32-bit and floating-point samples (until this release silently cut to
+24 bits), more than two channels (their equality is not proven here), a FLAC or Track with the target's name, a file outside the Library. Such a Track
+stays without an analysis until an operator replaces its file. Tried again later: too little space (twice the file is needed
+for a moment), a database failure, a file or Track that changed meanwhile, an unfinished repair, and
+a Track that may be on the air: a deck opens the file again after a seek, so the original stays until no deck has it. If the engine's state cannot
+be read, only Tracks that were never analyzed or approved are converted.
+
+It takes two full decodes: one to convert, one to prove and analyze the result. Before, the conversion and the analysis took as many without
+any proof. With legacy analysis that has its own decodes, as before.
+
+Both need the analyzer's lock ([ANALYSIS_JOBS.md](ANALYSIS_JOBS.md)). `sync_track_file` takes it for the conversion; if it cannot, the Track is
+registered and the background analyzer converts it later, and the command reports that the analysis was not made.
+
+## A new Track: `fix_unknown_artists`
 
 `fix_unknown_artists --apply` gives a Track without an artist the names its title holds. A WAV or AIFF cannot carry tags reliably, so a FLAC
 Track is made in its place (`library/services/flac_conversion.py`).
@@ -24,6 +57,7 @@ elsewhere or with an unfinished repair.
 **The original stays**: its Track, no longer ready for air, and its file. Nothing removes them by itself. Listen to the new Track, then
 delete the original in the Library; nothing else refers to it unless it was scheduled. Playlists and history keep naming the original Track.
 
-The conversion of a WAV that is uploaded or reanalyzed (`analyze_tracks.transcode_lossless_to_flac`) is a different, older path and is unchanged.
+The command takes the analyzer's lock for each conversion. While an update or the analyzer has it, that Track is not converted and the command
+says so; run it again later.
 
-Tests: `library/tests/test_flac_conversion.py`.
+Tests: `library/tests/test_flac_conversion.py`, `test_media_workflow_corrections.py`.

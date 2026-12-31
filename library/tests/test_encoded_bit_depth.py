@@ -13,6 +13,7 @@ from mutagen.mp4 import MP4, MP4Info
 from library.management.commands import analyze_tracks
 from library.management.commands.import_songs import encoded_bit_depth, parse_tags
 from library.models import Artist, Category, CategoryKind, Track
+from library.services import media_remediation
 
 FORMATS = {
     # name: (ffmpeg output arguments, encoded precision)
@@ -81,7 +82,8 @@ class EncodedBitDepthTests(TestCase):
                 filepath=str(source), filename=name, format="wav", title=name, artist=artist, category=self.category,
                 bit_depth=FORMATS[name][1], sample_rate=44100, channels=2, duration_seconds=1.0, ready2air=True)
             row = (track.pk, str(source), name, 1.0, name, "Tone", "")
-            outcome = analyze_tracks.analyze_one_track(row, (8000, 0.05, 800, -30.0, -30.0, 0.1), self.root / "waveforms", True)
+            with mock.patch.object(media_remediation, "loaded", return_value=""):
+                outcome = analyze_tracks.analyze_one_track(row, (8000, 0.05, 800, -30.0, -30.0, 0.1), self.root / "waveforms", True)
             track.refresh_from_db()
             if expected is None:                     # a FLAC would keep only 24 of the 32 bits
                 self.assertEqual((bool(outcome), outcome.code), (False, "not_convertible"))

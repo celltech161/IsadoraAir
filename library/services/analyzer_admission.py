@@ -55,6 +55,11 @@ class NoLock(NotAdmitted):
 _mine = 0
 
 
+def mine() -> bool:
+    """This process has the lock."""
+    return bool(_mine)
+
+
 def require() -> None:
     """For code that only the holder of the lock may run."""
     if not _mine:

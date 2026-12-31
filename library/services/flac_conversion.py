@@ -26,8 +26,8 @@ from django.utils import timezone
 from mutagen.flac import FLAC
 
 from library.models import Artist, MediaReview, Track
-from library.services import (analysis_jobs, analyzer_admission, audio_identity, cue_markers, flac_split, media_publication, media_remediation,
-                              media_review, source_paths)
+from library.services import (analysis_jobs, analyzer_admission, audio_identity, cue_markers, flac_split,
+                              library_duplicate_resolution, media_publication, media_remediation, media_review, source_paths)
 
 TIMEOUT_SECONDS = 1800
 #: ffmpeg's name of the source's samples -> what the FLAC encoder needs to keep them. FLAC holds nothing else exactly here.
@@ -131,6 +131,11 @@ class _Converted:
         self.source = audio_identity.stat_source(track.filepath)
         self.identity = self.stream = self.new = None
 
+    @staticmethod
+    def busy(track) -> str:
+        """Why the Track's file may be in use on the air, where that matters."""
+        return ""
+
     def edit(self, staged) -> None:
         """``staged`` is a copy of the original under the FLAC's name."""
         original = staged.with_name("original" + Path(self.track.filepath).suffix.lower())
@@ -155,6 +160,8 @@ class _Converted:
             refuse("the original file changed meanwhile")
         if why := self.why_not(now):
             refuse(why, "publication_pending")
+        if why := self.busy(now):
+            refuse(why, "on_air")
         if not audio_identity.same_audio(self.identity, prepared.identity):
             refuse("the FLAC does not hold exactly the original's audio", "operational")
 
@@ -188,6 +195,16 @@ class _InPlace(_Converted):
     @staticmethod
     def why_not(track) -> str:
         return "a repair, replacement or split of this Track is not finished" if media_remediation._open(track.pk) else ""
+
+    @staticmethod
+    def busy(track) -> str:
+        """The original is deleted, and a deck that has it opens it again after a seek. If the engine's state is unknown, a
+        Track that was never analyzed or approved cannot be on the air."""
+        why = media_remediation.loaded(track)
+        if why and track.next_start_seconds is None and not track.ready2air \
+                and library_duplicate_resolution._engine_state()[0] is None:
+            return ""
+        return why
 
     def authorize(self, prepared) -> None:
         super().authorize(prepared)
@@ -276,15 +293,21 @@ def convert_in_place(row, analyze, *, revision, backend, parameters):
     target = Path(track.filepath).with_suffix(".flac")
     if os.path.lexists(track.filepath) and (os.path.lexists(target) or Track.objects.filter(filepath=str(target)).exists()):
         raise Refused("a FLAC file with the same name already exists beside it", "conversion_blocked")
-    if why := _InPlace.why_not(track):
-        raise Refused(why, "publication_pending")
+    analyzer = analyzer_admission.mine()
     try:
-        with analyzer_admission.ensured():
-            owner = _InPlace(track, analyze, backend, parameters)
-            owner.publish("FLAC conversion")
-    except analyzer_admission.NotAdmitted as exc:
-        # Not the analyzer itself (``sync_track_file``). It does this later.
-        Track.objects.filter(pk=track.pk).update(analysis_requested_at=timezone.now())
-        analysis_jobs.wake()
-        raise Refused(f"{exc} The analyzer converts it later.", "not_admitted") from exc
+        if why := _InPlace.why_not(track):
+            raise Refused(why, "publication_pending")
+        if why := _InPlace.busy(track):
+            raise Refused(why, "on_air")
+        try:
+            with analyzer_admission.ensured():
+                owner = _InPlace(track, analyze, backend, parameters)
+                owner.publish("FLAC conversion")
+        except analyzer_admission.NotAdmitted as exc:
+            raise Refused(f"{exc} The analyzer converts it later.", "not_admitted") from exc
+    except Refused as exc:
+        if not analyzer and analysis_jobs.CLASSES.get(exc.code) == "waiting":        # ``sync_track_file``: the analyzer does it later
+            Track.objects.filter(pk=track.pk).update(analysis_requested_at=timezone.now())
+            analysis_jobs.wake()
+        raise
     return owner.outcome

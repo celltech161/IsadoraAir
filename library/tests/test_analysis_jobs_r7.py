@@ -22,7 +22,7 @@ from django.utils import timezone
 from library.management.commands import analyze_tracks
 from library.models import AnalysisConfig, Category, Track, TrackAnalysisJob
 from library.services import analysis_jobs, analysis_worker, analyzer_admission, audio_identity, cue_markers, media_publication, \
-    range_analysis, stereo_analysis, waveform_cache
+    media_remediation, range_analysis, stereo_analysis, waveform_cache
 from library.tests.test_waveform_integrity_package_b import _audio, _Base
 from monitoring.models import SystemEvent
 
@@ -139,6 +139,7 @@ class LifecycleTests(_Jobs):
 
     def test_a_wav_is_converted_and_the_job_is_bound_to_the_flac(self):
         self.enterContext(override_settings(LIBRARY_ROOT=str(self.media)))
+        self.enterContext(patch.object(media_remediation, "loaded", return_value=""))
         track = self.track(name="tone.wav", analyzed=False)
         self.run_worker()
         track.refresh_from_db()
@@ -147,6 +148,7 @@ class LifecycleTests(_Jobs):
 
     def test_a_killed_conversion_does_not_block_the_next_attempt(self):
         self.enterContext(override_settings(LIBRARY_ROOT=str(self.media)))
+        self.enterContext(patch.object(media_remediation, "loaded", return_value=""))
         track = self.track(name="tone.wav", analyzed=False)
         (self.media / f".analysis-{track.pk}.partial.flac").write_bytes(b"half a file")
         self.run_worker()
