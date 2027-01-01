@@ -1886,7 +1886,7 @@ function showLeft(rows, total = rows.length) {
       refreshRun();
     };
     item.append(el('p', row.rel, 'rc-code'), el('p', leftText(row), row.waiting ? 'rc-muted' : 'rc-warn'));
-    if (row.file && !row.exact) item.append(el('p', 'The file there now is not the one that was to be deleted, so it is never removed automatically.', 'rc-warn'));
+    if (row.file && !row.exact) item.append(el('p', 'It is not certain that what is there now, if anything, is the file that was to be deleted, so it is not removed automatically.', 'rc-warn'));
     if (row.retry) {
       const again = actionButton('Try again', () => send('retry', again));
       again.setAttribute('aria-label', `Try again to delete ${row.rel}`);

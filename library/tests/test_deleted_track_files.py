@@ -15,14 +15,20 @@ from django.db import DatabaseError, ProgrammingError, connections, transaction
 from django.test import Client, TransactionTestCase
 from django.utils import timezone
 
-from library.models import DeletedTrackFile, FXCart, Track
-from library.services import guarded_deletion, library_reconciliation, source_paths, track_deletion
+from library.models import DeletedTrackFile, FXCart, Track, TrackIntegrityCheck
+from library.services import audio_identity, guarded_deletion, library_reconciliation, source_paths, track_deletion
 from library.tests.test_guarded_deletion import _Deletions
 from library.tests.test_library_registration import APPLY as REGISTER, _Registration
 from library.tests.test_upload_history import RestoresOverContentTypes
 from monitoring.models import SystemEvent
 
 S = DeletedTrackFile.State
+
+
+def on_record(track):
+    """A check has recorded which file the Track had, and with it the device it was on."""
+    TrackIntegrityCheck.objects.create(track=track, state="done", requested_at=timezone.now(), finished_at=timezone.now(),
+                                       source=audio_identity.stat_source(track.filepath))
 
 
 class _Notes(_Deletions):

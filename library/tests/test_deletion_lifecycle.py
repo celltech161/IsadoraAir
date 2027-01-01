@@ -16,10 +16,10 @@ from django.utils import timezone
 
 from library.management.commands import sync_track_file as command
 from library.models import DeletedTrackFile, Track, TrackIntegrityCheck
-from library.services import media_import, track_deletion, waveform_cache
+from library.services import audio_identity, media_import, media_review, track_deletion, waveform_cache
 from library.tests.test_analysis_jobs_r7 import _Jobs
 from library.tests.test_analyzer_admission import _Lock
-from library.tests.test_deleted_track_files import _Notes
+from library.tests.test_deleted_track_files import _Notes, on_record
 from library.tests.test_upload_history import RestoresOverContentTypes
 from library.tests.test_waveform_integrity_package_b import _audio
 
@@ -295,6 +295,115 @@ class CleanupLifecycleTests(RestoresOverContentTypes, _Notes, TransactionTestCas
         self.assertTrue(Path(track.filepath).exists(), "nobody saw which file it was")
         self.assertEqual(self.note().state, S.ATTENTION)
 
+    def other_number(self, **note):
+        """The disk is back under another device number: what was noted of the file names the earlier one."""
+        row = DeletedTrackFile.objects.get(**note)
+        DeletedTrackFile.objects.filter(pk=row.pk).update(witness=[row.witness[0] + 1, *row.witness[1:]])
+
+    def imported(self):
+        said = StringIO()
+        call_command("import_songs", str(self.library), stdout=said, stderr=said)
+        return said.getvalue()
+
+    def real_track(self, name):
+        """One that an import could register."""
+        track = self.track(name)
+        _audio(Path(track.filepath))
+        os.utime(track.filepath, (1_700_000_000,) * 2)
+        return track
+
+    def test_a_disk_that_is_away_with_something_else_in_its_folder(self):
+        """Files in the mount point itself. The Track was deleted while the disk was away, so nobody saw its file."""
+        track = self.real_track("nonempty")
+        pk = track.pk
+        self.unmount()
+        (self.library / "written while it was away").write_bytes(b"x")
+        cleanup = track_deletion.delete_track(track, remove_source=True)
+        self.assertEqual((cleanup.outcome, cleanup.status), ("pending", "retained_storage"))
+        for _ in range(3):
+            self.later()
+            track_deletion.tidy()
+        self.assertEqual([row["track_id"] for row in self.left()["left"]], [pk])
+        (self.library / "written while it was away").unlink()
+        self.mount()
+        self.assertIn("to be deleted", self.imported())
+        self.assertFalse(Track.objects.filter(filepath=track.filepath).exists())
+        self.assertTrue(track_deletion.decide(self.note().pk, keep=True, by="guard-op"))
+        self.imported()
+        self.assertTrue(Track.objects.filter(filepath=track.filepath).exists(), "kept, so it may be imported")
+
+    def test_a_disk_within_the_library_that_is_away(self):
+        """Only one folder of the Library is on it; everything else is there."""
+        (self.library / "other.flac").write_bytes(b"x")
+        for known in (True, False):
+            with self.subTest(known=known):
+                mount = self.library / f"DISK-{known}"
+                mount.mkdir()
+                track = self.track(f"nested {known}")
+                path = mount / "song.flac"
+                Path(track.filepath).rename(path)
+                Track.objects.filter(pk=track.pk).update(filepath=str(path))
+                track.refresh_from_db()
+                pk = track.pk
+                if known:
+                    with self.recent():
+                        self.delete(track)
+                    self.other_number(deleted_track_id=pk)             # the folder left behind is on the Library's own disk
+                    mount.rename(self.root / f"away-{known}")
+                else:
+                    mount.rename(self.root / f"away-{known}")
+                    track_deletion.delete_track(track, remove_source=True)
+                for folder in (False, True):
+                    if folder:
+                        mount.mkdir()
+                    self.later()
+                    track_deletion.tidy()
+                    self.assertNotEqual(DeletedTrackFile.objects.get(deleted_track_id=pk).state, S.DONE)
+
+    def test_a_disk_that_comes_back_under_another_number(self):
+        track = self.real_track("renumbered")
+        with self.recent():
+            self.delete(track)
+        self.other_number()
+        for _ in range(8):
+            self.assertIn("to be deleted", self.imported())
+            self.later()
+            track_deletion.tidy()
+        self.assertFalse(Track.objects.filter(filepath=track.filepath).exists())
+        self.assertTrue(Path(track.filepath).exists(), "never removed on a guess")
+        self.assertEqual((self.note().state, self.note().outcome), (S.ATTENTION, "retained_unverified"))
+        [row] = self.left()["left"]
+        self.assertTrue(track_deletion.decide(row["id"], keep=True, by="guard-op"))
+        self.imported()
+        self.assertTrue(Track.objects.filter(filepath=track.filepath).exists())
+
+    def test_a_new_delivery_in_its_place_is_registered(self):
+        for other in (False, True):
+            with self.subTest(other_number=other):
+                track = self.real_track(f"delivered {other}")
+                with self.recent():
+                    self.delete(track)
+                if other:
+                    self.other_number(deleted_track_id=track.pk)
+                _audio(Path(track.filepath), freq=700, seconds=3.6)
+                self.imported()
+                self.assertTrue(Track.objects.filter(filepath=track.filepath).exists())
+                self.later()
+                self.assertTrue(Path(track.filepath).exists())
+
+    def test_a_missing_file_is_settled_where_its_storage_is_on_record(self):
+        """An analysis recorded the device of the Track's file; that device is there, and the file is not."""
+        for off, outcome, state in ((0, "missing", S.DONE), (1, "pending", S.PENDING)):
+            with self.subTest(off=off):
+                track = self.track(f"missing {off}")
+                pk, source = track.pk, audio_identity.stat_source(track.filepath)
+                on_record(track)
+                TrackIntegrityCheck.objects.update(source={**source, "dev": source["dev"] + off})
+                Path(track.filepath).unlink()
+                (self.library / "another").write_bytes(b"x")
+                self.assertEqual(self.delete(track).outcome, outcome)
+                self.assertEqual(DeletedTrackFile.objects.get(deleted_track_id=pk).state, state)
+
     def test_a_file_that_is_really_gone_is_settled(self):
         track, folder = self.track("gone"), self.library / "GUARD"
         folder.mkdir()
@@ -307,6 +416,13 @@ class CleanupLifecycleTests(RestoresOverContentTypes, _Notes, TransactionTestCas
         shutil.rmtree(folder)
         self.later()
         self.assertEqual((self.note().state, self.note().outcome), (S.DONE, "missing"))
+
+    def test_a_recall_says_that_the_storage_is_not_certain(self):
+        track = self.track("recalled away")
+        Path(track.filepath).unlink()
+        with self.assertRaisesRegex(CommandError, "not certain that its storage is"):
+            call_command("remove_track_file", track.filepath, stdout=StringIO())
+        self.assertEqual(self.note().state, S.PENDING)
 
     # the smaller findings
     def test_more_than_five_hundred_can_all_be_dealt_with(self):

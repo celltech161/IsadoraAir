@@ -75,6 +75,12 @@ class Command(BaseCommand):
                 f"Track {track_id} was deleted, but source file {filepath} could not be removed: "
                 f"{cleanup.error}"
             )
+        from library.services.track_deletion import AWAY
+        if cleanup.status == AWAY:
+            raise CommandError(
+                f"Track {track_id} was deleted. Source file {filepath} is not there, and it is not certain that its storage is: a disk "
+                f"may not be mounted. Library Reconciliation lists it"
+            )
         if cleanup.status.startswith("retained"):
             raise CommandError(
                 f"Track {track_id} was deleted, but source file {filepath} was kept ({cleanup.status}); "

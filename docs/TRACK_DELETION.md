@@ -44,10 +44,14 @@ The one-minute rule protects shows that an outside program has just put in place
 `remove_track_file` and to dedications: there a program removes a file of its own, by name.
 
 **Gone or out of reach?** With a disk that is not mounted, every file looks gone. So a file counts as gone only if the nearest folder that is there
-is on the device that held the file, and the Library folder is not empty. Anything else waits. If the storage was away already when the Track was deleted,
-nobody saw which file it was. Then nothing is removed automatically; whatever is there when the storage is back needs a decision, and `import_songs`
-leaves it alone until then. A disk can also come back under another device number. Then the file is not recognized as the same one, and a
-file that is really gone stays listed. Both need a decision, and nothing is removed.
+is on the device that held the file, and the Library folder is not empty. Anything else waits.
+
+* **The file was not there when its Track was deleted.** It counts as gone if every record of it (its waveform, its analysis, its checks) names the device that is
+  there now. A Track with an older waveform that was never checked has no such record. Then nobody knows, and the deletion stays listed until an operator chooses
+  **Keep the file**, which also dismisses it. Nothing is removed automatically, and `import_songs` leaves alone whatever appears there.
+* **The disk comes back under another device number,** or the Library was copied to another disk. A file of the same size may be the one that was to be deleted.
+  It is not removed, `import_songs` leaves it alone, and it needs a decision. A file of another size is another file: a new delivery, and it is registered.
+  So a new file of exactly the same size needs a decision there, too.
 
 ## How it is remembered
 

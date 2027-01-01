@@ -29,6 +29,7 @@ from library.models import (
 from library.services import source_paths, track_deletion, waveform_cache
 from library.services.track_deletion import delete_track, delete_tracks
 from library.tests.engine_fixtures import fresh_engine
+from library.tests.test_deleted_track_files import on_record
 from library.tests.test_upload_history import RestoresOverContentTypes
 
 
@@ -1041,6 +1042,7 @@ class RecallRaceTests(_DeletionFixture, TransactionTestCase):
     def test_recall_of_a_registered_track_whose_file_is_already_gone_reports_it(self):
         track = self.track("gone.flac", cache=False)
         source = Path(track.filepath)
+        on_record(track)
         source.with_name("another.flac").write_bytes(b"x")          # an empty Library folder may be a disk that is not mounted (r0197)
         source.unlink()
         self.assertEqual(self.recall(source).strip(),

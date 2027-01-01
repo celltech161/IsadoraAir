@@ -9,6 +9,7 @@ from django.utils import timezone
 from library.models import DeletedTrackFile, Playlist, PlaylistItem, Track
 from library.services import library_reconciliation as reconciliation, track_deletion
 from library.tests.engine_fixtures import fresh_engine
+from library.tests.test_deleted_track_files import on_record
 from library.tests.test_media_review_browser import OVERFLOW
 from library.tests.test_media_workflow_browser import FILES, _Workflow
 
@@ -67,6 +68,7 @@ class DeletionBrowserTests(_Workflow):
 
     def test_several_from_the_library(self):
         clean, stuck, gone, held = (self.song(name) for name in ("clean", "stuck", "gone", "held"))
+        on_record(gone)
         Path(gone.filepath).unlink()
         PlaylistItem.objects.create(playlist=Playlist.objects.create(name="P"), position=0, track=held)
         page = self.open("/library/")

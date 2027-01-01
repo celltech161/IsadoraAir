@@ -13,6 +13,7 @@ from django.urls import reverse
 
 from library.models import Track, VoiceTrack
 from library.services import track_deletion
+from library.tests.test_deleted_track_files import on_record
 from library.tests.test_guarded_deletion import _Deletions
 from library.tests.test_upload_history import RestoresOverContentTypes
 
@@ -54,7 +55,7 @@ class SayingSoTests(RestoresOverContentTypes, _Deletions, TransactionTestCase):
     def test_track_detail_answers_with_one_of_the_outcomes_and_why(self):
         cases = {
             "deleted": (lambda t: nullcontext(), "Track and audio file deleted."),
-            "missing": (lambda t: Path(t.filepath).unlink() or nullcontext(), "no audio file any more"),
+            "missing": (lambda t: on_record(t) or Path(t.filepath).unlink() or nullcontext(), "no audio file any more"),
             "pending": (lambda t: self.recent(), "changed within the last minute"),
             "retained": (self.replaced, "another file has taken its place"),
         }
@@ -78,6 +79,7 @@ class SayingSoTests(RestoresOverContentTypes, _Deletions, TransactionTestCase):
     def test_the_library_says_for_every_track_why_its_file_is_still_there(self):
         kept, gone, clean = self.track("kept"), self.track("gone"), self.track("clean")
         shown = self.preview(kept, gone, clean)
+        on_record(gone)
         Path(gone.filepath).unlink()
         shown = self.preview(kept, gone, clean)
         with self.replaced(kept):

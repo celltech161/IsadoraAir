@@ -250,7 +250,7 @@ REASONS = {
     "retained_shared": "it has more than one name on the disk",
     "retained_in_use": "a sound effects cart plays it",
     "retained_managed": "another part of the system has it",
-    AWAY: "its storage is not available, so it cannot be checked",
+    AWAY: "it is not there, and it is not certain that its storage is",
     "kept": "an operator decided to keep it",
     "retained_invalid_path": "its stored path is not a plain path on this system",
     "managed": "another part of the system owns it and removes it itself",
@@ -294,8 +294,8 @@ class SourceCleanup:
         gone, name = ("Track deleted, but its audio file", "Track deleted. Its audio file") if self.track else ("The file",) * 2
         listed = " Library Reconciliation lists it." if self.record_id is not None else ""
         if self.status == AWAY:
-            return (f"{'Track deleted. ' if self.track else ''}The storage of {'its audio' if self.track else 'the'} file is not available. "
-                    f"The file is dealt with when the storage is back.{listed}")
+            return (f"{'Track deleted. Its audio' if self.track else 'The'} file is not there, and it is not certain that its storage is: a disk may "
+                    f"not be mounted. Nothing more is done until the file is there again or an operator decides.{listed}")
         if outcome == PENDING:
             why = REASONS.get(self.status, "")
             return (f"{name} is still there{': ' + why if why else ''}. It is removed automatically when the background analyzer runs next after "
@@ -306,10 +306,13 @@ class SourceCleanup:
         return f"{gone} was kept: {REASONS.get(self.status, self.status)}.{listed}"
 
 
-def _confirmed_absent(path: Path, witness=None) -> bool:
+def _confirmed_absent(path: Path, witness) -> bool:
     """Whether the file is gone, and not only out of reach. With its storage not mounted every file looks gone. The nearest folder
-    that is there must be on the device the file was on (``witness``), and a Library folder without anything in it proves nothing."""
+    that is there must be on the device the file was on (the first field of ``witness``; without one nothing is certain), and a
+    Library folder without anything in it proves nothing."""
     from library.services.library_reconciliation import library_root
+    if not isinstance(witness, (tuple, list)):
+        return False
     try:
         folder = path.parent
         while True:
@@ -318,15 +321,36 @@ def _confirmed_absent(path: Path, witness=None) -> bool:
                 break
             except (FileNotFoundError, NotADirectoryError):
                 folder = folder.parent
-        if isinstance(witness, (tuple, list)) and info.st_dev != witness[0]:
+        if info.st_dev != witness[0]:
             return False
         root = Path(os.path.realpath(library_root()))
-        if not path.is_relative_to(root) and isinstance(witness, (tuple, list)):
+        if not path.is_relative_to(root):
             return True
-        with os.scandir(root if path.is_relative_to(root) else path.parent) as entries:
+        with os.scandir(root) as entries:
             return next(entries, None) is not None
     except OSError:
         return False
+
+
+def _already_missing(track_id, path, witness, using) -> bool:
+    """Before its Track is deleted: the file is not there, and the device that every record of it names is. Without such a record
+    (an older waveform, never checked) nobody can tell a file that is gone from a disk that is away."""
+    if witness is not None:
+        return False
+    from library.models import TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck
+    records = [model._base_manager.using(using).filter(track_id=track_id).values_list("source", flat=True).first()
+               for model in (TrackAnalysisJob, TrackIntegrityCheck, TrackPlaybackCheck)]
+    records.append((waveform_cache.read(str(_canonical_waveform(track_id)))[0] or {}).get("source"))
+    devices = {record.get("dev") for record in records if isinstance(record, dict) and record.get("path") == str(path)}
+    return len(devices) == 1 and _confirmed_absent(path, tuple(devices))
+
+
+def _may_be(witness, current) -> bool:
+    """Whether the file that is there can be the one that was to be deleted: the very same, or one that cannot be told from it. A
+    disk can come back under another device number, or as a copy; then only another size shows that it is another file."""
+    if not witness or current is _WITNESS_UNAVAILABLE:
+        return True
+    return current is not None and (tuple(witness) == current or witness[0] != current[0] and witness[2] == current[2])
 
 
 def _remove(path: Path, witness, *, using: str, grace: bool, lock_timeout_ms: int | None, keep_shared: bool, owner: str = "") -> tuple:
@@ -354,6 +378,8 @@ def _remove(path: Path, witness, *, using: str, grace: bool, lock_timeout_ms: in
             return "retained_live_owner", "path_owned_by_track"
         if witness is _WITNESS_UNAVAILABLE:
             return "retained_unverified", "identity_unavailable"
+        if witness is not None and current_witness != witness and _may_be(witness, current_witness):
+            return "retained_unverified", "device_changed"
         if witness is None or current_witness != witness:
             return "retained_replaced", "changed_since_delete"
         if grace and _now_ns() - current_witness[4] < SOURCE_FRESHNESS_GRACE_SECONDS * 1_000_000_000:
@@ -412,11 +438,12 @@ def _note(rows, using) -> list:
     return [row.pk for row in made]
 
 
-def _described(path, witness, track_id, *, title="", artist="", grace=True, waveform=False, by="", origin="track") -> dict:
+def _described(path, witness, track_id, *, title="", artist="", grace=True, waveform=False, by="", origin="track",
+               missing=False) -> dict:
     owner = _owner(canonical) if origin == "track" and (canonical := _validated_source_identity(Path(path))) else ""
     return {"origin": origin, "deleted_track_id": track_id, "title": (title or "")[:500], "artist": (artist or "")[:500],
             "filepath": str(path), "witness": list(witness) if isinstance(witness, tuple) else None, "grace": grace,
-            "owner": owner[:64], "waveform": waveform, "requested_by_name": (by or "")[:150]}
+            "owner": owner[:64], "waveform": waveform, "requested_by_name": (by or "")[:150], "outcome": "missing" if missing else ""}
 
 
 def _settle(record_id, status, error, using, *, attempts=1, waveform_left=False) -> bool:
@@ -570,7 +597,8 @@ def delete_track(track, *, remove_source: bool, on_source_error=None, source_gra
         if source is not None and not externally_owned:
             witness = _source_witness(source)
             facts = _described(source, witness, track_id, title=track.title, artist=track.artist.name if track.artist_id else "",
-                               grace=source_grace, by=requested_by, waveform=_own_waveform(track_id, track.waveform_path))
+                               grace=source_grace, by=requested_by, waveform=_own_waveform(track_id, track.waveform_path),
+                               missing=_already_missing(track_id, source, witness, using))
         track.delete(using=using)
         if facts is not None:
             [result.record_id] = _note([facts], using)
@@ -617,9 +645,10 @@ def delete_tracks(queryset, *, remove_sources: bool, on_source_error=None, sourc
     with transaction.atomic(using=using):
         wanted = [(row, result, _source_witness(result.path)) for row, result in zip(rows, results)
                   if result.path is not None and row[0] not in owned]
+        missing = {row[0] for row, result, witness in wanted if _already_missing(row[0], result.path, witness, using)}
         queryset.delete()
         noted = _note([_described(result.path, witness, row[0], title=row[2], artist=row[3], grace=source_grace, by=requested_by,
-                                  waveform=_own_waveform(row[0], row[4])) for row, result, witness in wanted], using)
+                                  waveform=_own_waveform(row[0], row[4]), missing=row[0] in missing) for row, result, witness in wanted], using)
         for (row, result, witness), record_id in zip(wanted, noted):
             result.record_id = record_id
             _schedule_source_cleanup(result.path, result, using, track_id=row[0], on_error=on_source_error,
@@ -733,8 +762,8 @@ def open_notes(*, using: str = DEFAULT_DB_ALIAS, limit: int | None = None, **onl
 
 
 def left_behind(path, *, using: str = DEFAULT_DB_ALIAS):
-    """The open note about exactly this file, if it is what is left of a deleted Track. If its storage was away when the Track was
-    deleted, nobody knows which file it was, and whatever is there now waits for an operator."""
+    """The open note about this file, if it is, or can be (``_may_be``), what is left of a deleted Track. If its storage was away when
+    the Track was deleted, nobody knows which file it was, and whatever is there now waits for an operator."""
     from library.models import DeletedTrackFile
     current = _source_witness(Path(path))
     try:
@@ -743,7 +772,7 @@ def left_behind(path, *, using: str = DEFAULT_DB_ALIAS):
                         .exclude(outcome__in=FINISHED).order_by("-created_at"))
     except ProgrammingError:                             # an update is between its code and its migration
         return None
-    return next((row for row in rows if row.witness is None or _same_file(row.witness, current)), None)
+    return next((row for row in rows if _may_be(row.witness, current)), None)
 
 
 def decide(pk, *, keep: bool, by: str, using: str = DEFAULT_DB_ALIAS) -> bool:
