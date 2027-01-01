@@ -20,7 +20,11 @@ RANGES = {"30": 30, "90": 90, "365": 365}
 STATES = {
     "awaiting_debut": "Awaiting its debut", "behind": "Behind its target", "on_schedule": "On schedule", "achieved": "Target reached",
     "expired": "Window over", "ineligible": "Cannot be promoted",
+    "achieved_weighted": "Target reached, weighted preference continues",
+    "elapsed_weighted": "Target period over, weighted preference continues",
 }
+#: In Hybrid a promotion goes on after its target, so these two say which part of it a Track is in.
+HYBRID_NAMES = {"behind": "Targeted exposure: behind its target", "on_schedule": "Targeted exposure: on schedule"}
 SORTS = {"artist", "title", "category", "added", "approved", "first_play", "spins", "upcoming", "remaining", "weight", "state"}
 
 
@@ -71,11 +75,13 @@ def _rows(filters, now) -> tuple:
         row["debut_due"] = row["started_at"] + timedelta(days=config.debut_days)
         row["target_due"] = row["started_at"] + timedelta(days=min(config.target_days, config.window_days))
         row["upcoming"], row["in_time"] = len(exposure.upcoming), sum(when <= row["target_due"] for when in exposure.upcoming)
-        row["remaining"] = 0.0 if row["ended_at"] else max(0.0, (row["target_due"] - now).total_seconds() / 86400)
+        # With Hybrid the promotion ends with the window, otherwise its targets do.
+        until = row["started_at"] + timedelta(days=config.window_days) if config.promotion == rotation_policy.HYBRID else row["target_due"]
+        row["remaining"] = 0.0 if row["ended_at"] else max(0.0, (until - now).total_seconds() / 86400)
         row["limits"] = _limits(row, rule, row["track_id"] in held)
         new = rotation_policy.Entitlement(exposure.started_at, exposure.ended_at, exposure.spins, exposure.upcoming)
         row["urgency"] = round(new.urgency(rule, now), 2) if rule else 0
-        row["state"] = _state(row, rule, new, now)
+        row["state"] = (_hybrid_state if config.promotion == rotation_policy.HYBRID else _state)(row, rule, new, now)
     return rows, total, config, state
 
 
@@ -106,6 +112,19 @@ def _state(row, rule, new, now) -> str:
     if not row["spins"]:
         return "awaiting_debut"
     return "behind" if new.urgency(rule, now) > 0 else "on_schedule"
+
+
+def _hybrid_state(row, rule, new, now) -> str:
+    """Where a Track is in Hybrid: first its targets, then the weighted preference until the window ends."""
+    if not row["remaining"]:
+        return "expired"
+    if row["barred"]:
+        return "ineligible"
+    if row["spins"] >= row["target"]:
+        return "achieved_weighted"
+    if now >= row["target_due"]:
+        return "elapsed_weighted"
+    return _state(row, rule, new, now)
 
 
 def _sorted(rows, sort):
@@ -139,6 +158,7 @@ def _say_where(row, state, names) -> None:
     pk, barred = row["track_id"], row["barred"]
     row["preferred_in"] = [names[category] for category in row["categories"]
                            if not barred and pk in state.boosted(_Slot(category))]
+    row["targeted_in"] = [names[category] for category in row["categories"] if not barred and pk in state.due(_Slot(category))]
     if barred or state.mode == rotation_policy.DISABLED or not row["remaining"]:
         return
     for category in row["categories"]:
@@ -166,6 +186,16 @@ def _factors(row, config) -> dict:
             "product": round(base * rest * novelty * new, 2)}
 
 
+def states(mode) -> list:
+    """``[(state, name)]`` that the report can show in this mode."""
+    return [(state, _name(state, mode)) for state in STATES
+            if state not in (("achieved",) if mode == rotation_policy.HYBRID else ("achieved_weighted", "elapsed_weighted"))]
+
+
+def _name(state, mode) -> str:
+    return (HYBRID_NAMES if mode == rotation_policy.HYBRID else {}).get(state) or STATES[state]
+
+
 def page(filters, number, now=None) -> dict:
     now = now or timezone.now()
     rows, counts, total, config = _find(filters, now)
@@ -179,9 +209,9 @@ def page(filters, number, now=None) -> dict:
             "first_play": row["first_play"].isoformat() if row["first_play"] else None, "spins": row["spins"],
             "plays": row["plays"], "upcoming": row["upcoming"], "in_time": row["in_time"], "target": row["target"],
             "debut_due": row["debut_due"].isoformat(), "target_due": row["target_due"].isoformat(), "remaining": round(row["remaining"], 1),
-            "weight": row["weight"], "state": row["state"], "state_name": STATES[row["state"]], "limits": row["limits"],
-            "preferred_in": row["preferred_in"],
-            "urgency": row["urgency"] if mode == rotation_policy.TARGETED and row["preferred_in"] else None, "factors": _factors(row, config)})
+            "weight": row["weight"], "state": row["state"], "state_name": _name(row["state"], mode), "limits": row["limits"],
+            "preferred_in": row["preferred_in"], "targeted_in": row["targeted_in"],
+            "urgency": row["urgency"] if mode in rotation_policy.TARGETING and row["targeted_in"] else None, "factors": _factors(row, config)})
     return {"items": items, "total": len(rows), "page": number, "pages": pages, "counts": counts,
             "left_out": max(0, total - LIMIT), "mode": mode, "mode_name": config.get_promotion_display(),
             "settings": {"window_days": config.window_days, "debut_days": config.debut_days, "target_spins": config.target_spins,
@@ -196,7 +226,7 @@ HEADER = ("Artist", "Title", "Category", "Date added", "New since", "New by", "F
 def export(filters, now=None):
     """The lines of the CSV: every Track of the filter."""
     now = now or timezone.now()
-    rows, _counts, _total, _config = _find(filters, now)
+    rows, _counts, _total, config = _find(filters, now)
     origins = dict(NewMusicTrack.Origin.choices)
 
     def when(value):
@@ -207,6 +237,7 @@ def export(filters, now=None):
         csv.writer(line).writerow(HEADER if row is None else [spreadsheet_safe(value) for value in (
             row["artist_now"], row["title_now"], row["category"] or "", when(row["added"]), when(row["started_at"]),
             origins[row["origin"]], when(row["debut_due"]), when(row["first_play"]), row["spins"], row["plays"], row["upcoming"],
-            row["in_time"], row["target"], when(row["target_due"]), round(row["remaining"], 1), row["weight"], STATES[row["state"]],
+            row["in_time"], row["target"], when(row["target_due"]), round(row["remaining"], 1), row["weight"],
+            _name(row["state"], config.promotion),
             "; ".join(row["preferred_in"]), "; ".join(row["limits"]))])
         yield line.getvalue()

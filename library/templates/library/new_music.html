@@ -65,7 +65,9 @@
     cell(t.weight, 'Weight', 'num');
     const state = cell(null, 'State'), more = document.createElement('details');
     state.append(el('strong', t.state_name));
-    if (t.preferred_in.length) state.append(el('div', `Preferred now in ${t.preferred_in.join(', ')}`, 'rp-note'));
+    if (t.targeted_in.length) state.append(el('div', `Targeted now in ${t.targeted_in.join(', ')}`, 'rp-note'));
+    const weighted = t.preferred_in.filter(name => !t.targeted_in.includes(name));
+    if (weighted.length) state.append(el('div', `Preferred now in ${weighted.join(', ')}`, 'rp-note'));
     t.limits.forEach(text => state.append(el('div', text, 'rp-warn')));
     more.append(el('summary', 'Chance of being drawn'), el('div',
       `Weight ${t.factors.weight} × time since played ${t.factors.since_played} × never played or dormant ${t.factors.novelty} × ` +

@@ -142,4 +142,5 @@ def _new_music(category_id, per_day, promotion, now) -> dict | None:
     if need > room and mine:
         short = (f"New music cannot all reach its target: it needs about {need:.1f} plays a day, and its share of this category is "
                  f"about {room:.1f}.")
-    return {"excluded": False, "tracks": len(mine), "waiting": waiting, "need": round(need, 1), "room": round(room, 1), "short": short}
+    after = sum(track.spins >= rule.target_spins or track.day(now) >= rule.target_days for track in mine)
+    return {"excluded": False, "after": after if promotion.mode == rotation_policy.HYBRID else None, "tracks": len(mine), "waiting": waiting, "need": round(need, 1), "room": round(room, 1), "short": short}

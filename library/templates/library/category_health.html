@@ -26,7 +26,7 @@
       <td class="num" data-label="One pass takes" title="Theoretical: every eligible Track once, at the plays a day it had">{% if row.turnover_days is not None %}{{ row.turnover_days }} days{% else %}–{% endif %}</td>
       <td class="num" data-label="Artists resting" title="Share of the artists that separation ({{ row.artist_hours }} h) rules out at a time, estimated">{% if row.pressure is not None %}{{ row.pressure }}%{% else %}–{% endif %}</td>
       {% if row.new %}<td data-label="New music">{% if row.new.excluded %}Takes no part in promotion{% else %}{{ row.new.tracks }} new, {{ row.new.waiting }} not aired yet;
-        needs {{ row.new.need }} plays a day, may have {{ row.new.room }}{% endif %}</td>{% endif %}
+        needs {{ row.new.need }} plays a day, may have {{ row.new.room }}{% if row.new.after is not None %}; {{ row.new.after }} past the target, weighted preference continues{% endif %}{% endif %}</td>{% endif %}
     </tr></tbody>
   </table></div>
   {% if row.off or row.held or row.blocked %}<p class="rp-note">Left out: {{ row.off }} not Ready to Air, {{ row.held }} on hold, {{ row.blocked }} blocked at every hour.</p>{% endif %}

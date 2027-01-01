@@ -26,7 +26,11 @@ DEFAULT_RECENCY = {"never_played_factor": 3.0, "dormant_factor": 2.0}
 LEGACY_MULTIPLIERS = tuple((level + 1) / 3 for level in LEVELS)
 LEGACY_RECENCY = {"never_played_factor": 2.0, "dormant_factor": 2.0}
 
-DISABLED, WEIGHTED, TARGETED = "disabled", "weighted", "targeted"
+DISABLED, WEIGHTED, TARGETED, HYBRID = "disabled", "weighted", "targeted", "hybrid"
+#: Hybrid does what both others do, in this order and within one share: a slot first goes to a Track that is owed a play, as with
+#: targeted exposure. If there is none, or none that may play there, all new music is preferred in its draw, as with the weighted
+#: preference, also when it has reached its target or the target period is over, until its window ends.
+TARGETING, WEIGHTING = frozenset({TARGETED, HYBRID}), frozenset({WEIGHTED, HYBRID})
 #: The promotional share of a category is measured over this many days.
 SHARE_DAYS = 7
 
@@ -178,13 +182,13 @@ class Promotion:
         pk = getattr(category, "pk", None)
         if self.mode == TARGETED:
             return frozenset(self.due(category, at))
-        if self.mode != WEIGHTED or not self.has_room(pk):
+        if self.mode not in WEIGHTING or not self.has_room(pk):
             return frozenset()
         return frozenset(track for track in self.bearers.get(pk, ()) if self.tracks[track].is_new(self.time(at), self.rules[pk]))
 
     def due(self, category, at=None) -> dict:
         pk = getattr(category, "pk", None)
-        if self.mode != TARGETED or not self.has_room(pk):
+        if self.mode not in TARGETING or not self.has_room(pk):
             return {}
         at, rule = self.time(at), self.rules[pk]
         return {track: urgency for track in self.bearers.get(pk, ()) if (urgency := self.tracks[track].urgency(rule, at)) > 0}

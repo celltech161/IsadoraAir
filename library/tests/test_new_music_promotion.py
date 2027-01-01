@@ -443,7 +443,7 @@ class SeparationTests(Promoted):
         return track, [ids for _, ids in seen]
 
     def test_a_fully_eligible_new_track_is_preferred(self):
-        for mode in ("weighted", "targeted"):
+        for mode in ("weighted", "targeted", "hybrid"):
             (new,), _ = self.small()
             track, seen = self.pick(mode)
             self.assertIsNotNone(track)
@@ -451,7 +451,7 @@ class SeparationTests(Promoted):
 
     def test_nothing_is_preferred_once_separation_was_loosened(self):
         for rule in ("artist", "title"):
-            for mode in ("weighted", "targeted"):
+            for mode in ("weighted", "targeted", "hybrid"):
                 with self.subTest(rule=rule, mode=mode):
                     Track.objects.all().delete()
                     LogItem.objects.all().delete()
@@ -462,7 +462,7 @@ class SeparationTests(Promoted):
                     self.assertEqual([ids for ids in seen[1:] if ids], [])
 
     def test_a_repeat_within_the_hour_is_not_preferred(self):
-        for mode in ("weighted", "targeted"):
+        for mode in ("weighted", "targeted", "hybrid"):
             (new,), old = self.small()
             track, seen = self.pick(mode, hard=Track.objects.filter(category=self.rock))
             self.assertIsNotNone(track)
@@ -470,7 +470,7 @@ class SeparationTests(Promoted):
             Track.objects.all().delete()
 
     def test_a_category_of_one_or_two_tracks_still_fills_every_slot(self):
-        for mode in ("disabled", "weighted", "targeted"):
+        for mode in ("disabled", "weighted", "targeted", "hybrid"):
             Track.objects.all().delete()
             self.small(new=1, old=1)
             self.policy(promotion=mode, max_share=100)
@@ -653,7 +653,7 @@ class ReportedAsDecidedTests(Promoted):
         for n in range(3):
             self.airs(done, self.now - DAY * n / 2)
         everyone = (plain, both, off, held, done, copy)
-        for mode in ("disabled", "weighted", "targeted"):
+        for mode in ("disabled", "weighted", "hybrid", "targeted"):
             self.policy(promotion=mode, max_share=100)
             self.assert_agrees(*everyone)
         self.assertEqual(self.row(both)["preferred_in"], ["RP Rock", "RP Jazz"])

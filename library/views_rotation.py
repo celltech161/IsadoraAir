@@ -9,7 +9,7 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_http_methods
 
 from authz.evaluator import authorize
-from library.models import Category
+from library.models import Category, RotationPolicy
 from library.services import category_health, new_music, new_music_report
 from library.views import _reports_permission_check, _require_track_manager
 
@@ -18,7 +18,7 @@ from library.views import _reports_permission_check, _require_track_manager
 @require_http_methods(["GET"])
 def new_music_page(request):
     return _reports_permission_check(request) or render(request, "library/new_music.html", {
-        "categories": Category.objects.filter(kind__code="music").order_by("name"), "states": new_music_report.STATES.items(),
+        "categories": Category.objects.filter(kind__code="music").order_by("name"), "states": new_music_report.states(RotationPolicy.load_or_default().promotion),
         "can_manage_tracks": bool(authorize(request.user, "library.manage_tracks"))})
 
 

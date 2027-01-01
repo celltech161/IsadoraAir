@@ -75,9 +75,15 @@ parts. Both are recorded in System Events.
 | Off | New music is drawn like any other Track. The report still shows what it got. |
 | Weighted preference | New music counts for 6 times as much. With the 3 for never played, its debut counts for 18. |
 | Targeted exposure | A slot goes to a new Track that still waits for its debut, or is behind its target, if one may play there. Without one, the slot is drawn as usual. |
+| Hybrid | Both, within one share: a slot first goes to a Track that is owed a play, as with targeted exposure. Without one, the slot is drawn with the weighted preference for all new music. |
 
 Targeted exposure aims for 3 plays in 30 days, the first within 7. The more overdue a Track, the more likely it is chosen; its weight and
 rest count too. A Track that reached its target is not preferred any more. With the *weighted* preference, it stays preferred until its window ends.
+
+**Hybrid, step by step.** A new Track is owed its first play, then the others up to its target. In the draws where nobody is owed a play, or those who are may
+not play, every new Track counts for 6 times as much. Once a Track has *aired* as often as its target, or the target period is over, it is owed nothing more,
+but keeps the 6 until its window ends. So Hybrid differs most from targeted exposure when the window is longer than the time Tracks need for their
+target. Upcoming plays hold back further targeted ones; they never end a stage. Both parts share the one limit on new music, and a Track that is owed a play goes first.
 
 **What counts.** A *play* is one that aired. An *upcoming* one is in an approved log and can still air; it is taken into account, so
 that the same Track is not scheduled twice for the same target, but is never a play.
@@ -136,6 +142,14 @@ the target is reached, a copy is preferred in its place, or the category's share
 | Target reached | aired as often as meant to |
 | Window over | the time passed before that, or an operator ended it |
 | Cannot be promoted | not Ready to Air, on hold, without a category, or in a category that takes no part |
+
+With Hybrid, *Window over* means that the promotion has ended for good, whatever the Track reached, and instead of *Target reached* there is:
+
+| State | Meaning |
+|---|---|
+| Targeted exposure: behind its target / on schedule | as above |
+| Target reached, weighted preference continues | no more targeted plays; preferred in draws until its window ends |
+| Target period over, weighted preference continues | the same, without having reached the target |
 
 **Category Health** compares what a category can do with what the schedule asks of it: Tracks that may play, different Tracks and artists, how
 long one pass takes, how many artists separation rules out at a time (estimated), plays by weight against theory, and what new music still needs.

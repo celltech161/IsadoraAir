@@ -1036,7 +1036,8 @@ class RotationPolicyAdmin(admin.ModelAdmin):
         ("New music", {
             "fields": ["promotion", ("new_music_factor", "window_days"), ("target_spins", "target_days", "debut_days"), "max_share"],
             "description": "Off until you switch it on. Only music categories take part, and a Track must be eligible for the slot "
-                           "like any other. The targets apply to targeted exposure and are a best effort: "
+                           "like any other. The targets apply to targeted exposure, also in Hybrid, and are a best effort: "
+                           "Hybrid uses all these settings together, with one share for both. "
                            "Reports, New Music Performance shows which Tracks cannot reach theirs, and why.",
         }),
     ]

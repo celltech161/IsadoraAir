@@ -4072,6 +4072,7 @@ class RotationPolicy(models.Model):
         DISABLED = "disabled", "Off"
         WEIGHTED = "weighted", "Weighted preference: new music is more likely to be drawn"
         TARGETED = "targeted", "Targeted exposure: slots go to new music that still waits for its debut or its spins"
+        HYBRID = "hybrid", "Hybrid: targeted exposure, followed by weighted preference"
 
     weight_0 = _multiplier(0.25, "Weight 0", "Seldom, but never excluded. Ready to Air is what takes a Track off the air.")
     weight_1 = _multiplier(0.5, "Weight 1")
