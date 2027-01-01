@@ -30,7 +30,7 @@ from django.db.models import Q, Sum
 from django.utils import timezone
 
 from library.models import AnalysisConfig, MediaRemediation, MediaReview, Track, UploadConfig
-from library.services import audio_identity, library_audit, media_integrity, media_publication as publication, media_repair
+from library.services import audio_identity, isrc, library_audit, media_integrity, media_publication as publication, media_repair
 
 log = logging.getLogger(__name__)
 S, K = MediaRemediation.State, MediaRemediation.Kind
@@ -615,7 +615,19 @@ def _uploaded(op, track, live):
     out.update(identity=identity, duration=_length(identity), identical=_same_sound(earlier, identity) if earlier else None,
                sample_rate=info.get("sample_rate"), channels=info.get("channels"), bit_depth=info.get("bit_depth"))
     out["differences"] = _differences(track, out)
+    out["notes"] = [*notes, *_isrc_note(track, tags.get("isrc") or "", out["identical"])]
     return candidate, out
+
+
+def _isrc_note(track, found, identical) -> list:
+    """For the operator who approves the file. A replacement keeps the Track's details, its ISRC too, and that is only right for the
+    same recording."""
+    if not track.isrc or identical:
+        return []
+    if found and found != isrc.normalize(track.isrc):
+        return [f"The file says ISRC {found}, the Track has {track.isrc}. They may be different recordings. The Track keeps its own; "
+                f"correct it after the replacement if it is wrong."]
+    return [] if found else [f"The Track keeps its ISRC {track.isrc}. Correct it after the replacement if this is another recording."]
 
 
 #: How the same sound was named while it could only be verified inside its file.

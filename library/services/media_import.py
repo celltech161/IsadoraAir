@@ -185,6 +185,13 @@ def analyze(track_id, reading, how, held=None) -> str:
     return ""
 
 
+def noted(track, reading) -> bool:
+    """It was said before that this Track's file holds this other audio (``review``): what the Track says since is about it."""
+    job = TrackAnalysisJob.objects.filter(track_id=track.pk).first() if track else None
+    known = ((job.outstanding if job else None) or {}).get(analysis_jobs.OTHER_AUDIO)
+    return bool(known) and known["revision"] == audio_identity.measured_revision(reading.identity)
+
+
 def review(track, reading, how, *, analyzed) -> None:
     """In the caller's transaction: ``track`` is the Track as it was before, or None. If its file holds, or may hold, other audio,
     Media Review lists it from now on. If that is proven, its approval was for something else, and it is not Ready to Air until

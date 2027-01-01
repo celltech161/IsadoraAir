@@ -9,7 +9,7 @@ from library.management.commands.analyze_tracks import (
 )
 from library.management.commands.import_songs import parse_tags
 from library.models import AnalysisConfig, Album, Artist, Category, Genre, Track
-from library.services import audio_identity, media_publication, source_paths
+from library.services import audio_identity, isrc, media_publication, source_paths, waveform_cache
 from library.services.related_artists import resolve_fallback_metadata
 
 
@@ -196,8 +196,15 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
         "ready2air": ready2air,
     }
 
+    code = _Isrc(filepath, witness, tags.get("isrc"), same=immutable_path or expected_witness is not None)
     if leave_analysis:
-        return _register_unanalyzed(filepath, witness, defaults)
+        found = {}
+        try:
+            track, created = _register_unanalyzed(filepath, witness, defaults, found)
+        except AnalysisFailed as exc:
+            code.settle(exc.track_id)
+            raise
+        return code.settle(track.pk, found.get("identity"), track), created
     if expected_witness is not None:
         track, created = _register(filepath, witness, defaults, immutable_path=True,
                                    expected_witness=expected_witness, adopt_track_id=adopt_track_id, bind=bind)
@@ -209,7 +216,7 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
 
     if getattr(prepared, "unanalyzed", False):
         media_publication.apply_unanalyzed(track, prepared)
-        return track, created
+        return code.settle(track.pk, prepared.identity, track), created
 
     cfg = AnalysisConfig.load()
     cfg_values = (
@@ -250,6 +257,7 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
     if not analyzed:
         if prepared is not None:
             raise CommandError(f"the validated analysis could not be applied: {analyzed.waveform_error or analyzed.reason}")
+        code.settle(track.pk)
         from library.services.media_review import REFUSED_CODES
         refused = getattr(analyzed, "code", "") in REFUSED_CODES      # otherwise it says nothing about the file
         if refused and withdraw:
@@ -263,22 +271,61 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
             problem=(analyzed.reason or "the analysis failed") if refused else "",
         )
 
-    return track, created
+    return code.settle(track.pk, prepared.identity if prepared is not None else None, track), created
 
 
-def _register_unanalyzed(filepath, witness, defaults):
+class _Isrc:
+    """What becomes of the ISRC when a file is synced: the file's fills an empty one, a different one is reported and not taken, and
+    a Track whose file holds another recording than before does not keep the code of the earlier one (docs/ISRC.md).
+
+    Made before the Track is registered, while its row and waveform still tell about the earlier audio. ``same``: the caller
+    guarantees that a Track which is there already is this very recording's."""
+
+    def __init__(self, filepath, witness, code, *, same):
+        self.code, self.witness, self.same, self.had, self.earlier = code or "", witness, same, "", None
+        track = Track.objects.filter(filepath=str(filepath)).first()
+        if track is not None and track.isrc and not same:
+            self.had = track.isrc
+            self.earlier = waveform_cache.validate(track).payload or {}
+            self.same = audio_identity.same_content_witness(self.earlier.get("source"), witness) or _accepted(track, witness)
+
+    def settle(self, track_id, identity=None, track=None):
+        """``identity``: of the audio that is there now. Without one, it is that of the waveform, if that is of this file; and audio
+        that cannot be shown to be the same counts as another recording, as it does for the cue points. Returns ``track``."""
+        row = Track.objects.get(pk=track_id)
+        other = bool(self.had) and row.isrc == self.had and not self.same
+        if other:
+            if identity is None:
+                now = waveform_cache.validate(row).payload or {}
+                identity = now.get("audio_identity") if audio_identity.same_content_witness(now.get("source"), self.witness) else None
+            other = not _same_sound(self.earlier.get("audio_identity"), identity)
+        code, said = isrc.decide(row.isrc, self.code, other_recording=other)
+        if code != row.isrc:
+            Track.objects.filter(pk=track_id, isrc=row.isrc).update(isrc=code)
+        if said:
+            isrc.report(row, said, before=row.isrc, after=code, path="sync_track_file")
+        if track is not None:
+            track.isrc = code
+        return track
+
+
+def _same_sound(a, b) -> bool:
+    return (audio_identity.well_formed(a) and audio_identity.well_formed(b)
+            and all(a[name] == b[name] for name in ("sha256", "sample_rate", "frames")))
+
+
+def _register_unanalyzed(filepath, witness, defaults, found):
     """Validate the file, and only then give it its Track, in one step with what an analysis would have changed: no waveform and no
     cue point of the audio before counts for it. It plays from its beginning to its end until the background analyzer has
     measured it.
 
-    A file whose audio does not decode is registered, so that Media review lists it, but not Ready to Air, whatever the Track was
+    ``found``: receives the identity of the audio. A file whose audio does not decode is registered, so that Media review lists it, but not Ready to Air, whatever the Track was
     before: that was for other audio. The next good delivery sets it again."""
     from library.management.commands.import_songs import NOT_DECODABLE, NOT_DECODED, read_decodable
-    from library.services import waveform_cache
     track = Track.objects.filter(filepath=str(filepath)).first()
     if track is not None and track.next_start_seconds is not None and waveform_cache.validate(track).status == waveform_cache.TRUSTED:
         return _register(filepath, witness, defaults, exact=True, keep_accepted=True)     # analyzed already: it is exactly this file
-    problem = read_decodable(filepath)[2]
+    problem = read_decodable(filepath, found)[2]
     if problem and not problem.startswith((NOT_DECODABLE, NOT_DECODED)):
         raise CommandError(f"{filepath} {problem}; no Track was registered or updated")
     if problem:

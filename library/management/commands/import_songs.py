@@ -11,7 +11,7 @@ from mutagen import File as MutagenFile
 from mutagen.mp4 import MP4Info
 
 from library.models import Album, Artist, Category, Genre, Track
-from library.services import audio_identity, media_publication, source_paths
+from library.services import audio_identity, isrc, media_publication, source_paths
 from library.services.related_artists import resolve_fallback_metadata
 
 _PROJECTED_SPOKEN = re.compile(r"spoken-[0-9a-f]{32}\.flac")
@@ -221,21 +221,8 @@ def parse_tags(path):
 
     tags["track_number"] = parse_num(first(["TRCK", "TRACKNUMBER", "trkn"]))
     tags["disc_number"] = parse_num(first(["TPOS", "DISCNUMBER", "disk"]))
-    # ISRC: TSRC in ID3v2, ISRC in Vorbis/FLAC. MP4 uses a freeform
-    # atom (----:com.apple.iTunes:ISRC) with a different value shape --
-    # not tried here; those tracks stay empty and can be backfilled via
-    # `backfill_isrc` (mutagen direct) or Phase 5 MusicBrainz lookup.
-    # Validated against ISO 3901: 2 alpha country + 3 alphanumeric
-    # registrant + 7 digits. Non-conforming values (sloppy taggers,
-    # garbage appended past a newline, wrapper-type stringifications)
-    # fall through to empty rather than into the DB.
-    import re as _re
-    _isrc_raw = first(["TSRC", "ISRC"])
-    if _isrc_raw:
-        _isrc_norm = _re.sub(r"[\s\-]+", "", str(_isrc_raw)).upper()
-        tags["isrc"] = _isrc_norm if _re.match(r"^[A-Z]{2}[A-Z0-9]{3}\d{7}$", _isrc_norm) else ""
-    else:
-        tags["isrc"] = ""
+    # Empty unless the file names exactly one well-formed code.
+    tags["isrc"] = isrc.of(audio).code
 
     # WAV RIFF-INFO fallback -- see _RIFF_INFO_KEYS comment.
     if str(path).lower().endswith(".wav") and any(
@@ -513,14 +500,7 @@ class Command(BaseCommand):
             "bit_depth": info.get("bit_depth"),
             "category": category_obj,
         }
-        # Only overwrite isrc if the file actually carries one -- a
-        # re-import of a file whose ISRC tag has been stripped must
-        # NOT wipe a MusicBrainz backfill or a manual admin entry
-        # already sitting in the DB.
-        if tags.get("isrc"):
-            defaults["isrc"] = tags["isrc"]
-
-        how = problem = ""
+        how = problem = said_isrc = ""
         with media_analysis.publishing() as held:
             # The path lock orders this with a recurring delivery of the same file (PathFenced while one is
             # unsettled); a file replaced since its tags were read keeps the Track that delivery wrote.
@@ -538,10 +518,16 @@ class Command(BaseCommand):
                 if reading.measured or how != media_import.REPLACED:
                     # Measured by the analysis; what a file's header says about its length is often only an estimate.
                     defaults.pop("duration_seconds")
+            # A file does not overwrite the code the Track has; other audio does not keep the code of the earlier recording.
+            had = track.isrc if track else ""
+            defaults["isrc"], said_isrc = isrc.decide(
+                had, tags.get("isrc"), other_recording=how in media_import.OTHER and not media_import.noted(track, reading))
             _obj, created = Track.objects.update_or_create(
                 filepath=str(filepath),
                 defaults=defaults,
             )
+            if said_isrc:
+                isrc.report(_obj, said_isrc, before=had, after=defaults["isrc"], path="import_songs")
             if how and reading.measured:
                 problem = media_import.analyze(_obj.pk, reading, how, held)
             elif track:
@@ -552,6 +538,6 @@ class Command(BaseCommand):
             self.history.imported(filepath, _obj)
             if reading.measured:
                 media_import.settle(_obj.pk)
-        for said in filter(None, (problem, media_import.SAID.get(how) if track else "")):
+        for said in filter(None, (problem, media_import.SAID.get(how) if track else "", said_isrc)):
             self.stderr.write(f"  [WARN] {filepath}: Track {_obj.pk}: {said}")
         return True, "inserted" if created else "updated"

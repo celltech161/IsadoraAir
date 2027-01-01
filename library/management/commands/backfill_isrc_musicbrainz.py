@@ -36,7 +36,6 @@ Requires MUSICBRAINZ_CONTACT set in .env (see settings.py); the CD
 ripping flow uses the same value. Anonymous MB access works but is
 rate-limited harder and MB reserves the right to block anonymous
 clients."""
-import re
 import time
 from pathlib import Path
 
@@ -45,17 +44,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db.models import Q
 
 from library.models import Track
-
-
-ISRC_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}\d{7}$")
-
-
-def _normalize_isrc(value):
-    """Same canonicalization as import_songs / backfill_isrc."""
-    if not value:
-        return ""
-    normalized = re.sub(r"[\s\-]+", "", str(value)).upper()
-    return normalized if ISRC_RE.match(normalized) else ""
+from library.services import isrc as isrc_tags
 
 
 def _configure_mb():
@@ -185,7 +174,7 @@ class Command(BaseCommand):
 
             isrc = ""
             for candidate_isrc in isrcs:
-                normalized = _normalize_isrc(candidate_isrc)
+                normalized = isrc_tags.normalize(candidate_isrc)
                 if normalized:
                     isrc = normalized
                     break

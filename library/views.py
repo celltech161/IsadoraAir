@@ -5452,6 +5452,7 @@ def _import_upload(request, uploaded, item, category, dest_dir, written):
         sample_rate=info.get("sample_rate"),
         channels=info.get("channels"),
         bit_depth=info.get("bit_depth"),
+        isrc=tags.get("isrc") or "",
         category=category,
         uploaded_by=request.user if request.user.is_authenticated else None,
     )

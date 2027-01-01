@@ -308,6 +308,7 @@ class Command(BaseCommand):
                 "year": year,
                 "track_number": i,
                 "duration_seconds": duration,
+                "isrc": "",                  # another show than last week's; these files carry no code
                 "category": category,
                 # ready2air is normally a human-review gate, but these
                 # files are refreshed weekly by an unattended timer and

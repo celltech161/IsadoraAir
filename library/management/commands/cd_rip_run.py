@@ -17,7 +17,7 @@ from django.utils import timezone
 from library.models import Album, Artist, CDRipConfig, CDRipJob, Genre, Track
 
 
-from library.services import analysis_jobs, upload_history
+from library.services import analysis_jobs, isrc, upload_history
 # Filesystem-unsafe on Linux or Windows. Everything else -- spaces,
 # apostrophes, parentheses, brackets, hyphens, ampersands -- passes
 # through so browsing the folder in a file manager reads naturally.
@@ -286,9 +286,12 @@ class Command(BaseCommand):
 
             # Write our tags (may overwrite whipper's own MB-derived
             # tags -- intentional: operator edits are authoritative).
+            code = ""
             try:
                 from mutagen.flac import FLAC
                 audio = FLAC(str(src))
+                # The disc's own code for this recording, which whipper reads from it. The operator's title does not change it.
+                code = isrc.of(audio).code
                 audio["artist"] = artist_name
                 audio["title"] = title
                 if album_title:
@@ -325,6 +328,7 @@ class Command(BaseCommand):
                 genre=genre_obj,
                 year=album_year,
                 track_number=position,
+                isrc=code,
                 category=job.category,
                 # 'Warn but keep the rip' per operator preference:
                 # tracks land ready2air=False by default so a human
