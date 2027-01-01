@@ -142,5 +142,11 @@ class Measure(TransactionTestCase):
             timed("list by weight", listed(sort="weight", dir="desc"))
             timed("list by weight, page 1000", listed(sort="weight", dir="desc", page=1000))
             timed("list, weights 0 and 5", listed(weight="0,5"))
+            day = timezone.localdate()
+            for n in range(40):                             # imported over 40 days
+                Track.objects.filter(title__endswith=f"{n:02d}").update(created_at=timezone.now() - timedelta(days=n))
+            timed("list by day added", listed(sort="added", dir="desc"))
+            timed("list by day added, page 1000", listed(sort="added", dir="desc", page=1000))
+            timed("list, added in one week", listed(added_from=str(day - timedelta(days=14)), added_to=str(day - timedelta(days=7))))
             timed("Category Health", lambda: category_health.report())
             timed("New Music Performance", lambda: new_music_report.page(new_music_report.clean({}), 1))
