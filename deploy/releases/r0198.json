@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "release_id": "r0198",
+  "previous_release_id": "r0197",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Rotation weights count for more, and new music can be promoted (off until you switch it on). Library: weight and import date, with filters and bulk edit. Reports: New Music Performance, Category Health. Restarts Gunicorn AND THE AUDIO ENGINE: the program stops for some seconds, so choose a quiet moment. The encoders keep running. One additive migration. Do NOT stop the analyzer. No recovery payload refresh. From r0197 only.",
+  "migrations_required": [
+    "library.0126_rotation_policy_new_music"
+  ],
+  "migration_compatibility": "additive",
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-engine"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0197",
+  "protected_runtime": null
+}
