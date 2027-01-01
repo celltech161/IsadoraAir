@@ -798,6 +798,10 @@
       <span class="field-static">{{ track.format }}</span>
     </div>
     <div class="field-row">
+      <label>Bitrate</label>
+      <span class="field-static" id="fileBitrate">{{ bitrate }}</span>
+    </div>
+    <div class="field-row">
       <label>Sample Rate</label>
       <span class="field-static" id="fileSampleRate">{% if track.sample_rate %}{{ track.sample_rate }} Hz{% endif %}</span>
     </div>
@@ -2108,6 +2112,7 @@ async function adoptAnalysis() {
     const m = Math.floor(total / 60);
     document.getElementById('displayDuration').textContent = m + ':' + String(total - m * 60).padStart(2, '0');
   }
+  document.getElementById('fileBitrate').textContent = data.bitrate?.text ?? '';
   document.getElementById('fileSampleRate').textContent = data.sample_rate ? data.sample_rate + ' Hz' : '';
   document.getElementById('fileChannels').textContent = data.channels ?? '';
   document.getElementById('fileBitDepth').textContent = data.bit_depth ? data.bit_depth + '-bit' : '';

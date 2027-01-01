@@ -2844,13 +2844,14 @@ def track_detail_page(request, pk):
     voicetracks = {
         vt.position: vt for vt in VoiceTrack.objects.filter(track=track)
     }
-    from library.services import audio_identity, media_review
+    from library.services import audio_identity, bitrate, media_review
     return render(request, "library/track_detail.html", {
         "split_notice": split_notice(request),
         "track": track,
         "track_source_folder": str(Path(track.filepath).parent) if track.filepath else "",
         "audio_revision": media_review.revision_token(audio_identity.stat_source(track.filepath)),
         "track_source_filename": Path(track.filepath).name if track.filepath else "",
+        "bitrate": bitrate.of(track.filepath, track.duration_seconds)["text"],
         "categories": categories,
         "holidays": holidays,
         "selected_additional_cat_ids": selected_additional_cat_ids,
@@ -2895,7 +2896,8 @@ def api_track_detail(request, pk):
     )
 
     if request.method == "GET":
-        return JsonResponse(_track_to_dict(track))
+        from library.services import bitrate
+        return JsonResponse({**_track_to_dict(track), "bitrate": bitrate.of(track.filepath, track.duration_seconds)})
 
     # Library-read-only roles (Contributor OR remote_dj) are blocked from
     # every write EXCEPT one Contributor-specific carve-out: a Contributor
