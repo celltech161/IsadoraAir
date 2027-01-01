@@ -94,9 +94,19 @@ failing test of `library.tests.test_deletion_lifecycle`.
 
 Migration `0125`, which no station has, creates the same table with one more column: the part of the system that had the file when its Track was deleted.
 
-**Not changed, and reported here:** *with* the analyzer's lock, `sync_track_file` still registers a file before its analysis reads it, as in r0196. Damaged
-audio there fails the command and is listed in Media Review, but the Track is Ready to Air. Guarded publication does not have this gap. The remaining users of
-the command should move to it (carried forward below).
+**Second review, of `078acd5a`.** Each finding was again first reproduced by failing tests.
+
+| Finding | On `078acd5a` | Now |
+|---|---|---|
+| C1, no record of the file | a file that was not there at the deletion counted as gone if the Library folder held anything | only if every record of the file names the device that is there; otherwise it stays listed |
+| C1, another device number | `import_songs` registered the file again | a file of the same size is left alone until an operator decides; one of another size is a new delivery |
+| C2 | a finished integrity check counted as an operator's acceptance | only an acceptance in Media Review of exactly this recording counts |
+| `sync_track_file` with the lock | damaged audio stayed Ready to Air, as in r0196 | not Ready to Air, by the same rule, when its analysis has failed |
+
+The last one needed no redesign: after a failed analysis the command decodes the file once more, and only audio that does not decode is withdrawn. Good deliveries
+run the same code as before, with the same one decode. Guarded publication, Aircheck, announcements and Active Messages do not use this path. What
+remains: for the seconds of the analysis the Track of a damaged file is Ready to Air, and its file is in place. Only guarded publication closes that (carried
+forward below).
 
 ## Measured
 
@@ -144,6 +154,10 @@ publication, reconciliation, relocation, Aircheck files, spoken files, weather a
 test environment (16 VoiceTrack tests as above, and one Aircheck test whose private sample is not in the repository) and one that had an empty Library
 folder and was adapted; 36 tests of the scan's start pass; 17 of 18 browser tests pass (one needs Firefox); 360 release contracts pass. 52 of 53 tests of Active
 Messages' retention fail in the same way on r0196. Decodes and times of imports are unchanged; the table above has the new figure for 200 deletions.
+
+**After the second review** they ran once more: 136 tests of the deletion and the command and 95 of the analyzer, its lock, the checks and the refresh pass; of the
+1,375 tests of the other affected suites the same 17 fail for the test environment, and one that stated the earlier rule for damaged audio was adapted;
+23 of 24 browser tests pass (one needs Firefox); all 360 release contracts pass.
 
 ## Migrations and installation
 
