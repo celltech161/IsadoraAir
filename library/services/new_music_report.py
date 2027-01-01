@@ -147,8 +147,9 @@ def _say_where(row, state, names) -> None:
             row["limits"].append("A copy or another part of it is promoted in its place; their plays count together")
             break
         if row["state"] != "achieved" and not state.has_room(category):
-            row["limits"].append(f"New music has its share of {names[category]} for now ({used} of {slots} slots in "
-                                 f"{rotation_policy.SHARE_DAYS} days)")
+            days = rotation_policy.SHARE_DAYS
+            row["limits"].append(f"New music has its share of {names[category]} for now ({used} of {slots} slots in {days} days)" if used else
+                                 f"Too few slots of {names[category]} for the share of new music to make one ({slots} in {days} days)")
 
 
 @dataclass(frozen=True)

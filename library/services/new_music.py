@@ -27,10 +27,12 @@ log = logging.getLogger(__name__)
 BATCH = 500
 #: The most Tracks an operator can enroll at once.
 MAX_ENROLL = 500
-#: An occurrence that a deck took and that has not aired after this long will not.
-CLAIM_MINUTES = 10
+#: An hour can run late: an occurrence counts as upcoming until this long after its time, or after a deck took it.
+LATE_MINUTES = 10
 #: Whoever decides which entitlement a Track gets holds this lock until it is committed, so two copies cannot each get one.
 LOCK = 0x6E65776D
+#: Seconds that an approval or a log build waits for it; the next log build tries again.
+PATIENCE = 10
 Origin = NewMusicTrack.Origin
 
 
@@ -97,8 +99,9 @@ def approved(building=None):
 def _coming(now, building):
     """What can still air: not aired, not missed, not passed over by something later in its log, not given up by a deck."""
     later = LogItem.objects.filter(playlist_log_id=OuterRef("playlist_log_id"), position__gt=OuterRef("position"), played_at__isnull=False)
-    return approved(building).filter(played_at__isnull=True, scheduled_time__gte=now).filter(
-        Q(playback_claimed_at__isnull=True) | Q(playback_claimed_at__gte=now - timedelta(minutes=CLAIM_MINUTES))).exclude(Exists(later))
+    since = now - timedelta(minutes=LATE_MINUTES)
+    return approved(building).filter(played_at__isnull=True, scheduled_time__gte=since).filter(
+        Q(playback_claimed_at__isnull=True) | Q(playback_claimed_at__gte=since)).exclude(Exists(later))
 
 
 def categories(track_ids) -> dict:
@@ -126,12 +129,12 @@ def ready(track_ids) -> None:
     does not touch the approval; ``sweep`` finds the Track again before the next log is built."""
     ids = list(track_ids)
     if ids:
-        transaction.on_commit(lambda: _quietly(lambda: register(ids)), robust=True)
+        transaction.on_commit(lambda: _quietly(lambda: register(ids, patience=PATIENCE)), robust=True)
 
 
 def sweep() -> int:
     """Begin the window of every approved Track without a record: whatever wrote Ready to Air directly to the database."""
-    return register(None)
+    return register(None, patience=PATIENCE)
 
 
 def sweep_quietly() -> int:
@@ -156,19 +159,24 @@ def _waiting(ids):
     return rows if ids is None else rows.filter(pk__in=ids)
 
 
-def _lock():
+def _lock(seconds=None):
+    """``seconds``: give up after so long, with an error. A log build must not wait for somebody else without end."""
     with connection.cursor() as cursor:
+        if seconds:
+            cursor.execute("SELECT set_config('lock_timeout', %s, true)", [f"{seconds}s"])
         cursor.execute("SELECT pg_advisory_xact_lock(%s)", [LOCK])
+        if seconds:
+            cursor.execute("SET LOCAL lock_timeout TO DEFAULT")
 
 
-def register(ids, now=None) -> int:
+def register(ids, now=None, patience=None) -> int:
     """Begin the windows of these approved Tracks (None: of all) that have no record. One that somebody else has locked is left
     for the next log build: waiting for it while holding the lock could block a split or a conversion for good."""
     now, done = now or timezone.now(), 0
     if not _waiting(ids).exists():
         return 0
     with transaction.atomic():
-        _lock()
+        _lock(patience)
         while rows := list(_waiting(ids).select_for_update(skip_locked=True, no_key=True, of=("self",)).order_by("pk")
                            .values("pk", "title", "artist__name")[:BATCH]):
             done += len(NewMusicTrack.objects.bulk_create(_records(rows, now), ignore_conflicts=True))

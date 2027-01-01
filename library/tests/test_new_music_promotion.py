@@ -181,7 +181,9 @@ class TimeTests(Promoted):
         LogItem.objects.filter(pk=later.pk).update(played_at=None)
         LogItem.objects.filter(pk=item.pk).update(playback_claimed_at=self.now - timedelta(hours=1))   # a deck took it, and never aired it
         self.assertEqual(self.due(self.rock), {track.pk})
-        LogItem.objects.filter(pk=item.pk).update(playback_claimed_at=None, scheduled_time=self.now - timedelta(minutes=1))   # missed
+        LogItem.objects.filter(pk=item.pk).update(playback_claimed_at=None, scheduled_time=self.now - timedelta(minutes=5))   # the hour runs late
+        self.assertEqual(self.due(self.rock), set())
+        LogItem.objects.filter(pk=item.pk).update(scheduled_time=self.now - timedelta(minutes=15))      # missed
         self.assertEqual(self.due(self.rock), {track.pk})
 
     def hours(self, count, track, start, every=timedelta(hours=1), **values):
@@ -501,6 +503,9 @@ class ReportedAsDecidedTests(Promoted):
         self.assert_agrees(*everyone)
         self.assertEqual(self.row(both)["preferred_in"], [])
         self.assertIn("New music has its share of RP Rock for now (4 of 4 slots in 7 days)", self.row(both)["limits"])
+        LogItem.objects.all().delete()
+        self.assert_agrees(*everyone)
+        self.assertIn("Too few slots of RP Rock for the share of new music to make one (0 in 7 days)", self.row(both)["limits"])
 
     def test_plays_upcoming_and_deadlines_are_kept_apart(self):
         track = self.fresh(days=5)
@@ -551,6 +556,33 @@ class SafeFactorsTests(Promoted):
 
 
 class ConcurrentApprovalTests(TransactionTestCase):
+    def test_a_log_build_does_not_wait_without_end_for_the_lock(self):
+        RotationPolicy.objects.update_or_create(pk=1, defaults={"baseline_at": timezone.now() - DAY})
+        track = Track.objects.create(filepath="/srv/isadoraair/music/wait.flac", filename="wait.flac", title="Wait", duration_seconds=200,
+                                     artist=Artist.objects.create(name="RP Wait"), ready2air=False)
+        Track.objects.filter(pk=track.pk).update(ready2air=True)
+        NewMusicTrack.objects.all().delete()
+        held, done = threading.Event(), threading.Event()
+
+        def hold():
+            try:
+                with transaction.atomic():
+                    new_music._lock()
+                    held.set()
+                    done.wait(timeout=30)
+            finally:
+                connection.close()
+        thread = threading.Thread(target=hold)
+        thread.start()
+        try:
+            self.assertTrue(held.wait(timeout=10))
+            with patch.object(new_music, "PATIENCE", 1), self.assertLogs("library.services.new_music", "ERROR"):
+                self.assertEqual(new_music.sweep_quietly(), 0)
+        finally:
+            done.set()
+            thread.join()
+        self.assertEqual(new_music.sweep(), 1)
+
     def test_two_copies_approved_at_the_same_moment_have_one_promotion(self):
         RotationPolicy.objects.update_or_create(pk=1, defaults={"baseline_at": timezone.now() - DAY, "promotion": "weighted", "max_share": 100})
         music = CategoryKind.objects.get_or_create(code="music", defaults={"name": "Music"})[0]
