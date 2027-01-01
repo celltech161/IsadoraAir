@@ -142,7 +142,8 @@ simply the old Track's file.
 ## Reports
 
 Media Upload History lists a split as one entry of two files, labelled *Split: part that kept the Track* and *Split: new
-Track*. The kept Track is not new music and is not in **Music Adds**; the new Track is, once it is Ready to Air.
+Track*. The kept Track is not in **Music Adds**; the new Track is, once it is Ready to Air.
+If the recording was new music, both parts share its promotion and its plays ([Rotation weights](ROTATION_WEIGHTS.md)); otherwise neither is new.
 
 ## Installing
 

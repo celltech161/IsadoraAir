@@ -32,6 +32,9 @@ Its chance is its effective weight, divided by the sum for all Tracks that may p
 * **0 is seldom, not never.** To keep a Track off the air, take away Ready to Air.
 * A never-played Track counts as idle for 365 days. Never played and long dormant do not add up.
 * One point of a holiday's weight boost adds a third of weight 2, as it always has.
+* **Every category uses these numbers,** also spoken items, jingles and other imaging: a jingle with a 5 is now drawn six times as readily as one
+  with a 2, before r0198 twice; a never-played one counts for 3, before for 2. In a category where all weights are equal, and which plays often, nothing
+  changes. Load the former weighting if your imaging weights were not meant that strongly. New-music promotion never applies there.
 
 Numbers must be between 0.01 and 100, and a higher weight must not count for less than a lower one. Two buttons load a whole set: the
 defaults, and the weighting from before r0198, which gives exactly the former chances. Neither switches promotion on or off.
@@ -42,13 +45,20 @@ Hour Refill picks the best fit in length, Queue Swap plays what the operator cho
 ## New music
 
 **When a Track is new.** From the first time it is Ready to Air, for 30 days. That moment is written down once. Taking the Track off the air
-and back, new metadata, a new analysis, and a repaired or replaced file do not start it again. Importing the same artist and title again
-continues the earlier window, also when the earlier Track was deleted. The parts of a split Track and a converted file are as new as their
-original.
+and back, new metadata, a new analysis, and a repaired or replaced file do not start it again.
+
+**One recording, one promotion.** Tracks with the same artist and title, whatever their case and spacing, share one window and one count of
+plays, and only one of them at a time is preferred. So it is when the same song is imported twice, even if both are approved at the same moment; when it is deleted and
+imported again, whose earlier plays still count; and for the parts of a split Track and a converted file. A promotion that has ended stays ended for
+all of them. The name is all that is compared: two different recordings with the same artist and title count as one, and the same recording under another
+spelling counts as another.
+
+If a Track is split *before* it was ever approved, there is nothing to share, and each part is new from its own first approval.
 
 **What is not new:** everything that was in the Library when r0198 was installed, whenever it is approved. To promote an older Track on
-purpose, tick it in the Library and choose **Promote as new…** (at most 500 at once). *End promotion* in the report ends a window early.
-Both are recorded in System Events.
+purpose, tick it in the Library and choose **Promote as new…** (at most 500 at once). That begins a new window with no plays, also for a Track whose
+promotion was over; copies that are still new go with it. *End promotion* in the report ends a window early, with that of its copies and
+parts. Both are recorded in System Events.
 
 **Promotion** is off until you switch it on.
 
@@ -59,15 +69,34 @@ Both are recorded in System Events.
 | Targeted exposure | A slot goes to a new Track that still waits for its debut, or is behind its target, if one may play there. Without one, the slot is drawn as usual. |
 
 Targeted exposure aims for 3 plays in 30 days, the first within 7. The more overdue a Track, the more likely it is chosen; its weight and
-rest count too. Only plays that aired count. One that is scheduled is taken into account, so that the same Track is not
-scheduled twice for the same target, but it is never a play; if it is skipped, the Track is owed its play again.
+rest count too. A Track that reached its target is not preferred any more. With the *weighted* preference, it stays preferred until its window ends.
 
-**The limits of promotion.** Only music categories take part. New music gets at most 20% of a category's slots, measured over 7 days; above
-that it is drawn like any other. Nothing is loosened for it: separation, holds, blocked hours and dates hold, and promotion stays out of
-the last part of an hour, where the length decides. Under *Category exceptions*, a category can be left out, or have its own target and share.
-Targets are a best effort: where they cannot be met, the report and Category Health say so.
+**What counts.** A *play* is one that aired. An *upcoming* one is in an approved log and can still air; it is taken into account, so
+that the same Track is not scheduled twice for the same target, but is never a play.
 
-*Why these defaults:* in a simulation over 90 days of a station's real slots, 43% of new Tracks aired within 30 days without promotion, 83% with the
+* A slot is judged by the time it will air, not by the time the hour is built. A Track whose window is over by then is not preferred.
+* An upcoming play after the 7 days does not meet the first-play deadline, and one after the 30 days does not count towards the target.
+* One that was passed over, or has not aired 10 minutes after its time or after a deck took it, no longer counts. The Track is owed its play again.
+* When an hour is built again, what its former log held does not count.
+
+**Which slots.** Only slots of music categories, and there only Tracks that belong to *that* category:
+
+| | |
+|---|---|
+| Primary and additional categories | count alike. A new Track may be preferred in the slots of each of its categories. It has one chance in a slot, however many it has. |
+| A category that is left out | prefers nobody, whatever other categories its Tracks belong to. They can still be preferred in those others. |
+| Own target or share of a category | applies to the slots of that category, also for Tracks that have it as an additional one. Plays count wherever they aired: a Track with 2 plays still has one to go in a category that aims for 3, and none in one that aims for 2. The report shows the largest of its targets. |
+| A slot given to holiday music | draws from the holiday Tracks of the whole station, as before. Only those that belong to the slot's own category can be preferred as new. |
+| Spoken items and imaging | never, also for music that is filed there. |
+
+**The limits of promotion.** New music gets at most 20% of a category's slots by preference, counted over the 7 days before the slot. Above that it
+is not excluded: it is drawn like any other, so its real share can be a little higher. A category with fewer than 4 slots in 7 days never has room for one at
+20%; give it a larger share of its own if new music matters there. Nothing is loosened for it. Separation, holds, blocked hours and
+dates hold. If a slot can only be filled by loosening separation or by a repeat, new music has no preference in it. Nor has it in the last 12 minutes of an
+hour, where the length decides. Under *Category exceptions*, a category can be left out, or have its own target and share. Targets are a best
+effort: where they cannot be met, the report and Category Health say so.
+
+*Why these defaults:* in a simulation over 90 days of a station's real slots, 43% of new Tracks aired within 30 days without promotion, 82% with the
 weighted preference, and 95% with targeted exposure, at less than 5% of all music slots. About half then had their 3 plays. With a largest share of
 10% it was one in six, with 30% seven in ten, and 40% gained little more. 20% is the cautious choice; raise it where new music matters more.
 
@@ -77,10 +106,17 @@ The list shows each Track's weight (*Wt*), sorts by it, and filters by one or mo
 *Select all Tracks matching this filter*. **Set weight…** changes the ticked Tracks after a preview. More than 100 at once need a tick to confirm.
 Only the weight changes.
 
+It also shows the day each Track came into the Library (*Added*). A click on the heading puts the newest first, a second click the oldest. **Added from … to …** keeps
+the Tracks of those days, both included, in station time; one of the two is enough. It works together with the other filters, and applies
+to the export, to *Select all Tracks matching this filter* and to *Auto-fill Related Artists* as well. So "everything that came in last week with weight 3" can be
+chosen and given another weight in one go. The .csv export has the same columns as before. This is the day of the import, not the day on which the Track became new music.
+
 ## Reports
 
-**New Music Performance** lists each new Track: when it was added and became new, its first play, plays in the target period, upcoming
-plays in approved logs, days left, weight, the factors that count for it now, and what stands in its way. States:
+**New Music Performance** lists each new Track: when it was added and became new, its first play or when that is due, plays in the target period, upcoming
+plays in approved logs and how many of them are in time, days left, weight, the factors that count for it now, and what stands in its way. *Preferred now in*
+names the categories in which a slot would prefer it at this moment, answered by the scheduler itself. If it is missing, nothing prefers the Track: promotion is off,
+the target is reached, a copy is preferred in its place, or the category's share is used up. The .csv export has the same. States:
 
 | State | Meaning |
 |---|---|
@@ -96,7 +132,12 @@ Categories with a problem come first, such as one that a rotation names and that
 that every Track is free to play.
 
 **Hour log selection needs attention** in Monitoring names each slot that stayed empty: the hour, the slot, the category and the reason, at most
-12 for each hour.
+12 for each hour. It cannot know whether a slot was left empty on purpose: a rotation slot has no mark for that. The reason helps: *the category has no
+Tracks* is an empty category, perhaps on purpose, and every other reason is about Tracks that are there and cannot play. To be
+rid of the message for a slot that is meant to be empty, take it out of the rotation.
+
+Whether a Track is new and whether that helped it are kept apart: the data of a log preview (`selection`, not shown on the page) has `new_music` and `preference` for each
+Track, and the service log counts for each built hour the slots won by targeted exposure, by the weighted preference, and by new music without any.
 
 ## Holidays
 
@@ -106,6 +147,7 @@ it stayed empty. A category that holds only holiday Tracks keeps them during its
 ## For developers
 
 `library/services/rotation_policy.py` holds the formula, once in Python and once in SQL; a test compares them on real rows. `load()` runs once for
-each log build, so a change of the settings cannot fall within one. `new_music.py` writes the windows, `new_music_report.py` and
-`category_health.py` read. The moment of installation (`RotationPolicy.baseline_at`) is set after the migration and is part of a database backup; an older
+each log build, so a change of the settings cannot fall within one. A factor that reached the database without the checks of Django Admin and is zero, negative or not a
+number counts as its default. `new_music.py` writes the windows and counts plays (`exposure`); the scheduler, `new_music_report.py` and
+`category_health.py` all use that count. Tracks that share a promotion have the same `NewMusicTrack.entitlement`. The moment of installation (`RotationPolicy.baseline_at`) is set after the migration and is part of a database backup; an older
 backup that is restored gets its own at its migration, so its Library is not new either.

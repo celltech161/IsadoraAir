@@ -7,11 +7,14 @@ large and on a mechanical disk; none of these pages reads audio files, and only 
 2. **The settings.** Django Admin, *Rotation Weights and New Music*: 0.25, 0.5, 1, 1.5, 3 and 6; 3, 2 and 6; promotion **Off**.
 3. **Which weights are in use?** In the Library, tick one weight after the other and read the number of Tracks. If many different weights are in use,
    the new numbers change what you hear from the next hour on: a 5 counts for 6 instead of 2, compared with a 2. If you do not want that yet, choose *Load
-   the weighting from before r0198* before the next hour is built.
+   the weighting from before r0198* before the next hour is built. This holds for jingles and spoken items too.
 4. **The Library** answers as fast as before when you sort by *Wt*, and on a late page.
+   Click *Added*: the newest Tracks come first. Enter the days of a recent import under *Added from … to …*: exactly those Tracks are listed.
 5. **The next hour** that is built has music in all its music slots, and lands as usual. Look at two or three hours in the log.
 6. **Category Health** (Reports) may take some seconds here. Read the categories at the top.
-7. **New Music Performance** is empty at first. The next import that becomes Ready to Air is listed.
+7. **New Music Performance** is empty at first. The next import that becomes Ready to Air is listed, with the day its
+   first play is due. Take it off Ready to Air and put it back: *New since* stays as it was.
 8. **Promotion** stays off until you have read Category Health. In a category with few slots a day, three plays in 30 days may be out of reach for many
-   new songs at once; give it its own target or share under *Category exceptions*.
+   new songs at once; give it its own target or share under *Category exceptions*. When you switch it on, *Preferred now in* must name only
+   categories the song belongs to.
 9. **The next nightly backup** succeeds, and the Update Center shows no held work.

@@ -47,11 +47,24 @@ Baseline r0197 (`0d31ca65`). Roadmap 2.8-A, with the selection, diagnostics and 
 * *Installed means off.* Promotion is off. The new scale and the 3 for never played do apply from the first build after the installation, as the workorder asks.
   The preset restores the former chances.
 * *Existing music is not new.* The moment of installation is written after the migration. No data migration touches Tracks.
-* *The same recording* is the same artist and title, whatever its file. Two different recordings with the same artist and title count as one: the second
-  is not new. An operator can promote it.
+* *The same recording* is the same artist and title, whatever its file. Two different recordings with the same artist and title count as one. An operator
+  can promote the second on purpose.
+* *One entitlement for a recording.* Every Track has its own record; copies, the parts of a split and a converted Track have the same `entitlement` in it, and so
+  one window, one end and one sum of plays and upcoming items. In each category one of them at a time is preferred: an enrolled one first, else the oldest record
+  that is Ready to Air and not on hold.
+* *Who decides, decides alone.* Registration, a split or conversion, enrollment and the end of a promotion hold one advisory lock until they are committed, so two copies that are
+  approved at the same moment cannot each begin a promotion.
+* *A deleted Track* leaves its play times and its last name in its record, because the play records lose their Track with it.
 * *Repair and replacement* keep the Track, and so its window.
-* *Credit* comes from the play records. An approved item that has not aired yet counts only against scheduling the Track again.
-* *The share* is counted over what a category had scheduled in the last 7 days and the hour that is being built.
+* *Credit* comes from the play records. An upcoming item counts only against scheduling the Track again, and only if it is in time.
+* *Membership decides,* not the pool. Who may be preferred is asked for the category of the slot, so a holiday pool of the whole station cannot bring in others.
+* *The share* is counted over the category's slots that aired or still can, in the 7 days before the slot, with the hour that is being built. Later hours that are already
+  built do not count.
+* *Preference comes last.* It is given in the first draw only, before separation is loosened, and not in the last 12 minutes of an hour (`PAIR_LANDING_THRESHOLD_SECONDS`), where pairs and
+  exact lengths are chosen. So no pair can take two places of the share, and promotion cannot move the landing.
+* *Spoken and imaging categories* use the same scale of weights, because there is one formula for all draws: two would make a weight mean two things. They are never promoted.
+* *The day a Track was added* was asked for by the station's operator during the corrections, in addition to the workorder: a column, a sort and a filter in
+  the Library (`track_filters.parse_added`). It reads `Track.created_at`; no migration and no new index. A wrong day is refused, in a bulk edit too, so that it can never mean every Track.
 * *Library sorting* has a fixed second order, so that no Track is on two pages or on none. The existing sorts gained it too.
 
 ## 3. Simulation
@@ -61,14 +74,17 @@ Length is not simulated. The model gives new music somewhat more than the statio
 
 | | r0197 | new scale | + never played 3 | + weighted | + targeted |
 |---|---|---|---|---|---|
-| New: aired within 7 days | 11% | 11% | 14% | 42% | 64% |
-| New: aired within 14 days | 18% | 18% | 25% | 62% | 83% |
-| New: aired within 30 days | 36% | 35% | 43% | 83% | 95% |
-| New: plays in 7 / 14 / 30 days | 0.11 / 0.19 / 0.40 | 0.11 / 0.19 / 0.41 | 0.15 / 0.26 / 0.49 | 0.45 / 0.75 / 1.28 | 0.66 / 1.19 / 2.23 |
-| New: 3 plays in 30 days | 0.3% | 0.7% | 0.7% | 9% | 54% |
-| New: median days to the first play | 73 | 57 | 40 | 10 | 4 |
-| Share of all music slots that new music takes | 1.3% | 1.3% | 1.4% | 3.0% | 4.8% |
+| New: aired within 7 days | 11% | 11% | 14% | 36% | 64% |
+| New: aired within 14 days | 18% | 18% | 25% | 57% | 82% |
+| New: aired within 30 days | 36% | 35% | 43% | 82% | 95% |
+| New: plays in 7 / 14 / 30 days | 0.11 / 0.19 / 0.40 | 0.11 / 0.19 / 0.41 | 0.15 / 0.26 / 0.49 | 0.38 / 0.68 / 1.17 | 0.65 / 1.17 / 2.23 |
+| New: 3 plays in 30 days | 0.3% | 0.7% | 0.7% | 7% | 54% |
+| New: median days to the first play | 72 | over 90 | 39 | 11 | 4 |
+| Share of all music slots that new music takes | 1.3% | 1.3% | 1.4% | 2.8% | 4.7% |
 | Repeats within 24 hours, of all plays | 0.9% | 0.9% | 0.8% | 0.9% | 0.8% |
+
+That promotion stays out of the last 12 minutes of an hour costs the weighted preference about a fifth of its effect in the first week (36% instead of 42%) and targeted
+exposure nothing that can be measured: it uses an earlier slot. Without that rule the simulation gives exactly the figures of the first engineering candidate.
 
 The same with weights spread over the Library (plays for each Track in 90 days):
 
@@ -80,7 +96,7 @@ The same with weights spread over the Library (plays for each Track in 90 days):
 A 5 airs 4.4 times as often as a 2, before 1.8 times. Low weights still air. The cost: 7% fewer different Tracks in 90 days, and 14.7% instead of 11.8%
 of plays repeat within a week. In a category of 46 Tracks with 24 slots a day, all Tracks air, also those with weight 0. In one of 14 Tracks with 30 slots
 a day, separation decides almost everything, and weights matter little. With 4,000 Tracks, 20 slots a day and 100 new ones, all of them
-air within 30 days, but only 37% three times: the share is the limit, and the reports say so.
+air within 30 days, but only 38% three times: the share is the limit, and the reports say so.
 
 ## 4. Cost
 
@@ -110,7 +126,11 @@ Differences between the columns are within what chance gives. Pages on 50,000 Tr
 ## 6. Limits
 
 * Targets are a best effort. Three plays for each new Track are out of reach in a category with many new Tracks and few slots.
-* Targeted exposure stays out of the last part of an hour and out of live fill at a boundary, where length decides.
+* Promotion stays out of the last 12 minutes of an hour and out of live fill at a boundary, where length decides.
+* A recording is recognized by artist and title alone. Another spelling makes it another recording.
+* The report says what is preferred at this moment. A slot hours ahead is judged by its own time and may come out differently.
+* A slot that is left empty on purpose cannot be told from one that failed; only the reason differs.
+* A Track that somebody else is changing at the moment of a log build gets its record at the next one.
 * The estimate of *artists resting* in Category Health assumes that plays are spread evenly.
 * A hand-written database update that sets Ready to Air is noticed at the next log build, and the window begins then.
 * Scores in the preview of a log leave out the boost of a holiday.
