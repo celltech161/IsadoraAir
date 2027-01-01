@@ -67,14 +67,36 @@ not on record). The one-minute rule kept the file, as intended. Nothing tried ag
 
 ## Decisions for the reviewer
 
-1. **A small table, not a new worker.** `DeletedTrackFile` is written in the deleting transaction; the background analyzer, which runs every minute, does what is
-   due. Six tries, then an operator decides.
+1. **A small table, not a new worker.** `DeletedTrackFile` is written in the deleting transaction; the background analyzer does what is due each time it runs (every
+   minute as delivered, about every 30 minutes with the slower fallback timer). Six tries, then an operator decides.
 2. **The one-minute rule stands** for everybody. The result is *pending* instead of *kept*.
-3. **A shared file, a link, a changed file or a file on a cart is never tried again.** It needs a decision.
+3. **A shared file, a link, a changed file, a file on a cart or a file of another part of the system is never tried again.** It needs a decision.
 4. **`import_songs` passes over a file that was to be deleted** until it is gone or an operator keeps it. Otherwise a nightly import would bring the Track back.
 5. **With an unknown engine state nothing is deleted** from pages or from Admin. The shell stays as the privileged way out.
 6. **Django Admin refuses a Track that has voice tracks,** as the Library has since r0189. Until now it deleted them with it.
 7. **`remove_track_file`, dedications, scheduled recordings and Active Messages keep their own rules.** They own their files.
+
+## Corrections after the independent review
+
+The review of `e04fcd32` found that other operations can come between a deletion and the removal of the file. Each finding was first reproduced there by a
+failing test of `library.tests.test_deletion_lifecycle`.
+
+| Finding | On `e04fcd32` | Now |
+|---|---|---|
+| B1 | a Track deleted while `import_songs` read its file came back | asked again under the path's lock, before a Track is made |
+| B2 | the first removal did not look at **Keep the file**; a second row for the same file was not settled either | one path for the first try, later tries and the decision, under the lock of the row; Keep settles every row of the file |
+| B3 | later tries did not ask who owns the file; a file with a second name was removed with its Track | both are asked at every try. Programs that own the file are the exception, and it is documented |
+| B4 | a disk that was not mounted counted as *file gone*, also at the moment of the deletion | absence must be proven; otherwise the row waits for the storage |
+| B5 | `sync_track_file` without the lock registered the Track as Ready to Air before it read the file | the file is read first. Damaged audio is not Ready to Air and keeps no cue point of the audio before |
+| more than 500 rows | the 501st could not be seen or decided | every row can be decided; the page shows 200 and the total |
+| waveform | a failed removal was only in the log | listed, tried again, and reported in System Events after the last try |
+| timing | *within a few minutes* | *usually within half an hour*, as the stations' timers are |
+
+Migration `0125`, which no station has, creates the same table with one more column: the part of the system that had the file when its Track was deleted.
+
+**Not changed, and reported here:** *with* the analyzer's lock, `sync_track_file` still registers a file before its analysis reads it, as in r0196. Damaged
+audio there fails the command and is listed in Media Review, but the Track is Ready to Air. Guarded publication does not have this gap. The remaining users of
+the command should move to it (carried forward below).
 
 ## Measured
 
@@ -93,10 +115,10 @@ decoder runs over the whole file; *processor* and *read* include the decoders.
 | refresh of the waveform, FLAC, 4 min | 1, 0.9 s, 0.5 s, 106 MB | 1, 0.8 s, 0.5 s, 106 MB |
 | `sync_track_file`, MP3, 4 min | 1, 1.2 s, 0.4 s, 99 MB | the same |
 | deletion of 10 Tracks | 0.1 s, 0.2 s | 0.2 s, 0.2 s |
-| deletion of 200 Tracks | 2.8 s, 3.9 s | 3.1 s, 4.4 s |
+| deletion of 200 Tracks | 2.8 s, 3.9 s | 3.5 s, 4.8 s |
 
-The r0196 figures are of D4-P, which its test station had switched on. Memory peaked at about 245 MB with both. A deletion needs 52 database statements
-instead of 46: the row about the file. A mechanical disk was not measured.
+The r0196 figures are of D4-P, which its test station had switched on. Memory peaked at about 245 MB with both. A deletion needs 59 database statements
+instead of 46: the row about the file, its lock, and the question who owns the file. A mechanical disk was not measured.
 
 ## Tests
 
@@ -116,6 +138,12 @@ covered by `test_deletion_results`, which passes.
 **Before and after:** `library.tests.test_deletion_results` states what an operator must be told. On r0196 all of its 7 tests of that time fail, 17 failures with
 their cases; now they pass. `test_deleted_track_files` kills a real process between the commit and the cleanup, and covers retries, refused
 removals, busy paths, replaced files, links, new owners, carts and repeated tries.
+
+**After the corrections** the suites that use the changed code ran again: 60 tests of the deletion and of the command without the lock pass; 1,365 tests of imports,
+publication, reconciliation, relocation, Aircheck files, spoken files, weather and dedications pass except 17 that fail for reasons of the
+test environment (16 VoiceTrack tests as above, and one Aircheck test whose private sample is not in the repository) and one that had an empty Library
+folder and was adapted; 36 tests of the scan's start pass; 17 of 18 browser tests pass (one needs Firefox); 360 release contracts pass. 52 of 53 tests of Active
+Messages' retention fail in the same way on r0196. Decodes and times of imports are unchanged; the table above has the new figure for 200 deletions.
 
 ## Migrations and installation
 

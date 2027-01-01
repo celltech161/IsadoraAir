@@ -12,7 +12,8 @@ program meanwhile.
 5. **Conversion,** if a 16- or 24-bit stereo WAV is at hand that you may import: upload it. The same Track becomes a FLAC, and the WAV is gone.
 6. **A clean deletion.** At least two minutes after its last change, delete `delete test 1` on its page. You return to the Library. Neither the Track nor the file is there.
 7. **A file that has just changed.** On `delete test 2`, change the comment and write the metadata to the file. Delete the Track at once. The page says that the file is still
-   there, why, and that it is removed automatically. *Library reconciliation* lists it. Some minutes later it is gone from that list and from the disk.
+   there, why, and that it is removed automatically. *Library reconciliation* lists it. It is gone from that list and from the disk after the next run of the
+   background analyzer, within about half an hour.
 8. **A Track in use.** Put any Track into a playlist and try to delete it: refused, with the name of the playlist. Take it out again.
 9. **Several.** In the Library, select two more test Tracks and delete them. The panel shows totals, and a reason for each file that is not simply gone.
 10. **An unregistered file.** Copy a test file into a Category folder, wait two minutes, and run a reconciliation. Under *Unregistered file* choose **Delete File…**, read the name, and
