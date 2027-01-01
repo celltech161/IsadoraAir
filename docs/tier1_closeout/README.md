@@ -103,7 +103,11 @@ Migration `0125`, which no station has, creates the same table with one more col
 | C2 | a finished integrity check counted as an operator's acceptance | only an acceptance in Media Review of exactly this recording counts |
 | `sync_track_file` with the lock | damaged audio stayed Ready to Air, as in r0196 | not Ready to Air, by the same rule, when its analysis has failed |
 
-The last one needed no redesign: after a failed analysis the command decodes the file once more, and only audio that does not decode is withdrawn. Good deliveries
+**Third review, of `5f0c6cc1` (D1).** With the lock, `sync_track_file` made a damaged recording Ready to Air that an operator had accepted without approving it for the
+air. Now the same accepted recording keeps its readiness, on or off, and the operator's cue points, with and without the lock, whether it decodes or not. Other
+audio does not inherit the acceptance, and a clean delivery is admitted as before.
+
+The change to `sync_track_file` with the lock needed no redesign: after a failed analysis the command decodes the file once more, and only audio that does not decode is withdrawn. Good deliveries
 run the same code as before, with the same one decode. Guarded publication, Aircheck, announcements and Active Messages do not use this path. What
 remains: for the seconds of the analysis the Track of a damaged file is Ready to Air, and its file is in place. Only guarded publication closes that (carried
 forward below).

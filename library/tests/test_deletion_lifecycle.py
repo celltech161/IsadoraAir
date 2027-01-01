@@ -16,7 +16,7 @@ from django.utils import timezone
 
 from library.management.commands import sync_track_file as command
 from library.models import DeletedTrackFile, Track, TrackIntegrityCheck
-from library.services import audio_identity, media_import, media_review, track_deletion, waveform_cache
+from library.services import audio_identity, cue_markers, media_import, media_review, track_deletion, waveform_cache
 from library.tests.test_analysis_jobs_r7 import _Jobs
 from library.tests.test_analyzer_admission import _Lock
 from library.tests.test_deleted_track_files import _Notes, on_record
@@ -129,23 +129,84 @@ class DeferredSyncTests(_Managed):
         self.assertEqual((check.state, audio_identity.same_witness(check.source, audio_identity.stat_source(path))), ("done", True))
         return track
 
-    def test_an_operators_acceptance_of_exactly_this_damaged_file_stands(self):
-        for update in (True, False):
-            with self.subTest(update=update):
-                path = self.damaged(f"accepted-{update}.flac")
+    def accept(self, track, *, ready):
+        """Accept As-Is, as on the page, with a cue point of the operator's. Accepting leaves Ready to Air as it is."""
+        Track.objects.filter(pk=track.pk).update(ready2air=ready)
+        track.refresh_from_db()
+        done = cue_markers.operator_edit(track.pk, expected_revision=track.cue_marker_revision, user=self.user,
+                                         values={"next_start_seconds": 1.7})
+        self.assertTrue(done.ok, done.error)
+        media_review.decide(track.pk, "accept", user=self.user, token=media_review.describe(track.pk)["token"], reason="as it is")
+        self.assertEqual((self.facts(track)[0], self.facts(track)[2], media_review.describe(track.pk)["state"]), (ready, 1.7, "accepted"))
+
+    def ways(self):
+        return [(update, ready, f"{update}-{ready}.flac") for update in (False, True) for ready in (False, True)]
+
+    def test_an_accepted_recording_keeps_its_readiness_and_cue_points(self):
+        """D1. Accepting a damaged recording is not approving it for the air."""
+        for update, ready, name in self.ways():
+            with self.subTest(update=update, ready=ready):
+                path = self.damaged(name)
                 track = self.examined(path)
-                media_review.decide(track.pk, "accept", user=self.user, token=media_review.describe(track.pk)["token"],
-                                    reason="sounds fine", ready=True)
+                self.accept(track, ready=ready)
                 before = self.facts(track)
-                self.assertTrue(before[0])
-                self.refused(path, update=update)
+                for _ in range(2):
+                    self.assertIn("accepted", self.refused(path, update=update))
+                    self.assertEqual(self.facts(track), before)
+                    self.assertEqual(media_review.describe(track.pk)["state"], "accepted")
+                self.run_worker()
                 self.assertEqual(self.facts(track), before)
-                self.assertEqual(media_review.describe(track.pk)["state"], "accepted")
                 # the acceptance was for that recording, not for the next one
-                self.put(path.name, freq=300, seconds=3.1)
+                self.put(name, freq=300, seconds=3.1)
                 path.write_bytes(path.read_bytes()[:-9000])
                 self.refused(path, update=update)
-                self.assertFalse(self.facts(track)[0])
+                self.assertEqual(self.facts(track), (False, 0.0, None, None))
+                # and a clean delivery is admitted as ever
+                self.put(name, freq=500)
+                (self.hold.touch if update else lambda: None)()
+                self.assertTrue(self.sync(path).ready2air)
+                self.hold.unlink(missing_ok=True)
+
+    def test_an_accepted_recording_that_decodes_keeps_them_too(self):
+        """Damaged, because there is less audio than its own header states."""
+        for update, ready, name in self.ways():
+            with self.subTest(update=update, ready=ready):
+                path = self.put(name)
+                data = bytearray(path.read_bytes())
+                data[22:26] = (int.from_bytes(data[22:26]) + 44100).to_bytes(4)          # STREAMINFO, total samples
+                path.write_bytes(data)
+                track = self.sync(path)
+                self.assertIn("flac_mismatch", {f["code"] for f in media_review.describe(track.pk)["findings"]})
+                self.accept(track, ready=ready)
+                before = self.facts(track)
+                (self.hold.touch if update else lambda: None)()
+                self.sync(path)
+                self.hold.unlink(missing_ok=True)
+                self.assertEqual(self.facts(track), before)
+                self.run_worker()
+                self.assertEqual(self.facts(track), before)
+                self.assertEqual(media_review.describe(track.pk)["state"], "accepted")
+
+    def test_a_decoder_that_cannot_work_says_nothing_about_the_file(self):
+        from library.management.commands import import_songs
+        from library.services import stereo_analysis
+        for update, ready, name in self.ways():
+            with self.subTest(update=update, ready=ready):
+                path = self.damaged(name)
+                track = self.examined(path)
+                self.accept(track, ready=ready)
+                before = self.facts(track)
+                with patch.object(stereo_analysis, "analyze", side_effect=stereo_analysis.AnalysisFailed("no time", "time_limit")), \
+                        patch.object(import_songs.audio_identity, "compute_fd_or_none", return_value=(None, "ffmpeg unavailable")):
+                    self.refused(path, update=update)
+                self.assertEqual(self.facts(track), before)
+        path = self.put("new.flac")
+        self.hold.touch()
+        with patch.object(import_songs.audio_identity, "compute_fd_or_none", return_value=(None, "ffmpeg unavailable")):
+            self.assertIn("says nothing about the file", self.refused(path, update=True))
+        track = Track.objects.get(filepath=str(path))
+        self.assertFalse(track.ready2air, "nobody has validated it")
+        self.assertNotIn("refused", {f["code"] for f in media_review.describe(track.pk)["findings"]})
 
     def test_a_finished_check_is_not_an_acceptance(self):
         for name, report in (("damaged", None), ("clean", {"status": "INSPECTED", "findings": []})):

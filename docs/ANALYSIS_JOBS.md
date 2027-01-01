@@ -81,6 +81,8 @@ from its beginning to its end; cue points that were made for the audio before do
 analysis is left to the background analyzer. A file that does not decode fails the command, as always. Its Track is then **not Ready to Air**, the cue points of
 the audio before do not count for it, and Media Review lists it. The next good delivery makes it Ready to Air again. If the Track had exactly this damaged file
 already and an operator has **accepted** this recording in Media Review, nothing changes. A check that has only looked at the file is no acceptance.
+An acceptance is no approval for the air either: the recording stays Ready to Air or not, as the operator left it, with and without the lock, and the operator's cue points
+stay. If the decoder could not work (no time, not installed), nothing is recorded against the file. A new delivery that nobody could validate is still not Ready to Air.
 
 With the lock the same holds since r0197: if the analysis fails and the audio does not decode, the Track is not Ready to Air. It is registered before its
 analysis, as always, so this takes effect a few seconds later, when the analysis has failed. A failure that says nothing about the file (no time, no memory)

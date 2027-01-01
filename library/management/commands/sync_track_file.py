@@ -81,7 +81,8 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
     was renamed here. It is applied instead of decoding the file again.
 
     withdraw: if the analysis fails because the audio does not decode, the Track is not Ready to Air and keeps no cue point of the
-    audio before, unless an operator accepted exactly this recording (``_register_undecodable``).
+    audio before, unless an operator accepted exactly this recording (``_register_undecodable``). Such a recording keeps its
+    readiness and the operator's cue points whatever the analysis gives: accepting it did not approve it for the air.
 
     leave_analysis: the caller may not analyze now (it does not have the
     analyzer's lock). The file is validated just as strictly, and then the
@@ -203,7 +204,8 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
     elif immutable_path:
         track, created = _register(filepath, witness, defaults, immutable_path=True)
     else:
-        track, created = _register(filepath, witness, defaults)
+        track, created = _register(filepath, witness, defaults, keep_accepted=withdraw)
+    known = withdraw and not created and _accepted(track, witness)
 
     if getattr(prepared, "unanalyzed", False):
         media_publication.apply_unanalyzed(track, prepared)
@@ -242,7 +244,7 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
     # the replaced audio is superseded and audited by the cue-marker authority).
     # ``prepared`` is passed only when there is one: a long-lived worker that loaded the previous release's
     # analyze_one_track keeps working until it is restarted.
-    analyzed = analyze_one_track(row, cfg_values, wave_dir, force=True, media_replaced=not immutable_path,
+    analyzed = analyze_one_track(row, cfg_values, wave_dir, force=True, media_replaced=not (immutable_path or known),
                                  **({} if prepared is None else {"prepared": prepared}))
 
     if not analyzed:
@@ -275,7 +277,7 @@ def _register_unanalyzed(filepath, witness, defaults):
     from library.services import waveform_cache
     track = Track.objects.filter(filepath=str(filepath)).first()
     if track is not None and track.next_start_seconds is not None and waveform_cache.validate(track).status == waveform_cache.TRUSTED:
-        return _register(filepath, witness, defaults, exact=True)    # analyzed already: it is exactly this file
+        return _register(filepath, witness, defaults, exact=True, keep_accepted=True)     # analyzed already: it is exactly this file
     problem = read_decodable(filepath)[2]
     if problem and not problem.startswith((NOT_DECODABLE, NOT_DECODED)):
         raise CommandError(f"{filepath} {problem}; no Track was registered or updated")
@@ -284,28 +286,36 @@ def _register_unanalyzed(filepath, witness, defaults):
     return _register_reset(filepath, witness, defaults)
 
 
+def _accepted(track, witness) -> bool:
+    """An operator has accepted exactly this recording as it is (docs/MEDIA_REVIEW.md)."""
+    from library.services import media_review
+    review = media_review.current(track.pk)
+    return review is not None and review.decision == media_review.D.ACCEPTED and media_review.still_applies(review, track, witness)
+
+
 def _register_undecodable(filepath, witness, defaults, problem):
     """Always raises ``AnalysisFailed``. The Track is registered, but not Ready to Air. Only an operator's acceptance of exactly this
     recording (docs/MEDIA_REVIEW.md) leaves it as it is; that a check has looked at the file is none."""
     from library.management.commands.import_songs import NOT_DECODABLE
-    from library.services import media_review
     said = problem if problem.startswith(NOT_DECODABLE) else ""
 
     def accepted(track):
-        review = media_review.current(track.pk)
-        if review is not None and review.decision == media_review.D.ACCEPTED and media_review.still_applies(review, track, witness):
-            raise AnalysisFailed(f"The audio of Track {track.pk} does not decode; an operator has accepted this recording, so the Track "
-                                 f"stays as it is: {filepath}", track.pk, witness, problem=said)
+        if _accepted(track, witness):
+            raise AnalysisFailed(f"The audio of Track {track.pk} {'does not decode' if said else 'could not be decoded now'}; an operator has "
+                                 f"accepted this recording, so the Track stays as it is: {filepath}", track.pk, witness, problem=said)
     track, _ = _register_reset(filepath, witness, {**defaults, "ready2air": False}, unless=accepted)
-    raise AnalysisFailed(f"Track row synced (id={track.pk}) but analysis failed -- check the file is readable by ffmpeg: "
-                         f"{filepath}. The Track is not Ready to Air", track.pk, witness, problem=said)
+    why = "check the file is readable by ffmpeg" if said else f"{problem}, which says nothing about the file"
+    raise AnalysisFailed(f"Track row synced (id={track.pk}) but analysis failed -- {why}: {filepath}. The Track is not Ready to Air", track.pk, witness, problem=said)
 
 
 def _register_reset(filepath, witness, defaults, unless=None):
     """Register the file without anything that was measured on the audio before, and ask for its analysis."""
     from library.services import cue_markers
     with transaction.atomic():
-        track, created = _register(filepath, witness, defaults, exact=True, unless=unless)
+        track, created = _register(filepath, witness, defaults, exact=True, unless=unless, keep_accepted=True)
+        if not created and _accepted(track, witness):    # the same recording: its cue points are not of other audio
+            cue_markers.request_analysis(Track.objects.filter(pk=track.pk))
+            return track, created
         outcome = cue_markers.apply_calculation(
             track.pk, {"cue_in_seconds": 0.0, "next_start_seconds": None, cue_markers.CUE_OUT: None},
             basis_revision=cue_markers.snapshot(track.pk)["cue_marker_revision"], media_replaced=True, duration=track.duration_seconds)
@@ -341,9 +351,10 @@ def _matches_expected(witness, expected) -> bool:
 
 
 def _register(filepath, witness, defaults, *, immutable_path=False, expected_witness=None, adopt_track_id=None,
-              bind=None, exact=False, unless=None):
+              bind=None, exact=False, unless=None, keep_accepted=False):
     """update_or_create the path's Track holding its registration lock, if the file is still the one read. ``exact``: its change
-    time counts, too. ``unless(track)``: raises if the Track that is there already must stay as it is."""
+    time counts, too. ``unless(track)``: raises if the Track that is there already must stay as it is.
+    ``keep_accepted``: a recording that an operator accepted as it is keeps its Ready to Air, on or off."""
     using = router.db_for_write(Track)
     try:
         with transaction.atomic(using=using):
@@ -382,8 +393,12 @@ def _register(filepath, witness, defaults, *, immutable_path=False, expected_wit
                 if bind is not None:
                     bind(track, created)
                 return track, created
-            if unless is not None and (existing := Track.objects.select_for_update(of=("self",)).filter(filepath=str(filepath)).first()):
-                unless(existing)
+            if (unless is not None or keep_accepted) and (
+                    existing := Track.objects.select_for_update(of=("self",)).filter(filepath=str(filepath)).first()):
+                if unless is not None:
+                    unless(existing)
+                if keep_accepted and _accepted(existing, current):
+                    defaults = {**defaults, "ready2air": existing.ready2air}
             if immutable_path:
                 return Track.objects.get_or_create(filepath=str(filepath), defaults=defaults)
             return Track.objects.update_or_create(filepath=str(filepath), defaults=defaults)
