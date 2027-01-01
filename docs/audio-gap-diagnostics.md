@@ -163,6 +163,16 @@ second, and drops a sample when it is late.
   like). `encoders/tests/test_encoder_manager.py` holds the reviewed list, and
   `docs/engineering/r0194/ENCODER_CONTINUITY.md` the way to measure it.
 
+### The encoder status and these diagnostics
+
+Through r0198, turning diagnostics on could end the encoder's own status report after seconds or hours: *AirTap Audio* and *Encoder Stream Health* then
+showed Unknown, although both streams were fine. Liquidsoap's atomic `file.write` prepares every file under one name in the temporary folder, so the two
+writers spoiled each other's file; and a Liquidsoap task ends for good at its first uncaught error. Since r0199 each file has its own writer and its own
+temporary name, with the process number in it, and a failed write is caught, logged once, tried again each second, and logged when it works again. While
+it fails the file grows old, and Monitoring says Unknown: nothing pretends to be healthy. A script saved by an earlier release is corrected when it is started.
+
+The correction takes effect with an encoder restart. Do not turn diagnostics on before that.
+
 ## When you hear a gap: Capture Audio Gap
 
 1. Open **Monitoring** and press **Capture Audio Gap**, beside the release at
