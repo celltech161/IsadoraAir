@@ -106,7 +106,7 @@ PRODUCT = {
 }
 RESTARTS = ("isadoraair-gunicorn",)
 # Migrations introduced by later releases. They are not part of r0197's contract and are not applied at its baseline.
-LATER_MIGRATIONS = ()
+LATER_MIGRATIONS = (("library", "0126_rotation_policy_new_music"),)
 LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)
 
 
