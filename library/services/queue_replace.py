@@ -119,11 +119,11 @@ def state_engine_instance(state):
 
 
 def assign_track_snapshot(item, track):
-    """The LogItem fields a track substitution rewrites (the same three Web Requests' swap writes)."""
+    """The LogItem fields a track substitution rewrites (the same that Web Requests' swap writes)."""
     item.track = track
     item.track_title = track.title
     item.track_artist = track.artist.name if track.artist_id else ""
-    return ["track", "track_title", "track_artist"]
+    return ["track", "track_title", "track_artist", *item.forget_new_music()]
 
 
 def _music_slot(item):

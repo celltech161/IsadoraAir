@@ -7753,7 +7753,8 @@ class PlaybackEngine(FadeToStopTransport):
                     "artist": track.artist.name if track.artist else "", "duration": track.duration_seconds or 0,
                     "category": track.category.code if track.category else "",
                     "fill_color": track.category.kind.fill_color if track.category else None,
-                    "intro_until_seconds": track.intro_until_seconds, "before": before})
+                    "intro_until_seconds": track.intro_until_seconds, "before": before,
+                    "rotation_weight": track.rotation_weight, "new_music": item.new_music_preference})
         return rows[::-1]
 
     def _start_next_track(self, slot=None):
@@ -21001,6 +21002,9 @@ class PlaybackEngine(FadeToStopTransport):
                 # Display only (Console "Intro" column): the Track's own
                 # marker, None when unset; 0 is a real, configured value.
                 "intro_until_seconds": qt.intro_until_seconds,
+                # Display only: the permanent weight, and the recorded new-music preference of this occurrence.
+                "rotation_weight": qt.rotation_weight,
+                "new_music": qi.new_music_preference,
             }
             if _cached_dedication_announcement(qi):
                 row["is_dedication_announcement"] = True

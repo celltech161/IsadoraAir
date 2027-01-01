@@ -3817,7 +3817,7 @@ def api_log_item_swap(request, item_id):
     # Editing a draft IS scheduling: this track is the row's original for a later live Swap.
     item.swap_original_track_id = item.swap_original_airtime_seconds = None
     item.save(update_fields=["track", "track_title", "track_artist",
-                             "swap_original_track_id", "swap_original_airtime_seconds"])
+                             "swap_original_track_id", "swap_original_airtime_seconds", *item.forget_new_music()])
 
     return JsonResponse(_log_to_dict(item.playlist_log))
 
@@ -4734,6 +4734,8 @@ def api_engine_log_items(request, pk):
             "category": category.code if category else "",
             "fill_color": category.kind.fill_color if category else None,
             "is_dedication_announcement": bool(item.category and item.category.code == "Dedications"),
+            "rotation_weight": track.rotation_weight if track else None,
+            "new_music": item.new_music_preference,
             "intro_until_seconds": track.intro_until_seconds if track else None,
             "played_at": item.played_at.timestamp() if item.played_at else None,
         })

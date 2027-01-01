@@ -4,7 +4,13 @@
 
 The Console and `/remote-dj/` "Coming Up" table columns are:
 
-`Drag | NEXT | Swap | # | Artist | Title | Cat | Dur | Intro | Time On`
+`Drag | NEXT | Swap | # | Artist | Title | Cat | Wt. | New | Dur | Intro | Time On`
+
+*Wt.* is the Track's rotation weight, 0 to 5. *New* says how the slot was given to new music: balance scales for the weighted preference, a
+target for targeted exposure, nothing otherwise. The scales mean that the new-music multiplier was applied in the draw, not that it decided it; a high
+permanent weight never shows them. The builder stores the method in the log row (`LogItem.new_music_selection`, with the Track it was said of), so
+it does not change with later settings. A row that got its Track from an operator, a listener's request, an insert, a fixed slot, Hour Refill or a
+DST replay shows nothing, nor does a log that was built before r0199.
 
 NEXT is the existing pill (`setNext()` → `POST /api/engine/queue/set-next/`, unchanged). NEXT, Swap and
 the drag handle appear only on upcoming rows (the engine's live queue). Played, on-air and on-deck rows

@@ -142,13 +142,10 @@ long one pass takes, how many artists separation rules out at a time (estimated)
 Categories with a problem come first, such as one that a rotation names and that has nothing to play. *Aired* is measured; *theory* assumes
 that every Track is free to play.
 
-**Hour log selection needs attention** in Monitoring names each slot that stayed empty: the hour, the slot, the category and the reason, at most
-12 for each hour. It cannot know whether a slot was left empty on purpose: a rotation slot has no mark for that. The reason helps: *the category has no
-Tracks* is an empty category, perhaps on purpose, and every other reason is about Tracks that are there and cannot play. To be
-rid of the message for a slot that is meant to be empty, take it out of the rotation.
+**Hour log selection needs attention** in Monitoring names the slots that stayed empty and the landings that missed: see `HOUR_LOG_WARNINGS.md`.
 
 Whether a Track is new and whether that helped it are kept apart: the data of a log preview (`selection`, not shown on the page) has `new_music` and `preference` for each
-Track, and the service log counts for each built hour the slots won by targeted exposure, by the weighted preference, and by new music without any.
+Track, *Coming Up* shows the preference as an icon (`QUEUE_SWAP.md`), and the service log counts for each built hour the slots won by targeted exposure, by the weighted preference, and by new music without any.
 
 ## Holidays
 

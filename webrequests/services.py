@@ -529,7 +529,8 @@ def maybe_schedule_song_request(log_item, *, capture_refill_evidence=False, refi
                         locked_item.track = track
                         locked_item.track_title = track.title
                         locked_item.track_artist = track.artist.name if track.artist_id else ""
-                        locked_item.save(update_fields=["track", "track_title", "track_artist"])
+                        locked_item.save(update_fields=["track", "track_title", "track_artist",
+                                                        *locked_item.forget_new_music()])
 
                         candidate.status = "scheduled"
                         candidate.log_item = locked_item

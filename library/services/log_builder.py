@@ -2320,6 +2320,12 @@ def _build_from_playlist(target_date, hour, playlist, target_duration_seconds=NO
     )
 
 
+def _provenance(pick) -> dict:
+    """What a LogItem keeps of how its Track was drawn: the new-music preference, for this Track only."""
+    how = pick.get("preference") or None
+    return {"new_music_selection": how, "new_music_selection_track_id": pick["track"].pk if how else None}
+
+
 def _persist_log(target_date, hour, picks, schedule_profile=None, origin=None, segment_plan=None):
     """Delete-then-recreate is only safe as one atomic unit -- an
     exception (or a concurrent process crash) between the delete and the
@@ -2359,6 +2365,7 @@ def _persist_log(target_date, hour, picks, schedule_profile=None, origin=None, s
                 category=pick["category"],
                 origin=pick.get("origin", origin),
                 segment_minute=pick.get("segment_minute") if segment_plan is not None else None,
+                **_provenance(pick),
             )
             for pick in picks
         ]
@@ -2389,6 +2396,7 @@ def append_fill_items(log, picks, start_position):
                 track_artist=pick["track"].artist.name if pick["track"].artist_id else "",
                 category=pick["category"],
                 origin=LogItem.ORIGIN_LIVE_FILL,
+                **_provenance(pick),
             )
             for i, pick in enumerate(picks)
         ]

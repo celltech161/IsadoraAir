@@ -1272,6 +1272,22 @@ class LogItem(models.Model):
     # track just replaced. No foreign key: it outlives the track.
     swap_original_track_id = models.BigIntegerField(null=True, blank=True, editable=False)
     swap_original_airtime_seconds = models.FloatField(null=True, blank=True, editable=False)
+    # 2.8-A: the new-music preference that this Track was drawn with for this row, and for which Track that was said. Written once, by
+    # the builder; read through ``new_music_preference``. NULL: none, or not recorded (rows from before r0199, inserts, requests).
+    NEW_MUSIC_CHOICES = [("weighted", "Weighted preference"), ("targeted", "Targeted exposure")]
+    new_music_selection = models.CharField(max_length=10, choices=NEW_MUSIC_CHOICES, null=True, blank=True, editable=False)
+    new_music_selection_track_id = models.BigIntegerField(null=True, blank=True, editable=False)
+
+    @property
+    def new_music_preference(self):
+        """"targeted", "weighted" or "". Empty as soon as the row holds another Track, whoever put it there and however."""
+        drawn = self.track_id is not None and self.new_music_selection_track_id == self.track_id
+        return (self.new_music_selection or "") if drawn else ""
+
+    def forget_new_music(self) -> list:
+        """An operator or a listener chose the Track: also the one that had been drawn here is no longer a draw. The fields to save."""
+        self.new_music_selection = self.new_music_selection_track_id = None
+        return ["new_music_selection", "new_music_selection_track_id"]
 
     class Meta:
         ordering = ["playlist_log", "position"]

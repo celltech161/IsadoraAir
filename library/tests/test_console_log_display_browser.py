@@ -9,8 +9,10 @@ read-only active-log history the display merges with the live queue -- and
 records every history request, so "Off makes no history request" is checked
 rather than assumed.
 """
+import base64
 import io
 import json
+import os
 import re
 import time
 import unittest
@@ -37,7 +39,7 @@ STANDARD_STATES = [
     (901, "played"), (902, "played"), (903, "current"),
     (904, "upcoming"), (905, "upcoming"),
 ]
-QUEUE_HEADERS = ["Reorder", "Next", "Swap", "#", "Artist", "Title", "Cat", "Dur", "Intro", "Time On"]
+QUEUE_HEADERS = ["Reorder", "Next", "Swap", "#", "Artist", "Title", "Cat", "Wt.", "New", "Dur", "Intro", "Time On"]
 ROWS = """() => Array.from(document.querySelectorAll('#queueList tr')).map(tr => ({
   id: tr.dataset.itemId || null, state: tr.dataset.rowState || null, queueRow: tr.dataset.queueRow === '1',
   handle: !!tr.querySelector('.qt-drag-handle'), next: !!tr.querySelector('.qt-next-btn'),
@@ -195,6 +197,44 @@ class _LogDisplayBase(_ConsoleBrowserBase):
                 self.assertEqual([r["id"] for r in upcoming], ["904", "905", "906", "907", "908"])
                 self.assertEqual([r["intro"] for r in upcoming], ["0:12", "", "0:00", "1:05", "1:00"])
                 self.assertEqual(upcoming[0]["duration"], "3:20")
+                self.assertEqual(self.console_errors, [])
+
+    def test_weight_and_new_music_columns(self):
+        self.state = console_state(queue=[
+            {**queued(904, "Weighted", 10.0), "rotation_weight": 2, "new_music": "weighted"},
+            {**queued(905, "Targeted", 200.0), "rotation_weight": 0, "new_music": "targeted"},
+            {**queued(906, "Heavy but not new", 400.0), "rotation_weight": 5, "new_music": ""},
+            queued(907, "From an older engine", 600.0),
+            {**queued(908, "Not a method", 800.0), "rotation_weight": 1, "new_music": "constructor"}])
+        self.history = [{**hist(901, 1, "Played One", played=AIRED - 600), "rotation_weight": 3, "new_music": "targeted"},
+                        hist(903, 3, "On Air Now", fill=BLUE, played=AIRED)]
+        read = """() => Object.fromEntries(Array.from(document.querySelectorAll('#queueList tr')).map(tr => [tr.dataset.itemId,
+            [tr.querySelector('.qt-wt').textContent, tr.querySelector('.qt-new-icon')?.getAttribute('aria-label').split(':')[0] ?? '',
+             tr.querySelectorAll('.qt-new svg').length, tr.getBoundingClientRect().height]]))"""
+        weighted, targeted = "Weighted preference", "Targeted exposure"
+        for name, options in (("desktop", {}), ("phone", {"viewport": {"width": 390, "height": 844}})):
+            with self.subTest(name):
+                page = self.console(**options)
+                rows = page.evaluate(read)
+                self.assertEqual({key: value[:3] for key, value in rows.items()}, {
+                    "901": ["3", targeted, 1], "903": ["", "", 0], "904": ["2", weighted, 1], "905": ["0", targeted, 1],
+                    "906": ["5", "", 0], "907": ["", "", 0], "908": ["1", "", 0]})
+                heights = "() => Array.from(document.querySelectorAll('#queueList tr')).map(tr => tr.getBoundingClientRect().height)"
+                now = page.evaluate(heights)
+                wrap = page.evaluate("() => { const w = document.querySelector('.queue-table-wrap'); return [w.scrollWidth, w.clientWidth,"
+                                     " document.documentElement.scrollWidth - innerWidth]; }")
+                style = page.add_style_tag(content=".qt-wt, .qt-new, .qt-th-wt, .qt-th-new { display: none; }")
+                before, narrow = page.evaluate(heights), page.evaluate("() => document.querySelector('.queue-table-wrap').scrollWidth")
+                style.evaluate("s => s.remove()")
+                print("ROWS", name, "with", now, "without", before, "table", wrap[0], "without", narrow)
+                self.assertLessEqual(max(a - b for a, b in zip(now, before)), 1)                # the columns make no row higher
+                print("WIDTH", name, wrap)
+                self.assertLessEqual(wrap[2], 0)
+                self.reveal_queue(page)
+                if os.environ.get("MEDIA_REVIEW_SHOTS"):
+                    data = base64.b64encode(page.screenshot()).decode()
+                    for start in range(0, len(data), 4000):
+                        print(f"SHOT r0199-queue-{name} {data[start:start + 4000]}", flush=True)
                 self.assertEqual(self.console_errors, [])
 
     def test_intro_appears_in_the_remote_dj_page_too(self):
@@ -719,7 +759,7 @@ class _LogDisplayBase(_ConsoleBrowserBase):
     def test_headers_align_with_their_cells(self):
         # Next and Swap have visually hidden headers and centered controls.
         # Visible column labels align with their cell contents.
-        want_cells = ["center", "center", "center", "right", "left", "left", "left", "right", "right", "right"]
+        want_cells = ["center", "center", "center", "right", "left", "left", "left", "center", "center", "right", "right", "right"]
         want_headers = ["center", "left", "left", *want_cells[3:]]
         probe = """() => { const norm = v => (v === 'start' ? 'left' : v);
           const ths = Array.from(document.querySelectorAll('.queue-table thead th'));
