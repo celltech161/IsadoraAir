@@ -189,7 +189,7 @@ class UniqueArtistCountTests(TestCase):
         self.assertEqual([i["title"] for i in body["items"]], ["Sunburst", "Moonlight", "Hilltop"])
         self.assertEqual(set(body["items"][0]), {
             "id", "title", "artist", "album", "category_code", "category_name", "duration_seconds",
-            "next_start_seconds", "format", "ready2air"})
+            "next_start_seconds", "format", "ready2air", "rotation_weight"})
 
     def test_track_total_is_unchanged_by_the_new_count(self):
         for params in ({}, {"q": "Sun"}, {"category": self.pop.pk}, {"ready2air": "true"}):

@@ -17,7 +17,8 @@ from library.tests.test_upload_history import RestoresOverContentTypes, _History
 
 BEFORE = [("library", "0118_recurring_deliveries")]
 NEW_TABLES = {"library_uploadsession", "library_uploaditem",
-              "library_integritycensus", "library_deletedtrackfile"}                             # 0121: the way to the present schema leads over it
+              "library_integritycensus", "library_deletedtrackfile",                              # 0121: the way to the present schema leads over it
+              "library_rotationpolicy", "library_rotationpolicycategory", "library_newmusictrack"}
 
 
 def _rows(cursor) -> dict:
