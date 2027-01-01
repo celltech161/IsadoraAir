@@ -76,9 +76,11 @@ audio ([MEDIA_ANALYSIS.md](MEDIA_ANALYSIS.md)). The commands that analyze by the
 `sync_track_file`, hold the worker's lock for each file.
 
 `sync_track_file` waits at most 5 seconds for that lock, so that a delivery is not kept waiting. Without it, because the analyzer is at work or an update holds
-it, the file is decoded once to make sure that it is sound, and the Track is registered as usual. Until the background analyzer has analyzed it, it plays
+it, the file is decoded once to make sure that it is sound, and only then is the Track registered as usual. Until the background analyzer has analyzed it, it plays
 from its beginning to its end; cue points that were made for the audio before do not count for it. The command then ends successfully and says that the
-analysis is left to the background analyzer. A file that does not decode fails the command, as always.
+analysis is left to the background analyzer. A file that does not decode fails the command, as always. Its Track is then **not Ready to Air**, the cue points of
+the audio before do not count for it, and Media Review lists it. The next good delivery makes it Ready to Air again. If the Track had exactly this damaged file
+already and it has been checked, nothing changes: an operator may have decided about it.
 
 ### Analysis without that lock
 
