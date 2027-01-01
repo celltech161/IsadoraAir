@@ -530,8 +530,8 @@ class Track(models.Model):
                    "second physical copy of the file.",
     )
     rotation_weight = models.PositiveSmallIntegerField(
-        default=3,
-        help_text="0-5. How likely it is to be picked within its category, with 2 as the neutral weight; "
+        default=2,
+        help_text="0-5. How likely it is to be picked within its category. 2 is the neutral weight and what a new Track gets; "
                   "what each weight counts for is set under Rotation Weights and New Music. It never "
                   "overrides artist or title separation. 0 is seldom, not never: use ready2air to take a "
                   "track out of rotation.",
@@ -4059,8 +4059,8 @@ class RotationPolicy(models.Model):
 
     weight_0 = _multiplier(0.25, "Weight 0", "Seldom, but never excluded. Ready to Air is what takes a Track off the air.")
     weight_1 = _multiplier(0.5, "Weight 1")
-    weight_2 = _multiplier(1.0, "Weight 2", "The neutral weight.")
-    weight_3 = _multiplier(1.5, "Weight 3", "What a new Track gets.")
+    weight_2 = _multiplier(1.0, "Weight 2", "The neutral weight, and what a new Track gets.")
+    weight_3 = _multiplier(1.5, "Weight 3")
     weight_4 = _multiplier(3.0, "Weight 4")
     weight_5 = _multiplier(6.0, "Weight 5")
     never_played_factor = _multiplier(3.0, "Never played", "For a Track that has never aired, until it has.")

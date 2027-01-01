@@ -26,7 +26,9 @@ Its chance is its effective weight, divided by the sum for all Tracks that may p
 | Counts for (default) | 0.25 | 0.5 | 1 | 1.5 | 3 | 6 |
 | Before r0198 | 0.33 | 0.67 | 1 | 1.33 | 1.67 | 2 |
 
-* **Only differences count.** If every Track of a category has weight 3, it is as if none had a weight.
+* **2 is the normal weight, and what a new Track gets** (3 before r0199). The update changes no existing Track. Tracks that came in before still have the 3
+  they got by default, which counts half as much again as the 2 of newer ones in the same category: see *Older Tracks with weight 3* below.
+* **Only differences count.** If every Track of a category has weight 2, it is as if none had a weight.
 * **A weight is a chance, not a number of plays.** The time since the last play works against it: a Track that just played is less likely
   than one that rested. So a 5 airs about four times as often as a 2, not six times, and less in a small category, where separation decides.
 * **0 is seldom, not never.** To keep a Track off the air, take away Ready to Air.
@@ -41,6 +43,12 @@ defaults, and the weighting from before r0198, which gives exactly the former ch
 
 **Where weights count:** the ordinary draw, the exact fit at the end of an hour, landing pairs, lookahead and live fill. **Where they do not:**
 Hour Refill picks the best fit in length, Queue Swap plays what the operator chose, and fixed Tracks and playlists are not drawn.
+
+### Older Tracks with weight 3
+
+Until they are changed, older Tracks are favored a little over new imports. To level them, filter the Library by weight 3 and by *Added* up to the day of the
+update, tick *Select all Tracks matching this filter*, and choose *Set weight…* 2 (at most 1,000 at a time; the preview shows how many). A weight
+of 3 that was given on purpose is indistinguishable from the old default, so leave out the categories where you used it. Nothing else of a Track changes.
 
 ## New music
 
@@ -111,7 +119,7 @@ Only the weight changes.
 
 It also shows the day each Track came into the Library (*Added*). A click on the heading puts the newest first, a second click the oldest. **Added from … to …** keeps
 the Tracks of those days, both included, in station time; one of the two is enough. It works together with the other filters, and applies
-to the export, to *Select all Tracks matching this filter* and to *Auto-fill Related Artists* as well. So "everything that came in last week with weight 3" can be
+to the export, to *Select all Tracks matching this filter* and to *Auto-fill Related Artists* as well. So "everything that came in last week with weight 2" can be
 chosen and given another weight in one go. The .csv export has the same columns as before. This is the day of the import, not the day on which the Track became new music.
 
 ## Reports
