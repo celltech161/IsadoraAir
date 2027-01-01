@@ -14,7 +14,7 @@ Reconciliation use the same words:
 |---|---|---|
 | Deleted | gone | gone |
 | Already missing | gone | there was none |
-| Pending cleanup | gone | still there; the background analyzer tries again |
+| Pending cleanup | gone | still there, or its storage is not available; the background analyzer tries again |
 | File kept | gone | still there on purpose, and the reason is given |
 | Cleanup failed | gone | could not be removed. The error is given. It is tried again a few times |
 | Blocked | unchanged | unchanged, and the reason is given |
@@ -26,18 +26,28 @@ totals and, for each file that is not simply gone, the Track and the reason.
 
 | Reason | What happens |
 |---|---|
-| It changed within the last minute. It may be a delivery that is not registered yet | tried again after a minute |
+| It changed within the last minute. It may be a delivery that is not registered yet | tried again when that minute is over |
 | Another operation uses the path | tried again |
 | The disk refused (permission, read-only) | tried again |
-| The program ended between the two parts | tried again after two minutes |
+| The program ended between the two parts | tried again, at the earliest after two minutes |
+| Its storage is not available: the disk is not mounted, or the Library folder is empty | waits, and goes on when the storage is back. No try is used up |
 | Another file has taken its place | kept, needs a decision |
 | It could not be checked that it is the same file | kept, needs a decision |
 | Its path is a link, or not a plain path of this system | kept, needs a decision |
 | It has more than one name on the disk (hard link) | kept, needs a decision |
 | A sound effects cart plays it | kept, needs a decision |
+| Another part of the system has it (Active Messages, spoken announcements) | kept, needs a decision |
+| An operator chose **Keep the file** | kept. Nothing is left to do |
 | Another Track uses it | kept. That Track owns it now, so nothing is left to do |
 
-The one-minute rule is not relaxed for anyone. It protects shows that an outside program has just put in place.
+The one-minute rule protects shows that an outside program has just put in place. It and the rule about a second name do not apply to
+`remove_track_file` and to dedications: there a program removes a file of its own, by name.
+
+**Gone or out of reach?** With a disk that is not mounted, every file looks gone. So a file counts as gone only if the nearest folder that is there
+is on the device that held the file, and the Library folder is not empty. Anything else waits. If the storage was away already when the Track was deleted,
+nobody saw which file it was. Then nothing is removed automatically; whatever is there when the storage is back needs a decision, and `import_songs`
+leaves it alone until then. A disk can also come back under another device number. Then the file is not recognized as the same one, and a
+file that is really gone stays listed. Both need a decision, and nothing is removed.
 
 ## How it is remembered
 
@@ -45,12 +55,19 @@ The one-minute rule is not relaxed for anyone. It protects shows that an outside
 gone and nothing knows of the file. It holds the path and the identity of the file at that moment (device, inode, size, change times), who asked
 and what became of it.
 
-* The background analyzer looks at what is due each time it runs, before its own work. It waits 1, 5, 15, 60 and 360 minutes between tries.
+* The background analyzer looks at what is due each time it runs, before its own work. It waits **at least** 1, 5, 15, 60 and 360 minutes between tries.
+  How soon after that it runs depends on the station's timer: every minute as delivered, about every 30 minutes with the slower fallback timer of
+  [ANALYSIS_JOBS.md](ANALYSIS_JOBS.md), sooner whenever an analysis is requested. So with the slower timer a *pending* file goes within about half an hour.
   After six tries the row needs a decision, and System Events has a warning. Nothing is tried for ever.
-* Every try repeats all the checks, under the path's registration lock. Only the very file that was to be deleted can be removed. A newer file
+* The first try, every later one and an operator's decision lock the same row, so one of them is first and the others see its result. After
+  **Keep the file** no try that was planned or under way removes it, also if the same file has more than one row (deleted, registered again and deleted again).
+* Every try repeats all the checks, also who owns the file, under the path's registration lock. Only the very file that was to be deleted can be removed. A newer file
   at the same place is not touched.
-* **Library Reconciliation** lists the files that are still there, with **Try again** (only for the same file) and **Keep the file**.
-* `import_songs` does not register such a file again. After **Keep the file** it does.
+* **Library Reconciliation** lists the files that are still there, with **Try again** (only for the same file) and **Keep the file**. It shows 200; those that
+  need a decision come first, and the next ones move up as these are dealt with.
+* A **waveform** that could not be removed is listed and tried again in the same way, also if the audio file is gone.
+* `import_songs` does not register such a file again, also if the Track is deleted while the import reads the file. `sync_track_file` and `publish_media` do: they
+  name one file that a program has just delivered. After **Keep the file** it does.
 * A row that settled itself, because the file is gone or a Track has it again, is closed. Closed rows are deleted after 90 days.
 * While an update holds the analyzer, the tries wait too.
 

@@ -303,7 +303,7 @@ async function loadSummary(gen) {
     return null;
   }
   box.replaceChildren();
-  showLeft(data.left || []);
+  showLeft(data.left || [], data.left_total);
   const st = data.status || {}, report = data.report;
   if (st.running) {
     box.append(el('p', st.running.alive
@@ -1862,19 +1862,20 @@ function renderUnregistered(card, head, f) {
 function leftText(note) {
   const who = `${note.artist ? note.artist + ' — ' : ''}${note.title || ''}`.trim();
   return `Left over from ${note.track_id ? `Track #${note.track_id}${who ? ` (${who})` : ''}, deleted` : 'a file deletion'} ` +
-    `${new Date(note.at).toLocaleString()}${note.by ? ` by ${note.by}` : ''}. Its file is still there: ${note.reason}.` +
+    `${new Date(note.at).toLocaleString()}${note.by ? ` by ${note.by}` : ''}. ${note.file ? 'Its file is still there' : 'Not finished'}: ${note.reason}.` +
     (note.waiting ? ' It is tried again automatically.' : '');
 }
 let leftShown = '';
-function showLeft(rows) {
-  const box = document.getElementById('leftBox'), now = JSON.stringify(rows);
+function showLeft(rows, total = rows.length) {
+  const box = document.getElementById('leftBox'), now = JSON.stringify([rows, total]);
   if (now === leftShown) return;                 // a refresh does not take away a button that has the focus
   leftShown = now;
   box.hidden = !rows.length;
   if (!rows.length) { box.replaceChildren(); return; }
   const waiting = rows.filter(row => row.waiting).length, list = el('details');
   list.open = rows.length > waiting;
-  list.append(el('summary', `Files of deleted Tracks that are still there: ${rows.length}` + (waiting ? ` (${waiting} tried again automatically)` : '')));
+  list.append(el('summary', `Files of deleted Tracks that are still there: ${total}` + (waiting ? ` (${waiting} tried again automatically)` : '')));
+  if (total > rows.length) list.append(el('p', `The first ${rows.length} are shown. The next ones appear as these are dealt with.`, 'rc-muted'));
   rows.forEach(row => {
     const item = el('div', undefined, 'lf-row'), said = el('p'), actions = el('div', undefined, 'rc-actions');
     said.setAttribute('role', 'alert');
@@ -1885,14 +1886,14 @@ function showLeft(rows) {
       refreshRun();
     };
     item.append(el('p', row.rel, 'rc-code'), el('p', leftText(row), row.waiting ? 'rc-muted' : 'rc-warn'));
-    if (!row.exact) item.append(el('p', 'The file there now is not the one that was to be deleted, so it is never removed automatically.', 'rc-warn'));
+    if (row.file && !row.exact) item.append(el('p', 'The file there now is not the one that was to be deleted, so it is never removed automatically.', 'rc-warn'));
     if (row.retry) {
       const again = actionButton('Try again', () => send('retry', again));
       again.setAttribute('aria-label', `Try again to delete ${row.rel}`);
       actions.append(again);
     }
-    const keep = actionButton('Keep the file', () => send('keep', keep));
-    keep.setAttribute('aria-label', `Keep ${row.rel}`);
+    const keep = actionButton(row.file ? 'Keep the file' : 'Dismiss', () => send('keep', keep));
+    keep.setAttribute('aria-label', `${row.file ? 'Keep' : 'Dismiss'} ${row.rel}`);
     actions.append(keep);
     item.append(actions, said);
     list.append(item);

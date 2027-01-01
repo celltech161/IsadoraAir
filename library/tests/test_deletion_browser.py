@@ -4,6 +4,8 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
+from django.utils import timezone
+
 from library.models import DeletedTrackFile, Playlist, PlaylistItem, Track
 from library.services import library_reconciliation as reconciliation, track_deletion
 from library.tests.engine_fixtures import fresh_engine
@@ -119,4 +121,14 @@ class DeletionBrowserTests(_Workflow):
         page.get_by_role("button", name="Keep REVIEW/left behind.flac").click()
         page.locator("#leftBox").wait_for(state="hidden")
         self.assertEqual(DeletedTrackFile.objects.get(filepath=left.filepath).outcome, "kept")
+        # only its waveform is left
+        note = DeletedTrackFile.objects.create(state="attention", outcome="removed", waveform=True, filepath=left.filepath,
+                                               deleted_track_id=left.pk, title="left behind", created_at=timezone.now())
+        page.reload()
+        page.locator("#leftBox").get_by_text("its waveform could not be removed").wait_for()
+        self.shot(page, "waveform-left")
+        page.get_by_role("button", name="Dismiss REVIEW/left behind.flac").click()
+        page.locator("#leftBox").wait_for(state="hidden")
+        note.refresh_from_db()
+        self.assertEqual((note.state, note.outcome), ("done", "removed"))
         self.assertEqual(self.errors, [])

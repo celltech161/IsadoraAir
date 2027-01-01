@@ -2021,7 +2021,8 @@ def api_reconciliation_summary(request):
     report = reconciliation.load_report()
     status = reconciliation.scan_status()
     from library.services import unregistered_deletion
-    body = {"status": status, "report": None, "left": unregistered_deletion.left()}
+    left = unregistered_deletion.left()
+    body = {"status": status, "report": None, "left": left, "left_total": unregistered_deletion.left_total(left)}
     if report is not None:
         body["report"] = {key: report.get(key) for key in (
             "scan_id", "status", "status_reason", "started_at", "finished_at", "library_root", "counts", "budgets",

@@ -1,0 +1,339 @@
+"""What happens between the deletion of a Track and the removal of its file (r0197, review findings B1 to B5; docs/TRACK_DELETION.md).
+
+Synthetic files in per-test folders and real commits."""
+import os
+import shutil
+import threading
+from io import StringIO
+from pathlib import Path
+from unittest.mock import patch
+
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.db import connections, transaction
+from django.test import TransactionTestCase, override_settings
+from django.utils import timezone
+
+from library.management.commands import sync_track_file as command
+from library.models import DeletedTrackFile, Track, TrackIntegrityCheck
+from library.services import media_import, track_deletion, waveform_cache
+from library.tests.test_analysis_jobs_r7 import _Jobs
+from library.tests.test_analyzer_admission import _Lock
+from library.tests.test_deleted_track_files import _Notes
+from library.tests.test_upload_history import RestoresOverContentTypes
+from library.tests.test_waveform_integrity_package_b import _audio
+
+S = DeletedTrackFile.State
+
+
+class _Managed(_Lock, _Jobs):
+    def setUp(self):
+        super().setUp()
+        self.updater()
+        self.enterContext(override_settings(LIBRARY_ROOT=str(self.media)))
+        self.enterContext(patch.object(command, "LOCK_PATIENCE_SECONDS", 0.1))
+        (self.media / "WAVETEST").mkdir()
+
+    def put(self, name="show.flac", **audio):
+        return _audio(self.media / "WAVETEST" / name, **audio)
+
+    def damaged(self, name="show.flac"):
+        path = self.put(name, freq=700, seconds=3.6)
+        path.write_bytes(path.read_bytes()[:-9000])
+        return path
+
+
+class ImportRaceTests(_Managed):
+    """B1."""
+
+    def imported(self):
+        said = StringIO()
+        call_command("import_songs", str(self.media), stdout=said, stderr=said)
+        return said.getvalue()
+
+    def test_a_track_deleted_while_an_import_reads_its_file_does_not_come_back(self):
+        for update in (False, True):
+            with self.subTest(update=update):
+                path = self.put(f"race-{update}.flac")
+                self.imported()
+                track = Track.objects.get(filepath=str(path))
+                if update:
+                    self.hold.touch()
+                name = "read_only" if update else "read"
+                real = getattr(media_import, name)
+
+                def read(target, *args):
+                    found = real(target, *args)
+                    if Path(target) == path:
+                        track_deletion.delete_track(Track.objects.get(pk=track.pk), remove_source=True, requested_by="operator")
+                    return found
+                with patch.object(media_import, name, side_effect=read):
+                    said = self.imported()
+                self.assertTrue(path.exists(), "the one-minute rule")
+                self.assertFalse(Track.objects.filter(filepath=str(path)).exists())
+                self.assertIn(f"it was to be deleted with Track {track.pk}", said)
+                self.assertEqual(DeletedTrackFile.objects.get(filepath=str(path)).state, S.PENDING)
+
+
+class DeferredSyncTests(_Managed):
+    """B5: without the analyzer's lock the file is validated first."""
+
+    def sync(self, path):
+        call_command("sync_track_file", str(path), stdout=StringIO())
+        return Track.objects.get(filepath=str(path))
+
+    def facts(self, track):
+        return Track.objects.values_list("ready2air", "cue_in_seconds", "next_start_seconds", "cue_out_seconds").get(pk=track.pk)
+
+    def test_a_new_file_that_does_not_decode_is_not_ready(self):
+        self.hold.touch()
+        path = self.damaged()
+        with self.assertRaisesRegex(CommandError, "analysis failed"):
+            self.sync(path)
+        track = Track.objects.get(filepath=str(path))
+        self.assertEqual(self.facts(track), (False, 0.0, None, None))
+        self.assertTrue(TrackIntegrityCheck.objects.filter(track=track).exists(), "Media review lists it")
+
+    def test_damaged_audio_in_the_place_of_good_audio(self):
+        for ready in (True, False):
+            with self.subTest(ready=ready):
+                track = self.sync(self.put(f"{ready}.flac"))
+                self.assertGreater(track.next_start_seconds, 1)
+                Track.objects.filter(pk=track.pk).update(ready2air=ready)
+                self.damaged(f"{ready}.flac")
+                self.hold.touch()
+                with self.assertRaises(CommandError):
+                    self.sync(track.filepath)
+                self.assertEqual(self.facts(track), (False, 0.0, None, None))
+                self.hold.unlink()
+                # the next good delivery is in service again
+                self.put(f"{ready}.flac", freq=500)
+                self.assertTrue(self.sync(track.filepath).ready2air)
+
+    def test_a_decision_about_exactly_this_damaged_file_stands(self):
+        path = self.damaged()
+        self.hold.touch()
+        with self.assertRaises(CommandError):
+            self.sync(path)
+        track = Track.objects.get(filepath=str(path))
+        self.hold.unlink()
+        self.run_worker()
+        self.assertEqual(TrackIntegrityCheck.objects.get(track=track).state, "done")
+        Track.objects.filter(pk=track.pk).update(ready2air=True)      # an operator accepted it as it is
+        self.hold.touch()
+        with self.assertRaisesRegex(CommandError, "has this file already"):
+            self.sync(path)
+        self.assertTrue(self.facts(track)[0])
+
+    def test_a_file_that_changes_while_it_is_validated_is_not_registered(self):
+        from library.management.commands import import_songs
+        real = import_songs.read_decodable
+
+        def read(path, *args):
+            found = real(path, *args)
+            os.utime(path)
+            return found
+        self.hold.touch()
+        path = self.put()
+        with patch.object(import_songs, "read_decodable", side_effect=read), self.assertRaisesRegex(CommandError, "no Track was registered"):
+            self.sync(path)
+        self.assertFalse(Track.objects.filter(filepath=str(path)).exists())
+
+    def test_nobody_sees_the_track_ready_before_the_file_was_read(self):
+        from library.management.commands import import_songs
+        real, seen = import_songs.read_decodable, []
+
+        def read(path, *args):
+            seen.append(Track.objects.filter(filepath=str(path), ready2air=True).exists())
+            return real(path, *args)
+        self.hold.touch()
+        with patch.object(import_songs, "read_decodable", side_effect=read):
+            self.assertTrue(self.sync(self.put()).ready2air)
+        self.assertEqual(seen, [False])
+
+
+class CleanupLifecycleTests(RestoresOverContentTypes, _Notes, TransactionTestCase):
+    def left(self):
+        return self.client.get("/api/tracks/reconciliation/").json()
+
+    # B2
+    def test_keep_between_the_commit_and_the_first_removal(self):
+        track = self.track("kept")
+        with transaction.atomic():
+            transaction.on_commit(lambda: self.assertTrue(track_deletion.decide(self.note().pk, keep=True, by="guard-op")))
+            cleanup = track_deletion.delete_track(track, remove_source=True)
+        self.assertTrue(Path(track.filepath).exists())
+        self.assertEqual((self.note().state, self.note().outcome), (S.DONE, "kept"))
+        self.assertEqual(cleanup.outcome, "retained")
+
+    def test_keep_waits_for_a_removal_that_is_under_way(self):
+        """Both lock the note's row, so one of them is first. Here the removal is, and Keep says that it came too late."""
+        track, answers = self.track("raced"), []
+
+        def keep():
+            try:
+                answers.append(track_deletion.decide(DeletedTrackFile.objects.get().pk, keep=True, by="guard-op"))
+            finally:
+                connections.close_all()
+        real = track_deletion._remove
+
+        def remove(*args, **kwargs):
+            thread = threading.Thread(target=keep)
+            thread.start()
+            thread.join(0.5)
+            self.assertTrue(thread.is_alive(), "it waits")
+            self.addCleanup(thread.join)
+            self.thread = thread
+            return real(*args, **kwargs)
+        with patch.object(track_deletion, "_remove", side_effect=remove):
+            self.assertEqual(self.delete(track).outcome, "deleted")
+        self.thread.join()
+        self.assertEqual((answers, self.note().outcome), ([False], "removed"))
+
+    def test_keep_ends_every_deletion_of_that_file(self):
+        """Deleted, registered again and deleted again, all before the first retry."""
+        track = self.track("twice deleted")
+        with self.recent():
+            self.delete(track)
+            again = Track.objects.create(title="again", artist=self.artist, category=self.category, filepath=track.filepath,
+                                         filename="x.flac")
+            self.delete(again)
+        self.assertEqual(DeletedTrackFile.objects.filter(state=S.PENDING).count(), 2)
+        self.assertTrue(track_deletion.decide(DeletedTrackFile.objects.latest("pk").pk, keep=True, by="guard-op"))
+        self.later()
+        self.assertTrue(Path(track.filepath).exists())
+
+    # B3
+    def test_a_file_of_another_part_of_the_system_is_never_removed(self):
+        for rel in (f"UrgentPA/am-{'a' * 32}.flac", f"spoken-{'b' * 32}.flac"):
+            with self.subTest(rel):
+                path = self.library / rel
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(b"theirs")
+                result = track_deletion.remove_unregistered_source(path)
+                self.assertTrue(path.exists())
+                self.assertEqual((result.outcome, DeletedTrackFile.objects.latest("pk").state), ("retained", S.ATTENTION))
+
+    def test_a_file_with_a_second_name_is_kept(self):
+        track = self.track("linked")
+        os.link(track.filepath, self.root / "second name")
+        cleanup = self.delete(track)
+        self.assertEqual((cleanup.outcome, cleanup.status), ("retained", "retained_shared"))
+        self.assertTrue(Path(track.filepath).exists())
+
+    def test_ownership_is_asked_again_at_every_try(self):
+        """The file was nobody's when its Track was deleted."""
+        for outcome, owner in (("removed", ""), ("retained_managed", "a newer part of the system")):
+            with self.subTest(outcome):
+                track = self.track(f"claimed {outcome}")
+                with self.recent():
+                    self.delete(track)
+                with patch.object(track_deletion, "_owner", return_value=owner):
+                    self.later()
+                self.assertEqual(DeletedTrackFile.objects.latest("pk").outcome, outcome)
+                self.assertEqual(Path(track.filepath).exists(), bool(owner))
+
+    def test_the_file_of_a_deleted_spoken_track_goes_with_it(self):
+        """Deleting it gives up the projection (docs/SPOKEN_CONTENT.md), so this owner does not stand in the way."""
+        track = self.track(f"spoken-{'c' * 32}")
+        self.assertEqual(self.delete(track).outcome, "deleted")
+        self.assertFalse(Path(track.filepath).exists())
+
+    def test_a_program_that_owns_the_file_may_recall_it_with_a_second_name(self):
+        track = self.track("recalled")
+        os.link(track.filepath, self.root / "second name")
+        call_command("remove_track_file", track.filepath, stdout=StringIO())
+        self.assertFalse(Path(track.filepath).exists())
+        self.assertTrue((self.root / "second name").exists())
+
+    # B4
+    def test_absence_counts_only_on_the_device_the_file_was_on(self):
+        path = self.library / "x.flac"
+        path.write_bytes(b"x")
+        witness = track_deletion.source_witness(path)
+        path.unlink()
+        self.assertTrue(track_deletion._confirmed_absent(path, witness))
+        self.assertFalse(track_deletion._confirmed_absent(path, (witness[0] + 1, *witness[1:])))
+
+    # B4
+    def unmount(self):
+        self.library.rename(self.root / "disk")
+        self.library.mkdir()
+
+    def mount(self):
+        self.library.rmdir()
+        (self.root / "disk").rename(self.library)
+
+    def test_a_disk_that_is_away_is_not_a_file_that_is_gone(self):
+        track = self.track("away")
+        with self.recent():
+            self.delete(track)
+        self.unmount()
+        for _ in range(8):
+            self.later()
+            track_deletion.tidy()
+        self.assertNotEqual(self.note().state, S.DONE)
+        self.assertEqual([row["track_id"] for row in self.left()["left"]], [track.pk])
+        self.mount()
+        track_deletion.tidy()
+        track_deletion.run_due()
+        self.assertFalse(Path(track.filepath).exists())
+        self.assertEqual((self.note().state, self.note().outcome), (S.DONE, "removed"))
+
+    def test_a_track_deleted_while_the_disk_is_away(self):
+        track = self.track("deleted away")
+        self.unmount()
+        cleanup, _ = track_deletion.delete_track(track, remove_source=True), None
+        self.assertEqual(cleanup.outcome, "pending")
+        self.assertNotEqual(self.note().state, S.DONE)
+        self.mount()
+        said = StringIO()
+        call_command("import_songs", str(self.library), stdout=said, stderr=said)
+        self.assertFalse(Track.objects.filter(filepath=track.filepath).exists(), said.getvalue())
+        track_deletion.tidy()
+        track_deletion.run_due()
+        self.assertTrue(Path(track.filepath).exists(), "nobody saw which file it was")
+        self.assertEqual(self.note().state, S.ATTENTION)
+
+    def test_a_file_that_is_really_gone_is_settled(self):
+        track, folder = self.track("gone"), self.library / "GUARD"
+        folder.mkdir()
+        path = folder / "gone.flac"
+        Path(track.filepath).rename(path)
+        Track.objects.filter(pk=track.pk).update(filepath=str(path))
+        track.refresh_from_db()
+        with self.recent():
+            self.delete(track)
+        shutil.rmtree(folder)
+        self.later()
+        self.assertEqual((self.note().state, self.note().outcome), (S.DONE, "missing"))
+
+    # the smaller findings
+    def test_more_than_five_hundred_can_all_be_dealt_with(self):
+        folder, rows = self.library / "many", []
+        folder.mkdir()
+        for number in range(520):
+            path = folder / f"{number}.flac"
+            path.write_bytes(b"x")
+            rows.append(DeletedTrackFile(state=S.ATTENTION, outcome="failed", filepath=str(path), created_at=timezone.now(),
+                                         deleted_track_id=number + 1, witness=list(track_deletion.source_witness(path))))
+        DeletedTrackFile.objects.bulk_create(rows)
+        self.assertEqual(self.left()["left_total"], 520)
+        for row in (rows[0], rows[-1]):
+            answer = self.client.post("/api/tracks/reconciliation/left/", {"id": row.pk, "action": "keep"}, content_type="application/json")
+            self.assertEqual(answer.status_code, 200, answer.content)
+        self.assertEqual(self.left()["left_total"], 518)
+
+    def test_a_waveform_that_could_not_be_removed_is_not_forgotten(self):
+        track = self.track("wave")
+        wave = Path(track.waveform_path)
+        with patch.object(waveform_cache, "remove", side_effect=PermissionError("no")):
+            cleanup = self.delete(track)
+            self.assertEqual(cleanup.outcome, "deleted")
+            self.assertIn("waveform", cleanup.message)
+            [row] = self.left()["left"]
+            self.assertIn("waveform", row["reason"])
+            self.assertEqual(self.note().state, S.PENDING)
+        self.later()
+        self.assertFalse(wave.exists())
+        self.assertEqual((self.note().state, self.note().outcome), (S.DONE, "removed"))

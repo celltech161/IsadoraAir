@@ -1041,6 +1041,7 @@ class RecallRaceTests(_DeletionFixture, TransactionTestCase):
     def test_recall_of_a_registered_track_whose_file_is_already_gone_reports_it(self):
         track = self.track("gone.flac", cache=False)
         source = Path(track.filepath)
+        source.with_name("another.flac").write_bytes(b"x")          # an empty Library folder may be a disk that is not mounted (r0197)
         source.unlink()
         self.assertEqual(self.recall(source).strip(),
                          f"Removed Track {track.pk}; its source file {source} was already absent")

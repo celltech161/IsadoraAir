@@ -78,7 +78,7 @@ class Command(BaseCommand):
         if cleanup.status.startswith("retained"):
             raise CommandError(
                 f"Track {track_id} was deleted, but source file {filepath} was kept ({cleanup.status}); "
-                + ("it is tried again in a few minutes" if cleanup.retry else "it needs manual review")
+                + ("the background analyzer tries again" if cleanup.retry else "it needs manual review")
             )
         if cleanup.status == "missing":
             self.stdout.write(f"Removed Track {track_id}; its source file {filepath} was already absent")

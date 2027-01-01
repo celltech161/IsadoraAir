@@ -288,6 +288,49 @@ def _errno_name(exc: OSError) -> str:
     return errno.errorcode.get(exc.errno or 0, type(exc).__name__)
 
 
+#: ``path_owner`` of a file that a projected spoken Track has. Deleting that Track gives the file up (docs/SPOKEN_CONTENT.md).
+SPOKEN_OWNER = "spoken projection file"
+
+
+def _reserved_by_active_messages():
+    """``owner(path, resolved)``: why Active Messages has this path. The quarantine roots and the publication namespace
+    directory are resolved once; the guard's own predicate still decides inside the namespace."""
+    try:
+        from active_messages import playout, track_guard
+    except ImportError:              # pragma: no cover - the app is part of the project
+        return lambda path, resolved: None
+    quarantine_roots = tuple(track_guard._quarantine_roots())
+    namespace = playout._library_root() / playout.CATEGORY_CODE
+    namespaces = {str(namespace), os.path.realpath(namespace)}
+
+    def owner(path, resolved):
+        try:
+            if any(resolved == root or resolved.startswith(root + os.sep) for root in quarantine_roots):
+                return "Active Messages quarantine"
+            if os.path.dirname(resolved) in namespaces and track_guard.reserved_destination(path) is not None:
+                return "Active Messages publication namespace"
+        except Exception:            # an ownership check that cannot decide is treated as protected
+            return "ownership could not be determined"
+        return None
+    return owner
+
+
+def path_owner_now(path) -> str | None:
+    """``path_owner`` of ``_protection_predicates`` for one canonical path, asked of the database as it is now."""
+    path = str(path)
+    if _SPOKEN_NAME.fullmatch(os.path.basename(path)):
+        return SPOKEN_OWNER
+    try:
+        SpokenAsset = apps.get_model("spoken", "SpokenAsset")
+    except LookupError:
+        SpokenAsset = None
+    root = os.path.realpath(library_root())
+    if SpokenAsset is not None and path.startswith(root + os.sep) \
+            and SpokenAsset._base_manager.filter(library_relpath=os.path.relpath(path, root)).exists():
+        return SPOKEN_OWNER
+    return _reserved_by_active_messages()(path, path)
+
+
 def _protection_predicates():
     """Callables naming paths and Track ids that belong to another subsystem (absent apps: nothing)."""
     spoken_tracks, spoken_relpaths = set(), set()
@@ -309,32 +352,14 @@ def _protection_predicates():
     if Publication is not None:
         for track_id, snapshot in Publication._base_manager.values_list("track_id", "track_id_snapshot").iterator():
             am_tracks.update(t for t in (track_id, snapshot) if t is not None)
-    try:
-        from active_messages import playout, track_guard
-    except ImportError:              # pragma: no cover - the app is part of the project
-        track_guard = None
-    if track_guard is not None:
-        # Resolved once per scan (the guard's helpers resolve them on every call): the quarantine roots and
-        # the publication namespace directory.  The guard's own predicate still decides inside the namespace.
-        quarantine_roots = tuple(track_guard._quarantine_roots())
-        namespace = playout._library_root() / playout.CATEGORY_CODE
-        namespaces = {str(namespace), os.path.realpath(namespace)}
+    reserved = _reserved_by_active_messages()            # resolved once per scan
 
     def path_owner(path: str, rel: str, resolved: str | None = None) -> str | None:
         """``resolved``: the path's realpath (the walk's paths are already canonical)."""
         name = os.path.basename(path)
         if _SPOKEN_NAME.fullmatch(name) or rel in spoken_relpaths:
-            return "spoken projection file"
-        if track_guard is not None:
-            resolved = resolved or os.path.abspath(path)
-            try:
-                if any(resolved == root or resolved.startswith(root + os.sep) for root in quarantine_roots):
-                    return "Active Messages quarantine"
-                if os.path.dirname(resolved) in namespaces and track_guard.reserved_destination(path) is not None:
-                    return "Active Messages publication namespace"
-            except Exception:        # an ownership check that cannot decide is treated as protected
-                return "ownership could not be determined"
-        return None
+            return SPOKEN_OWNER
+        return reserved(path, resolved or os.path.abspath(path))
 
     def track_owner(track_id: int) -> str | None:
         if track_id in spoken_tracks:

@@ -390,6 +390,17 @@ class Command(BaseCommand):
             self.refused = str(exc)
         return self._import_file(filepath, root, dry_run, category_override, analyze=False)
 
+    def _to_be_deleted(self, filepath) -> bool:
+        from library.services import track_deletion
+        note = track_deletion.left_behind(filepath)
+        if note is None:
+            return False
+        self.stderr.write(f"  [WARN] Skipping {filepath}: it was to be deleted with Track {note.deleted_track_id}, by "
+                          f"{note.requested_by_name or 'a program'}. Library Reconciliation lists it; keep it there to import it."
+                          if note.deleted_track_id else
+                          f"  [WARN] Skipping {filepath}: it is to be deleted. Library Reconciliation lists it.")
+        return True
+
     def _import_file(self, filepath, root, dry_run, category_override, *, analyze):
         # The same eligibility for --dry-run and a real import, before any
         # database write: an invalid file never creates or updates a Track
@@ -399,13 +410,9 @@ class Command(BaseCommand):
             self.stderr.write(f"  [WARN] Skipping {filepath}: {fenced}")
             return False, "skipped"
         # Imported here: other ingest tools import parse_tags from this module.
-        from library.services import media_analysis, media_import, track_deletion
+        from library.services import media_analysis, media_import
         track = Track.objects.select_related("analysis_job").filter(filepath=str(filepath)).first()
-        if track is None and (note := track_deletion.left_behind(filepath)):
-            self.stderr.write(f"  [WARN] Skipping {filepath}: it was to be deleted with Track {note.deleted_track_id}, by "
-                              f"{note.requested_by_name or 'a program'}. Library Reconciliation lists it; keep it there to import it."
-                              if note.deleted_track_id else
-                              f"  [WARN] Skipping {filepath}: it is to be deleted. Library Reconciliation lists it.")
+        if track is None and self._to_be_deleted(filepath):
             return False, "skipped"
         # One decode for validation and analysis, or none if this very file has been analyzed.
         reading = (media_import.read if analyze else media_import.read_only)(filepath, track)
@@ -524,6 +531,8 @@ class Command(BaseCommand):
                 self.stderr.write(f"  [WARN] Skipping {filepath}: it changed while it was read; import it again")
                 return False, "skipped"
             track = Track.objects.select_for_update(of=("self",)).filter(filepath=str(filepath)).first()
+            if track is None and self._to_be_deleted(filepath):
+                return False, "skipped"                  # its Track was deleted while the file was read
             how = media_import.relation(track, reading)
             if track and track.next_start_seconds is not None:
                 if reading.measured or how != media_import.REPLACED:
