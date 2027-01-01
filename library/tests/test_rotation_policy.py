@@ -13,7 +13,7 @@ from django.utils import timezone
 from library.models import (Artist, Category, CategoryKind, Holiday, LogFillConfig, LogItem, NewMusicTrack, PlayEvent, PlaylistLog,
                             RecencyConfig, Rotation, RotationPolicy, RotationPolicyCategory, RotationSlot, Track)
 from library.services import log_builder, new_music, rotation_policy
-from library.services.rotation_policy import DEFAULT, LEGACY, NewTrack, Promotion, Rule, SelectionPolicy
+from library.services.rotation_policy import DEFAULT, LEGACY, Entitlement, Promotion, Rule, SelectionPolicy
 
 NOW = timezone.now()
 
@@ -46,7 +46,7 @@ class Station(TestCase):
 
     def new(self, track, days=0, **values):
         return NewMusicTrack.objects.create(
-            track=track, identity=new_music.identity(track.artist.name, track.title), title=track.title, artist=track.artist.name,
+            track=track, identities=[new_music.identity(track.artist.name, track.title)], title=track.title, artist=track.artist.name,
             origin="approved", started_at=timezone.now() - timedelta(days=days), **values)
 
     def airs(self, track, when=None, **values):
@@ -167,8 +167,9 @@ class SettingsTests(Station):
 
 
 class PromotionStateTests(SimpleTestCase):
-    def new(self, days, spins=0, upcoming=0, **rule):
-        return NewTrack(NOW - timedelta(days=days), 1, Rule(**rule), spins, upcoming).urgency(NOW)
+    def new(self, days, spins=0, upcoming=(), **rule):
+        """The urgency after so many days; ``upcoming`` in days from now."""
+        return Entitlement(NOW - timedelta(days=days), None, spins, [NOW + timedelta(days=n) for n in upcoming]).urgency(Rule(**rule), NOW)
 
     def test_urgency(self):
         self.assertGreater(self.new(0), 0)                                              # a debut is owed at once
@@ -176,13 +177,19 @@ class PromotionStateTests(SimpleTestCase):
         self.assertEqual(self.new(1, spins=1), 0)                                       # one of three after a day: on schedule
         self.assertGreater(self.new(15, spins=1), 0)                                    # one after half the period: behind
         self.assertEqual(self.new(15, spins=3), 0)                                      # reached
-        self.assertEqual(self.new(1, upcoming=1), 0)                                    # it is in a log already
+        self.assertEqual(self.new(1, upcoming=[1]), 0)                                    # it is in a log already
         self.assertEqual(self.new(31), 0)                                               # the period is over
+        self.assertGreater(self.new(6, upcoming=[2]), 0)                                # in a log, but after the first play is due
+        self.assertEqual(self.new(8, upcoming=[2]), 0)                                  # too late already, and on its way
+        self.assertGreater(self.new(29, spins=2, upcoming=[2]), 0)                      # the third comes after the period
+        self.assertEqual(self.new(20, target_days=15), 0)
+        self.assertEqual(self.new(5, window_days=5), 0)
 
     def test_the_share_limits_promotion_within_a_category(self):
         class Slot:
             pk = 1
-        promotion = Promotion("weighted", NOW, {1: Rule(max_share=0.2)}, {n: NewTrack(NOW, 1, Rule()) for n in range(100)})
+        new = set(range(100))
+        promotion = Promotion("weighted", NOW, {1: Rule(max_share=0.2)}, {n: Entitlement(NOW) for n in new}, {1: new}, {1: new})
         taken = 0
         for position in range(200):
             promoted = bool(promotion.boosted(Slot))
@@ -213,8 +220,8 @@ class PromotionLoadTests(Station):
         self.scheduled(other, when=NOW - timedelta(days=1), hour=4)                     # skipped: never aired
         self.scheduled(other, when=NOW + timedelta(days=1), hour=5, status="draft")     # not approved
         found = self.policy(promotion="targeted").promotion.tracks
-        self.assertEqual((found[track.pk].spins, found[track.pk].upcoming), (1, 1))
-        self.assertEqual((found[other.pk].spins, found[other.pk].upcoming), (0, 0))
+        self.assertEqual((found[track.pk].spins, len(found[track.pk].upcoming)), (1, 1))
+        self.assertEqual((found[other.pk].spins, found[other.pk].upcoming), (0, []))
 
     def test_the_log_that_is_being_replaced_does_not_count(self):
         track = self.track()
@@ -222,7 +229,7 @@ class PromotionLoadTests(Station):
         item = self.scheduled(track)
         self.policy(promotion="targeted")
         log = item.playlist_log
-        self.assertEqual(rotation_policy.load(building=(log.date, log.hour)).promotion.tracks[track.pk].upcoming, 0)
+        self.assertEqual(rotation_policy.load(building=(log.date, log.hour)).promotion.tracks[track.pk].upcoming, [])
 
     def test_who_is_promoted(self):
         fresh, old, ended, known, spoken = (self.track() for _ in range(5))
@@ -232,7 +239,7 @@ class PromotionLoadTests(Station):
         self.new(ended, ended_at=NOW)
         self.new(spoken)
         NewMusicTrack.objects.filter(pk=self.new(known).pk).update(origin="known")
-        self.assertEqual(set(self.policy(promotion="weighted").promotion.tracks), {fresh.pk})
+        self.assertEqual(self.policy(promotion="weighted", max_share=100).boosted(self.rock), {fresh.pk})
 
     def test_the_settings_stay_the_same_within_a_build(self):
         before = self.policy(weight_5=6)
@@ -306,7 +313,8 @@ class FirstApprovalTests(Station):
         again = self.track(title=" song ", artist=artist)
         new_music.sweep()
         record = self.record(again)
-        self.assertEqual((record.origin, record.started_at, record.earlier_spins), ("continued", NOW - timedelta(days=9), 1))
+        self.assertEqual((record.origin, record.started_at), ("continued", NOW - timedelta(days=9)))
+        self.assertEqual(self.policy(promotion="weighted").promotion.tracks[again.pk].spins, 1)
         # Of one that was in the Library before, or that only the play records still know:
         old = self.track(title="Old", artist=artist)
         Track.objects.filter(pk=old.pk).update(created_at=NOW - timedelta(days=500))
@@ -338,9 +346,9 @@ class FirstApprovalTests(Station):
         track, waiting = self.track(), self.track(ready=False)
         Track.objects.filter(pk=track.pk).update(created_at=NOW - timedelta(days=500))
         self.assertEqual(new_music.enroll([track.pk, waiting.pk], user=user), {"changed": 1, "skipped": 1})
-        self.assertEqual(set(self.policy(promotion="weighted").promotion.tracks), {track.pk})
+        self.assertEqual(self.policy(promotion="weighted", max_share=100).boosted(self.rock), {track.pk})
         self.assertEqual(new_music.end([track.pk], user=user)["changed"], 1)
-        self.assertEqual(rotation_policy.load().promotion.tracks, {})
+        self.assertEqual(rotation_policy.load().boosted(self.rock), frozenset())
         with self.assertRaises(new_music.Refused):
             new_music.enroll([], user=user)
 

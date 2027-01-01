@@ -474,7 +474,7 @@ class FitCandidate:
     effective_weight: float
 
 
-def _extract_fit_candidates(qs, active_holiday_codes=None, policy=None, promoted=()):
+def _extract_fit_candidates(qs, active_holiday_codes=None, policy=None):
     """Full-pool extraction (1.1 spec) -- every eligible track in `qs`
     becomes a FitCandidate, in ONE query (annotated with the same
     holiday-boost subquery _weighted_order uses), no top-200
@@ -482,7 +482,11 @@ def _extract_fit_candidates(qs, active_holiday_codes=None, policy=None, promoted
     random pre-slice that used to feed _pick_best_fit; full-pool
     extraction is what lets exact-fit mode actually find the best
     duration match instead of only searching whatever 200 rows a
-    random SQL-side draw happened to surface."""
+    random SQL-side draw happened to surface.
+
+    New music has no preference here (roadmap 2.8-A): where the length of a
+    Track decides, promotion must not pull the hour away from its landing,
+    nor can both Tracks of a pair then take the share that is left for one."""
     boost_expr, boost_params = _holiday_boost_expr(active_holiday_codes)
     rows = qs.annotate(_fit_holiday_boost=RawSQL(boost_expr, boost_params)).values_list(
         "id", "next_start_seconds", "duration_seconds", "cue_in_seconds", "rotation_weight",
@@ -497,7 +501,7 @@ def _extract_fit_candidates(qs, active_holiday_codes=None, policy=None, promoted
             identity_keys=track_identity_keys(artist_name, related_artists),
             duration_seconds=_effective_airtime(next_start, duration, cue_in),
             effective_weight=compute_effective_weight(rotation_weight, holiday_boost or 0, last_played_at, now=now,
-                                                      policy=policy, promoted=track_id in promoted),
+                                                      policy=policy),
         ))
     return candidates
 
@@ -521,7 +525,7 @@ def _weighted_choice_by(items, weight_fn):
 
 
 def _pick_best_fit(qs, remaining_seconds, active_holiday_codes=None, max_overshoot_seconds=DURATION_FIT_MARGIN,
-                   policy=None, promoted=()):
+                   policy=None):
     """Exact-fit selection (1.1 spec): from the FULL pool of eligible
     tracks (no top-200 truncation), weighted-random choice among the
     FIT_NEAR_MATCH_COUNT closest-duration candidates that don't
@@ -550,7 +554,7 @@ def _pick_best_fit(qs, remaining_seconds, active_holiday_codes=None, max_oversho
     `max_overshoot_seconds` is DURATION_FIT_MARGIN for every scheduler
     path; only the engine's end-of-hour closing fill passes 0 (see
     fill_remaining_hour's `closing_fill`)."""
-    candidates = _extract_fit_candidates(qs, active_holiday_codes=active_holiday_codes, policy=policy, promoted=promoted)
+    candidates = _extract_fit_candidates(qs, active_holiday_codes=active_holiday_codes, policy=policy)
     if not candidates:
         return None
 
@@ -850,7 +854,11 @@ class SelectionDiagnostics:
     lookahead_picks: int = 0
     landed_unused_slots: int = 0
     landing_errors: list = field(default_factory=list)  # seconds, one per successful landing pair
-    promoted_picks: int = 0     # r0198: slots given to new music by targeted exposure
+    # r0198: slots that new music got by targeted exposure, those it won in a draw that preferred it, and those it got
+    # without any preference (_count_new_music).
+    promoted_picks: int = 0
+    preferred_picks: int = 0
+    ordinary_new_picks: int = 0
     holiday_fallbacks: int = 0  # r0198: slots that found no holiday Track, and were filled as ordinary ones
     unfilled: list = field(default_factory=list)  # the first slots left empty, and why (bounded)
 
@@ -880,6 +888,8 @@ class SelectionDiagnostics:
             "lookahead_picks": self.lookahead_picks,
             "landed_unused_slots": self.landed_unused_slots,
             "promoted_picks": self.promoted_picks,
+            "preferred_picks": self.preferred_picks,
+            "ordinary_new_picks": self.ordinary_new_picks,
             "holiday_fallbacks": self.holiday_fallbacks,
             "unfilled_slots": list(self.unfilled),
             "landing_errors": [round(e, 1) for e in self.landing_errors],
@@ -1003,17 +1013,15 @@ def _landing_slot_candidates(category, target_datetime, pool_override_qs, exclud
     if exclude_holiday_codes:
         qs = qs.exclude(holidays__code__in=list(exclude_holiday_codes))
 
-    policy = policy or rotation_policy.load()
-    return _extract_fit_candidates(qs, active_holiday_codes=active_holiday_codes, policy=policy,
-                                   promoted=policy.boosted(category))
+    return _extract_fit_candidates(qs, active_holiday_codes=active_holiday_codes, policy=policy)
 
 
 def _targeted_pick(policy, category, target_datetime, remaining_seconds, artist_sep, title_sep, picked_tracks,
-                   picked_identity_keys, exclude_holiday_codes, identity_cache, active_holiday_codes):
+                   picked_identity_keys, exclude_holiday_codes, identity_cache, active_holiday_codes, airs_at):
     """Targeted exposure (roadmap 2.8-A): the new-music Track this slot should go to, or None for an ordinary pick. Only for a
     slot with plenty of the hour left, so that it never competes with the landing at a boundary. The Track must be eligible for
     this category's slot like any other, with FULL separation: nothing is loosened for it."""
-    due = policy.due(category)
+    due = policy.due(category, airs_at)
     if not due:
         return None
     hard_ids, hard_keys = {t.id for t in picked_tracks}, set(picked_identity_keys)
@@ -1025,7 +1033,15 @@ def _targeted_pick(policy, category, target_datetime, remaining_seconds, artist_
     if not candidates:
         return None
     chosen = _weighted_choice_by(candidates, lambda c: c.effective_weight * due[c.track_id])
-    return Track.objects.select_related("artist", "category").filter(pk=chosen.track_id).first()
+    track = Track.objects.select_related("artist", "category").filter(pk=chosen.track_id).first()
+    return _preferred(track, rotation_policy.TARGETED)
+
+
+def _preferred(track, how):
+    """The Track, marked with the new-music preference that it was drawn with; "" for none. Only for the diagnostics."""
+    if track is not None:
+        track.new_music_preference = how
+    return track
 
 
 def _ordinary_ways(category, target_datetime, pool_override_qs, exclude_holiday_codes, active_holiday_codes):
@@ -1048,7 +1064,7 @@ def pick_track(category, exclude_track_ids, exclude_identity_keys,
                active_holiday_codes=None,
                pool_override_qs=None, exclude_holiday_codes=None,
                identity_cache=None, pool_key=None, force_fit_mode=False,
-               fit_max_overshoot_seconds=DURATION_FIT_MARGIN, relax_separation=True, policy=None):
+               fit_max_overshoot_seconds=DURATION_FIT_MARGIN, relax_separation=True, policy=None, airs_at=None):
     """`exclude_*` are RECENCY-HISTORY exclusions -- they get progressively
     dropped by the loosening loop below if no candidate can be found.
 
@@ -1115,6 +1131,12 @@ def pick_track(category, exclude_track_ids, exclude_identity_keys,
     remaining time at all, and that is skipped rather than chosen by
     loosening separation or repeating a track. Every other caller keeps
     the defaults, which are the historical behaviour.
+
+    `airs_at` (default: target_datetime) is when this slot airs, which
+    decides whether a Track is new music then. New music is preferred only
+    in the first, unloosened draw of a slot with plenty of the hour left:
+    whatever became eligible because separation was loosened, or a repeat,
+    is drawn by weight and rest alone.
     """
     # EXACT_FIT_THRESHOLD_SECONDS (1.1 spec) supersedes the historical
     # single-tier DURATION_FIT_THRESHOLD as the exact-fit engagement
@@ -1126,8 +1148,10 @@ def pick_track(category, exclude_track_ids, exclude_identity_keys,
     hard_exclude_track_ids = set(hard_exclude_track_ids or ())
     hard_exclude_identity_keys = set(hard_exclude_identity_keys or ())
     identity_cache = identity_cache if identity_cache is not None else TrackIdentityCache()
-    policy = policy or rotation_policy.load()
-    chances = {"active_holiday_codes": active_holiday_codes, "policy": policy, "promoted": policy.boosted(category)}
+    policy = policy or rotation_policy.load(at=airs_at or target_datetime)
+    chances = {"active_holiday_codes": active_holiday_codes, "policy": policy}
+    near_the_end = fit_mode or (remaining_seconds is not None and remaining_seconds <= PAIR_LANDING_THRESHOLD_SECONDS)
+    promoted = frozenset() if near_the_end else policy.boosted(category, airs_at or target_datetime)
 
     # Effective cache key for THIS pool -- stable across every
     # _build_qs() call within this one pick_track invocation (the
@@ -1189,10 +1213,11 @@ def pick_track(category, exclude_track_ids, exclude_identity_keys,
         if fit_mode:
             track = _pick_best_fit(qs, remaining_seconds, max_overshoot_seconds=fit_max_overshoot_seconds, **chances)
         else:
-            track = _weighted_order(qs, **chances).first()
+            track = _weighted_order(qs, promoted=promoted, **chances).first()
 
         if track:
-            return track
+            return _preferred(track, rotation_policy.WEIGHTED if track.pk in promoted else "")
+        promoted = frozenset()
         if not relax_separation:
             return None
 
@@ -1343,7 +1368,8 @@ def fill_remaining_hour(picks, accumulated_seconds, target_datetime,
         return picks, accumulated_seconds
 
     identity_cache = identity_cache if identity_cache is not None else TrackIdentityCache()
-    policy = policy or rotation_policy.load()
+    policy = policy or rotation_policy.load(
+        at=target_datetime + timedelta(seconds=scheduled_time_offset_seconds + accumulated_seconds))
     recency_cfg = RecencyConfig.load()
     # r0135: the engine's live fill passes its whole in-memory queue, which can
     # hold approved rows whose Track was later deleted (track=None). They stay
@@ -1380,6 +1406,7 @@ def fill_remaining_hour(picks, accumulated_seconds, target_datetime,
             # Roadmap 2.27 provenance; append_fill_items records live fill
             # as live_fill regardless.
             "origin": LogItem.ORIGIN_GENERATED_FILL,
+            "preference": getattr(track, "new_music_preference", ""),
         })
         # Always accumulate for within-build hard exclusion; see the
         # parallel comment in _build_from_rotation and pick_track's
@@ -1388,7 +1415,7 @@ def fill_remaining_hour(picks, accumulated_seconds, target_datetime,
         picked_identity_keys.update(track_identity_keys(
             track.artist.name if track.artist_id else None, track.related_artists,
         ))
-        policy.picked(track, category)
+        policy.picked(track, category, scheduled_time)
         accumulated_seconds += track_duration
         remaining = target_duration_seconds - accumulated_seconds
         return track_duration
@@ -1396,6 +1423,7 @@ def fill_remaining_hour(picks, accumulated_seconds, target_datetime,
     for _ in range(MAX_FILL_TRACKS):
         if remaining <= stop_at:
             break
+        airs_at = target_datetime + timedelta(seconds=scheduled_time_offset_seconds + accumulated_seconds)
         artist_sep, title_sep = get_separation(category, recency_cfg)
         exclude_track_ids, exclude_identity_keys = get_recent_exclusions(
             target_datetime, artist_sep, title_sep, picked_tracks, picked_identity_keys,
@@ -1477,13 +1505,13 @@ def fill_remaining_hour(picks, accumulated_seconds, target_datetime,
                 force_fit_mode=closing_fill or remaining <= PAIR_LANDING_THRESHOLD_SECONDS,
                 fit_max_overshoot_seconds=0.0 if closing_fill else DURATION_FIT_MARGIN,
                 relax_separation=not closing_fill,
-                policy=policy,
+                policy=policy, airs_at=airs_at,
             )
 
         track = None
         if remaining > PAIR_LANDING_THRESHOLD_SECONDS and pool_override_qs is None:
             track = _targeted_pick(policy, category, target_datetime, remaining, artist_sep, title_sep, picked_tracks,
-                                   picked_identity_keys, exclude_holiday_codes, identity_cache, active_holiday_codes)
+                                   picked_identity_keys, exclude_holiday_codes, identity_cache, active_holiday_codes, airs_at)
         if track is None:
             track = _pick(pool_override_qs, pool_key, exclude_holiday_codes)
         if track is None and is_music_fill:
@@ -1577,7 +1605,7 @@ class HourBuildContext:
         self.picked_identity_keys.update(track_identity_keys(
             track.artist.name if track.artist_id else None, track.related_artists,
         ))
-        self.policy.picked(track, None)
+        self.policy.picked(track, category, self.picks[-1]["scheduled_time"])
         self.accumulated_seconds += effective_airtime_seconds(track)
 
     def resync_from_picks(self):
@@ -1604,7 +1632,7 @@ def _new_hour_context(target_date, hour, target_duration_seconds):
             target_duration_seconds=target_duration_seconds,
             late_offset_seconds=max(0.0, NOMINAL_HOUR_SECONDS - target_duration_seconds),
         ),
-        policy=rotation_policy.load(building=(target_date, hour)),
+        policy=rotation_policy.load(building=(target_date, hour), at=target_datetime),
     )
 
 
@@ -1699,7 +1727,7 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
     diagnostics = ctx.diagnostics
     target_duration_seconds = segment_end_seconds
 
-    def _append_pick(track, category, label=None, category_slot=True):
+    def _append_pick(track, category, label=None):
         nonlocal accumulated_seconds
         if observer is not None and label is not None:
             observer.on_pick(track, label)
@@ -1712,6 +1740,7 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
             "scheduled_time": scheduled_time,
             "track": track,
             "category": category,
+            "preference": getattr(track, "new_music_preference", ""),
         })
         # Always accumulate for within-build hard exclusion, regardless
         # of sep values. sep=0 opts out of the recency-window exclusion
@@ -1722,11 +1751,11 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
         picked_identity_keys.update(track_identity_keys(
             track.artist.name if track.artist_id else None, track.related_artists,
         ))
-        ctx.policy.picked(track, category if category_slot else None)
+        ctx.policy.picked(track, category, scheduled_time)
         accumulated_seconds += track_duration
 
     def _sequential_pick(category, artist_sep, title_sep, pool_override_qs, pool_key,
-                          exclude_holiday_codes, remaining, force_fit_mode=False):
+                          exclude_holiday_codes, remaining, airs_at, force_fit_mode=False):
         """Single-track pick via pick_track -- used for NORMAL mode
         (remaining_seconds simply reported for logging; pick_track's own
         fit_mode only engages below EXACT_FIT_THRESHOLD_SECONDS) and for
@@ -1751,7 +1780,7 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
             identity_cache=identity_cache,
             pool_key=pool_key,
             force_fit_mode=force_fit_mode,
-            policy=ctx.policy,
+            policy=ctx.policy, airs_at=airs_at,
         )
 
     lookahead_engaged = False
@@ -1783,7 +1812,7 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
             # replaced/reordered/skipped/treated-as-a-candidate-pool by
             # landing planning -- the lookahead window below always stops
             # before a direct-track or non-music slot.
-            _append_pick(slot.track, slot.track.category, _slot_label(idx, slot.track.category), category_slot=False)
+            _append_pick(slot.track, slot.track.category, _slot_label(idx, slot.track.category))
             diagnostics.direct_track_inserts += 1
             idx += 1
             if accumulated_seconds >= target_duration_seconds:
@@ -1792,6 +1821,7 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
 
         category = slot.category
         remaining = target_duration_seconds - accumulated_seconds
+        airs_at = target_datetime + timedelta(seconds=ctx.scheduled_time_offset_seconds + accumulated_seconds)
         # Consecutive MUSIC slots from here (0 for a non-music slot), stopping
         # before any direct-track or non-music slot: those are never planned
         # through, replaced, reordered or reserved around.
@@ -1888,15 +1918,15 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
         picked_mode = "lookahead" if track is not None else ("exact_fit" if mode == "lookahead" else mode)
         if mode == "normal" and pool_override_qs is None:
             track = _targeted_pick(ctx.policy, category, target_datetime, remaining, artist_sep, title_sep, picked_tracks,
-                                   picked_identity_keys, exclude_holiday_codes, identity_cache, active_holiday_codes)
-            diagnostics.promoted_picks += track is not None
+                                   picked_identity_keys, exclude_holiday_codes, identity_cache, active_holiday_codes, airs_at)
         if track is None:
             track = _sequential_pick(category, artist_sep, title_sep, pool_override_qs, pool_key,
-                                      exclude_holiday_codes, remaining,
+                                      exclude_holiday_codes, remaining, airs_at,
                                       force_fit_mode=mode in ("landing", "lookahead"))
         if track is None and category is not None and category.kind.code == "music":
             for without in _ordinary_ways(category, target_datetime, pool_override_qs, exclude_holiday_codes, active_holiday_codes):
                 track = _sequential_pick(category, artist_sep, title_sep, None, ("category", category.id), without, remaining,
+                                         airs_at,
                                          force_fit_mode=mode in ("landing", "lookahead"))
                 if track is not None:
                     diagnostics.holiday_fallbacks += 1
@@ -2099,7 +2129,25 @@ def _plan_hour(target_date, hour, plans, target_duration_seconds, observer=None)
         # 2.1-B Release B provenance: which segment produced each pick.
         for pick in ctx.picks[before:]:
             pick.setdefault("segment_minute", plan.start_minute)
+    _count_new_music(ctx)
     return ctx, records, None
+
+
+def _count_new_music(ctx):
+    for pick in ctx.picks:
+        how = pick.get("preference")
+        if how == rotation_policy.TARGETED:
+            ctx.diagnostics.promoted_picks += 1
+        elif how == rotation_policy.WEIGHTED:
+            ctx.diagnostics.preferred_picks += 1
+        elif _was_new(ctx.policy, pick):
+            ctx.diagnostics.ordinary_new_picks += 1
+
+
+def _was_new(policy, pick):
+    """Whether the Track is new music of the pick's category when it airs, preferred or not. False while promotion is off."""
+    return bool(policy.promotion and pick["category"] is not None
+                and policy.promotion.is_new(pick["track"].pk, pick["category"].pk, pick["scheduled_time"]))
 
 
 def _emit_selection_diagnostics(ctx, records):
@@ -2424,12 +2472,13 @@ def _segment_record_for_api(record):
     return rounded
 
 
-def _selection_for_api(policy, track):
-    """What counted for this Track when it was drawn (rotation_policy), without the boost of a holiday."""
-    new = bool(policy.promotion and track.pk in policy.promotion.tracks)
+def _selection_for_api(policy, pick):
+    """What counted for this Track when it was drawn (rotation_policy), without the boost of a holiday. ``new_music`` is whether it is
+    new when it airs; ``preference`` whether and how that helped it: "targeted", "weighted" or ""."""
+    track = pick["track"]
     base, rest, novelty, _new = rotation_policy.factors(policy, track.rotation_weight, 0, track.last_played_at, now=timezone.now())
     return {"rotation_weight": track.rotation_weight, "weight": round(base, 2), "since_played": round(rest, 2),
-            "novelty": round(novelty, 2), "new_music": new}
+            "novelty": round(novelty, 2), "new_music": _was_new(policy, pick), "preference": pick.get("preference") or ""}
 
 
 def preview_hour_log(target_date, hour, target_duration_seconds=NOMINAL_HOUR_SECONDS, schedule_profile=None):
@@ -2527,7 +2576,7 @@ def preview_hour_log(target_date, hour, target_duration_seconds=NOMINAL_HOUR_SEC
                 "artist": p["track"].artist.name if p["track"].artist_id else "",
                 "category": p["category"].code if p["category"] else "",
                 "duration": effective_airtime_seconds(p["track"]),
-                "selection": _selection_for_api(ctx.policy, p["track"]),
+                "selection": _selection_for_api(ctx.policy, p),
             }
             for p in picks
         ],

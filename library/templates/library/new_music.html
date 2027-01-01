@@ -33,14 +33,15 @@
   <div class="rp-pager"><button type="button" class="rp-btn" id="nmPrev">Previous</button><span id="nmPage"></span>
     <button type="button" class="rp-btn" id="nmNext">Next</button></div>
   <p class="rp-note">Plays are times the Track aired within its target period. Upcoming ones are in an approved log, have not aired, and
-    do not count as plays.</p>
+    do not count as plays; those after the target period do not count towards the target at all. Copies of a recording, and the parts of a
+    split one, share one promotion and one count.</p>
 </div>
 {% endblock %}
 {% block extra_js %}
 <script>
 (() => {
   const $ = id => document.getElementById(id), form = $('nmFilters'), canManage = {{ can_manage_tracks|yesno:"true,false" }};
-  const ORIGIN = { enrolled: 'made new by an operator', continued: 'continues an earlier Track' };
+  const ORIGIN = { enrolled: 'made new by an operator', continued: 'shares with another Track' };
   let page = 1, generation = 0, timer = null;
   const el = (tag, text, cls) => { const n = document.createElement(tag); if (text !== undefined && text !== null) n.textContent = text;
     if (cls) n.className = cls; return n; };
@@ -55,13 +56,16 @@
     cell(t.category, 'Category');
     cell(day(t.added), 'Added');
     cell(day(t.approved), 'New since').append(...(ORIGIN[t.origin] ? [el('div', ORIGIN[t.origin], 'rp-note')] : []));
-    cell(day(t.first_play), 'First play');
+    const first = cell(day(t.first_play), 'First play');
+    if (!t.first_play && t.remaining) first.append(el('div', `due by ${day(t.debut_due)}`, 'rp-note'));
     cell(`${t.spins} of ${t.target}`, 'Plays', 'num').title = `${t.plays} in all since it became new`;
-    cell(t.upcoming, 'Upcoming', 'num');
-    cell(t.remaining || '0', 'Days left', 'num');
+    const upcoming = cell(t.upcoming, 'Upcoming', 'num');
+    if (t.in_time !== t.upcoming) upcoming.append(el('div', `${t.in_time} in time`, 'rp-note'));
+    cell(t.remaining || '0', 'Days left', 'num').title = `Target due by ${day(t.target_due)}`;
     cell(t.weight, 'Weight', 'num');
     const state = cell(null, 'State'), more = document.createElement('details');
     state.append(el('strong', t.state_name));
+    if (t.preferred_in.length) state.append(el('div', `Preferred now in ${t.preferred_in.join(', ')}`, 'rp-note'));
     t.limits.forEach(text => state.append(el('div', text, 'rp-warn')));
     more.append(el('summary', 'Chance of being drawn'), el('div',
       `Weight ${t.factors.weight} × time since played ${t.factors.since_played} × never played or dormant ${t.factors.novelty} × ` +

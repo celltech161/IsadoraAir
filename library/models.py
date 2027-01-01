@@ -4150,19 +4150,26 @@ class NewMusicTrack(models.Model):
 
     class Origin(models.TextChoices):
         APPROVED = "approved", "First approval"
-        CONTINUED = "continued", "Continues an earlier Track"
+        CONTINUED = "continued", "Continues or shares with another Track"
         ENROLLED = "enrolled", "Enrolled by an operator"
         KNOWN = "known", "Not new"
 
     track = models.OneToOneField(Track, null=True, on_delete=models.SET_NULL, related_name="new_music")
-    identity = models.CharField(max_length=64, db_index=True)
+    entitlement = models.UUIDField(default=uuid.uuid4, db_index=True, help_text="The same for the copies and the parts of one recording: "
+                                                                                "they have one window and one count of plays between them.")
+    identities = ArrayField(models.CharField(max_length=64), default=list, help_text="The artist and title it became new with, and "
+                                                                                     "those it had when it was deleted.")
     title = models.CharField(max_length=255)
     artist = models.CharField(max_length=255, blank=True)
     origin = models.CharField(max_length=10, choices=Origin.choices)
     started_at = models.DateTimeField(db_index=True)
     ended_at = models.DateTimeField(null=True)
-    earlier_spins = models.PositiveIntegerField(default=0, help_text="Aired within the window under a Track it continues.")
+    earlier_plays = ArrayField(models.DateTimeField(), default=list,
+                               help_text="When it aired in its window, for plays that no longer belong to this Track.")
     changed_by_name = models.CharField(max_length=150, blank=True)
+
+    class Meta:
+        indexes = [GinIndex(fields=["identities"], name="newmusic_identities_gin")]
 
     def __str__(self):
         return f"{self.artist} - {self.title}"

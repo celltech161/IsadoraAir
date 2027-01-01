@@ -1,14 +1,16 @@
 """Reports > New Music Performance (docs/ROTATION_WEIGHTS.md): what each new Track was meant to get, what it got, and why not
-more. Read only. Plays come from the play records and upcoming ones from the approved logs; nothing is counted twice or kept."""
+more. Read only. It counts with new_music.exposure and asks rotation_policy, as the scheduler does: plays come from the play
+records, upcoming ones from the approved logs, and copies and parts of one recording share both."""
 import csv
 import io
+from dataclasses import dataclass
 from datetime import timedelta
 
-from django.db.models import Count, F, Min, Q
+from django.db.models import F
 from django.utils import timezone
 
-from library.models import LogItem, NewMusicTrack, PlayEvent, RotationPolicy
-from library.services import media_holds, rotation_policy
+from library.models import Category, NewMusicTrack, RotationPolicy
+from library.services import media_holds, new_music, rotation_policy
 from library.services.track_csv_export import spreadsheet_safe
 
 PER_PAGE = 50
@@ -39,49 +41,42 @@ def clean(params) -> dict:
 def _rows(filters, now) -> tuple:
     """Every Track of the report with its state, and the number there would be without the limit."""
     config = RotationPolicy.load_or_default()
-    rules = rotation_policy.rules(config)
-    records = NewMusicTrack.objects.filter(track__isnull=False, started_at__gt=now - timedelta(days=RANGES[filters["range"]])
-                                           ).exclude(origin=NewMusicTrack.Origin.KNOWN)
+    found = NewMusicTrack.objects.filter(track__isnull=False, started_at__gt=now - timedelta(days=RANGES[filters["range"]])
+                                         ).exclude(origin=NewMusicTrack.Origin.KNOWN)
     if filters["category"]:
-        records = records.filter(track__category_id=filters["category"])
+        found = found.filter(track__category_id=filters["category"])
     for term in filters["q"].split("+"):
         if term := term.strip():
-            records = records.filter(track__title__icontains=term) | records.filter(track__artist__name__icontains=term)
-    total = records.count()
-    rows = list(records.order_by("-started_at", "-pk").values(
-        "track_id", "origin", "started_at", "ended_at", "earlier_spins", title_now=F("track__title"),
+            found = found.filter(track__title__icontains=term) | found.filter(track__artist__name__icontains=term)
+    total = found.count()
+    rows = list(found.order_by("-started_at", "-pk").values(
+        "track_id", "entitlement", "origin", "started_at", "ended_at", title_now=F("track__title"),
         artist_now=F("track__artist__name"), category_id=F("track__category_id"), category=F("track__category__name"),
         added=F("track__created_at"), ready=F("track__ready2air"), weight=F("track__rotation_weight"),
         last_played_at=F("track__last_played_at"), blocked=F("track__blocked_slots"))[:LIMIT])
     ids = [row["track_id"] for row in rows]
     state = rotation_policy.promotion_state(config, now)
-    aired = {pk: (first, within, all_) for pk, first, within, all_ in _plays(ids, config.target_days)}
+    shared = {row["entitlement"] for row in rows}
+    had = new_music.exposure(new_music.records(min((row["started_at"] for row in rows), default=now) - timedelta(seconds=1),
+                                               entitlement__in=shared), now, config.target_days)
     held = set(media_holds.current().filter(track_id__in=ids).values_list("track_id", flat=True))
-    upcoming = _upcoming(ids, now)
+    belongs = new_music.categories(ids)
     for row in rows:
-        rule = rules.get(row["category_id"])
-        first, within, every = aired.get(row["track_id"], (None, 0, 0))
-        row["first_play"], row["spins"], row["plays"] = first, within + row["earlier_spins"], every + row["earlier_spins"]
-        row["upcoming"] = upcoming.get(row["track_id"], 0)
-        row["target"] = (rule or rotation_policy.Rule(target_spins=config.target_spins)).target_spins
-        ends = row["started_at"] + timedelta(days=min(config.target_days, config.window_days))
-        row["remaining"] = 0.0 if row["ended_at"] else max(0.0, (ends - now).total_seconds() / 86400)
+        exposure = had[row["entitlement"]]
+        row["categories"] = [pk for pk in belongs.get(row["track_id"], ()) if pk in state.rules]
+        # A Track of several categories has the largest of their targets; each category stops at its own.
+        rule = max((state.rules[pk] for pk in row["categories"]), key=lambda rule: rule.target_spins, default=None)
+        row["target"] = rule.target_spins if rule else config.target_spins
+        row["first_play"], row["spins"], row["plays"] = exposure.first_play, exposure.spins, exposure.plays
+        row["debut_due"] = row["started_at"] + timedelta(days=config.debut_days)
+        row["target_due"] = row["started_at"] + timedelta(days=min(config.target_days, config.window_days))
+        row["upcoming"], row["in_time"] = len(exposure.upcoming), sum(when <= row["target_due"] for when in exposure.upcoming)
+        row["remaining"] = 0.0 if row["ended_at"] else max(0.0, (row["target_due"] - now).total_seconds() / 86400)
         row["limits"] = _limits(row, rule, row["track_id"] in held)
-        row["state"] = _state(row, rule, config, now)
-        new = state.tracks.get(row["track_id"])
-        row["urgency"] = round(new.urgency(now), 2) if new and row["state"] in ("awaiting_debut", "behind") else 0
-    return rows, total, config
-
-
-def _plays(ids, target_days):
-    began = F("track__new_music__started_at")
-    return (PlayEvent.objects.filter(track_id__in=ids, started_at__gte=began).order_by().values_list("track_id").annotate(
-        first=Min("started_at"), within=Count("pk", filter=Q(started_at__lte=began + timedelta(days=target_days))), n=Count("pk")))
-
-
-def _upcoming(ids, now) -> dict:
-    return dict(LogItem.objects.filter(track_id__in=ids, playlist_log__status="approved", played_at__isnull=True,
-                                       scheduled_time__gte=now).order_by().values_list("track_id").annotate(n=Count("pk")))
+        new = rotation_policy.Entitlement(exposure.started_at, exposure.ended_at, exposure.spins, exposure.upcoming)
+        row["urgency"] = round(new.urgency(rule, now), 2) if rule else 0
+        row["state"] = _state(row, rule, new, now)
+    return rows, total, config, state
 
 
 def _limits(row, rule, held) -> list:
@@ -91,10 +86,8 @@ def _limits(row, rule, held) -> list:
         found.append("Not Ready to Air")
     if held:
         found.append("On hold in Media Review")
-    if row["category_id"] is None:
-        found.append("No category")
-    elif rule is None:
-        found.append("Its category takes no part in promotion")
+    if rule is None:
+        found.append("No category" if row["category_id"] is None else "Its category takes no part in promotion")
     if len(set(row["blocked"] or ())) >= 168:
         found.append("Blocked at every hour")
     row["barred"] = bool(found)
@@ -103,7 +96,7 @@ def _limits(row, rule, held) -> list:
     return found
 
 
-def _state(row, rule, config, now) -> str:
+def _state(row, rule, new, now) -> str:
     if row["spins"] >= row["target"]:
         return "achieved"
     if not row["remaining"]:
@@ -112,8 +105,7 @@ def _state(row, rule, config, now) -> str:
         return "ineligible"
     if not row["spins"]:
         return "awaiting_debut"
-    new = rotation_policy.NewTrack(row["started_at"], row["category_id"], rule, row["spins"], row["upcoming"])
-    return "behind" if new.urgency(now) > 0 else "on_schedule"
+    return "behind" if new.urgency(rule, now) > 0 else "on_schedule"
 
 
 def _sorted(rows, sort):
@@ -130,7 +122,10 @@ def _sorted(rows, sort):
 
 
 def _find(filters, now):
-    rows, total, config = _rows(filters, now)
+    rows, total, config, state = _rows(filters, now)
+    names = dict(Category.objects.values_list("pk", "name"))
+    for row in rows:
+        _say_where(row, state, names)
     counts = dict.fromkeys(STATES, 0)
     for row in rows:
         counts[row["state"]] += 1
@@ -139,11 +134,33 @@ def _find(filters, now):
     return _sorted(rows, filters["sort"]), counts, total, config
 
 
-def _factors(row, config, promoting) -> dict:
-    policy = rotation_policy.SelectionPolicy(config.multipliers, config.never_played_factor, config.dormant_factor,
-                                             config.new_music_factor)
+def _say_where(row, state, names) -> None:
+    """In which categories a slot would prefer this Track now: what the scheduler itself answers. And if nowhere, why."""
+    pk, barred = row["track_id"], row["barred"]
+    row["preferred_in"] = [names[category] for category in row["categories"]
+                           if not barred and pk in state.boosted(_Slot(category))]
+    if barred or state.mode == rotation_policy.DISABLED or not row["remaining"]:
+        return
+    for category in row["categories"]:
+        slots, used = state.slots.get(category, (0, 0))
+        if pk in state.members.get(category, ()) and pk not in state.bearers.get(category, ()):
+            row["limits"].append("A copy or another part of it is promoted in its place; their plays count together")
+            break
+        if row["state"] != "achieved" and not state.has_room(category):
+            row["limits"].append(f"New music has its share of {names[category]} for now ({used} of {slots} slots in "
+                                 f"{rotation_policy.SHARE_DAYS} days)")
+
+
+@dataclass(frozen=True)
+class _Slot:
+    """What the policy needs of a category."""
+    pk: int
+
+
+def _factors(row, config) -> dict:
+    policy = rotation_policy.SelectionPolicy(**rotation_policy.factors_of(config))
     base, rest, novelty, new = rotation_policy.factors(policy, row["weight"], 0, row["last_played_at"], now=timezone.now(),
-                                                       promoted=promoting)
+                                                       promoted=bool(row["preferred_in"]))
     return {"weight": round(base, 2), "since_played": round(rest, 2), "novelty": round(novelty, 2), "new_music": round(new, 2),
             "product": round(base * rest * novelty * new, 2)}
 
@@ -153,34 +170,26 @@ def page(filters, number, now=None) -> dict:
     rows, counts, total, config = _find(filters, now)
     pages = max(1, -(-len(rows) // PER_PAGE))
     number = min(max(1, number), pages)
-    shown = rows[(number - 1) * PER_PAGE:number * PER_PAGE]
-    state = rotation_policy.promotion_state(config, now)
-    mode = config.promotion
-    items = []
-    for row in shown:
-        active = row["state"] in ("awaiting_debut", "behind") if mode == rotation_policy.TARGETED else row["track_id"] in state.tracks
-        rule, promoting = state.rules.get(row["category_id"]), mode != rotation_policy.DISABLED and active and not row["barred"]
-        limits = list(row["limits"])
-        if promoting and rule:
-            slots, used = state.slots.get(row["category_id"], (0, 0))
-            if used + 1 > rule.max_share * (slots + 1):
-                limits.append(f"New music has its share of the category for now ({used} of {slots} slots in 7 days)")
-                promoting = False
+    mode, items = config.promotion, []
+    for row in rows[(number - 1) * PER_PAGE:number * PER_PAGE]:
         items.append({
             "id": row["track_id"], "artist": row["artist_now"], "title": row["title_now"], "category": row["category"] or "",
             "added": row["added"].isoformat(), "approved": row["started_at"].isoformat(), "origin": row["origin"],
             "first_play": row["first_play"].isoformat() if row["first_play"] else None, "spins": row["spins"],
-            "plays": row["plays"], "upcoming": row["upcoming"], "target": row["target"], "remaining": round(row["remaining"], 1),
-            "weight": row["weight"], "state": row["state"], "state_name": STATES[row["state"]], "limits": limits,
-            "urgency": row["urgency"] if mode == rotation_policy.TARGETED else None, "factors": _factors(row, config, promoting)})
+            "plays": row["plays"], "upcoming": row["upcoming"], "in_time": row["in_time"], "target": row["target"],
+            "debut_due": row["debut_due"].isoformat(), "target_due": row["target_due"].isoformat(), "remaining": round(row["remaining"], 1),
+            "weight": row["weight"], "state": row["state"], "state_name": STATES[row["state"]], "limits": row["limits"],
+            "preferred_in": row["preferred_in"],
+            "urgency": row["urgency"] if mode == rotation_policy.TARGETED and row["preferred_in"] else None, "factors": _factors(row, config)})
     return {"items": items, "total": len(rows), "page": number, "pages": pages, "counts": counts,
             "left_out": max(0, total - LIMIT), "mode": mode, "mode_name": config.get_promotion_display(),
             "settings": {"window_days": config.window_days, "debut_days": config.debut_days, "target_spins": config.target_spins,
                          "target_days": config.target_days, "max_share": config.max_share}}
 
 
-HEADER = ("Artist", "Title", "Category", "Date added", "New since", "New by", "First play", "Plays in the target period", "All plays since",
-          "Upcoming", "Target", "Days left", "Weight", "State", "Restrictions")
+HEADER = ("Artist", "Title", "Category", "Date added", "New since", "New by", "First play due by", "First play", "Plays in the target period",
+          "All plays since", "Upcoming", "Upcoming within the target period", "Target", "Target due by", "Days left", "Weight", "State",
+          "Preferred now in", "Restrictions")
 
 
 def export(filters, now=None):
@@ -196,7 +205,7 @@ def export(filters, now=None):
         line = io.StringIO()
         csv.writer(line).writerow(HEADER if row is None else [spreadsheet_safe(value) for value in (
             row["artist_now"], row["title_now"], row["category"] or "", when(row["added"]), when(row["started_at"]),
-            origins[row["origin"]], when(row["first_play"]), row["spins"], row["plays"], row["upcoming"], row["target"],
-            round(row["remaining"], 1), row["weight"], STATES[row["state"]], "; ".join(row["limits"]))])
+            origins[row["origin"]], when(row["debut_due"]), when(row["first_play"]), row["spins"], row["plays"], row["upcoming"],
+            row["in_time"], row["target"], when(row["target_due"]), round(row["remaining"], 1), row["weight"], STATES[row["state"]],
+            "; ".join(row["preferred_in"]), "; ".join(row["limits"]))])
         yield line.getvalue()
-

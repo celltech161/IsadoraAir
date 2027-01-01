@@ -5,6 +5,7 @@ import signal
 import subprocess
 import time
 from collections import namedtuple
+from datetime import timedelta
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -12,11 +13,12 @@ from unittest.mock import patch
 from django.core.management import call_command
 from django.db import connection, connections
 from django.test import TransactionTestCase
+from django.utils import timezone
 from mutagen.flac import FLAC
 
-from library.models import Artist, Track
+from library.models import Artist, NewMusicTrack, PlayEvent, RotationPolicy, Track
 from library.services import (audio_identity, cue_markers, flac_conversion, media_publication, media_review, native_flac,
-                              stereo_analysis, waveform_cache)
+                              new_music, rotation_policy, stereo_analysis, waveform_cache)
 from library.tests.test_media_publication import Fixture
 
 
@@ -90,6 +92,21 @@ class ConversionTests(_Conversions):
         old = Track.objects.get(pk=track.pk)
         self.assertEqual((old.ready2air, Path(old.filepath).exists()), (False, True))
         self.settled()
+
+    def test_the_new_track_continues_the_promotion_with_its_plays(self):
+        RotationPolicy.objects.update_or_create(pk=1, defaults={"baseline_at": timezone.now() - timedelta(days=30),
+                                                                "promotion": "targeted", "max_share": 100})
+        track = self.wav()
+        new_music.sweep()
+        began = timezone.now() - timedelta(days=5)
+        NewMusicTrack.objects.filter(track=track).update(started_at=began)
+        PlayEvent.objects.create(track=track, started_at=began + timedelta(days=1), track_title=track.title, track_artist="x")
+        self.run_command()
+        new = self.flac()
+        new_music.sweep()
+        self.assertEqual(NewMusicTrack.objects.get(track=new).started_at, began)
+        promotion = rotation_policy.load().promotion
+        self.assertEqual((promotion.tracks[new.pk].spins, promotion.bearers), (1, {self.category.pk: {new.pk}}))
 
     def test_a_track_that_was_not_ready_does_not_become_ready(self):
         self.wav(ready=False)

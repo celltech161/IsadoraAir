@@ -273,8 +273,8 @@ class AdminTests(Pages):
 class PreviewTests(Pages):
     def test_the_preview_shows_what_counted(self):
         track = self.track(rotation_weight=4)
-        self.assertEqual(log_builder._selection_for_api(self.policy(), track)["weight"], 3)
-        self.assertEqual(log_builder._selection_for_api(self.policy(), track)["novelty"], 3)
+        found = log_builder._selection_for_api(self.policy(), {"track": track, "category": self.rock, "scheduled_time": NOW})
+        self.assertEqual((found["weight"], found["novelty"], found["new_music"], found["preference"]), (3, 3, False, ""))
 
     def test_new_music_module_is_bounded(self):
         with self.assertRaises(new_music.Refused):

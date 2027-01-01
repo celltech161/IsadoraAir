@@ -41,8 +41,7 @@ def report(*, everything=False, now=None) -> dict:
     """``everything``: also the spoken and imaging categories, not only music and those with a problem."""
     now = now or timezone.now()
     since, config = now - timedelta(days=DAYS), RotationPolicy.load_or_default()
-    policy = rotation_policy.SelectionPolicy(config.multipliers, config.never_played_factor, config.dormant_factor,
-                                             config.new_music_factor)
+    policy = rotation_policy.SelectionPolicy(**rotation_policy.factors_of(config))
     rows = {category.pk: Row(category) for category in Category.objects.select_related("kind")}
     extra = defaultdict(list)
     for track_id, category_id in Track.additional_categories.through.objects.values_list("track_id", "category_id"):
@@ -131,7 +130,7 @@ def _new_music(category_id, per_day, promotion, now) -> dict | None:
     rule = promotion.rules.get(category_id)
     if rule is None:
         return {"excluded": True, "short": ""}
-    mine = [track for track in promotion.tracks.values() if track.category_id == category_id]
+    mine = [new for track in promotion.bearers.get(category_id, ()) if (new := promotion.tracks[track]).is_new(now, rule)]
     waiting = sum(not track.spins for track in mine)
     need = 0.0
     for track in mine:

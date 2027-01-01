@@ -1,5 +1,5 @@
 from django.apps import AppConfig
-from django.db.models.signals import post_migrate
+from django.db.models.signals import post_migrate, pre_delete
 
 
 def _begin_new_music(sender, using, **kwargs):
@@ -30,6 +30,8 @@ class LibraryConfig(AppConfig):
         from library.services import track_deletion
         track_deletion.register_signals()
         post_migrate.connect(_begin_new_music, sender=self, dispatch_uid="library.new_music.baseline")
+        from library.services import new_music
+        pre_delete.connect(new_music.remember, sender=self.get_model("Track"), dispatch_uid="library.new_music.remember")
 
         # 2.22B: evergreen VoiceTrack is the first iPortal recorder consumer.
         from production.recorder import registry as recorder_registry

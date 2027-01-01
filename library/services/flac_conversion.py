@@ -260,8 +260,8 @@ class _NewTrack(_Converted):
         new.additional_categories.set(track.additional_categories.all())
         new.holidays.set(track.holidays.all())
         _analyze(Track.objects.select_related("artist", "category").get(pk=new.pk), prepared, media_replaced=False)
-        Track.objects.filter(pk=track.pk).update(ready2air=False)
         new_music.follow(track.pk, [new.pk])
+        Track.objects.filter(pk=track.pk).update(ready2air=False)
         self.new = Track.objects.get(pk=new.pk)
         return self.new, True
 

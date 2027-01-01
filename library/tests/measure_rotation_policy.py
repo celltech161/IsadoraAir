@@ -63,7 +63,7 @@ class Measure(TransactionTestCase):
         if RotationPolicy:
             RotationPolicy.objects.update_or_create(pk=1, defaults={"baseline_at": timezone.now()})
             NewMusicTrack.objects.bulk_create(NewMusicTrack(
-                track=t, identity=f"m{t.pk}", title=t.title, artist=t.artist.name, origin="approved",
+                track=t, identities=[f"m{t.pk}"], title=t.title, artist=t.artist.name, origin="approved",
                 started_at=now - timedelta(days=rng.uniform(0, 6))) for t in Track.objects.filter(title__in=[f"Title {i}" for i in range(new)]).select_related("artist"))
         with connection.cursor() as cursor:
             cursor.execute("ANALYZE")

@@ -46,17 +46,17 @@ class SelectionPolicy:
         weight, and still is."""
         return self.multipliers[2] / 3
 
-    def boosted(self, category) -> frozenset:
-        """The Tracks with the new-music factor in a slot of this category now."""
-        return self.promotion.boosted(category) if self.promotion else frozenset()
+    def boosted(self, category, at=None) -> frozenset:
+        """The Tracks with the new-music factor in a slot of this category that airs at ``at`` (or now)."""
+        return self.promotion.boosted(category, at) if self.promotion else frozenset()
 
-    def due(self, category) -> dict:
-        """Targeted exposure: the Tracks that a slot of this category should go to now, with their urgency."""
-        return self.promotion.due(category) if self.promotion else {}
+    def due(self, category, at=None) -> dict:
+        """Targeted exposure: the Tracks that such a slot should go to, with their urgency."""
+        return self.promotion.due(category, at) if self.promotion else {}
 
-    def picked(self, track, category) -> None:
+    def picked(self, track, category, at=None) -> None:
         if self.promotion and track is not None:
-            self.promotion.picked(track.pk, category)
+            self.promotion.picked(track.pk, category, at)
 
 
 DEFAULT = SelectionPolicy()
@@ -99,7 +99,7 @@ def weight_sql(policy, holiday_boost_sql="0", holiday_boost_params=(), promoted_
 
 @dataclass(frozen=True)
 class Rule:
-    """What applies to new music of one category."""
+    """What applies to new music in the slots of one category."""
     window_days: int = 30
     debut_days: int = 7
     target_spins: int = 3
@@ -108,22 +108,35 @@ class Rule:
 
 
 @dataclass
-class NewTrack:
-    """A Track within its promotion window."""
+class Entitlement:
+    """The promotion of one recording. Its copies and the parts of a split share one (library.services.new_music)."""
     started_at: object
-    category_id: int | None
-    rule: Rule
-    spins: int = 0                # aired since the window began
-    upcoming: int = 0             # in an approved log, not aired yet; never counted as a play
+    ended_at: object = None                             # by an operator
+    spins: int = 0                                      # aired since the window began, within the target period
+    upcoming: list = field(default_factory=list)        # when it is in an approved log and has not aired; never counted as a play
 
-    def urgency(self, now) -> float:
-        """0: nothing is owed now. A Track is owed its debut from the start, and each further spin in even steps of the target
-        period; the more overdue, the more urgent."""
-        rule, credited = self.rule, self.spins + self.upcoming
-        elapsed = max(0.0, (now - self.started_at).total_seconds() / 86400)
-        if credited >= rule.target_spins or elapsed >= rule.target_days:
+    def day(self, at) -> float:
+        return max(0.0, (at - self.started_at).total_seconds() / 86400)
+
+    def is_new(self, at, rule) -> bool:
+        return self.day(at) < rule.window_days and (self.ended_at is None or at < self.ended_at)
+
+    def in_time(self, days) -> int:
+        """Upcoming occurrences within so many days from the beginning."""
+        return sum(self.day(when) <= days for when in self.upcoming)
+
+    def credited(self, rule) -> int:
+        """Towards the target: what aired, and what is scheduled before the target period ends."""
+        return self.spins + self.in_time(rule.target_days)
+
+    def urgency(self, rule, at) -> float:
+        """How much a slot at ``at`` is owed; 0: not at all. The first play is owed from the start, and each further one in even
+        steps of the target period; the more overdue, the more urgent. A first play that is only scheduled for after its
+        deadline does not meet that deadline, so an earlier slot is still owed; once the deadline has passed, it is enough."""
+        elapsed, credited = self.day(at), self.credited(rule)
+        if not self.is_new(at, rule) or elapsed >= rule.target_days or credited >= rule.target_spins:
             return 0.0
-        if not credited:
+        if not self.spins and not self.in_time(rule.debut_days) and (elapsed <= rule.debut_days or not credited):
             return 1 + 3 * min(elapsed / rule.debut_days, 2.0)
         behind = elapsed / rule.target_days - credited / rule.target_spins
         return 1 + 3 * behind if behind >= 0 else 0.0
@@ -131,41 +144,55 @@ class NewTrack:
 
 @dataclass
 class Promotion:
-    """New music during one build: what each Track has had, and how much of each category's slots it already took."""
+    """New music during one build: what each recording has had, and how much of each category's slots it already took.
+
+    Only a category with a Rule promotes, and only its own members, primary or additional. Of the Tracks that share an
+    entitlement, one at a time is preferred in a category (``bearers``), and a play of any of them counts for all."""
     mode: str
     now: object
-    rules: dict                                     # category id -> Rule; no entry: no promotion in that category
-    tracks: dict = field(default_factory=dict)      # Track id -> NewTrack
-    slots: dict = field(default_factory=dict)       # category id -> [slots, slots with new music], the last SHARE_DAYS
+    rules: dict                                         # category id -> Rule; no entry: no promotion in that category
+    tracks: dict = field(default_factory=dict)          # Track id -> Entitlement
+    members: dict = field(default_factory=dict)         # category id -> the new Tracks that belong to it
+    bearers: dict = field(default_factory=dict)         # category id -> those of them that may be preferred
+    slots: dict = field(default_factory=dict)           # category id -> [slots, slots with new music], the last SHARE_DAYS
 
-    def has_room(self, category) -> bool:
-        rule = self.rules.get(getattr(category, "pk", None))
-        if rule is None:
-            return False
-        slots, promoted = self.slots.get(category.pk, (0, 0))
-        return promoted + 1 <= rule.max_share * (slots + 1)
+    def has_room(self, category_id) -> bool:
+        rule = self.rules.get(category_id)
+        slots, promoted = self.slots.get(category_id, (0, 0))
+        return rule is not None and promoted + 1 <= rule.max_share * (slots + 1)
 
-    def boosted(self, category) -> frozenset:
-        if not self.tracks or not self.has_room(category):
-            return frozenset()
+    def time(self, at):
+        """Nothing airs before now, whatever hour is built."""
+        return max(at or self.now, self.now)
+
+    def is_new(self, track_id, category_id, at=None) -> bool:
+        rule = self.rules.get(category_id)
+        return rule is not None and track_id in self.members.get(category_id, ()) and self.tracks[track_id].is_new(self.time(at), rule)
+
+    def boosted(self, category, at=None) -> frozenset:
+        """The Tracks that a slot of this category prefers if it airs at ``at``."""
+        pk = getattr(category, "pk", None)
         if self.mode == TARGETED:
-            return frozenset(self._due())
-        return frozenset(self.tracks)
+            return frozenset(self.due(category, at))
+        if self.mode != WEIGHTED or not self.has_room(pk):
+            return frozenset()
+        return frozenset(track for track in self.bearers.get(pk, ()) if self.tracks[track].is_new(self.time(at), self.rules[pk]))
 
-    def due(self, category) -> dict:
-        return self._due() if self.mode == TARGETED and self.tracks and self.has_room(category) else {}
+    def due(self, category, at=None) -> dict:
+        pk = getattr(category, "pk", None)
+        if self.mode != TARGETED or not self.has_room(pk):
+            return {}
+        at, rule = self.time(at), self.rules[pk]
+        return {track: urgency for track in self.bearers.get(pk, ()) if (urgency := self.tracks[track].urgency(rule, at)) > 0}
 
-    def _due(self) -> dict:
-        return {pk: urgency for pk, track in self.tracks.items() if (urgency := track.urgency(self.now)) > 0}
-
-    def picked(self, track_id, category) -> None:
-        new = self.tracks.get(track_id)
-        if new is not None:
-            new.upcoming += 1
-        if getattr(category, "pk", None) in self.rules:
-            count = self.slots.setdefault(category.pk, [0, 0])
+    def picked(self, track_id, category, at=None) -> None:
+        category_id, at = getattr(category, "pk", None), self.time(at)
+        if category_id in self.rules:
+            count = self.slots.setdefault(category_id, [0, 0])
             count[0] += 1
-            count[1] += new is not None
+            count[1] += self.is_new(track_id, category_id, at)
+        if track_id in self.tracks:
+            self.tracks[track_id].upcoming.append(at)
 
 
 def rules(config) -> dict:
@@ -184,44 +211,66 @@ def rules(config) -> dict:
     return found
 
 
-def load(*, building=None, now=None) -> SelectionPolicy:
+def factors_of(config) -> dict:
+    """The factors of the stored settings. Django Admin refuses a wrong one; one that got there otherwise counts as its default,
+    so that no Track's effective weight is ever zero, negative or not a number."""
+    def usable(value, default):
+        return value if isinstance(value, (int, float)) and math.isfinite(value) and 0 < value <= 1e6 else default
+    return {"multipliers": tuple(usable(value, default) for value, default in zip(config.multipliers, DEFAULT_MULTIPLIERS)),
+            "never_played": usable(config.never_played_factor, SelectionPolicy.never_played),
+            "dormant": usable(config.dormant_factor, SelectionPolicy.dormant),
+            "new_music": usable(config.new_music_factor, SelectionPolicy.new_music)}
+
+
+def load(*, building=None, now=None, at=None) -> SelectionPolicy:
     """The settings as they are now. ``building`` is the ``(date, hour)`` whose log is about to be replaced: what that log holds
-    does not count."""
+    does not count. ``at`` is when it will air."""
     from library.models import RotationPolicy
 
     config = RotationPolicy.load_or_default()
     promotion = None
     if config.promotion != DISABLED:
-        promotion = promotion_state(config, now or timezone.now(), building)
-    return SelectionPolicy(multipliers=config.multipliers, never_played=config.never_played_factor, dormant=config.dormant_factor,
-                           new_music=config.new_music_factor, promotion=promotion)
+        promotion = promotion_state(config, now or timezone.now(), building, at)
+    return SelectionPolicy(**factors_of(config), promotion=promotion)
 
 
-def promotion_state(config, now, building=None) -> Promotion:
-    """What new music has had until now. Also while promotion is off, for the reports."""
+def promotion_state(config, now, building=None, at=None) -> Promotion:
+    """What new music has had until now, and the share of each category in the SHARE_DAYS before ``at``. Also while promotion is
+    off, for the reports."""
     from django.db.models import Count, Q
 
     from library.models import LogItem
     from library.services import new_music
 
-    by_category = rules(config)
-    result = Promotion(config.promotion, now, by_category)
-    for row in new_music.active(now, config.window_days).values("track_id", "started_at", "earlier_spins", "track__category_id"):
-        rule = by_category.get(row["track__category_id"])
-        if rule is not None:
-            result.tracks[row["track_id"]] = NewTrack(row["started_at"], row["track__category_id"], rule, row["earlier_spins"])
-    if not result.tracks:
+    result = Promotion(config.promotion, now, rules(config))
+    at = result.time(at)
+    # Also what was new within those days, which the share counts.
+    records = new_music.records(now - timedelta(days=config.window_days + SHARE_DAYS))
+    if not records:
         return result
-    for pk, count in new_music.spins(result.tracks, now).items():
-        result.tracks[pk].spins += count
-    items = LogItem.objects.filter(playlist_log__status="approved")
-    if building is not None:
-        items = items.exclude(playlist_log__date=building[0], playlist_log__hour=building[1])
-    ids = list(result.tracks)
-    for row in (items.filter(track_id__in=ids, played_at__isnull=True, scheduled_time__gte=now).order_by()
-                .values("track_id").annotate(n=Count("pk"))):
-        result.tracks[row["track_id"]].upcoming = row["n"]
-    for row in (items.filter(category_id__in=by_category, scheduled_time__gte=now - timedelta(days=SHARE_DAYS)).order_by()
-                .values("category_id").annotate(n=Count("pk"), new=Count("pk", filter=Q(track_id__in=ids)))):
-        result.slots[row["category_id"]] = [row["n"], row["new"]]
+    exposure = new_music.exposure(records, now, config.target_days, building)
+    shared = {key: Entitlement(found.started_at, found.ended_at, found.spins, list(found.upcoming)) for key, found in exposure.items()}
+    for record in records:
+        if record["track_id"] is not None:
+            result.tracks[record["track_id"]] = shared[record["entitlement"]]
+    belongs, usable = new_music.categories(result.tracks), new_music.usable(result.tracks)
+    taken = set()
+    for record in records:                              # enrolled ones first, then in the order in which they became new
+        track = record["track_id"]
+        for category in belongs.get(track, ()):
+            if category not in result.rules:
+                continue
+            result.members.setdefault(category, set()).add(track)
+            if track in usable and (category, record["entitlement"]) not in taken:
+                taken.add((category, record["entitlement"]))
+                result.bearers.setdefault(category, set()).add(track)
+    # A slot counts if it aired or still can; a missed one was nobody's.
+    items = new_music.approved(building).filter(category_id__in=result.rules, scheduled_time__gte=at - timedelta(days=SHARE_DAYS),
+                                                scheduled_time__lt=at).filter(Q(played_at__isnull=False) | Q(scheduled_time__gte=now))
+    for category, count in items.order_by().values_list("category_id").annotate(n=Count("pk")):
+        result.slots[category] = [count, 0]
+    for category, track, when in items.filter(track_id__in=list(result.tracks)).order_by().values_list(
+            "category_id", "track_id", "scheduled_time"):
+        if track in result.members.get(category, ()):
+            result.slots[category][1] += result.tracks[track].is_new(when, result.rules[category])
     return result

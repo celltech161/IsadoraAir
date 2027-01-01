@@ -3,13 +3,16 @@ process death, in per-test temporary directories. No station media, database or 
 import hashlib
 import json
 import subprocess
+from datetime import timedelta
 from pathlib import Path
 
 from django.test import SimpleTestCase, TransactionTestCase
+from django.utils import timezone
 from mutagen.flac import FLAC, Picture
 
-from library.models import (MediaRemediation, Playlist, PlaylistItem, Track, TrackAnalysisJob, UploadItem, UploadSession)
-from library.services import flac_split, media_publication as mp, media_review, track_split, upload_report, waveform_cache
+from library.models import (MediaRemediation, NewMusicTrack, PlayEvent, Playlist, PlaylistItem, RotationPolicy, Track,
+                            TrackAnalysisJob, UploadItem, UploadSession)
+from library.services import flac_split, media_publication as mp, media_review, new_music, rotation_policy, track_split, upload_report, waveform_cache
 from library.tests.test_media_remediation import _Remediation
 
 S = MediaRemediation.State
@@ -256,3 +259,29 @@ class SplitTests(_Split, TransactionTestCase):
         self.assertEqual(Path(kept.filepath).read_bytes(), original)
         self.assertEqual(media_review.held_among([kept.pk]), {kept.pk})
         self.assertEqual(self.originals(), [], "nothing was replaced, so nothing was copied aside")
+
+    def assert_the_parts_share(self, keep):
+        RotationPolicy.objects.update_or_create(pk=1, defaults={
+            "baseline_at": timezone.now() - timedelta(days=30), "promotion": "targeted", "max_share": 100})
+        track = self.track(name=f"{keep}.flac")
+        Track.objects.filter(pk=track.pk).update(ready2air=True)
+        new_music.sweep()
+        began = timezone.now() - timedelta(days=5)
+        NewMusicTrack.objects.filter(track=track).update(started_at=began)
+        PlayEvent.objects.create(track=track, started_at=began + timedelta(days=1), track_title=track.title,
+                                 track_artist=track.artist.name)
+        parts = self.parts(self.split(track, keep=keep))
+        Track.objects.filter(pk__in=[part.pk for part in parts]).update(ready2air=True)
+        new_music.sweep()
+        records = NewMusicTrack.objects.filter(track__in=parts)
+        self.assertEqual({(r.started_at, r.ended_at) for r in records}, {(began, None)})
+        self.assertEqual(len({r.entitlement for r in records}), 1)
+        promotion = rotation_policy.load().promotion
+        self.assertEqual({promotion.tracks[part.pk].spins for part in parts}, {1})
+        self.assertEqual(len(promotion.bearers[parts[0].category_id] & {part.pk for part in parts}), 1)
+
+    def test_the_parts_share_the_promotion_and_the_plays_of_the_recording(self):
+        self.assert_the_parts_share("a")
+
+    def test_two_new_tracks_share_them_as_well(self):
+        self.assert_the_parts_share("new")
