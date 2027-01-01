@@ -1,6 +1,6 @@
 """Roadmap 2.8-A: the Library's weights, the two reports, and the Admin page."""
 import json
-from datetime import timedelta
+from datetime import date, datetime, time, timedelta
 
 from django.contrib.auth.models import Permission, User
 from django.test import Client, override_settings
@@ -88,6 +88,55 @@ class LibraryWeightTests(Pages):
         answer = self.post("/api/tracks/bulk/preview/", selection={"mode": "filter", "filter": {"weight": "9"}},
                            changes={"rotation_weight": {"op": "set", "value": 4}})
         self.assertEqual(answer.status_code, 400)
+
+    def added(self):
+        """The Tracks with weight 0 to 5, each on its own day in station time, the first a minute after midnight, the last before it."""
+        days, zone = {}, timezone.get_current_timezone()
+        for w, tracks in self.tracks.items():
+            days[w] = date(2026, 10, 30) + timedelta(days=w)                            # the clocks go back on November 1
+            for track, clock in zip(tracks, (time(0, 1), time(23, 59), time(12), time(1, 30))):
+                Track.objects.filter(pk=track.pk).update(created_at=datetime.combine(days[w], clock, zone))
+        return days
+
+    def test_the_days_on_which_tracks_were_added_are_whole_days_and_inclusive(self):
+        days = self.added()
+        for first, last, weights in ((1, 3, (1, 2, 3)), (2, 2, (2,)), (4, None, (4, 5)), (None, 1, (0, 1))):
+            params = {name: str(days[w]) for name, w in (("added_from", first), ("added_to", last)) if w is not None}
+            self.assertEqual(set(self.listed(**params)), self.ids(*weights), params)
+        item = self.get("/api/tracks/", added_from=str(days[5]), sort="added", dir="asc")["items"][0]
+        self.assertEqual(item["added"], str(days[5]))
+        both = self.listed(added_from=str(days[2]), added_to=str(days[4]), weight="3,5", ready2air="true")
+        self.assertEqual(set(both), {t.pk for t in self.tracks[3] if t.ready2air})
+
+    def test_sorting_by_the_day_added_covers_every_page_once(self):
+        self.added()
+        Track.objects.filter(pk__in=self.ids(2, 3)).update(created_at=NOW)              # one import can give many the same moment
+        for direction in ("asc", "desc"):
+            flat = [pk for n in range(1, 6) for pk in self.listed(sort="added", dir=direction, per_page=5, page=n)]
+            moments = [Track.objects.get(pk=pk).created_at for pk in flat]
+            self.assertEqual(moments, sorted(moments, reverse=direction == "desc"))
+            self.assertEqual(len(set(flat)), 24)
+
+    def test_a_wrong_day_is_refused_everywhere_and_never_means_every_track(self):
+        for first, last in (("x", ""), ("2026-02-30", ""), ("", "20261101"), ("0002-01-01", ""), ("2026-11-02", "2026-11-01")):
+            days = {"added_from": first, "added_to": last}
+            for url in ("/api/tracks/", "/api/tracks/export/"):
+                self.assertEqual(self.client.get(url, days).status_code, 400, days)
+            self.assertEqual(self.post("/api/tracks/autofill-related-artists/", **days).status_code, 400, days)
+            self.assertEqual(self.post("/api/tracks/bulk/preview/", selection={"mode": "filter", "filter": days},
+                                       changes={"rotation_weight": {"op": "set", "value": 4}}).status_code, 400, days)
+
+    def test_export_and_bulk_edit_take_the_tracks_of_those_days(self):
+        days = self.added()
+        chosen = {"added_from": str(days[5]), "added_to": str(days[5])}
+        text = b"".join(self.client.get("/api/tracks/export/", {**chosen, "sort": "added", "dir": "desc"}).streaming_content).decode()
+        self.assertEqual([line.split(",")[1] for line in text.splitlines()[1:]], ["W5 1", "W5 2", "W5 3", "W5 0"])
+        selection = {"mode": "filter", "filter": chosen, "exclude_ids": []}
+        changes = {"rotation_weight": {"op": "set", "value": 1}}
+        preview = self.post("/api/tracks/bulk/preview/", selection=selection, changes=changes).json()
+        self.assertIn(f"added from {days[5]} to {days[5]}", preview["selection"]["description"])
+        self.assertEqual(self.post("/api/tracks/bulk/apply/", selection=selection, changes=changes, token=preview["token"]).json()["updated"], 4)
+        self.assertEqual(set(Track.objects.filter(rotation_weight=1).values_list("pk", flat=True)), self.ids(1, 5))
 
     def test_an_account_without_the_right_cannot_change_weights_or_newness(self):
         other = Client()

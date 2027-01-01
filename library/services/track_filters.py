@@ -11,8 +11,10 @@ Deliberately takes plain values (not a Django request) so the
 management command's --query/--category/--ready2air flags can drive
 the identical filter without constructing a fake request."""
 import re
+from datetime import date, datetime, time, timedelta
 
 from django.db.models import Q
+from django.utils import timezone
 
 
 def parse_weights(raw):
@@ -24,7 +26,35 @@ def parse_weights(raw):
     return sorted({int(part) for part in str(raw).split(",")})
 
 
-def filter_tracks(qs, q="", category_id=None, ready2air=None, weights=None):
+def parse_added(first, last):
+    """The days a filter names, both included, as ``YYYY-MM-DD``: ``(date or None, date or None)``, or None for no filter. ValueError
+    for anything else, so that a wrong day never means every Track."""
+    def day(raw):
+        if raw in (None, ""):
+            return None
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", str(raw)):
+            raise ValueError("a date must be YYYY-MM-DD")
+        found = date.fromisoformat(str(raw))
+        if not 1900 <= found.year <= 2999:
+            raise ValueError("a date must be between 1900 and 2999")
+        return found
+    days = day(first), day(last)
+    if all(days) and days[0] > days[1]:
+        raise ValueError("the first day must not be after the last")
+    return days if any(days) else None
+
+
+def added_label(days):
+    """``added from … to …`` for the description of a filter; "" for none."""
+    return " ".join(["added", *(f"{word} {day}" for word, day in zip(("from", "to"), days) if day)]) if days else ""
+
+
+def _midnight(day):
+    """In the station's time zone, which is active for every request (StationTimeActivateMiddleware)."""
+    return datetime.combine(day, time.min, timezone.get_current_timezone())
+
+
+def filter_tracks(qs, q="", category_id=None, ready2air=None, weights=None, added=None):
     """Apply the standard library search/category/ready2air filter to
     `qs` (a Track queryset) and return the filtered queryset.
     Sorting/pagination stay the caller's responsibility -- this is
@@ -42,7 +72,9 @@ def filter_tracks(qs, q="", category_id=None, ready2air=None, weights=None):
     ready2air: True/False to filter, or None for no filter on this
        field.
     weights: stored rotation weights to keep (see parse_weights), or None
-       for no filter."""
+       for no filter.
+    added: the first and last day of station time on which the Track came
+       into the Library (see parse_added), or None for no filter."""
     if q:
         terms = [t.strip() for t in q.split("+") if t.strip()]
         for term in terms:
@@ -61,6 +93,13 @@ def filter_tracks(qs, q="", category_id=None, ready2air=None, weights=None):
 
     if weights is not None:
         qs = qs.filter(rotation_weight__in=weights)
+
+    if added is not None:
+        first, last = added
+        if first:
+            qs = qs.filter(created_at__gte=_midnight(first))
+        if last:
+            qs = qs.filter(created_at__lt=_midnight(last + timedelta(days=1)))
 
     return qs
 

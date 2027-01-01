@@ -62,6 +62,10 @@
     gap: 0.55rem; align-items: center; font-size: 0.8rem; }
   .lib-weights legend { float: left; width: auto; padding: 0; margin-right: 0.1rem; color: var(--text-muted); font-size: 0.78rem; }
   .lib-weights label { display: inline-flex; align-items: center; gap: 0.2rem; cursor: pointer; margin: 0; }
+  #addedFilter { flex-wrap: wrap; }
+  .lib-weights input[type="date"] { font-size: 0.78rem; padding: 0.1rem 0.25rem; max-width: 7.6rem; color-scheme: dark;
+    background: transparent; color: var(--text-main); border: 1px solid var(--border-subtle); border-radius: 4px; }
+  td.col-added { white-space: nowrap; font-variant-numeric: tabular-nums; }
   td.col-weight { text-align: center; font-variant-numeric: tabular-nums; }
   #bulkBar { flex-wrap: wrap; }
 
@@ -298,12 +302,18 @@
     {% for w in "012345" %}<label><input type="checkbox" value="{{ w }}">{{ w }}</label>{% endfor %}
   </fieldset>
 
+  <fieldset class="lib-weights" id="addedFilter">
+    <legend>Added</legend>
+    <label>from <input type="date" id="addedFrom" min="1900-01-01" max="2999-12-31"></label>
+    <label>to <input type="date" id="addedTo" min="1900-01-01" max="2999-12-31"></label>
+  </fieldset>
+
   {% if is_contributor or not is_library_read_only %}
   <a href="{% url 'library:library-import' %}" class="lib-import-btn">+ Import Tracks</a>
   {% endif %}
 
   <button type="button" class="lib-import-btn" id="exportCsvBtn" onclick="exportCsv()"
-          title="Download every track matching the current search, category and status filters (all pages) as a .csv file">Export to .csv</button>
+          title="Download every track matching the current filters (all pages) as a .csv file">Export to .csv</button>
 
   {% if not is_library_read_only %}
   <button type="button" class="lib-import-btn" id="autofillRelatedArtistsBtn" onclick="autofillRelatedArtists()">Auto-fill Related Artists</button>
@@ -462,6 +472,7 @@
         <th data-sort="format">Fmt <span class="arrow"></span></th>
         <th data-sort="ready2air">R2A <span class="arrow"></span></th>
         <th data-sort="weight" title="Rotation weight, 0 to 5">Wt <span class="arrow"></span></th>
+        <th data-sort="added" title="The day the Track came into the Library">Added <span class="arrow"></span></th>
       </tr>
     </thead>
     <tbody id="trackBody"></tbody>
@@ -531,6 +542,27 @@ function chosenWeights() {
   return [...document.querySelectorAll('#weightFilter input:checked')].map(box => box.value).join(',');
 }
 
+// The days of the Added filter as the server takes them. It refuses a wrong one, so that it never means every Track.
+function chosenDays() {
+  const days = {};
+  for (const [name, id] of [['added_from', 'addedFrom'], ['added_to', 'addedTo']]) {
+    const value = document.getElementById(id).value;
+    if (value) days[name] = value;
+  }
+  return days;
+}
+
+// False while a day is only half typed (the browser already reports the year 2 on the way to 2027), and when the last day is before the
+// first, which is said at the field. Until then the list stays as it is.
+function daysFit() {
+  const boxes = ['addedFrom', 'addedTo'].map(id => document.getElementById(id));
+  boxes[1].setCustomValidity('');
+  if (!boxes.every(box => box.checkValidity())) return false;
+  const [first, last] = boxes.map(box => box.value);
+  if (first && last && first > last) boxes[1].setCustomValidity('The last day is before the first.');
+  return boxes[1].reportValidity();
+}
+
 function buildQuery() {
   const params = new URLSearchParams();
   const q = document.getElementById('searchInput').value.trim();
@@ -540,6 +572,7 @@ function buildQuery() {
   const ready = document.getElementById('readyFilter').value;
   if (ready) params.set('ready2air', ready);
   if (chosenWeights()) params.set('weight', chosenWeights());
+  for (const [name, day] of Object.entries(chosenDays())) params.set(name, day);
   params.set('sort', currentSort);
   params.set('dir', currentDir);
   params.set('page', currentPage);
@@ -559,12 +592,14 @@ function buildExportQuery() {
   const ready = document.getElementById('readyFilter').value;
   if (ready) params.set('ready2air', ready);
   if (chosenWeights()) params.set('weight', chosenWeights());
+  for (const [name, day] of Object.entries(chosenDays())) params.set(name, day);
   params.set('sort', currentSort);
   params.set('dir', currentDir);
   return params.toString();
 }
 
 function exportCsv() {
+  if (!daysFit()) return;
   const link = document.createElement('a');
   link.href = '/api/tracks/export/?' + buildExportQuery();
   link.download = '';
@@ -580,6 +615,7 @@ function currentFilter() {
     category: document.getElementById('categoryFilter').value,
     ready2air: document.getElementById('readyFilter').value,
     weight: chosenWeights(),
+    ...chosenDays(),
   };
 }
 
@@ -1110,16 +1146,19 @@ async function bulkDelete() {
 
 async function autofillRelatedArtists() {
   const btn = document.getElementById('autofillRelatedArtistsBtn');
-  if (btn.disabled) return;  // belt-and-suspenders against a double-click race
+  if (btn.disabled || !daysFit()) return;  // belt-and-suspenders against a double-click race
 
   const q = document.getElementById('searchInput').value.trim();
   const category = document.getElementById('categoryFilter').value;
   const ready2air = document.getElementById('readyFilter').value;
+  const days = chosenDays();
   const filterDesc = [
     q ? `search "${q}"` : null,
     category ? document.querySelector(`#categoryFilter option[value="${category}"]`).textContent : null,
     ready2air ? (ready2air === 'true' ? 'Ready to air' : 'Not ready') : null,
     chosenWeights() ? `weight ${chosenWeights().split(',').join(' or ')}` : null,
+    days.added_from ? `added from ${days.added_from}` : null,
+    days.added_to ? `added to ${days.added_to}` : null,
   ].filter(Boolean).join(', ') || 'all tracks (no filter set)';
 
   const msg =
@@ -1139,7 +1178,7 @@ async function autofillRelatedArtists() {
         'Content-Type': 'application/json',
         'X-CSRFToken': getCookie('csrftoken'),
       },
-      body: JSON.stringify({ q, category, ready2air, weight: chosenWeights() }),
+      body: JSON.stringify({ q, category, ready2air, weight: chosenWeights(), ...days }),
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
@@ -1250,6 +1289,7 @@ async function loadTracks() {
           ? '<span class="ready-yes">&#10003;</span>'
           : '<span class="ready-no">&mdash;</span>'}</td>
         <td class="col-weight">${Number(t.rotation_weight)}</td>
+        <td class="col-added">${esc(t.added)}</td>
       </tr>`;
     }).join('');
 
@@ -1326,7 +1366,7 @@ document.querySelectorAll('th[data-sort]').forEach(th => {
       currentDir = currentDir === 'asc' ? 'desc' : 'asc';
     } else {
       currentSort = field;
-      currentDir = 'asc';
+      currentDir = field === 'added' ? 'desc' : 'asc';                       // the newest first
     }
     currentPage = 1;
     saveFilters();
@@ -1349,6 +1389,7 @@ function saveFilters() {
       category: document.getElementById('categoryFilter').value,
       ready:    document.getElementById('readyFilter').value,
       weight:   chosenWeights(),
+      added:    chosenDays(),
       sort:     currentSort,
       dir:      currentDir,
     }));
@@ -1376,6 +1417,8 @@ function loadFilters() {
     }
     const weights = String(state.weight || '').split(',');
     document.querySelectorAll('#weightFilter input').forEach(box => { box.checked = weights.includes(box.value); });
+    document.getElementById('addedFrom').value = (state.added || {}).added_from || '';
+    document.getElementById('addedTo').value = (state.added || {}).added_to || '';
     if (state.sort) currentSort = state.sort;
     if (state.dir)  currentDir  = state.dir;
   } catch (e) { /* malformed / disabled -- fall through to defaults */ }
@@ -1406,6 +1449,14 @@ document.getElementById('readyFilter').addEventListener('change', () => {
 });
 
 document.getElementById('weightFilter').addEventListener('change', () => {
+  currentPage = 1;
+  filtersChanged();
+  saveFilters();
+  loadTracks();
+});
+
+document.getElementById('addedFilter').addEventListener('change', () => {
+  if (!daysFit()) return;
   currentPage = 1;
   filtersChanged();
   saveFilters();

@@ -47,7 +47,7 @@ from .services.related_artists import (
     autofill_related_artists_for_queryset, canonicalize_related_artists,
     format_related_artists, resolve_fallback_metadata,
 )
-from .services.track_filters import count_distinct_artists, filter_tracks, parse_weights
+from .services.track_filters import count_distinct_artists, filter_tracks, parse_added, parse_weights
 from .services.schedule_resolution import (
     detail_counts_for_date, effective_segments, load_hour_rows,
     load_weekly_hour_rows, minute_map,
@@ -2532,6 +2532,7 @@ TRACK_SORT_FIELDS = {
     "ready2air": "ready2air",
     "format": "format",
     "weight": "rotation_weight",
+    "added": "created_at",
 }
 
 
@@ -2545,12 +2546,13 @@ def api_track_list(request):
     ready2air = True if ready == "true" else False if ready == "false" else None
     try:
         weights = parse_weights(request.GET.get("weight"))
+        added = parse_added(request.GET.get("added_from"), request.GET.get("added_to"))
     except ValueError as exc:
         return JsonResponse({"error": str(exc)}, status=400)
     # Shared with the related-artists autofill endpoint/command -- see
     # track_filters.filter_tracks's docstring for exactly what "+" and
     # category_id mean here.
-    qs = filter_tracks(qs, q=q, category_id=cat_id, ready2air=ready2air, weights=weights)
+    qs = filter_tracks(qs, q=q, category_id=cat_id, ready2air=ready2air, weights=weights, added=added)
     # Distinct Artists across ALL Tracks matching these same filters (not just
     # this page), from the very queryset the Track total below is counted on.
     artist_total = count_distinct_artists(qs)
@@ -2561,7 +2563,7 @@ def api_track_list(request):
     if sort_dir == "desc":
         db_field = "-" + db_field
     # Equal values need an order of their own, or a Track could come on two pages and another on none.
-    qs = qs.order_by(db_field, *(("title",) if sort_field == "weight" else ()), "pk")
+    qs = qs.order_by(db_field, *(("title",) if sort_field in ("weight", "added") else ()), "pk")
 
     per_page = min(int(request.GET.get("per_page", 50)), 200)
     page_num = int(request.GET.get("page", 1))
@@ -2581,6 +2583,7 @@ def api_track_list(request):
             "format": t.format,
             "ready2air": t.ready2air,
             "rotation_weight": t.rotation_weight,
+            "added": timezone.localtime(t.created_at).date().isoformat(),
         }
         for t in page
     ]
@@ -2621,16 +2624,17 @@ def api_track_export(request):
     ready2air = True if ready == "true" else False if ready == "false" else None
     try:
         weights = parse_weights(request.GET.get("weight"))
+        added = parse_added(request.GET.get("added_from"), request.GET.get("added_to"))
     except ValueError as exc:
         return JsonResponse({"error": str(exc)}, status=400)
-    qs = filter_tracks(Track.objects.all(), q=q, category_id=cat_id, ready2air=ready2air, weights=weights)
+    qs = filter_tracks(Track.objects.all(), q=q, category_id=cat_id, ready2air=ready2air, weights=weights, added=added)
 
     db_field = TRACK_SORT_FIELDS.get(request.GET.get("sort", "title"), "title")
     if request.GET.get("dir", "asc") == "desc":
         db_field = "-" + db_field
     # "pk" is a deterministic tie-break only (ties are otherwise in arbitrary order, which could
     # differ between two downloads); it never reorders rows the chosen sort already separates.
-    qs = qs.order_by(db_field, *(("title",) if db_field.endswith("rotation_weight") else ()), "pk")
+    qs = qs.order_by(db_field, *(("title",) if db_field.endswith(("rotation_weight", "created_at")) else ()), "pk")
 
     rows = export.export_queryset(qs).iterator(chunk_size=export.ITERATOR_CHUNK_SIZE)
     response = StreamingHttpResponse(export.stream_rows(rows), content_type="text/csv; charset=utf-8")
@@ -2804,9 +2808,10 @@ def api_track_autofill_related_artists(request):
 
     try:
         weights = parse_weights(body.get("weight"))
+        added = parse_added(body.get("added_from"), body.get("added_to"))
     except ValueError as exc:
         return JsonResponse({"error": str(exc)}, status=400)
-    qs = filter_tracks(Track.objects.all(), q=q, category_id=cat_id, ready2air=ready2air, weights=weights)
+    qs = filter_tracks(Track.objects.all(), q=q, category_id=cat_id, ready2air=ready2air, weights=weights, added=added)
     result = autofill_related_artists_for_queryset(qs, apply=True)
 
     return JsonResponse({

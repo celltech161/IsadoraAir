@@ -20,7 +20,7 @@ class RotationBrowserTests(ReviewBrowser):
         now = timezone.now()
         NewMusicTrack.objects.all().delete()
         for i, days in enumerate((1, 3, 12, 20, 40, 5)):
-            NewMusicTrack.objects.create(track=self.tracks[i], identity=f"b{i}", title="x", origin="approved",
+            NewMusicTrack.objects.create(track=self.tracks[i], identities=[f"b{i}"], title="x", origin="approved",
                                          started_at=now - timedelta(days=days))
         log = PlaylistLog.objects.create(date=timezone.localdate(), hour=0, status="approved")
         for i, track in enumerate((self.tracks[2], *[self.tracks[5]] * 3)):
@@ -68,6 +68,45 @@ class RotationBrowserTests(ReviewBrowser):
         self.assertEqual(Track.objects.filter(rotation_weight=4).count(), 12)
         self.assertEqual(self.errors, [])
 
+    def test_library_days_added(self):
+        noon = timezone.localtime().replace(hour=12, minute=0)
+        for i, track in enumerate(self.tracks):
+            Track.objects.filter(pk=track.pk).update(created_at=noon - timedelta(days=i))
+        day = [(noon - timedelta(days=i)).date().isoformat() for i in range(60)]
+        page = self.open("/library/")
+        self.listed(page, 50)
+        first = "document.querySelector('#trackBody .col-added').textContent"
+        page.click("th[data-sort=added]")
+        page.wait_for_function(f"{first} === '{day[0]}'")                      # the newest first
+        page.click("th[data-sort=added]")
+        page.wait_for_function(f"{first} === '{day[59]}'")
+        page.fill("#addedFrom", day[9])
+        self.listed(page, 10)
+        page.fill("#addedTo", day[5])
+        self.listed(page, 5)
+        self.shot(page, "library-added")
+        page.fill("#addedTo", day[20])                                         # before the first day: said, and nothing is loaded
+        page.wait_for_timeout(500)
+        self.assertEqual(page.eval_on_selector("#addedTo", "box => box.validationMessage"), "The last day is before the first.")
+        self.listed(page, 5)
+        page.fill("#addedTo", day[5])
+        page.evaluate("document.getElementById('addedFrom').value = '0002-01-01'")
+        page.dispatch_event("#addedFrom", "change")                            # half typed
+        page.wait_for_timeout(300)
+        self.listed(page, 5)
+        page.reload()                                                          # remembered
+        self.listed(page, 5)
+        self.assertEqual(page.input_value("#addedFrom"), day[9])
+        page.fill("#addedTo", "")
+        self.listed(page, 10)
+        page.check("#weightFilter input[value='0']")
+        self.listed(page, 2)
+        phone = self.phone("/library/")
+        self.listed(phone, 50)
+        self.assertLessEqual(phone.evaluate(OVERFLOW), 0)
+        self.shot(phone, "library-added-phone")
+        self.assertEqual(self.errors, [])
+
     def test_a_large_change_of_weights_needs_a_confirmation(self):
         Track.objects.bulk_create(Track(filepath=f"/srv/isadoraair/music/rx{i}.flac", filename=f"rx{i}.flac", title=f"More {i}",
                                         artist=self.artist, category=self.category, rotation_weight=3) for i in range(60))
@@ -106,7 +145,15 @@ class RotationBrowserTests(ReviewBrowser):
         text = page.inner_text("#nmRows")
         for state in ("Awaiting its debut", "Behind its target", "Target reached", "Window over", "Cannot be promoted", "Not Ready to Air"):
             self.assertIn(state, text)
-        page.locator("#nmRows details summary").first.click()
+        # Nothing is preferred while new music has its share of the category, and the report says that instead of the factor.
+        self.assertIn("New music has its share of Review for now", text)
+        self.assertNotIn("Preferred now in", text)
+        LogItem.objects.filter(played_at__isnull=True).update(played_at=timezone.now())                  # 60 slots with older music
+        page.reload()
+        page.wait_for_function("document.querySelectorAll('#nmRows tr').length === 6")
+        text = page.inner_text("#nmRows")
+        self.assertIn("Preferred now in Review", text)
+        page.locator("#nmRows tr", has_text="Preferred now in").locator("details summary").first.click()
         self.assertIn("new music 6", page.inner_text("#nmRows"))
         self.shot(page, "new-music-desktop")
         page.select_option("#nmState", "achieved")
