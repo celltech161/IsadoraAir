@@ -2,7 +2,7 @@ from django.urls import path
 
 from production.recorder.urls import recorder_urlpatterns
 
-from . import views, views_uploads, views_split
+from . import views, views_rotation, views_uploads, views_split
 
 app_name = 'library'
 
@@ -13,6 +13,11 @@ urlpatterns = [
     path('library/', views.library_page, name='library'),
     path('library/import/', views.library_import_page, name='library-import'),
     path('library/reconciliation/', views.library_reconciliation_page, name='library-reconciliation'),
+    path('reports/new-music/', views_rotation.new_music_page, name='new-music'),
+    path('api/reports/new-music/', views_rotation.api_new_music, name='api-new-music'),
+    path('api/reports/new-music/export.csv', views_rotation.api_new_music_export, name='api-new-music-export'),
+    path('reports/category-health/', views_rotation.category_health_page, name='category-health'),
+    path('api/tracks/new-music/', views_rotation.api_new_music_change, name='api-new-music-change'),
     path('reports/uploads/', views_uploads.upload_history_page, name='upload-history'),
     path('api/reports/uploads/', views_uploads.api_upload_history, name='api-upload-history'),
     path('api/reports/uploads/export/<str:kind>.csv', views_uploads.api_upload_history_export,

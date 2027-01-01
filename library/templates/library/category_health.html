@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Category Health{% endblock %}
+{% block content %}
+{% include "library/_report_pages.html" with here="category-health" %}
+<div class="rp-panel">
+  <p class="rp-note" style="margin-top:0">What aired in the last {{ report.days }} days, and the Library as it is now ({{ report.made_at|date:"M j, H:i" }}).
+    New-music promotion is {% if report.promoting %}on ({{ report.config.get_promotion_display }}){% else %}off{% endif %}.
+    {% if everything %}<a href="?">Show music and categories with a problem only</a>
+    {% else %}{{ report.hidden }} other categories have nothing to report. <a href="?all=1">Show all</a>{% endif %}</p>
+</div>
+{% for row in report.rows %}
+<section class="rp-panel" data-category="{{ row.code }}">
+  <div class="rp-row" style="align-items:baseline"><h2 style="margin:0;font-size:1rem">{{ row.name }}</h2>
+    <span class="rp-note">{{ row.kind }}</span></div>
+  {% for note in row.notes %}<p class="rp-warn">{{ note }}</p>{% endfor %}
+  <div class="rp-scroll"><table class="rp-table rp-cards">
+    <thead><tr><th class="num">Eligible of filed</th><th class="num">Artists</th><th class="num">Never played</th><th class="num">Plays a day</th>
+      <th class="num">Different Tracks aired</th><th class="num">One pass takes</th><th class="num">Artists resting</th>
+      {% if row.new %}<th>New music</th>{% endif %}</tr></thead>
+    <tbody><tr>
+      <td class="num" data-label="Eligible of filed">{{ row.eligible }} of {{ row.filed }}</td>
+      <td class="num" data-label="Artists">{{ row.artists }}</td>
+      <td class="num" data-label="Never played">{{ row.never_played }}</td>
+      <td class="num" data-label="Plays a day">{{ row.per_day }}</td>
+      <td class="num" data-label="Different Tracks aired">{{ row.unique_aired }}{% if row.aired_share is not None %} ({{ row.aired_share }}%){% endif %}{% if row.most_plays %}, at most {{ row.most_plays }}×{% endif %}</td>
+      <td class="num" data-label="One pass takes" title="Theoretical: every eligible Track once, at the plays a day it had">{% if row.turnover_days is not None %}{{ row.turnover_days }} days{% else %}–{% endif %}</td>
+      <td class="num" data-label="Artists resting" title="Share of the artists that separation ({{ row.artist_hours }} h) rules out at a time, estimated">{% if row.pressure is not None %}{{ row.pressure }}%{% else %}–{% endif %}</td>
+      {% if row.new %}<td data-label="New music">{% if row.new.excluded %}Takes no part in promotion{% else %}{{ row.new.tracks }} new, {{ row.new.waiting }} not aired yet;
+        needs {{ row.new.need }} plays a day, may have {{ row.new.room }}{% endif %}</td>{% endif %}
+    </tr></tbody>
+  </table></div>
+  {% if row.off or row.held or row.blocked %}<p class="rp-note">Left out: {{ row.off }} not Ready to Air, {{ row.held }} on hold, {{ row.blocked }} blocked at every hour.</p>{% endif %}
+  {% if row.weights %}<details><summary class="rp-note">Plays by weight</summary><div class="rp-scroll"><table class="rp-table">
+    <thead><tr><th class="num">Weight</th><th class="num">Tracks</th><th class="num">Aired: share of plays</th><th class="num">Theory: share of chances now</th>
+      <th class="num">Plays for each Track</th></tr></thead>
+    <tbody>{% for w in row.weights %}<tr><td class="num">{{ w.weight }}</td><td class="num">{{ w.tracks }}</td>
+      <td class="num">{% if w.observed is not None %}{{ w.observed }}%{% else %}–{% endif %}</td>
+      <td class="num">{% if w.theoretical is not None %}{{ w.theoretical }}%{% else %}–{% endif %}</td>
+      <td class="num">{% if w.per_track is not None %}{{ w.per_track }}{% else %}–{% endif %}</td></tr>{% endfor %}</tbody>
+  </table></div></details>{% endif %}
+</section>
+{% empty %}<p class="rp-note">No categories.</p>{% endfor %}
+{% endblock %}

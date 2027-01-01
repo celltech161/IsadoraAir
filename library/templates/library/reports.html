@@ -82,7 +82,7 @@
 
   /* --- Reports hub tabs --- */
   .rpt-tabs {
-    display: flex; gap: 0.4rem; margin-bottom: 1rem;
+    display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 1rem;
     border-bottom: 1px solid var(--border-subtle);
   }
   .rpt-tab {
@@ -153,6 +153,8 @@
   <button type="button" class="rpt-tab" id="tabBtnHidden" onclick="switchReportTab('hidden')">Hidden Track Detection</button>
   <button type="button" class="rpt-tab" id="tabBtnListeners" onclick="switchReportTab('listeners')">Listener Stats</button>
   <a class="rpt-tab" href="{% url 'library:upload-history' %}" style="text-decoration:none">Media Upload History</a>
+  <a class="rpt-tab" href="{% url 'library:new-music' %}" style="text-decoration:none">New Music Performance</a>
+  <a class="rpt-tab" href="{% url 'library:category-health' %}" style="text-decoration:none">Category Health</a>
 </div>
 
 <div id="tabPanelRoyalty" class="rpt-tab-panel active">

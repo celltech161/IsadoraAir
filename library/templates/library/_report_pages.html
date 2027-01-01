@@ -1,0 +1,52 @@
+{# The look and the tabs of New Music Performance and Category Health. ``here``: the page's own route name. #}
+<style>
+  .rp-tabs { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 1rem; border-bottom: 1px solid var(--border-subtle); }
+  .rp-tabs a { color: var(--text-muted); font-size: 0.88rem; font-weight: 600; padding: 0.6rem 0.9rem; text-decoration: none;
+    border-bottom: 2px solid transparent; }
+  .rp-tabs a:hover { color: var(--text-main); }
+  .rp-tabs a[aria-current] { color: var(--accent); border-bottom-color: var(--accent); }
+  .rp-panel { background: var(--panel-bg); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 0.8rem 1rem;
+    margin-bottom: 1rem; }
+  .rp-row { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: end; }
+  .rp-row label { display: block; font-size: 0.72rem; color: var(--text-muted); margin-bottom: 0.15rem; }
+  .rp-input, .rp-btn { background: var(--bg-dark); border: 1px solid var(--border-subtle); color: var(--text-main); border-radius: 6px;
+    padding: 0.4rem 0.6rem; font-size: 0.82rem; font-family: inherit; max-width: 100%; text-decoration: none; }
+  .rp-btn { cursor: pointer; }
+  .rp-btn:hover { border-color: var(--accent); }
+  .rp-btn:disabled { opacity: 0.45; cursor: default; }
+  .rp-note { color: var(--text-muted); font-size: 0.78rem; margin: 0.45rem 0 0; }
+  .rp-warn { color: #f59e0b; font-size: 0.82rem; margin: 0.25rem 0; }
+  .rp-error { color: var(--danger); font-size: 0.82rem; }
+  .rp-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+  .rp-chip { background: var(--bg-dark); border: 1px solid var(--border-subtle); border-radius: 8px; color: var(--text-main);
+    padding: 0.35rem 0.65rem; cursor: pointer; font-family: inherit; font-size: 0.72rem; text-align: left; }
+  .rp-chip b { display: block; font-size: 1.1rem; font-variant-numeric: tabular-nums; }
+  .rp-chip[aria-pressed="true"] { border-color: var(--accent); }
+  .rp-scroll { overflow-x: auto; }
+  .rp-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+  .rp-table th, .rp-table td { text-align: left; padding: 0.4rem 0.5rem; border-bottom: 1px solid var(--border-subtle); vertical-align: top; }
+  .rp-table th { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.03em; color: var(--text-muted); }
+  .rp-table th button { background: none; border: 0; color: inherit; font: inherit; text-transform: inherit; padding: 0; cursor: pointer;
+    text-align: inherit; }
+  .rp-table th button.on { color: var(--accent); }
+  .rp-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .rp-table a, .rp-note a { color: var(--accent); }
+  .rp-pager { display: flex; gap: 0.5rem; align-items: center; justify-content: flex-end; font-size: 0.8rem; margin-top: 0.6rem;
+    color: var(--text-muted); }
+  @media (max-width: 760px) {
+    .rp-tabs a { font-size: 0.76rem; padding: 0.4rem 0.45rem; }
+    .rp-cards thead { display: none; }
+    .rp-cards, .rp-cards tbody, .rp-cards tr, .rp-cards td { display: block; width: 100%; }
+    .rp-cards tr { padding: 0.5rem 0; border-bottom: 1px solid var(--border-subtle); }
+    .rp-cards td { border: 0; padding: 0.1rem 0; text-align: left !important; white-space: normal !important; }
+    .rp-cards td[data-label]:not(:empty)::before { content: attr(data-label) ": "; color: var(--text-muted); font-size: 0.72rem; }
+  }
+</style>
+<nav class="rp-tabs" aria-label="Reports">
+  <a href="{% url 'library:reports' %}#royalty">Royalty Reporting</a>
+  <a href="{% url 'library:reports' %}#hidden">Hidden Track Detection</a>
+  <a href="{% url 'library:reports' %}#listeners">Listener Stats</a>
+  <a href="{% url 'library:upload-history' %}">Media Upload History</a>
+  <a href="{% url 'library:new-music' %}"{% if here == 'new-music' %} aria-current="page"{% endif %}>New Music Performance</a>
+  <a href="{% url 'library:category-health' %}"{% if here == 'category-health' %} aria-current="page"{% endif %}>Category Health</a>
+</nav>

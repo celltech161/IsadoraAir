@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% block title %}New Music Performance{% endblock %}
+{% block content %}
+{% include "library/_report_pages.html" with here="new-music" %}
+<form class="rp-panel" id="nmFilters">
+  <div class="rp-row">
+    <div><label for="nmQ">Artist or title</label><input class="rp-input" type="search" id="nmQ" name="q" autocomplete="off"></div>
+    <div><label for="nmCategory">Category</label><select class="rp-input" id="nmCategory" name="category"><option value="">All</option>
+      {% for c in categories %}<option value="{{ c.pk }}">{{ c.name }}</option>{% endfor %}</select></div>
+    <div><label for="nmRange">New since</label><select class="rp-input" id="nmRange" name="range">
+      <option value="30">Last 30 days</option><option value="90" selected>Last 90 days</option><option value="365">Last 365 days</option></select></div>
+    <div><label for="nmState">State</label><select class="rp-input" id="nmState" name="state"><option value="">All</option>
+      {% for value, name in states %}<option value="{{ value }}">{{ name }}</option>{% endfor %}</select></div>
+    <div><label for="nmSort">Sort by</label><select class="rp-input" id="nmSort" name="sort">
+      <option value="-approved">Newest first</option><option value="approved">Oldest first</option><option value="artist">Artist</option>
+      <option value="title">Title</option><option value="category">Category</option><option value="-added">Date added</option>
+      <option value="first_play">First play</option><option value="spins">Fewest plays</option><option value="-spins">Most plays</option>
+      <option value="-upcoming">Most upcoming</option><option value="remaining">Least time left</option>
+      <option value="-weight">Highest weight</option><option value="state">State</option></select></div>
+    <a class="rp-btn" id="nmCsv" download>Export to .csv</a>
+  </div>
+  <p class="rp-note" id="nmMode"></p>
+  <p class="rp-error" id="nmError" role="alert"></p>
+</form>
+<div class="rp-panel"><div class="rp-chips" id="nmCounts"></div></div>
+<div class="rp-panel">
+  <table class="rp-table rp-cards">
+    <thead><tr><th>Artist and title</th><th>Category</th><th>Added</th><th>New since</th><th>First play</th><th class="num">Plays</th>
+      <th class="num">Upcoming</th><th class="num">Days left</th><th class="num">Weight</th><th>State</th></tr></thead>
+    <tbody id="nmRows"></tbody>
+  </table>
+  <p class="rp-note" id="nmEmpty" hidden>No new music matches.</p>
+  <div class="rp-pager"><button type="button" class="rp-btn" id="nmPrev">Previous</button><span id="nmPage"></span>
+    <button type="button" class="rp-btn" id="nmNext">Next</button></div>
+  <p class="rp-note">Plays are times the Track aired within its target period. Upcoming ones are in an approved log, have not aired, and
+    do not count as plays.</p>
+</div>
+{% endblock %}
+{% block extra_js %}
+<script>
+(() => {
+  const $ = id => document.getElementById(id), form = $('nmFilters'), canManage = {{ can_manage_tracks|yesno:"true,false" }};
+  const ORIGIN = { enrolled: 'made new by an operator', continued: 'continues an earlier Track' };
+  let page = 1, generation = 0, timer = null;
+  const el = (tag, text, cls) => { const n = document.createElement(tag); if (text !== undefined && text !== null) n.textContent = text;
+    if (cls) n.className = cls; return n; };
+  const day = iso => iso ? new Date(iso).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }) : '';
+  const params = () => { const p = new URLSearchParams(); new FormData(form).forEach((v, k) => { if (v) p.set(k, v); }); return p; };
+
+  function row(t) {
+    const tr = el('tr'), cell = (text, label, cls) => { const td = el('td', text, cls); if (label) td.dataset.label = label; tr.append(td); return td; };
+    const name = cell(), link = el('a', `${t.artist} — ${t.title}`);
+    link.href = `/track/${t.id}/`;
+    name.append(link);
+    cell(t.category, 'Category');
+    cell(day(t.added), 'Added');
+    cell(day(t.approved), 'New since').append(...(ORIGIN[t.origin] ? [el('div', ORIGIN[t.origin], 'rp-note')] : []));
+    cell(day(t.first_play), 'First play');
+    cell(`${t.spins} of ${t.target}`, 'Plays', 'num').title = `${t.plays} in all since it became new`;
+    cell(t.upcoming, 'Upcoming', 'num');
+    cell(t.remaining || '0', 'Days left', 'num');
+    cell(t.weight, 'Weight', 'num');
+    const state = cell(null, 'State'), more = document.createElement('details');
+    state.append(el('strong', t.state_name));
+    t.limits.forEach(text => state.append(el('div', text, 'rp-warn')));
+    more.append(el('summary', 'Chance of being drawn'), el('div',
+      `Weight ${t.factors.weight} × time since played ${t.factors.since_played} × never played or dormant ${t.factors.novelty} × ` +
+      `new music ${t.factors.new_music} = ${t.factors.product}` + (t.urgency ? `; urgency ${t.urgency}` : ''), 'rp-note'));
+    if (canManage && t.remaining) {
+      const end = el('button', 'End promotion', 'rp-btn');
+      end.type = 'button';
+      end.addEventListener('click', () => endPromotion(t));
+      more.append(end);
+    }
+    state.append(more);
+    return tr;
+  }
+
+  async function endPromotion(t) {
+    if (!confirm(`End the new-music window of “${t.title}” now? It stays in normal rotation.`)) return;
+    const token = (document.cookie.match(/(?:^|; )csrftoken=([^;]+)/) || [])[1];
+    const resp = await fetch('{% url "library:api-new-music-change" %}', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': decodeURIComponent(token || '') },
+      body: JSON.stringify({ action: 'end', ids: [t.id] }) });
+    if (!resp.ok) $('nmError').textContent = (await resp.json().catch(() => ({}))).error || `Not changed (${resp.status}).`;
+    else load();
+  }
+
+  async function load() {
+    const mine = ++generation, query = params();
+    $('nmCsv').href = '{% url "library:api-new-music-export" %}?' + query;
+    history.replaceState(null, '', '?' + query);
+    query.set('page', page);
+    let data;
+    try {
+      const resp = await fetch('{% url "library:api-new-music" %}?' + query);
+      data = await resp.json();
+      if (!resp.ok) throw new Error(data.error);
+    } catch (e) {
+      if (mine === generation) $('nmError').textContent = 'The report could not be loaded. ' + (e.message || '');
+      return;
+    }
+    if (mine !== generation) return;
+    const s = data.settings;
+    page = data.page;
+    $('nmError').textContent = '';
+    $('nmMode').textContent = (data.mode === 'disabled' ? 'Promotion is switched off: the targets below are shown, but nothing acts on them. '
+      : `Promotion: ${data.mode_name}. `) + `A Track is new for ${s.window_days} days; its target is ${s.target_spins} plays in ${s.target_days} ` +
+      `days, the first within ${s.debut_days}, unless its category differs.` +
+      (data.left_out ? ` Only the newest Tracks are shown; ${data.left_out} older ones are left out.` : '');
+    $('nmCounts').replaceChildren(...[...$('nmState').options].filter(o => o.value).map(o => {
+      const chip = el('button', null, 'rp-chip');
+      chip.type = 'button';
+      chip.setAttribute('aria-pressed', $('nmState').value === o.value);
+      chip.append(el('b', data.counts[o.value]), document.createTextNode(o.textContent));
+      chip.addEventListener('click', () => { $('nmState').value = $('nmState').value === o.value ? '' : o.value; page = 1; load(); });
+      return chip;
+    }));
+    $('nmRows').replaceChildren(...data.items.map(row));
+    $('nmEmpty').hidden = data.items.length > 0;
+    $('nmPage').textContent = `Page ${data.page} of ${data.pages} (${data.total.toLocaleString()} Tracks)`;
+    $('nmPrev').disabled = data.page <= 1;
+    $('nmNext').disabled = data.page >= data.pages;
+  }
+
+  new URLSearchParams(location.search).forEach((value, name) => {
+    const field = form.elements[name];
+    if (field && (field.tagName !== 'SELECT' || [...field.options].some(o => o.value === value))) field.value = value;
+  });
+  form.addEventListener('submit', e => e.preventDefault());
+  form.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { page = 1; load(); }, 300); });
+  $('nmPrev').addEventListener('click', () => { page -= 1; load(); });
+  $('nmNext').addEventListener('click', () => { page += 1; load(); });
+  load();
+})();
+</script>
+{% endblock %}
