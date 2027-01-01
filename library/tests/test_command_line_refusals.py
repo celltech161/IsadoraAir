@@ -48,7 +48,7 @@ class CommandLinePathTests(_Commands):
         self.damage(track)
         with self.assertRaisesMessage(CommandError, "analysis failed"):
             call_command("sync_track_file", track.filepath, stdout=StringIO())
-        self.assertTrue(Track.objects.get(pk=track.pk).ready2air)     # as before this release: an operator decides
+        self.assertFalse(Track.objects.get(pk=track.pk).ready2air)    # since r0197; before, an operator had to see it first
         self.run_worker()
         self.assertEqual(self.review(), [track.pk])
 

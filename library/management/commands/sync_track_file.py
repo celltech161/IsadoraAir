@@ -18,7 +18,8 @@ LOCK_PATIENCE_SECONDS = 5.0
 
 
 def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=False, metadata=None,
-                    expected_witness=None, adopt_track_id=None, bind=None, prepared=None, leave_analysis=False):
+                    expected_witness=None, adopt_track_id=None, bind=None, prepared=None, leave_analysis=False,
+                    withdraw=False):
     """Sync exactly one file into the library and force fresh analysis.
     Built for ingestion pipelines (e.g. syndicated show fetchers) that write or replace a file
     at a known path under LIBRARY_ROOT and need the Track row's tags AND
@@ -78,6 +79,9 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
     prepared: the finished strict decode of exactly this file, from
     ``library.services.media_publication``, which validated it before it
     was renamed here. It is applied instead of decoding the file again.
+
+    withdraw: if the analysis fails because the audio does not decode, the Track is not Ready to Air and keeps no cue point of the
+    audio before, unless an operator accepted exactly this recording (``_register_undecodable``).
 
     leave_analysis: the caller may not analyze now (it does not have the
     analyzer's lock). The file is validated just as strictly, and then the
@@ -246,6 +250,11 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
             raise CommandError(f"the validated analysis could not be applied: {analyzed.waveform_error or analyzed.reason}")
         from library.services.media_review import REFUSED_CODES
         refused = getattr(analyzed, "code", "") in REFUSED_CODES      # otherwise it says nothing about the file
+        if refused and withdraw:
+            from library.management.commands.import_songs import NOT_DECODABLE, read_decodable
+            problem = read_decodable(filepath)[2]
+            if problem.startswith(NOT_DECODABLE):        # the analysis can fail for other reasons, too
+                _register_undecodable(filepath, getattr(analyzed, "source", None) or witness, defaults, problem)
         raise AnalysisFailed(
             f"Track row synced (id={track.id}) but analysis failed -- "
             f"check the file is readable by ffmpeg: {filepath}", track.pk, getattr(analyzed, "source", None) or witness,
@@ -410,7 +419,7 @@ class Command(BaseCommand):
             try:
                 # The analyzer's work, so it needs the analyzer's lock: an update must be able to see it, and to keep it out.
                 with analyzer_admission.admitted(patience=LOCK_PATIENCE_SECONDS):
-                    track, created = sync_track_file(options["filepath"])
+                    track, created = sync_track_file(options["filepath"], withdraw=True)
             except analyzer_admission.NotAdmitted as exc:
                 waits = str(exc)
                 track, created = sync_track_file(options["filepath"], leave_analysis=True)

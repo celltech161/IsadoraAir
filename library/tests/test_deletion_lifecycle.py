@@ -130,7 +130,7 @@ class DeferredSyncTests(_Managed):
         return track
 
     def test_an_operators_acceptance_of_exactly_this_damaged_file_stands(self):
-        for update in (True,):
+        for update in (True, False):
             with self.subTest(update=update):
                 path = self.damaged(f"accepted-{update}.flac")
                 track = self.examined(path)
@@ -149,7 +149,7 @@ class DeferredSyncTests(_Managed):
 
     def test_a_finished_check_is_not_an_acceptance(self):
         for name, report in (("damaged", None), ("clean", {"status": "INSPECTED", "findings": []})):
-            for update in (True,):
+            for update in (True, False):
                 with self.subTest(name, update=update):
                     path = self.damaged(f"{name}-{update}.flac")
                     track = self.examined(path)
@@ -165,6 +165,26 @@ class DeferredSyncTests(_Managed):
         media_review.decide(track.pk, "hold", user=self.user, token=media_review.describe(track.pk)["token"], need="replace")
         self.refused(path, update=True)
         self.assertFalse(self.facts(track)[0])
+
+    def test_with_the_lock_damaged_audio_is_not_ready_either(self):
+        track = self.sync(self.put())
+        self.assertGreater(track.next_start_seconds, 1)
+        path = self.damaged()
+        self.assertIn(f"Track row synced (id={track.pk}) but analysis failed", self.refused(path, update=False))
+        self.assertEqual(self.facts(track), (False, 0.0, None, None))
+        self.assertTrue(TrackIntegrityCheck.objects.filter(track=track).exists(), "Media review lists it")
+        self.put(freq=500)
+        again = self.sync(path)
+        self.assertEqual((again.ready2air, again.next_start_seconds > 1), (True, True))
+
+    def test_with_the_lock_a_failure_that_says_nothing_about_the_file_withdraws_nothing(self):
+        from library.services import stereo_analysis
+        track = self.sync(self.put())
+        before = self.facts(track)
+        for code in ("time_limit", "operational", "unreadable"):
+            with self.subTest(code), patch.object(stereo_analysis, "analyze", side_effect=stereo_analysis.AnalysisFailed("no", code)):
+                self.refused(Path(track.filepath), update=False)
+                self.assertEqual(self.facts(track), before)
 
     def test_a_file_that_changes_while_it_is_validated_is_not_registered(self):
         from library.management.commands import import_songs

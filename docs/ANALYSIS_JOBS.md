@@ -82,6 +82,10 @@ analysis is left to the background analyzer. A file that does not decode fails t
 the audio before do not count for it, and Media Review lists it. The next good delivery makes it Ready to Air again. If the Track had exactly this damaged file
 already and an operator has **accepted** this recording in Media Review, nothing changes. A check that has only looked at the file is no acceptance.
 
+With the lock the same holds since r0197: if the analysis fails and the audio does not decode, the Track is not Ready to Air. It is registered before its
+analysis, as always, so this takes effect a few seconds later, when the analysis has failed. A failure that says nothing about the file (no time, no memory)
+withdraws nothing.
+
 ### Analysis without that lock
 
 | Who | Why it stays so |
