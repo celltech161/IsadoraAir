@@ -134,8 +134,8 @@ class BuildLiquidsoapScriptTests(TestCase):
         callback = with_aircheck.split("def observe_post_stereotool_frame_callback() =", 1)[1].split("end", 1)[0]
         self.assertNotIn("file.write", callback)
         self.assertNotIn("json.stringify", callback)
-        self.assertIn(f'file.write(data=state, atomic=true, temp_dir="/run/isadoraair", "{em.POST_STEREOTOOL_DIAG_PATH}")',
-                      with_aircheck)
+        self.assertIn(f'ignore(publish_telemetry(post_diag_monitor, "{em.POST_STEREOTOOL_DIAG_PATH}", state))', with_aircheck)
+        self.assertNotIn("temp_dir", with_aircheck)
         self.assertIn("frame_interval_ms = post_diag_frame_interval_ms()", with_aircheck)
         self.assertIn("last_frame_at = post_diag_last_frame_at()", with_aircheck)
         self.assertIn("arrival_jitter_count = post_diag_arrival_jitter_count()", with_aircheck)
@@ -277,7 +277,7 @@ class BuildLiquidsoapScriptTests(TestCase):
             generation="g",
         )
         write_state_start = script.index("def write_state(")
-        write_state_end = script.index("\nend\n", write_state_start)
+        write_state_end = script.index("\nend\n", script.index("def status_snapshot("))
         write_state_body = script[write_state_start:write_state_end]
         # Both destinations' refs are read inside write_state's OWN
         # body (the snapshot line), not just declared somewhere earlier
@@ -291,18 +291,14 @@ class BuildLiquidsoapScriptTests(TestCase):
         """dest_connect_<id>/dest_disconnect_<id> must call write_state
         with the LAST KNOWN status/is_blank/since -- i.e. they preserve
         whatever the audio side last established, exactly the same
-        pattern the pre-existing 60s heartbeat already uses -- never a
+        values the 60s heartbeat publishes again -- never a
         hardcoded/invented status that could clobber a real "silent"
         reading with an optimistic default."""
         script = em.build_liquidsoap_script("airtap", [make_encoder()], generation="g")
         self.assertIn("write_state(last_status(), last_is_blank(), since_ts())", script)
-        # Appears at least twice: once for the pre-existing heartbeat,
-        # once more for this destination's connect/disconnect handlers
-        # (a 3rd count, since both dest_connect and dest_disconnect use
-        # the identical call).
-        self.assertGreaterEqual(
-            script.count("write_state(last_status(), last_is_blank(), since_ts())"), 3,
-        )
+        # Once for connect and once for disconnect. The heartbeat publishes
+        # the same refs without a call of its own (r0199).
+        self.assertEqual(script.count("write_state(last_status(), last_is_blank(), since_ts())"), 2)
 
     def test_output_block_registers_callbacks_immediately_after_output_construction(self):
         """Locks in the exact ordering this file's own destination-
@@ -447,9 +443,6 @@ class StartupClassifierScriptTests(TestCase):
     always cleaned up, including on failure."""
 
     SAFE_ENCODER_KWARGS = dict(host="127.0.0.1", port=1, mount="/1", station_name="t", genre="t", url="http://example.invalid")
-    #: The generated script stages its atomic state write in the station's runtime
-    #: directory; the real Liquidsoap child is outside the Python write guard.
-    RUNTIME_TEMP_DIR = 'temp_dir="/run/isadoraair"'
 
     def setUp(self):
         super().setUp()
@@ -466,10 +459,7 @@ class StartupClassifierScriptTests(TestCase):
         # these runs start with neither Now Playing file present.
 
     def _isolated(self, script):
-        """The script with its state write staged in this test's directory; nothing the
-        child can open names the station's runtime directory."""
-        self.assertIn(self.RUNTIME_TEMP_DIR, script, "test fixture assumption broken -- can't redirect the state write")
-        script = script.replace(self.RUNTIME_TEMP_DIR, f"temp_dir={em._liq_string(str(self.state_dir))}")
+        """Nothing the child can open names the station's runtime directory: a state write is staged beside its target."""
         self.assertNotIn("/run/isadoraair", script)
         return script
 

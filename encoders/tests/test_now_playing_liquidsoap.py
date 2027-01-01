@@ -3,7 +3,7 @@ client.
 
 The sender is the exact script build_liquidsoap_script renders (format v7),
 or the format v6 fixture (test_now_playing_reader.render_v6), with only the
-capture line replaced by a synthetic sine() and the state-write temp_dir
+capture line replaced by a synthetic sine() and, in a v6 script, the state-write temp_dir
 redirected. Its one destination is an icecast output to a second Liquidsoap
 running input.harbor on 127.0.0.1 -- the isolated stream client whose log
 records every metadata update it receives ("New metadata chunk <artist> --

@@ -74,11 +74,11 @@ class RenderedReaderTests(SimpleTestCase):
         self.assertTrue(em.script_watches_legacy_now_playing(v6))
         self.assertFalse(em.script_watches_legacy_now_playing(self.script))
 
-    def test_format_v9_fingerprint_differs_from_v6_to_v8_for_identical_rows(self):
+    def test_format_v10_fingerprint_differs_from_v6_to_v9_for_identical_rows(self):
         encoders = [make_encoder()]
-        self.assertEqual(lkg_module.ENCODER_CONFIG_FORMAT_VERSION, 9)
+        self.assertEqual(lkg_module.ENCODER_CONFIG_FORMAT_VERSION, 10)
         current = lkg_module.compute_fingerprint("airtap", encoders)
-        for previous_version in (6, 7, 8):
+        for previous_version in (6, 7, 8, 9):
             with self.subTest(previous_version=previous_version):
                 with patch.object(lkg_module, "ENCODER_CONFIG_FORMAT_VERSION", previous_version):
                     previous = lkg_module.compute_fingerprint("airtap", encoders)

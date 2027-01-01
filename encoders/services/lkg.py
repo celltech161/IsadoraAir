@@ -185,7 +185,10 @@ _KEEP_VERSIONS = 2
 # which fetched frames beside the audio thread and made the streams skip. A v8
 # LKG remains launchable; the manager neutralizes that query when it launches
 # one (encoder_manager.without_frame_fetching_query).
-ENCODER_CONFIG_FORMAT_VERSION = 9
+# 9 -> 10 (r0199): each telemetry file has one writer task and its own temporary
+# name, and no write error ends that task. A v9 LKG remains launchable; the
+# manager separates its writes at launch (encoder_manager.without_shared_staging).
+ENCODER_CONFIG_FORMAT_VERSION = 10
 
 
 def _ensure_dir(path, mode):

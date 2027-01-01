@@ -38,6 +38,7 @@ dying (a real crash, not a transient drop Liquidsoap already recovers
 from) and restart it, re-reading the current DB state for that device's
 group of encoders rather than reusing whatever was true when it last
 started."""
+import glob
 import json
 import os
 import re
@@ -276,6 +277,90 @@ def without_frame_fetching_query(script):
     Applied at launch, so a saved last-known-good can neither bring the skips back nor be refused and leave the streams
     silent."""
     return script.replace(_FRAME_FETCHING_QUERY, "source_time = 0.0,"), _FRAME_FETCHING_QUERY in script
+
+
+# r0199: Liquidsoap's file.write(atomic=true, temp_dir=D) stages every write under the one name D/atomic.write. Two writers
+# sharing D spoil each other's file, and a recurrent task ends for good with its first uncaught error: with the audio-gap
+# diagnostics on, the status heartbeat met the diagnostic writer and stopped, and both monitors turned "unknown" while the
+# streams went on. Each telemetry file now has exactly one writer task in a process and a temporary name of its own
+# (_telemetry_lines), and no write error leaves that task.
+TELEMETRY_POLL_SECONDS = 0.25
+TELEMETRY_RETRY_SECONDS = 1.0
+STATUS_HEARTBEAT_SECONDS = 60.0
+# A failure that lasts is reported when it starts and then this often, and once more when it ends.
+TELEMETRY_REPORT_SECONDS = 300.0
+
+
+def _telemetry_lines():
+    """publish_telemetry(monitor, target, data) -> bool: one atomic write that never raises.
+
+    The temporary file lies beside its target, so the rename stays within one file system, and carries the process id: two
+    processes, two files or two generations never meet. What a killed process leaves is removed before the next launch
+    (_remove_stale_telemetry). Messages name the file and the system's error only."""
+    return [
+        'def telemetry_monitor(name) =',
+        '  failures = ref(0)',
+        '  since = ref(0.0)',
+        '  reported_at = ref(0.0)',
+        '  def succeeded() =',
+        '    if failures() > 0 then',
+        '      print("telemetry: #{name} is written again after #{failures()} failed attempts in #{int(time() - since())} s")',
+        '      failures.set(0)',
+        '    end',
+        '  end',
+        '  def failed(err) =',
+        '    now = time()',
+        '    if failures() == 0 then since.set(now) end',
+        f'    if failures() == 0 or now - reported_at() >= {TELEMETRY_REPORT_SECONDS} then',
+        '      print("telemetry: #{name} could not be written (#{error.kind(err)}: #{error.message(err)}); trying again")',
+        '      reported_at.set(now)',
+        '    end',
+        '    failures.set(failures() + 1)',
+        '  end',
+        '  {succeeded = succeeded, failed = failed}',
+        'end',
+        'def publish_telemetry(monitor, target, data) =',
+        '  staged = "#{target}.#{process.pid()}.tmp"',
+        '  try',
+        '    file.write(data=data, staged)',
+        '    file.move(atomic=true, staged, target)',
+        '    monitor.succeeded()',
+        '    true',
+        '  catch err do',
+        '    monitor.failed(err)',
+        '    try file.remove(staged) catch _ do () end',
+        '    false',
+        '  end',
+        'end',
+    ]
+
+
+_SHARED_STAGING_PATTERN = re.compile(
+    r'^( *)file\.write\(data=state, atomic=true, temp_dir="/run/isadoraair", ("(?:[^"\\]|\\.)*")\)$', re.MULTILINE)
+
+
+def without_shared_staging(script):
+    """(script, changed): a script saved by r0198 or before whose telemetry writes no longer share one temporary file and no
+    longer end their task, all else byte for byte. Applied at launch like without_frame_fetching_query, for the same reason."""
+    def own_staging(match):
+        indent, target = match.groups()
+        staged = f'{target[:-1]}.#{{process.pid()}}.#{{random.int(min=0, max=1000000000)}}.tmp"'
+        return "\n".join(indent + line for line in (
+            "try", f"  staged = {staged}", "  file.write(data=state, staged)", f"  file.move(atomic=true, staged, {target})",
+            "catch _ do", "  ()", "end"))
+    return _SHARED_STAGING_PATTERN.subn(own_staging, script)
+
+
+def _remove_stale_telemetry(*targets):
+    """Remove the temporary files that a killed encoder process left beside ``targets``. A process that still lives and loses
+    its file here fails that one write and tries again."""
+    for target in targets:
+        target = Path(target)
+        for stale in target.parent.glob(f"{glob.escape(target.name)}.*.tmp"):
+            try:
+                stale.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 _GENERATION_LINE_PATTERN = re.compile(r'^generation = "[^"]*"$', re.MULTILINE)
@@ -792,6 +877,7 @@ def build_liquidsoap_script(
         'started_at = time()',
         '',
     ]
+    lines += _telemetry_lines() + ['']
     # Roadmap 3.10: one pair of per-destination connection-state refs per
     # encoder in this group, declared here -- BEFORE write_state's own
     # definition below, since its body reads them to build the
@@ -821,7 +907,7 @@ def build_liquidsoap_script(
     lines += [
         '',
         # `last_status`/`last_is_blank` mirror the most recent transition
-        # so the 60s heartbeat below re-writes with the *correct*
+        # so the 60s heartbeat re-writes with the *correct*
         # values -- otherwise a heartbeat during a real silence would
         # overwrite it with a healthy-looking state and mask the outage
         # from the dashboard.
@@ -833,8 +919,14 @@ def build_liquidsoap_script(
         # reset the visible counter -- only a real transition does.
         # `write_state` therefore takes the transition timestamp as a
         # parameter: the on_blank/on_noise/startup call sites pass
-        # `time()` to bump it, the heartbeat call site passes
+        # `time()` to bump it, the destination call sites pass
         # `since_ts()` to carry the current one forward unchanged.
+        #
+        # r0199: write_state only records what is true now and asks for a
+        # publication; publish_status, one recurrent task, is the only
+        # writer of the file. Callbacks of several threads can therefore
+        # neither meet in one temporary file nor put an older snapshot
+        # over a newer one.
         'last_status = ref("starting")',
         'last_is_blank = ref(null)',
         'audio_observed = ref(false)',
@@ -857,8 +949,15 @@ def build_liquidsoap_script(
         # once, rather than requiring each call site to reimplement
         # its own check (the classifier's first draft did exactly
         # that, redundantly, before this consolidation).',
+        'status_wanted = ref(false)',
         'def write_state(status, is_blank, since) =',
-        f'  file_ok = if file.exists({_liq_string(audio_state_path)}) then',
+        '  last_status.set(status)',
+        '  last_is_blank.set(is_blank)',
+        '  since_ts.set(since)',
+        '  status_wanted.set(true)',
+        'end',
+        'def status_file_is_ours() =',
+        f'  if file.exists({_liq_string(audio_state_path)}) then',
         '    (try',
         f'      current_text = file.contents({_liq_string(audio_state_path)})',
         # Checked separately, deliberately -- NOT one combined
@@ -890,30 +989,21 @@ def build_liquidsoap_script(
         '  else',
         '    true',
         '  end',
-        '  if file_ok then',
-        '    last_status.set(status)',
-        '    last_is_blank.set(is_blank)',
-        '    since_ts.set(since)',
-        f'    destinations = {_destinations_snapshot_expr(dest_keys)}',
-        '    state = json.stringify(compact=true, {',
-        '      status = status,',
-        '      is_blank = is_blank,',
-        '      audio_observed = audio_observed(),',
-        '      input_device = input_device_str,',
-        '      pid = process.pid(),',
-        '      generation = generation,',
-        '      started_at = started_at,',
-        '      since = since,',
-        '      timestamp = time(),',
-        '      destinations = destinations,',
-        '    })',
-        # temp_dir must live on the same filesystem as the target for the
-        # atomic rename to succeed. Without this, liquidsoap defaults temp
-        # to /tmp and logs "Atomic rename failed!" on every write (harmless
-        # -- the write still happens non-atomically -- but with the 60s
-        # heartbeat it turns into once-a-minute log spam).
-        f'    file.write(data=state, atomic=true, temp_dir="/run/isadoraair", {_liq_string(audio_state_path)})',
-        '  end',
+        'end',
+        'def status_snapshot() =',
+        f'  destinations = {_destinations_snapshot_expr(dest_keys)}',
+        '  json.stringify(compact=true, {',
+        '    status = last_status(),',
+        '    is_blank = last_is_blank(),',
+        '    audio_observed = audio_observed(),',
+        '    input_device = input_device_str,',
+        '    pid = process.pid(),',
+        '    generation = generation,',
+        '    started_at = started_at,',
+        '    since = since_ts(),',
+        '    timestamp = time(),',
+        '    destinations = destinations,',
+        '  })',
         'end',
         '',
         # is_blank=null on the transition writes below would be WRONG --
@@ -991,16 +1081,44 @@ def build_liquidsoap_script(
         'end',
         'thread.run(delay=1.0, every=0.5, classify_startup)',
         '',
-        # Periodic heartbeat: re-touch the state file every 60s carrying
-        # the last known status/is_blank AND the last known transition
-        # timestamp (so the dashboard's stable-for counter keeps
-        # accumulating across heartbeats -- only a real transition
-        # resets it). Lets the monitoring probes use a tight staleness
-        # bound as a genuine "liquidsoap wedged/dead" signal without
-        # falsely tripping on a stream that's been continuously fine
-        # (an earlier, much longer bound was guaranteed to hit "unknown"
-        # periodically even on a perfectly healthy feed -- caught live).
-        'thread.run(every=60., {write_state(last_status(), last_is_blank(), since_ts())})',
+        # The one writer of the status file. It publishes a wanted state at
+        # its next look, and otherwise every 60s the last known
+        # status/is_blank AND the last known transition timestamp (so the
+        # dashboard's stable-for counter keeps accumulating across
+        # heartbeats -- only a real transition resets it). That lets the
+        # monitoring probes use a tight staleness bound as a genuine
+        # "liquidsoap wedged/dead" signal without falsely tripping on a
+        # stream that's been continuously fine.
+        #
+        # The request is withdrawn BEFORE the snapshot, so a change during
+        # the write is published by the next look. A failed write is tried
+        # again each second; the file keeps its old timestamp meanwhile, so
+        # monitoring truthfully turns "unknown" if that lasts.
+        # thread.run.recurrent starts a run only after the one before has
+        # returned, and ends with an uncaught error: hence the outer try.
+        'status_monitor = telemetry_monitor("the status file")',
+        'status_published_at = ref(0.0)',
+        'def publish_status() =',
+        '  try',
+        f'    if status_wanted() or time() - status_published_at() >= {STATUS_HEARTBEAT_SECONDS} then',
+        '      status_wanted.set(false)',
+        f'      if (not status_file_is_ours()) or publish_telemetry(status_monitor, {_liq_string(audio_state_path)}, status_snapshot()) then',
+        '        status_published_at.set(time())',
+        f'        {TELEMETRY_POLL_SECONDS}',
+        '      else',
+        '        status_wanted.set(true)',
+        f'        {TELEMETRY_RETRY_SECONDS}',
+        '      end',
+        '    else',
+        f'      {TELEMETRY_POLL_SECONDS}',
+        '    end',
+        '  catch err do',
+        '    status_monitor.failed(err)',
+        '    status_wanted.set(true)',
+        f'    {TELEMETRY_RETRY_SECONDS}',
+        '  end',
+        'end',
+        'thread.run.recurrent(publish_status)',
         '',
     ]
     lines += _now_playing_reader_lines()
@@ -1018,14 +1136,15 @@ def build_liquidsoap_script(
         # shorter repeated/corrupted PCM fragment can remain invisible while
         # pointers and media time advance normally. One recurrent worker
         # writes the latest state; when it is late a sample is dropped, the
-        # audio never waits. It never competes with another writer for
-        # file.write's atomic temp path, and it reads stored values only (see
-        # _FRAME_FETCHING_QUERY).  Engine's separately bounded
+        # audio never waits. It is the only writer of its file and stages it
+        # under a name of its own (_telemetry_lines), and it reads stored
+        # values only (see _FRAME_FETCHING_QUERY).  Engine's separately bounded
         # JSONL ring supplies retention and cross-boundary correlation.
         lines += _post_stereotool_latch_lines() + [
             'def observe_post_stereotool_frame_callback() =',
             '  observe_post_stereotool_frame(time())',
             'end',
+            'post_diag_monitor = telemetry_monitor("the audio diagnostics")',
             'def write_post_stereotool_diag() =',
             '  now = time()',
             '  try',
@@ -1047,9 +1166,9 @@ def build_liquidsoap_script(
             '      pid = process.pid(),',
             '      generation = generation,',
             '    })',
-            f'    file.write(data=state, atomic=true, temp_dir="/run/isadoraair", {_liq_string(POST_STEREOTOOL_DIAG_PATH)})',
-            '  catch _ do',
-            '    ()',
+            f'    ignore(publish_telemetry(post_diag_monitor, {_liq_string(POST_STEREOTOOL_DIAG_PATH)}, state))',
+            '  catch err do',
+            '    post_diag_monitor.failed(err)',
             '  end',
             'end',
             'source.on_frame(before=false, synchronous=true, observe_post_stereotool_frame_callback)',
@@ -1849,6 +1968,11 @@ class EncoderManager:
             self._log(input_device, "This saved script asked the audio source for its time beside the audio thread, "
                                     "which makes the streams skip; launching it without that query.", force=True)
 
+        script, separated = without_shared_staging(script)
+        if separated:
+            self._log(input_device, "This saved script staged all its status files under one name, which could stop the monitors' "
+                                    "updates; launching it with a name for each.", force=True)
+
         # 2.1-A: fail-closed launch guard.  Whatever its provenance -- a fresh
         # render, an accepted-fast-path LKG, a rejected-candidate fallback, a
         # rollback, a reconciliation candidate or a generation-substituted
@@ -1936,6 +2060,8 @@ class EncoderManager:
         # child exists to race against. pid is null here -- not yet
         # known -- and filled in below only if the child hasn't already
         # overtaken this placeholder.
+        _remove_stale_telemetry(_audio_state_path(input_device),
+                                *([POST_STEREOTOOL_DIAG_PATH] if input_device == DEFAULT_INPUT_DEVICE else []))
         try:
             _atomic_write_json(_audio_state_path(input_device), {
                 "status": "starting", "is_blank": None, "audio_observed": False,
