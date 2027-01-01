@@ -861,12 +861,22 @@ class SelectionDiagnostics:
     ordinary_new_picks: int = 0
     holiday_fallbacks: int = 0  # r0198: slots that found no holiday Track, and were filled as ordinary ones
     unfilled: list = field(default_factory=list)  # the first slots left empty, and why (bounded)
+    # r0199: what a Monitoring event needs to explain itself later, whatever is changed in the meantime. All bounded, and names
+    # are copied. How each segment landed; slots that only separation relaxation could fill; fixed slots left out for a hold.
+    landings: list = field(default_factory=list)
+    relaxed: list = field(default_factory=list)
+    relaxed_picks: int = 0
+    held_slots: list = field(default_factory=list)
 
     MAX_UNFILLED = 12
 
-    def note_unfilled(self, idx, category, reason):
-        if len(self.unfilled) < self.MAX_UNFILLED:
-            self.unfilled.append({"slot": idx + 1, "category": category.name if category else None, "reason": reason})
+    def note(self, which, entry):
+        if len(which) < self.MAX_UNFILLED:
+            which.append(entry)
+
+    def note_unfilled(self, idx, category, reason, **facts):
+        self.note(self.unfilled, {"slot": idx + 1, "category": category.name if category else None, "reason": reason,
+                                  "category_id": category.pk if category else None, **facts})
     target_duration_seconds: float = NOMINAL_HOUR_SECONDS
     # How much shorter than a nominal hour this build's target was --
     # derived, not independently supplied; a genuine 0 and "no clock-
@@ -892,6 +902,10 @@ class SelectionDiagnostics:
             "ordinary_new_picks": self.ordinary_new_picks,
             "holiday_fallbacks": self.holiday_fallbacks,
             "unfilled_slots": list(self.unfilled),
+            "landings": list(self.landings),
+            "relaxed_picks": self.relaxed_picks,
+            "relaxed_slots": list(self.relaxed),
+            "held_slots": list(self.held_slots),
             "landing_errors": [round(e, 1) for e in self.landing_errors],
             "target_duration_seconds": round(self.target_duration_seconds, 1),
             "late_offset_seconds": round(self.late_offset_seconds, 1),
@@ -1041,6 +1055,14 @@ def _preferred(track, how):
     """The Track, marked with the new-music preference that it was drawn with; "" for none. Only for the diagnostics."""
     if track is not None:
         track.new_music_preference = how
+    return track
+
+
+def _relaxed(track, how):
+    """The Track, marked with what it took to find it: "" full separation, "shorter" separation times, "none" but no repeat within
+    the hour, or "repeat". Only for the diagnostics."""
+    if track is not None:
+        track.separation_relaxed = how
     return track
 
 
@@ -1216,7 +1238,7 @@ def pick_track(category, exclude_track_ids, exclude_identity_keys,
             track = _weighted_order(qs, promoted=promoted, **chances).first()
 
         if track:
-            return _preferred(track, rotation_policy.WEIGHTED if track.pk in promoted else "")
+            return _preferred(_relaxed(track, "shorter" if attempt else ""), rotation_policy.WEIGHTED if track.pk in promoted else "")
         promoted = frozenset()
         if not relax_separation:
             return None
@@ -1275,7 +1297,7 @@ def pick_track(category, exclude_track_ids, exclude_identity_keys,
     else:
         track = _weighted_order(qs, **chances).first()
     if track is not None:
-        return track
+        return _relaxed(track, "none")
 
     # Pool-exhaustion fallback: drop the hard TRACK exclusion too. This
     # is what lets a pool-of-1 category (e.g. WxTemp, Legal ID, all the
@@ -1290,8 +1312,8 @@ def pick_track(category, exclude_track_ids, exclude_identity_keys,
     hard_exclude_track_ids = set()
     qs = _build_qs()
     if fit_mode:
-        return _pick_best_fit(qs, remaining_seconds, max_overshoot_seconds=fit_max_overshoot_seconds, **chances)
-    return _weighted_order(qs, **chances).first()
+        return _relaxed(_pick_best_fit(qs, remaining_seconds, max_overshoot_seconds=fit_max_overshoot_seconds, **chances), "repeat")
+    return _relaxed(_weighted_order(qs, **chances).first(), "repeat")
 
 
 MAX_FILL_TRACKS = 200  # safety cap against a runaway loop on bad data
@@ -1407,6 +1429,7 @@ def fill_remaining_hour(picks, accumulated_seconds, target_datetime,
             # as live_fill regardless.
             "origin": LogItem.ORIGIN_GENERATED_FILL,
             "preference": getattr(track, "new_music_preference", ""),
+            "relaxed": getattr(track, "separation_relaxed", ""),
         })
         # Always accumulate for within-build hard exclusion; see the
         # parallel comment in _build_from_rotation and pick_track's
@@ -1591,6 +1614,8 @@ class HourBuildContext:
     rotation_walked: bool = False
     held_track_ids: set = field(default_factory=set)     # of the segment being walked
     policy: object = rotation_policy.DEFAULT             # as it was when this build began
+    segment: dict = field(default_factory=dict)          # names and times of the segment being walked, for the diagnostics
+    segment_began: float = 0.0
 
     def record_pick(self, track, category):
         self.picks.append({
@@ -1687,24 +1712,42 @@ def _is_music_slot(slot):
 
 
 def _why_unfilled(category, target_datetime, remaining_seconds):
-    """Why a slot of this category stayed empty, for the operator. Separation is never the reason: pick_track loosens it, and at
-    last even repeats a Track, before it gives up."""
+    """``(reason, counts)``: why a slot of this category stayed empty, for the operator. Separation is never the reason: pick_track
+    loosens it, and at last even repeats a Track, before it gives up. ``counts``: how many Tracks each rule left."""
     if category is None:
-        return "the slot has no category"
+        return "the slot has no category", {}
     filed = Track.objects.filter(
         Q(category=category)
         | Q(pk__in=Track.additional_categories.through.objects.filter(category=category).values("track_id")))
-    total = filed.count()
+    counts = {"tracks": (total := filed.count())}
     if not total:
-        return "the category has no Tracks"
+        return "the category has no Tracks", counts
     approved = filed.filter(ready2air=True)
-    if not (ready := approved.count()):
-        return f"none of the category's {total} Track(s) is Ready to Air"
-    if not media_holds.without_held(approved).exists():
-        return f"all {ready} Ready to Air Track(s) of the category are on hold in Media Review"
-    if not (usable := _tracks_for_category(category, target_datetime=target_datetime).count()):
-        return f"all {ready} Ready to Air Track(s) of the category are blocked at this hour"
-    return f"none of the category's {usable} usable Track(s) fits the {int(remaining_seconds)} seconds that are left"
+    counts["ready_to_air"] = ready = approved.count()
+    if not ready:
+        return f"none of the category's {total} Track(s) is Ready to Air", counts
+    counts["not_on_hold"] = media_holds.without_held(approved).count()
+    if not counts["not_on_hold"]:
+        return f"all {ready} Ready to Air Track(s) of the category are on hold in Media Review", counts
+    counts["usable_at_this_hour"] = usable = _tracks_for_category(category, target_datetime=target_datetime).count()
+    if not usable:
+        return f"all {ready} Ready to Air Track(s) of the category are blocked at this hour", counts
+    return f"none of the category's {usable} usable Track(s) fits the {int(remaining_seconds)} seconds that are left", counts
+
+
+def _airs(ctx, seconds):
+    """A point of the build clock as the log's own time, for a diagnostic entry."""
+    at = ctx.target_datetime + timedelta(seconds=ctx.scheduled_time_offset_seconds + seconds)
+    return timezone.localtime(at).strftime("%H:%M:%S")
+
+
+def _note_landing(ctx, kind, target, reached, slot):
+    """``target`` and ``reached`` are on the build clock; what filler adds afterwards is noted by _plan_hour."""
+    segment = ctx.segment
+    ctx.diagnostics.note(ctx.diagnostics.landings, {
+        **segment, "kind": kind, "slot": slot, "target_seconds": round(target - ctx.segment_began, 1),
+        "selected_seconds": round(reached - ctx.segment_began, 1), "error_seconds": round(reached - target, 1),
+        "tolerance_seconds": DURATION_FIT_MARGIN})
 
 
 def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
@@ -1727,7 +1770,7 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
     diagnostics = ctx.diagnostics
     target_duration_seconds = segment_end_seconds
 
-    def _append_pick(track, category, label=None):
+    def _append_pick(track, category, label=None, slot=None):
         nonlocal accumulated_seconds
         if observer is not None and label is not None:
             observer.on_pick(track, label)
@@ -1741,6 +1784,8 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
             "track": track,
             "category": category,
             "preference": getattr(track, "new_music_preference", ""),
+            "relaxed": getattr(track, "separation_relaxed", ""),
+            "slot": slot,
         })
         # Always accumulate for within-build hard exclusion, regardless
         # of sep values. sep=0 opts out of the recency-window exclusion
@@ -1786,6 +1831,7 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
     lookahead_engaged = False
     landing_open = False  # a lookahead-planned music run is in progress
     landing_error = None
+    landed_at = None      # (slots walked, build clock) where the planned music run ended
     idx = 0
     while idx < len(slots):
         slot = slots[idx]
@@ -1793,10 +1839,13 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
             # The planned music run ends here. Later direct/non-music airtime
             # can only improve its landing error, never inflate it.
             landing_error = abs(target_duration_seconds - accumulated_seconds)
+            landed_at = idx, accumulated_seconds
             lookahead_engaged = landing_open = False
 
         if slot.track_id in ctx.held_track_ids:
             # An operator's hold: the slot is left out, nothing takes its place.
+            diagnostics.note(diagnostics.held_slots, {**ctx.segment, "slot": idx + 1, "track_id": slot.track_id, "title": slot.track.title,
+                                                      "at": _airs(ctx, accumulated_seconds)})
             if observer is not None:
                 observer.on_held(slot.track, _slot_label(idx, slot.track.category))
             idx += 1
@@ -1812,7 +1861,7 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
             # replaced/reordered/skipped/treated-as-a-candidate-pool by
             # landing planning -- the lookahead window below always stops
             # before a direct-track or non-music slot.
-            _append_pick(slot.track, slot.track.category, _slot_label(idx, slot.track.category))
+            _append_pick(slot.track, slot.track.category, _slot_label(idx, slot.track.category), idx + 1)
             diagnostics.direct_track_inserts += 1
             idx += 1
             if accumulated_seconds >= target_duration_seconds:
@@ -1894,10 +1943,11 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
                     track_a = resolved.get(pair_result.candidate_a.track_id)
                     track_b = resolved.get(pair_result.candidate_b.track_id)
                     if track_a is not None and track_b is not None:
-                        _append_pick(track_a, category, _slot_label(idx, category))
-                        _append_pick(track_b, category_b, _slot_label(idx + 1, category_b))
+                        _append_pick(track_a, category, _slot_label(idx, category), idx + 1)
+                        _append_pick(track_b, category_b, _slot_label(idx + 1, category_b), idx + 2)
                         diagnostics.landing_pairs += 1
                         diagnostics.landing_errors.append(pair_result.landing_error)
+                        _note_landing(ctx, "pair", target_duration_seconds, accumulated_seconds, idx + 1)
                         idx += 2
                         if accumulated_seconds >= target_duration_seconds:
                             break
@@ -1941,12 +1991,16 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
                 diagnostics.landed_unused_slots += 1
             else:
                 diagnostics.pool_exhausted_picks += 1
-                diagnostics.note_unfilled(idx, category, _why_unfilled(category, target_datetime, remaining))
+                reason, counts = _why_unfilled(category, target_datetime, remaining)
+                diagnostics.note_unfilled(
+                    idx, category, reason, **ctx.segment, slots=len(slots), at=_airs(ctx, accumulated_seconds),
+                    after_items=len(picks), remaining_seconds=round(remaining, 1), counts=counts,
+                    holidays=sorted(pool_key[1]) if pool_override_qs is not None else [])
                 if observer is not None:
                     observer.on_pool_exhausted(idx, category, diagnostics.unfilled)
             idx += 1
             continue
-        _append_pick(track, category, _slot_label(idx, category))
+        _append_pick(track, category, _slot_label(idx, category), idx + 1)
         if picked_mode == "normal":
             diagnostics.normal_picks += 1
         elif picked_mode == "lookahead":
@@ -1960,8 +2014,10 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
 
     final_error = abs(target_duration_seconds - accumulated_seconds)
     if landing_open or landing_error is not None:
-        landing_error = final_error if landing_open else min(landing_error, final_error)
+        if landing_open or final_error < landing_error:
+            landing_error, landed_at = final_error, (idx, accumulated_seconds)
         diagnostics.landing_errors.append(landing_error)
+        _note_landing(ctx, "music run", target_duration_seconds, landed_at[1], landed_at[0])
     ctx.accumulated_seconds = accumulated_seconds
 
 
@@ -2110,6 +2166,11 @@ def _plan_hour(target_date, hour, plans, target_duration_seconds, observer=None)
         # skipped and never hard-cut.
         record["delay_seconds"] = max(0.0, ctx.accumulated_seconds - max(nominal_start, 0.0))
         ctx.held_track_ids = plan.held_track_ids
+        landings = len(ctx.diagnostics.landings)
+        late = ctx.diagnostics.late_offset_seconds
+        ctx.segment = {"source": plan.kind, "source_name": plan.name, "source_id": plan.source.pk, "segment_start": record["start_time"],
+                       "segment_end": timezone.localtime(ctx.target_datetime + timedelta(seconds=end + late)).strftime("%H:%M")}
+        ctx.segment_began = ctx.accumulated_seconds
         if plan.kind == "rotation":
             _walk_rotation_segment(ctx, plan.slots, end, observer)
         else:
@@ -2125,11 +2186,19 @@ def _plan_hour(target_date, hour, plans, target_duration_seconds, observer=None)
         )
         ctx.resync_from_picks()
         record["actual_end_seconds"] = ctx.accumulated_seconds
+        for landing in ctx.diagnostics.landings[landings:]:
+            landing["error_with_filler_seconds"] = round(ctx.accumulated_seconds - end, 1)
         record["items"] = len(ctx.picks) - before
         # 2.1-B Release B provenance: which segment produced each pick.
         for pick in ctx.picks[before:]:
             pick.setdefault("segment_minute", plan.start_minute)
     _count_new_music(ctx)
+    for pick in ctx.picks:
+        if how := pick.get("relaxed"):
+            ctx.diagnostics.relaxed_picks += 1
+            ctx.diagnostics.note(ctx.diagnostics.relaxed, {
+                "slot": pick.get("slot"), "category": pick["category"].name if pick["category"] else None, "how": how,
+                "at": timezone.localtime(pick["scheduled_time"]).strftime("%H:%M:%S")})
     return ctx, records, None
 
 
@@ -2150,7 +2219,16 @@ def _was_new(policy, pick):
                 and policy.promotion.is_new(pick["track"].pk, pick["category"].pk, pick["scheduled_time"]))
 
 
-def _emit_selection_diagnostics(ctx, records):
+def landing_text(landing):
+    def missed(seconds):
+        return f"{abs(seconds):.1f} s {'late' if seconds > 0 else 'early'}"
+    text = (f"{landing['source']} '{landing['source_name']}': the music up to slot {landing['slot']} was to end at "
+            f"{landing['segment_end']} and ended {missed(landing['error_seconds'])} (tolerance {landing['tolerance_seconds']} s)")
+    final = landing.get("error_with_filler_seconds")
+    return text if final is None or final == landing["error_seconds"] else f"{text}; with what followed, {missed(final)}"
+
+
+def _emit_selection_diagnostics(ctx, records, profile=None):
     target_date, hour, diagnostics = ctx.target_date, ctx.hour, ctx.diagnostics
     # Monitoring philosophy (1.1 follow-up): Monitoring tells the
     # operator when the scheduler needs attention; ordinary application
@@ -2162,7 +2240,9 @@ def _emit_selection_diagnostics(ctx, records):
     # candidate conditions from the review are deliberately not
     # duplicated here (they already have their own separate visibility,
     # or would require a large schema change to instrument).
-    diagnostics_detail = {"date": target_date.isoformat(), "hour": hour, **diagnostics.as_detail()}
+    diagnostics_detail = {"date": target_date.isoformat(), "hour": hour,
+                          "schedule_profile": {"id": str(profile.pk), "name": profile.name} if profile is not None else None,
+                          **diagnostics.as_detail()}
     if len(records) > 1:
         diagnostics_detail["segments"] = [
             {
@@ -2179,7 +2259,9 @@ def _emit_selection_diagnostics(ctx, records):
                         for u in diagnostics.unfilled]
             if (more := diagnostics.pool_exhausted_picks - len(diagnostics.unfilled)) > 0:
                 reasons.append(f"and {more} more slot(s) left empty")
-        if diagnostics.landing_errors and max(diagnostics.landing_errors) > DURATION_FIT_MARGIN:
+        missed = [landing for landing in diagnostics.landings if abs(landing["error_seconds"]) > DURATION_FIT_MARGIN]
+        reasons += [f"Hour {hour:02d}:00, {landing_text(landing)}" for landing in missed]
+        if not missed and diagnostics.landing_errors and max(diagnostics.landing_errors) > DURATION_FIT_MARGIN:
             reasons.append(
                 f"worst landing error {max(diagnostics.landing_errors):.1f}s exceeds "
                 f"the {DURATION_FIT_MARGIN}s fit tolerance"
@@ -2209,7 +2291,7 @@ def _build_hour_from_plans(target_date, hour, plans, target_duration_seconds, sc
             for record in records
         ])
     if ctx.rotation_walked:
-        _emit_selection_diagnostics(ctx, records)
+        _emit_selection_diagnostics(ctx, records, schedule_profile)
     return _persist_log(target_date, hour, ctx.picks, schedule_profile=schedule_profile, origin=origin,
                         segment_plan=segment_plan_for(plans))
 

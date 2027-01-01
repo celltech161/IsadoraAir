@@ -1,6 +1,7 @@
 import json
 import time
 from datetime import timedelta
+from functools import cache
 from pathlib import Path
 
 from django.http import JsonResponse
@@ -16,7 +17,8 @@ from .models import ListenerPeak, MonitorCheck, SystemEvent, emit_event
 from .services import self_health
 from .services.release_status import get_release_status
 from updatecenter.backend_client import BackendError, UpdaterClient
-from library.services import engine_restart_safety
+from library.services import engine_restart_safety, selection_warnings
+from library.views import _path_reachable_for
 
 STATE_PATH = Path("/run/isadoraair/monitoring_state.json")
 LISTENER_STATE_PATH = Path("/run/isadoraair/listeners.json")
@@ -328,6 +330,7 @@ def api_recent_events(request):
         qs = qs.filter(category=category)
 
     events = list(qs.order_by("-created_at")[:_EVENT_LIMIT])
+    reachable = cache(lambda path: _path_reachable_for(request.user, path))
     return JsonResponse({
         "events": [
             {
@@ -338,6 +341,7 @@ def api_recent_events(request):
                 "category": e.category,
                 "title": e.title,
                 "detail": e.detail,
+                "summary": selection_warnings.describe(e.title, e.detail, reachable),
                 "source": e.source,
                 "repeat_count": e.repeat_count,
             }

@@ -403,6 +403,11 @@
     word-break: break-word;
     color: var(--text-muted);
   }
+  .mon-event-headline { font-size: 0.78rem; color: var(--text-muted); }
+  .mon-event-summary { font-size: 0.85rem; overflow-wrap: anywhere; }
+  .mon-event-summary ul { margin: 0.3rem 0; padding-left: 1.1rem; }
+  .mon-event-summary p { margin: 0.3rem 0; }
+  .mon-event-more > summary { cursor: pointer; font-size: 0.78rem; color: var(--text-muted); }
   .mon-events-row.expandable { cursor: pointer; }
   .mon-events-row.expandable:hover td { background: rgba(148, 163, 184, 0.05); }
   .mon-events-row.expanded + .mon-events-detail-row td { padding-top: 0; }
@@ -1304,6 +1309,9 @@ function escapeHtml(s) {
 }
 
 let eventsInFlight = null;
+// What the reader has open stays open when the list refreshes.
+const openEvents = new Set(), openTechnical = new Set();
+function keepOpen(set, id, open) { if (open) set.add(id); else set.delete(id); }
 async function loadRecentEvents() {
   const { window: win, level, category } = eventControlValues();
   const params = new URLSearchParams({ window: win, level });
@@ -1336,7 +1344,7 @@ async function loadRecentEvents() {
         <td class="mon-events-time" title="${escapeHtml(window.stationFormatString(e.created_at))}">${timeCell}</td>
         <td class="mon-events-level"><span class="mon-event-dot ${escapeHtml(e.level)}" title="${escapeHtml(e.level)}"></span></td>
         <td class="mon-events-cat"><span class="mon-event-chip">${escapeHtml(e.category)}</span></td>
-        <td class="mon-events-title">${escapeHtml(e.title)}</td>
+        <td class="mon-events-title">${escapeHtml(e.title)}${e.summary ? `<div class="mon-event-headline">${escapeHtml(e.summary.headline)}</div>` : ""}</td>
         <td class="mon-events-count">${e.repeat_count > 1 ? `× ${e.repeat_count}` : ""}</td>
       `;
       const detailRow = document.createElement("tr");
@@ -1347,13 +1355,33 @@ async function loadRecentEvents() {
       const pre = document.createElement("pre");
       pre.className = "mon-event-detail";
       pre.textContent = renderEventDetail(e.detail);
-      detailCell.appendChild(pre);
+      if (e.summary) {
+        // What happened in words; the recorded data below, closed until asked for.
+        const more = document.createElement("details");
+        more.className = "mon-event-more";
+        more.innerHTML = "<summary>Technical details</summary>";
+        more.append(pre);
+        more.open = openTechnical.has(e.id);
+        more.addEventListener("toggle", () => keepOpen(openTechnical, e.id, more.open));
+        detailCell.innerHTML = `<div class="mon-event-summary"><ul>${e.summary.lines.map(l => `<li>${escapeHtml(l)}</li>`).join("")}</ul>${
+          e.summary.links.length ? `<p>Open as it is now: ${e.summary.links.map(l =>
+            `<a href="${escapeHtml(l.url).replace(/"/g, "&quot;")}">${escapeHtml(l.label)}</a>`).join(" · ")}</p>` : ""}</div>`;
+        detailCell.append(more);
+      } else {
+        detailCell.appendChild(pre);
+      }
       detailRow.appendChild(detailCell);
 
       tr.addEventListener("click", () => {
         const expanded = tr.classList.toggle("expanded");
+        keepOpen(openEvents, e.id, expanded);
         detailRow.style.display = expanded ? "" : "none";
       });
+
+      if (openEvents.has(e.id)) {
+        tr.classList.add("expanded");
+        detailRow.style.display = "";
+      }
 
       body.appendChild(tr);
       body.appendChild(detailRow);
