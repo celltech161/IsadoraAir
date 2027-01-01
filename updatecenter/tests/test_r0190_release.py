@@ -68,7 +68,8 @@ RESTARTS = ("isadoraair-gunicorn",)
 # Migrations introduced by later releases. They are not part of r0190's contract and are not applied at its baseline.
 LATER_MIGRATIONS = (("library", "0121_integrity_census"), ("library", "0122_waveform_refresh"), ("library", "0123_registration_source"),
                     ("library", "0124_analysis_backend_retired"), ("library", "0125_deleted_track_file"),
-                    ("library", "0126_rotation_policy_new_music"))
+                    ("library", "0126_rotation_policy_new_music"), ("library", "0127_default_weight_two"), ("library", "0128_logitem_new_music_selection"),
+                    ("library", "0129_hybrid_promotion"))
 LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)
 
 

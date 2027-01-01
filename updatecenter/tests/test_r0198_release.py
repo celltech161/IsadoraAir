@@ -87,7 +87,8 @@ PRODUCT = {
 }
 RESTARTS = ("isadoraair-gunicorn", "isadoraair-engine")
 # Migrations introduced by later releases. They are not part of r0198's contract and are not applied at its baseline.
-LATER_MIGRATIONS = ()
+LATER_MIGRATIONS = (("library", "0127_default_weight_two"), ("library", "0128_logitem_new_music_selection"),
+                    ("library", "0129_hybrid_promotion"))
 LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)
 
 

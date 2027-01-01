@@ -65,7 +65,8 @@ LATER_MIGRATIONS = (("library", "0110_category_analysis_backend"), ("library", "
                     ("library", "0119_upload_history"), ("library", "0120_track_split"),
                     ("library", "0121_integrity_census"), ("library", "0122_waveform_refresh"), ("library", "0123_registration_source"),
                     ("library", "0124_analysis_backend_retired"), ("library", "0125_deleted_track_file"),
-                    ("library", "0126_rotation_policy_new_music"))
+                    ("library", "0126_rotation_policy_new_music"), ("library", "0127_default_weight_two"), ("library", "0128_logitem_new_music_selection"),
+                    ("library", "0129_hybrid_promotion"))
 LATER_REFS = tuple(f"{app}.{name}" for app, name in LATER_MIGRATIONS)
 LATER_BASELINE_MIGRATIONS = (("weather", "0009_weatherconfig_alert_sound_trigger_events_and_more"),
                              ("rbds", "0016_rename_dynamic_ps_mode_4"))
