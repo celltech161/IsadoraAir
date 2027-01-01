@@ -80,7 +80,7 @@ it, the file is decoded once to make sure that it is sound, and only then is the
 from its beginning to its end; cue points that were made for the audio before do not count for it. The command then ends successfully and says that the
 analysis is left to the background analyzer. A file that does not decode fails the command, as always. Its Track is then **not Ready to Air**, the cue points of
 the audio before do not count for it, and Media Review lists it. The next good delivery makes it Ready to Air again. If the Track had exactly this damaged file
-already and it has been checked, nothing changes: an operator may have decided about it.
+already and an operator has **accepted** this recording in Media Review, nothing changes. A check that has only looked at the file is no acceptance.
 
 ### Analysis without that lock
 

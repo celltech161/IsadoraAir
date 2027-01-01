@@ -263,21 +263,40 @@ def _register_unanalyzed(filepath, witness, defaults):
     A file whose audio does not decode is registered, so that Media review lists it, but not Ready to Air, whatever the Track was
     before: that was for other audio. The next good delivery sets it again."""
     from library.management.commands.import_songs import NOT_DECODABLE, NOT_DECODED, read_decodable
-    from library.models import TrackIntegrityCheck
-    from library.services import cue_markers, waveform_cache
+    from library.services import waveform_cache
     track = Track.objects.filter(filepath=str(filepath)).first()
     if track is not None and track.next_start_seconds is not None and waveform_cache.validate(track).status == waveform_cache.TRUSTED:
         return _register(filepath, witness, defaults, exact=True)    # analyzed already: it is exactly this file
     problem = read_decodable(filepath)[2]
     if problem and not problem.startswith((NOT_DECODABLE, NOT_DECODED)):
         raise CommandError(f"{filepath} {problem}; no Track was registered or updated")
-    if problem and track is not None:
-        known = TrackIntegrityCheck.objects.filter(track_id=track.pk, state=TrackIntegrityCheck.State.DONE).first()
-        if known and audio_identity.same_witness(known.source, witness):
-            raise AnalysisFailed(f"Track {track.pk} has this file already, and its audio does not decode: {filepath}", track.pk, witness,
-                                 problem=problem if problem.startswith(NOT_DECODABLE) else "")          # an operator may have decided about it
+    if problem:
+        _register_undecodable(filepath, witness, defaults, problem)
+    return _register_reset(filepath, witness, defaults)
+
+
+def _register_undecodable(filepath, witness, defaults, problem):
+    """Always raises ``AnalysisFailed``. The Track is registered, but not Ready to Air. Only an operator's acceptance of exactly this
+    recording (docs/MEDIA_REVIEW.md) leaves it as it is; that a check has looked at the file is none."""
+    from library.management.commands.import_songs import NOT_DECODABLE
+    from library.services import media_review
+    said = problem if problem.startswith(NOT_DECODABLE) else ""
+
+    def accepted(track):
+        review = media_review.current(track.pk)
+        if review is not None and review.decision == media_review.D.ACCEPTED and media_review.still_applies(review, track, witness):
+            raise AnalysisFailed(f"The audio of Track {track.pk} does not decode; an operator has accepted this recording, so the Track "
+                                 f"stays as it is: {filepath}", track.pk, witness, problem=said)
+    track, _ = _register_reset(filepath, witness, {**defaults, "ready2air": False}, unless=accepted)
+    raise AnalysisFailed(f"Track row synced (id={track.pk}) but analysis failed -- check the file is readable by ffmpeg: "
+                         f"{filepath}. The Track is not Ready to Air", track.pk, witness, problem=said)
+
+
+def _register_reset(filepath, witness, defaults, unless=None):
+    """Register the file without anything that was measured on the audio before, and ask for its analysis."""
+    from library.services import cue_markers
     with transaction.atomic():
-        track, created = _register(filepath, witness, {**defaults, "ready2air": defaults["ready2air"] and not problem}, exact=True)
+        track, created = _register(filepath, witness, defaults, exact=True, unless=unless)
         outcome = cue_markers.apply_calculation(
             track.pk, {"cue_in_seconds": 0.0, "next_start_seconds": None, cue_markers.CUE_OUT: None},
             basis_revision=cue_markers.snapshot(track.pk)["cue_marker_revision"], media_replaced=True, duration=track.duration_seconds)
@@ -285,9 +304,6 @@ def _register_unanalyzed(filepath, witness, defaults):
             raise CommandError(f"{filepath}: its cue points could not be reset ({outcome.error or outcome.conflict}); no Track was "
                                f"registered or updated")
         cue_markers.request_analysis(Track.objects.filter(pk=track.pk))
-    if problem:
-        raise AnalysisFailed(f"Track row synced (id={track.pk}) but analysis failed -- check the file is readable by ffmpeg: "
-                             f"{filepath}. The Track is not Ready to Air", track.pk, witness, problem=problem if problem.startswith(NOT_DECODABLE) else "")
     track.refresh_from_db()
     return track, created
 
@@ -316,9 +332,9 @@ def _matches_expected(witness, expected) -> bool:
 
 
 def _register(filepath, witness, defaults, *, immutable_path=False, expected_witness=None, adopt_track_id=None,
-              bind=None, exact=False):
+              bind=None, exact=False, unless=None):
     """update_or_create the path's Track holding its registration lock, if the file is still the one read. ``exact``: its change
-    time counts, too."""
+    time counts, too. ``unless(track)``: raises if the Track that is there already must stay as it is."""
     using = router.db_for_write(Track)
     try:
         with transaction.atomic(using=using):
@@ -357,6 +373,8 @@ def _register(filepath, witness, defaults, *, immutable_path=False, expected_wit
                 if bind is not None:
                     bind(track, created)
                 return track, created
+            if unless is not None and (existing := Track.objects.select_for_update(of=("self",)).filter(filepath=str(filepath)).first()):
+                unless(existing)
             if immutable_path:
                 return Track.objects.get_or_create(filepath=str(filepath), defaults=defaults)
             return Track.objects.update_or_create(filepath=str(filepath), defaults=defaults)

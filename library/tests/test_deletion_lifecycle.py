@@ -110,20 +110,61 @@ class DeferredSyncTests(_Managed):
                 self.put(f"{ready}.flac", freq=500)
                 self.assertTrue(self.sync(track.filepath).ready2air)
 
-    def test_a_decision_about_exactly_this_damaged_file_stands(self):
-        path = self.damaged()
-        self.hold.touch()
-        with self.assertRaises(CommandError):
-            self.sync(path)
-        track = Track.objects.get(filepath=str(path))
-        self.hold.unlink()
+    def refused(self, path, *, update):
+        """The command with or without the analyzer's lock, for a file that does not decode."""
+        (self.hold.touch if update else lambda: self.hold.unlink(missing_ok=True))()
+        try:
+            with self.assertRaises(CommandError) as caught:
+                self.sync(path)
+        finally:
+            self.hold.unlink(missing_ok=True)
+        return str(caught.exception)
+
+    def examined(self, path):
+        """Damaged, and looked at by the background analyzer."""
+        self.refused(path, update=True)
         self.run_worker()
-        self.assertEqual(TrackIntegrityCheck.objects.get(track=track).state, "done")
-        Track.objects.filter(pk=track.pk).update(ready2air=True)      # an operator accepted it as it is
-        self.hold.touch()
-        with self.assertRaisesRegex(CommandError, "has this file already"):
-            self.sync(path)
-        self.assertTrue(self.facts(track)[0])
+        track = Track.objects.get(filepath=str(path))
+        check = TrackIntegrityCheck.objects.get(track=track)
+        self.assertEqual((check.state, audio_identity.same_witness(check.source, audio_identity.stat_source(path))), ("done", True))
+        return track
+
+    def test_an_operators_acceptance_of_exactly_this_damaged_file_stands(self):
+        for update in (True,):
+            with self.subTest(update=update):
+                path = self.damaged(f"accepted-{update}.flac")
+                track = self.examined(path)
+                media_review.decide(track.pk, "accept", user=self.user, token=media_review.describe(track.pk)["token"],
+                                    reason="sounds fine", ready=True)
+                before = self.facts(track)
+                self.assertTrue(before[0])
+                self.refused(path, update=update)
+                self.assertEqual(self.facts(track), before)
+                self.assertEqual(media_review.describe(track.pk)["state"], "accepted")
+                # the acceptance was for that recording, not for the next one
+                self.put(path.name, freq=300, seconds=3.1)
+                path.write_bytes(path.read_bytes()[:-9000])
+                self.refused(path, update=update)
+                self.assertFalse(self.facts(track)[0])
+
+    def test_a_finished_check_is_not_an_acceptance(self):
+        for name, report in (("damaged", None), ("clean", {"status": "INSPECTED", "findings": []})):
+            for update in (True,):
+                with self.subTest(name, update=update):
+                    path = self.damaged(f"{name}-{update}.flac")
+                    track = self.examined(path)
+                    if report is not None:               # it found nothing wrong, and the file fails to decode afterwards
+                        TrackIntegrityCheck.objects.filter(track=track).update(report=report)
+                    Track.objects.filter(pk=track.pk).update(ready2air=True)
+                    self.refused(path, update=update)
+                    self.assertEqual(self.facts(track), (False, 0.0, None, None))
+
+    def test_a_hold_is_not_an_acceptance(self):
+        path = self.damaged()
+        track = self.examined(path)
+        media_review.decide(track.pk, "hold", user=self.user, token=media_review.describe(track.pk)["token"], need="replace")
+        self.refused(path, update=True)
+        self.assertFalse(self.facts(track)[0])
 
     def test_a_file_that_changes_while_it_is_validated_is_not_registered(self):
         from library.management.commands import import_songs
