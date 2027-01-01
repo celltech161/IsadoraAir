@@ -186,89 +186,205 @@ def list_alsa_card_identities(direction):
     ]
 
 
-_SCONTROL_RE = re.compile(r"^Simple mixer control '(.+?)',(\d+)$")
-_LIMITS_RE = re.compile(r"Limits:.*?(\d+)\s*-\s*(\d+)")
+_SCONTROL_RE = re.compile(r"^Simple mixer control '(.*)',(\d+)$")
+_CHANNEL_RE = re.compile(r"^\s*[^:]+:\s+(?P<body>.*\[.*)$")
 _PCT_RE = re.compile(r"\[(\d+)%\]")
 _SWITCH_RE = re.compile(r"\[(on|off)\]")
-_ENUM_ITEMS_RE = re.compile(r"Items:\s*(.+)")
 _ENUM_ITEM_RE = re.compile(r"'((?:[^'\\]|\\.)*)'")
-_ENUM_CURRENT_RE = re.compile(r"Item0:\s*'((?:[^'\\]|\\.)*)'")
+_ELEMENT_RE = re.compile(r"^numid=\d+,iface=MIXER,name='(.*?)'(?:,index=(\d+))?(?:,\w+=\d+)*$")
+_ACCESS_RE = re.compile(r"^\s+; type=\w+,access=(\S+?),")
+_ELEMENT_KIND_RE = re.compile(r"^(?:(Playback|Capture) )?(Volume|Switch|Route|Enum|Source)$")
+
+PLAYBACK, CAPTURE = "playback", "capture"
+#: How long one amixer call may take. A disconnected or busy card answers late or not at all.
+AMIXER_TIMEOUT_SECONDS = 5
+
+
+def _amixer(card, *arguments):
+    """(output, problem) of one amixer call; exactly one of them is None."""
+    try:
+        result = subprocess.run(["amixer", "-c", str(card), *arguments],
+                                capture_output=True, text=True, timeout=AMIXER_TIMEOUT_SECONDS, check=False)
+    except subprocess.TimeoutExpired:
+        return None, "the sound card did not answer in time"
+    except OSError as exc:
+        return None, f"amixer could not be run ({exc.strerror or type(exc).__name__})"
+    if result.returncode != 0:
+        lines = [line.strip() for line in (result.stderr or "").splitlines() if line.strip()]
+        return None, (lines[-1] if lines else f"amixer ended with code {result.returncode}")[:200]
+    return result.stdout, None
+
+
+def _channels(block, direction):
+    """What the channels of one ``scontents`` block hold, for one direction or (None) for a control common to both."""
+    bodies = []
+    for line in block:
+        match = _CHANNEL_RE.match(line)
+        if not match or line.lstrip().startswith(("Limits:", "Items:", "Item0:", "Capabilities:")):
+            continue
+        # "Playback 30 [30%] [on] Capture 20 [50%] [off]" may stand on one line.
+        sections = re.split(r"\b(Playback|Capture)\b", match["body"])
+        if len(sections) == 1:
+            bodies.append(sections[0])
+        else:
+            bodies += [body for name, body in zip(sections[1::2], sections[2::2])
+                       if direction is None or name.lower() == direction]
+    return ([int(m.group(1)) for body in bodies if (m := _PCT_RE.search(body))],
+            [m.group(1) == "on" for body in bodies if (m := _SWITCH_RE.search(body))])
+
+
+def _limits(block, direction):
+    for line in block:
+        if line.strip().startswith("Limits:"):
+            found = re.findall(r"(?:(Playback|Capture)\s+)?(-?\d+)\s*-\s*(-?\d+)", line)
+            for name, low, high in found:
+                if direction is None or not name or name.lower() == direction:
+                    return int(low), int(high)
+    return None, None
+
+
+def parse_mixer_contents(text):
+    """The controls of ``amixer scontents`` (or ``sget``), in its order.
+
+    What a control can do is read from its ``Capabilities`` line, never from its name or its values: ``pvolume``/``pswitch`` act on
+    playback, ``cvolume``/``cswitch`` on capture, plain ``volume``/``switch`` on both as one. A control with separate playback and
+    capture values is two entries here, because they are set apart. An entry with a volume offers its volume; an entry of a
+    control without one offers its switch."""
+    blocks = []
+    for line in text.splitlines():
+        match = _SCONTROL_RE.match(line)
+        if match:
+            blocks.append((match.group(1), match.group(2), []))
+        elif blocks:
+            blocks[-1][2].append(line)
+    controls = []
+    for name, index, block in blocks:
+        caps = next((set(line.split(":", 1)[1].split()) for line in block if line.strip().startswith("Capabilities:")), set())
+        target = f"{name},{index}"
+        # The label only names the index when this card has several controls of the name.
+        label = name.strip() if index == "0" else f"{name.strip()} ({index})"
+        common = {"control_id": target, "target": target, "name": name, "index": index, "label": label, "direction": None,
+                  "separate": False, "read_only": False, "has_volume": False, "has_switch": False, "has_enum": False,
+                  "min": None, "max": None, "value_pct": None, "on": None, "enum_items": [], "enum_value": None}
+        if caps & {"enum", "penum", "cenum"}:
+            items = next((_ENUM_ITEM_RE.findall(line) for line in block if line.strip().startswith("Items:")), [])
+            current = next((_ENUM_ITEM_RE.findall(line) for line in block if line.strip().startswith("Item0:")), [])
+            controls.append({**common, "has_enum": True, "enum_items": items, "enum_value": current[0] if current else None,
+                             "direction": CAPTURE if "cenum" in caps else PLAYBACK if "penum" in caps else None})
+            continue
+        kind = "volume" if caps & {"volume", "pvolume", "cvolume"} else "switch" if caps & {"switch", "pswitch", "cswitch"} else None
+        if kind is None:
+            continue
+        directions = [d for d, capability in ((PLAYBACK, f"p{kind}"), (CAPTURE, f"c{kind}")) if capability in caps]
+        separate = len(directions) == 2
+        for direction in directions or [None]:
+            percents, switches = _channels(block, direction)
+            low, high = _limits(block, direction) if kind == "volume" else (None, None)
+            controls.append({
+                **common, "direction": direction, "separate": separate,
+                "control_id": f"{target},capture" if separate and direction == CAPTURE else target,
+                "label": f"{label} ({direction})" if separate else label,
+                "has_volume": kind == "volume",
+                "has_switch": bool({"switch", {PLAYBACK: "pswitch", CAPTURE: "cswitch", None: "switch"}[direction]} & caps),
+                "min": low, "max": high, "value_pct": percents[0] if percents else None,
+                "on": switches[0] if switches else None, "percents": percents, "switches": switches,
+            })
+    return controls
+
+
+def _mark_read_only(controls, elements_text):
+    """Mark the controls whose card elements accept no write (``amixer contents``). The simple mixer does not tell."""
+    elements, current = [], None
+    for line in elements_text.splitlines():
+        if line.startswith("numid="):
+            match = _ELEMENT_RE.match(line)
+            current = (match.group(1), match.group(2) or "0") if match else None
+        elif current and (access := _ACCESS_RE.match(line)):
+            elements.append((*current, "w" in access.group(1)))
+            current = None
+    for control in controls:
+        wanted = "Volume" if control["has_volume"] else "Switch" if not control["has_enum"] else None
+        writable = []
+        for name, index, can_write in elements:
+            if index != control["index"] or not name.startswith(control["name"]):
+                continue
+            kind = _ELEMENT_KIND_RE.match(name[len(control["name"]):].strip())
+            if name.strip() != control["name"].strip():
+                if not kind or (wanted and kind.group(2) != wanted):
+                    continue
+                if control["direction"] and kind.group(1) and kind.group(1).lower() != control["direction"]:
+                    continue
+            writable.append(can_write)
+        control["read_only"] = bool(writable) and not any(writable)      # an element we cannot match is left to the card
+    return controls
 
 
 def list_mixer_controls(card):
-    """Enumerate real ALSA simple-mixer controls for `card` (the int
-    embedded in an AudioInput.device string like 'plughw:2,0'). Verified
-    live against this box's card 2: 'Capture' (cvolume+cswitch, range
-    0-80), 'Mic Boost' (volume-only, range 0-4 -- NOT a switch, contrary
-    to an earlier assumption; corrected here after checking the real
-    `amixer sget` output), 'Input Source'/'Auto-Mute Mode' (cenum/enum,
-    a named-item list + current selection -- a third control shape not
-    originally accounted for, added after finding two real examples of
-    it on this exact card).
+    """The simple-mixer controls of ``card`` (its number), as ``parse_mixer_contents`` describes them; [] when it cannot be read.
 
-    Real gotcha caught here: `amixer scontrols` can list the SAME name
-    at multiple indices (e.g. 'Headphone',0 and 'Headphone',1 on this
-    box) that are genuinely DISTINCT controls, not duplicates --
-    confirmed live (`amixer sget 'Headphone',1` returns independent
-    state from index 0). Every control is addressed and returned as its
-    full "name,index" identifier throughout, never the bare name alone,
-    so these don't collide."""
-    try:
-        result = subprocess.run(
-            ["amixer", "-c", str(card), "scontrols"],
-            capture_output=True, text=True, timeout=5, check=False,
-        )
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+    ``amixer`` can list one name at several indices ('Headphone',0 and 'Headphone',1) that are distinct controls, so every
+    control is addressed by its full "name,index" throughout."""
+    text, _problem = _amixer(card, "scontents")
+    if text is None:
         return []
-    ids = []
-    for line in result.stdout.splitlines():
-        m = _SCONTROL_RE.match(line)
-        if m:
-            ids.append((m.group(1), m.group(2)))  # (name, index)
-    return [c for c in (_get_mixer_control(card, name, index) for name, index in ids) if c]
+    controls = parse_mixer_contents(text)
+    elements, _problem = _amixer(card, "contents")
+    return _mark_read_only(controls, elements) if elements else controls
 
 
-def _get_mixer_control(card, name, index="0"):
-    control_id = f"{name},{index}"
-    try:
-        result = subprocess.run(
-            ["amixer", "-c", str(card), "sget", control_id],
-            capture_output=True, text=True, timeout=5, check=False,
-        )
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return None
-    text = result.stdout
-    if not text.strip():
-        return None
+def mixer_value(control):
+    """The value a control has, in the form the admin page edits."""
+    if control["has_enum"]:
+        return control["enum_value"]
+    return control["value_pct"] if control["has_volume"] else control["on"]
 
-    # Display label only disambiguates with an index suffix when this
-    # card actually has more than one control sharing the same name --
-    # keeps the common case (index 0, no sibling) looking plain.
-    label = name if index == "0" else f"{name} ({index})"
 
-    if "cenum" in text or ("enum" in text and "Items:" in text):
-        items_match = _ENUM_ITEMS_RE.search(text)
-        items = _ENUM_ITEM_RE.findall(items_match.group(1)) if items_match else []
-        current_match = _ENUM_CURRENT_RE.search(text)
-        return {
-            "control_id": control_id, "name": name, "index": index, "label": label,
-            "has_volume": False, "has_switch": False, "has_enum": True,
-            "min": None, "max": None, "value_pct": None, "on": None,
-            "enum_items": items,
-            "enum_value": current_match.group(1) if current_match else None,
-        }
+def mixer_arguments(control, value):
+    """The words that set ``value`` with ``amixer sset``. A capture switch answers to cap/nocap only ("on" is refused)."""
+    if control["has_enum"]:
+        return [control["target"], str(value)]
+    if not control["has_volume"]:
+        words = ("nocap", "cap") if control["direction"] == CAPTURE else ("off", "on")
+        return [control["target"], words[bool(value)]]
+    # Without a direction, amixer would set playback AND capture of a control that has both.
+    return [control["target"], *([control["direction"]] if control["separate"] else []), f"{value}%"]
 
-    limits = _LIMITS_RE.search(text)
-    pct = _PCT_RE.search(text)
-    switch = _SWITCH_RE.search(text)
-    return {
-        "control_id": control_id, "name": name, "index": index, "label": label,
-        "has_volume": "cvolume" in text or "volume" in text,
-        "has_switch": "cswitch" in text or ("switch" in text and switch is not None),
-        "has_enum": False,
-        "min": int(limits.group(1)) if limits else None,
-        "max": int(limits.group(2)) if limits else None,
-        "value_pct": int(pct.group(1)) if pct else None,
-        "on": (switch.group(1) == "on") if switch else None,
-        "enum_items": [], "enum_value": None,
-    }
+
+@dataclass(frozen=True)
+class MixerResult:
+    """``applied``: the card holds the value now, and ``value`` is what it really holds. Else ``problem`` tells why not.
+    ``reachable`` is False when the card did not answer, so that trying its other controls is pointless."""
+
+    applied: bool
+    value: object = None
+    problem: str = ""
+    reachable: bool = True
+
+
+def set_mixer_control(card, control, value):
+    """Set one control and read it back. Only what the card then reports counts: amixer can succeed without an effect."""
+    if control["read_only"]:
+        return MixerResult(False, problem="the sound card only reports this value")
+    if control["has_enum"] and value not in control["enum_items"]:
+        return MixerResult(False, problem="the sound card does not offer this choice")
+    if control["has_volume"] and not (isinstance(value, int) and 0 <= value <= 100):
+        return MixerResult(False, problem="the value must be between 0 and 100 %")
+    output, refused = _amixer(card, "sset", *mixer_arguments(control, value))
+    text, unread = _amixer(card, "sget", control["target"])
+    now = next((c for c in parse_mixer_contents(text or "") if c["control_id"] == control["control_id"]), None)
+    if now is None:
+        return MixerResult(False, problem=refused or unread or "the value could not be read back", reachable=False)
+    actual = mixer_value(now)
+    if refused:
+        return MixerResult(False, actual, refused)
+    if control["has_volume"]:
+        # A control of few steps takes the nearest one.
+        steps = (now["max"] or 0) - (now["min"] or 0)
+        reached = now["percents"] and all(abs(p - value) <= (100 / steps if steps > 0 else 0) + 1 for p in now["percents"])
+    elif control["has_switch"] and not control["has_enum"]:
+        reached = now["switches"] and all(s is bool(value) for s in now["switches"])
+    else:
+        reached = actual == value
+    if not reached:
+        return MixerResult(False, actual, "the sound card accepted the command but kept another value")
+    return MixerResult(True, actual)

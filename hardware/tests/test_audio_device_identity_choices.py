@@ -1,6 +1,6 @@
 from subprocess import CompletedProcess, TimeoutExpired
 from types import SimpleNamespace
-from unittest.mock import Mock, call, patch
+from unittest.mock import Mock, patch
 
 from django.test import TestCase
 
@@ -9,8 +9,10 @@ from hardware.devices import (
     AlsaCardIdentity,
     list_alsa_card_identities,
     parse_alsa_cards,
+    parse_mixer_contents,
 )
 from hardware.models import AudioInput, AudioOutput
+from hardware.tests.amixer_support import Control, amixer
 
 
 ASOUND_CARDS = """\
@@ -363,14 +365,10 @@ class EffectiveIdentityMixerControlsTests(TestCase):
         obj.device_identity_kind = after[0]
         obj.device_identity = after[1]
         obj.device = after[2]
-        control = {
-            "control_id": control_id,
-            "label": control_id.split(",", 1)[0],
-            "has_enum": False,
-            "has_switch": False,
-            "has_volume": True,
-            "value_pct": 40,
-        }
+        name = control_id.split(",", 1)[0]
+        kind = "pvolume" if direction == "playback" else "cvolume"
+        cards = {card: [Control(name, **{kind: 40})] for card in (2, 3, 4, 5, 6, 7, 8, 9)}
+        control = parse_mixer_contents("\n".join(cards[9][0].block()))[0]
         cleaned_data = {
             "device_identity_kind": after[0],
             "device_identity": after[1],
@@ -391,10 +389,9 @@ class EffectiveIdentityMixerControlsTests(TestCase):
         request = object()
         with patch(
             "hardware.admin.list_alsa_card_identities", return_value=identities
-        ), patch("hardware.admin.subprocess.run") as run, patch(
+        ), amixer(cards) as run, patch(
             "hardware.admin._alsa_store"
         ) as store, patch("hardware.admin.messages.warning") as warning:
-            run.return_value = SimpleNamespace(returncode=0, stdout="", stderr="")
             admin_instance.save_model(
                 request=request, obj=obj, form=form, change=True
             )
@@ -413,22 +410,9 @@ class EffectiveIdentityMixerControlsTests(TestCase):
                     before=before,
                     after=after,
                 )
-                self.assertIn(
-                    call(
-                        [
-                            "amixer",
-                            "-c",
-                            str(expected_card),
-                            "sset",
-                            control_id,
-                            "55%",
-                        ],
-                        capture_output=True,
-                        text=True,
-                        timeout=5,
-                        check=True,
-                    ),
-                    run.call_args_list,
+                self.assertEqual(
+                    [call for call in run.calls if call[2] == "sset"],
+                    [["-c", str(expected_card), "sset", control_id, "55%"]],
                 )
                 store.assert_called_once()
                 warning.assert_not_called()
@@ -453,7 +437,7 @@ class EffectiveIdentityMixerControlsTests(TestCase):
                     before=before,
                     after=after,
                 )
-                run.assert_not_called()
+                self.assertEqual(run.calls, [])
                 store.assert_not_called()
                 warning.assert_called_once()
                 self.assertEqual(warning.call_args.args[1], warning_text)
@@ -556,14 +540,8 @@ class EffectiveIdentityMixerControlsTests(TestCase):
                     device_identity="PCH",
                     mixer_control_values={},
                 )
-                old_control = {
-                    "control_id": control_id,
-                    "label": control_id.split(",", 1)[0],
-                    "has_enum": False,
-                    "has_switch": False,
-                    "has_volume": True,
-                    "value_pct": 40,
-                }
+                kind = "pvolume" if direction == "playback" else "cvolume"
+                old_control = parse_mixer_contents("\n".join(Control(control_id.split(",", 1)[0], **{kind: 40}).block()))[0]
                 identities = [
                     _identity("PCH", card_index=6, direction=direction),
                     _identity("CODEC", card_index=5, direction=direction),
@@ -600,7 +578,7 @@ class EffectiveIdentityMixerControlsTests(TestCase):
                     request=None, form=form, change=True
                 )
 
-                with patch("hardware.admin.subprocess.run") as run, patch(
+                with amixer({5: [], 6: []}) as run, patch(
                     "hardware.admin._alsa_store"
                 ) as store, patch("hardware.admin.messages.warning") as warning:
                     admin_instance.save_model(
@@ -610,7 +588,7 @@ class EffectiveIdentityMixerControlsTests(TestCase):
                         change=True,
                     )
 
-                run.assert_not_called()
+                self.assertEqual(run.calls, [])
                 store.assert_not_called()
                 warning.assert_called_once()
                 submitted_obj.refresh_from_db()
@@ -648,14 +626,8 @@ class EffectiveIdentityMixerControlsTests(TestCase):
                         after=("alsa_card_id", "CODEC", "plughw:9,0"),
                     )
                 )
-                new_control = {
-                    "control_id": control_id,
-                    "label": control_id.split(",", 1)[0],
-                    "has_enum": False,
-                    "has_switch": False,
-                    "has_volume": True,
-                    "value_pct": 25,
-                }
+                kind = "pvolume" if direction == "playback" else "cvolume"
+                new_control = parse_mixer_contents("\n".join(Control(control_id.split(",", 1)[0], **{kind: 25}).block()))[0]
                 admin_instance = admin_class(model, None)
                 with patch.object(
                     admin_instance, "_enumerate", return_value=[]

@@ -1,5 +1,6 @@
+import hashlib
+import json
 import re
-import subprocess
 
 from django import forms
 from django.contrib import admin, messages
@@ -8,10 +9,14 @@ from django.http import HttpResponseRedirect
 from django.urls import reverse
 
 from .devices import (
+    _ASOUND_CARDS_PATH,
     list_alsa_card_identities,
     list_input_devices,
     list_mixer_controls,
     list_output_devices,
+    mixer_value,
+    parse_alsa_cards,
+    set_mixer_control,
 )
 from . import rates
 from .models import AudioInput, AudioOutput, AudioPipeline, DuckingConfig, RemoteDJAudioInput
@@ -357,7 +362,16 @@ _OUTPUT_CONTROL_RE = re.compile(
 )
 
 
+def _mixer_page(obj, role):
+    """(this page's controls, the signature of the card they were read from)"""
+    controls = _mixer_controls_for(obj, role)
+    card = _effective_mixer_card_number(obj, "playback" if role == "output" else "capture") if controls else None
+    return [c for c in controls if _mixer_role(c) == role], _mixer_signature(card, controls)
+
+
 def _mixer_role(control):
+    if control.get("separate"):     # one name for both directions: each half belongs where its direction does
+        return "output" if control["direction"] == "playback" else "input"
     return "output" if _OUTPUT_CONTROL_RE.match(control["label"]) else "input"
 
 
@@ -368,70 +382,112 @@ def _mixer_controls_for_role(obj, role):
     return [c for c in _mixer_controls_for(obj, role) if _mixer_role(c) == role]
 
 
-def _inject_mixer_form_fields(form, controls, existing):
-    """Add one form field per control (ChoiceField/BooleanField/IntegerField
-    depending on control kind), using `existing` as the initial value when
-    present, falling back to the live amixer value. Returns a mapping
-    field_name -> control dict for the save-side path to reuse."""
+_MIXER_SIGNATURE = "mixer_signature"
+
+
+def _mixer_field_names(controls):
+    return [f"mixer_{i}" for i in range(len(controls))] + [_MIXER_SIGNATURE]
+
+
+def _mixer_signature(card, controls):
+    """Which card and which controls, in order, a page was made for. ``mixer_3`` means nothing without it: after a USB card came back
+    under another number, the same field would set a control of another card."""
+    try:
+        identity = next((c.card_id for c in parse_alsa_cards(_ASOUND_CARDS_PATH.read_text(errors="replace"))
+                         if c.card_index == card), None)
+    except OSError:
+        identity = None
+    what = [identity, [[c["control_id"], c["has_enum"], c["has_volume"]] for c in controls]]
+    return hashlib.sha256(json.dumps(what).encode()).hexdigest()[:32]
+
+
+def _inject_mixer_form_fields(form, controls, signature=""):
+    """Add one form field per control (ChoiceField/BooleanField/IntegerField depending on control kind), showing the value the
+    sound card has now. Returns a mapping field_name -> control dict for the save-side path to reuse.
+
+    The stored values are what was last applied from this page, not what the card has: showing those hid a change the card had
+    refused. Each field carries the value it was shown with (``show_hidden_initial``), so a save acts on what the operator
+    changed and on nothing else."""
     control_map = {}
     for idx, control in enumerate(controls):
         field_name = f"mixer_{idx}"
-        control_map[field_name] = control
-        current = existing.get(control["control_id"])
+        initial = mixer_value(control)
+        common = {"label": control["label"] + (" (%)" if control["has_volume"] else ""), "required": False,
+                  "disabled": control["read_only"], "show_hidden_initial": not control["read_only"]}
+        if control["read_only"]:
+            common["help_text"] = "Reported by the sound card; it cannot be changed."
         if control["has_enum"]:
             choices = [(item, item) for item in control["enum_items"]]
-            initial = current if current in control["enum_items"] else control["enum_value"]
-            form.base_fields[field_name] = forms.ChoiceField(
-                label=control["label"], choices=choices, initial=initial, required=False,
-            )
-        elif control["has_switch"] and not control["has_volume"]:
-            initial = current if current is not None else control["on"]
-            form.base_fields[field_name] = forms.BooleanField(
-                label=control["label"], initial=bool(initial), required=False,
-            )
+            if initial not in control["enum_items"]:
+                choices.insert(0, ("", "—"))
+                initial = ""
+            field = forms.ChoiceField(choices=choices, initial=initial, **common)
         elif control["has_volume"]:
-            initial = current if current is not None else control["value_pct"]
-            form.base_fields[field_name] = forms.IntegerField(
-                label=f"{control['label']} (%)", initial=initial, required=False,
-                min_value=0, max_value=100,
-            )
+            field = forms.IntegerField(initial=initial, min_value=0, max_value=100, **common)
+        else:
+            field = forms.BooleanField(initial=bool(initial), **common)
+        form.base_fields[field_name] = field
+        control_map[field_name] = control
+    if control_map:
+        form.base_fields[_MIXER_SIGNATURE] = forms.CharField(required=False, initial=signature, widget=forms.HiddenInput)
     return control_map
 
 
 def _apply_mixer_form_changes(request, obj, form, card):
-    """Apply any changed mixer fields via `amixer sset`, persist the new
-    per-control values back to obj.mixer_control_values, and snapshot the
-    live ALSA state so a reboot survives. No-op if no controls changed."""
+    """Apply the mixer fields the operator changed, and store what the sound card then really holds.
+
+    A control the card refuses, or that reads back differently, is reported by name and not stored, so the next save can try it
+    again. Controls that were not changed are neither written nor stored. The live ALSA state is snapshotted once if anything
+    was applied, so a reboot survives."""
     control_map = getattr(form, "_mixer_control_map", {})
-    if not control_map or card is None:
+    wanted = {}
+    for field_name in getattr(form, "changed_data", control_map):
+        control = control_map.get(field_name)
+        value = form.cleaned_data.get(field_name)
+        if control and not control["read_only"] and value is not None and value != "":
+            wanted[field_name] = (control, value)
+    if not wanted:
         return
+    live = list_mixer_controls(card) if card is not None else []
+    if not live:
+        messages.error(request, "The sound card cannot be reached. Its mixer controls were not changed; save again when it is back.")
+        return
+    shown_for = form.cleaned_data.get(_MIXER_SIGNATURE)
+    if shown_for is not None and shown_for != _mixer_signature(card, live):
+        messages.error(request, "The sound card or its controls are not the ones this page was made for. Its mixer controls were "
+                                "not changed; open the page again.")
+        return
+    live = {control["control_id"]: control for control in live}
     values = dict(obj.mixer_control_values or {})
-    changed = False
-    for field_name, control in control_map.items():
-        if field_name not in form.cleaned_data:
+    applied, failures = False, []
+    for control, value in wanted.values():
+        control_id, now = control["control_id"], live.get(control["control_id"])
+        if now is None:
+            failures.append((control["label"], "the sound card no longer has this control"))
             continue
-        new_value = form.cleaned_data[field_name]
-        control_id = control["control_id"]
-        if values.get(control_id) == new_value:
+        if mixer_value(now) == value:
+            values[control_id] = value          # the card has it already
             continue
-        values[control_id] = new_value
-        changed = True
-        if control["has_enum"]:
-            amixer_value = new_value
-        elif control["has_switch"] and not control["has_volume"]:
-            amixer_value = "on" if new_value else "off"
+        result = set_mixer_control(card, now, value)
+        if result.applied:
+            applied, values[control_id] = True, result.value
+            if result.value != value:
+                messages.info(request, f"'{control['label']}' is at {result.value}%, the sound card's nearest step to {value}%.")
         else:
-            amixer_value = f"{new_value}%"
-        try:
-            subprocess.run(
-                ["amixer", "-c", str(card), "sset", control_id, str(amixer_value)],
-                capture_output=True, text=True, timeout=5, check=True,
-            )
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError) as exc:
-            messages.error(request, f"Failed to apply '{control['label']}': {exc}")
-    if changed:
+            failures.append((control["label"], result.problem))
+            if not result.reachable:
+                failures[-1] = (control["label"], result.problem + "; the controls after it were not tried")
+                break
+    for label, problem in failures:
+        messages.error(request, f"'{label}' was not changed: {problem}.")
+    if failures:
+        emit_event(category="hardware", level="warning", title="Sound card did not take a mixer change",
+                   detail={"device": str(obj), "controls": [{"control": label, "problem": problem} for label, problem in failures[:20]]},
+                   dedupe_key=f"hardware|mixer_refused|{obj._meta.model_name}|{obj.pk}")
+    if values != (obj.mixer_control_values or {}):
         obj.mixer_control_values = values
         obj.save(update_fields=["mixer_control_values"])
+    if applied:
         _alsa_store(request=request)
 
 
@@ -957,7 +1013,7 @@ class AudioOutputAdmin(_DeviceFieldAdmin):
         controls = _mixer_controls_for_role(obj, "output")
         if controls:
             fieldsets.append(("Hardware Mixer Controls (Output)", {
-                "fields": [f"mixer_{i}" for i in range(len(controls))],
+                "fields": _mixer_field_names(controls),
                 "description": "Output-side ALSA mixer controls for this "
                                 "output's card (Master/Headphone/Speaker/etc). "
                                 "The card's input-side controls (Mic, Capture, "
@@ -977,9 +1033,8 @@ class AudioOutputAdmin(_DeviceFieldAdmin):
             fields = flatten_fieldsets(self.get_fieldsets(request, obj))
         kwargs["fields"] = [f for f in fields if not f.startswith("mixer_")]
         form = super().get_form(request, obj, **kwargs)
-        controls = _mixer_controls_for_role(obj, "output")
-        existing = (obj.mixer_control_values if obj else {}) or {}
-        form._mixer_control_map = _inject_mixer_form_fields(form, controls, existing)
+        controls, signature = _mixer_page(obj, "output")
+        form._mixer_control_map = _inject_mixer_form_fields(form, controls, signature)
         return form
 
     def save_model(self, request, obj, form, change):
@@ -1048,7 +1103,7 @@ class AudioInputAdmin(_DeviceFieldAdmin):
         controls = _mixer_controls_for_role(obj, "input")
         if controls:
             fieldsets.append(("Hardware Mixer Controls (Input)", {
-                "fields": [f"mixer_{i}" for i in range(len(controls))],
+                "fields": _mixer_field_names(controls),
                 "description": "Input-side ALSA mixer controls for this "
                                 "input's card (Mic/Capture/Input Source/etc). "
                                 "The card's output-side controls (Master, "
@@ -1076,9 +1131,8 @@ class AudioInputAdmin(_DeviceFieldAdmin):
             fields = flatten_fieldsets(self.get_fieldsets(request, obj))
         kwargs["fields"] = [f for f in fields if not f.startswith("mixer_")]
         form = super().get_form(request, obj, **kwargs)
-        controls = _mixer_controls_for_role(obj, "input")
-        existing = (obj.mixer_control_values if obj else {}) or {}
-        form._mixer_control_map = _inject_mixer_form_fields(form, controls, existing)
+        controls, signature = _mixer_page(obj, "input")
+        form._mixer_control_map = _inject_mixer_form_fields(form, controls, signature)
         return form
 
     def save_model(self, request, obj, form, change):

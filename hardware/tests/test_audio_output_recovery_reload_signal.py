@@ -12,7 +12,9 @@ from unittest.mock import patch
 from django.test import TestCase
 
 from hardware.admin import AudioOutputAdmin
+from hardware.devices import parse_mixer_contents
 from hardware.models import AudioOutput
+from hardware.tests.amixer_support import Control, amixer
 
 
 class AudioOutputReloadSignalTests(TestCase):
@@ -111,9 +113,7 @@ class AudioOutputAdminSaveModelIntegrationTests(TestCase):
             if mock_subprocess:
                 # A mixer change ends with "alsactl store", which the root-owned updater
                 # performs (UpdaterClient().store_alsa_state()); stand in for both.
-                with patch("hardware.admin.subprocess.run") as mock_run, \
-                        patch("hardware.admin._alsa_store"):
-                    mock_run.return_value = SimpleNamespace(returncode=0, stdout="", stderr="")
+                with amixer({2: [Control("Master", pvolume=40)]}), patch("hardware.admin._alsa_store"):
                     admin_instance.save_model(request=None, obj=obj, form=form, change=True)
             else:
                 admin_instance.save_model(request=None, obj=obj, form=form, change=True)
@@ -194,12 +194,11 @@ class AudioOutputAdminSaveModelIntegrationTests(TestCase):
         obj.device = "plughw:2,0"
         obj.mixer_control_values = {}
 
-        control = {"control_id": "Master", "label": "Master",
-                   "has_enum": False, "has_switch": False, "has_volume": True}
+        control = parse_mixer_contents("\n".join(Control("Master", pvolume=40).block()))[0]
         form = SimpleNamespace(_mixer_control_map={"mixer_0": control}, cleaned_data={"mixer_0": 55})
 
         payload = self._save_via_admin(obj, form=form, mock_subprocess=True)
 
         self.assertEqual(payload, {"command": "reload_audio_output"})
         obj.refresh_from_db()
-        self.assertEqual(obj.mixer_control_values, {"Master": 55})
+        self.assertEqual(obj.mixer_control_values, {"Master,0": 55})

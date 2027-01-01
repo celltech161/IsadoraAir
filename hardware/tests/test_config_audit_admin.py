@@ -5,6 +5,7 @@ from django.db import transaction
 from django.test import TestCase
 
 from hardware.admin import AudioInputAdmin, AudioOutputAdmin, AudioPipelineAdmin
+from hardware.devices import parse_mixer_contents
 from hardware.models import (
     AudioInput,
     AudioOutput,
@@ -12,6 +13,7 @@ from hardware.models import (
     DuckingConfig,
     RemoteDJAudioInput,
 )
+from hardware.tests.amixer_support import Control, amixer
 from monitoring.models import SystemEvent
 from updatecenter.backend_client import BackendError
 
@@ -321,13 +323,8 @@ class AudioInputConfigurationAuditTests(TestCase):
             device="plughw:9,0",
             mixer_control_values={"Capture,0": 40, "Mic Boost,0": True},
         )
-        control = {
-            "control_id": "Capture,0",
-            "label": "Capture",
-            "has_enum": False,
-            "has_switch": False,
-            "has_volume": True,
-        }
+        cards = {9: [Control("Capture", cvolume=40)]}
+        control = parse_mixer_contents("\n".join(cards[9][0].block()))[0]
         form = SimpleNamespace(
             _mixer_control_map={"mixer_0": control},
             initial={
@@ -342,7 +339,7 @@ class AudioInputConfigurationAuditTests(TestCase):
                 "mixer_0": 55,
             },
         )
-        with patch("hardware.admin.subprocess.run") as run, \
+        with amixer(cards) as run, \
              patch("hardware.admin._alsa_store") as store:
             self._save(obj, change=True, form=form)
 
@@ -360,7 +357,7 @@ class AudioInputConfigurationAuditTests(TestCase):
             },
         )
         self.assertFalse(detail["restart_required"])
-        run.assert_called_once()
+        self.assertEqual(len(run.written), 1)
         store.assert_called_once()
 
     def test_bulk_delete_emits_one_event_per_object(self):
@@ -469,13 +466,8 @@ class AudioOutputConfigurationAuditTests(TestCase):
             device="plughw:9,0",
             mixer_control_values={"Master,0": 40, "Headphone,0": 70},
         )
-        control = {
-            "control_id": "Master,0",
-            "label": "Master",
-            "has_enum": False,
-            "has_switch": False,
-            "has_volume": True,
-        }
+        cards = {9: [Control("Master", pvolume=40)]}
+        control = parse_mixer_contents("\n".join(cards[9][0].block()))[0]
         form = SimpleNamespace(
             _mixer_control_map={"mixer_0": control},
             initial={
@@ -490,7 +482,7 @@ class AudioOutputConfigurationAuditTests(TestCase):
                 "mixer_0": 60,
             },
         )
-        with patch("hardware.admin.subprocess.run") as run, \
+        with amixer(cards) as run, \
              patch("hardware.admin._alsa_store") as store:
             self._save(obj, change=True, form=form)
 
@@ -500,7 +492,7 @@ class AudioOutputConfigurationAuditTests(TestCase):
             detail["changes"],
             {"mixer_control_values.Master,0": {"old": 40, "new": 60}},
         )
-        run.assert_called_once()
+        self.assertEqual(len(run.written), 1)
         store.assert_called_once()
 
     def test_rollback_publishes_neither_runtime_command_nor_audit(self):
