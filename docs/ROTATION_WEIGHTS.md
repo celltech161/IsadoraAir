@@ -76,6 +76,9 @@ that the same Track is not scheduled twice for the same target, but is never a p
 
 * A slot is judged by the time it will air, not by the time the hour is built. A Track whose window is over by then is not preferred.
 * An upcoming play after the 7 days does not meet the first-play deadline, and one after the 30 days does not count towards the target.
+  A new Track is still given an earlier slot for its first play, even if all its plays are already planned for later.
+* An upcoming play of a Track that is on hold does not count: it will not air. One of a Track that is merely no longer Ready to Air does, since an approved log plays it.
+* What a Track played before you enrolled it does not count, neither for its target nor as new music's share of the category.
 * One that was passed over, or has not aired 10 minutes after its time or after a deck took it, no longer counts. The Track is owed its play again.
 * When an hour is built again, what its former log held does not count.
 

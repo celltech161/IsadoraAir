@@ -19,6 +19,8 @@ change nothing on the air by themselves, except that the new weights apply from 
    Health shows what came of it.
 8. **Promotion,** when you want it, not on the first day. Choose *Targeted exposure* and save. From the next hour that is built, new songs are scheduled first; the
    report shows their plays. Watch it for a week. *Off* ends it at once for the next hours.
+   If you enroll a song that has been playing all week, its earlier plays do not use up the category's share: it can be preferred at once. If you put a new song on
+   hold in Media Review, its *Upcoming* goes to 0, although the approved hours still list it: they will pass over it.
    On the first day, check: *Preferred now in* names only categories the song belongs to, and a category that is left out under *Category exceptions* is no longer named.
 9. **The way back.** *Load the weighting from before r0198* gives the former chances, without a restart.
 10. **The next nightly backup** succeeds, and the Update Center shows no held work.

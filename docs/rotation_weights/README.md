@@ -57,9 +57,15 @@ Baseline r0197 (`0d31ca65`). Roadmap 2.8-A, with the selection, diagnostics and 
 * *A deleted Track* leaves its play times and its last name in its record, because the play records lose their Track with it.
 * *Repair and replacement* keep the Track, and so its window.
 * *Credit* comes from the play records. An upcoming item counts only against scheduling the Track again, and only if it is in time.
+* *The first play and the number of plays are two targets.* A Track that never aired is owed a slot before its first play is due, also if enough later plays are
+  already planned. One planned play in time settles that. After the deadline, whatever is planned is enough.
+* *Only what the engine would load is reserved.* An approved item whose Track is on hold is passed over when a deck comes to it, so it reserves nothing for the copies
+  and takes no part of the share; once the hold is released, it counts again. One that a deck took before the hold counts. One whose Track is no longer
+  Ready to Air counts too, because an approved log plays it. The log itself is never changed.
 * *Membership decides,* not the pool. Who may be preferred is asked for the category of the slot, so a holiday pool of the whole station cannot bring in others.
 * *The share* is counted over the category's slots that aired or still can, in the 7 days before the slot, with the hour that is being built. Later hours that are already
-  built do not count.
+  built do not count. A slot is one of new music if it aired (or, still to come, is planned) within the window of its Track: what an enrolled Track played before its
+  enrollment was ordinary rotation. Enrolling again begins again, here too.
 * *Preference comes last.* It is given in the first draw only, before separation is loosened, and not in the last 12 minutes of an hour (`PAIR_LANDING_THRESHOLD_SECONDS`), where pairs and
   exact lengths are chosen. So no pair can take two places of the share, and promotion cannot move the landing.
 * *Spoken and imaging categories* use the same scale of weights, because there is one formula for all draws: two would make a weight mean two things. They are never promoted.

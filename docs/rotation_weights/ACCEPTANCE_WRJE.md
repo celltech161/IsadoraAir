@@ -17,6 +17,8 @@ large and on a mechanical disk; none of these pages reads audio files, and only 
 8. **Promotion** stays off until you have read Category Health. In a category with few slots a day, three plays in 30 days may be out of reach for many
    new songs at once; give it its own target or share under *Category exceptions*. When you switch it on, *Preferred now in* must name only
    categories the song belongs to.
+   If you enroll a song that has been playing all week, its earlier plays do not use up the category's share: it can be preferred at once. If you put a new song on
+   hold in Media Review, its *Upcoming* goes to 0, although the approved hours still list it: they will pass over it.
 9. **The next nightly backup** succeeds, and the Update Center shows no held work.
 
 **Audio-gap diagnostics stay off** until a later release corrects the encoder status report (README, section 7).
