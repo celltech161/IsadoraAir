@@ -58,6 +58,13 @@
   .lib-import-btn:disabled { opacity: 0.5; cursor: not-allowed; }
   .lib-import-btn:disabled:hover { border-color: var(--border-subtle); color: var(--text-main); }
 
+  .lib-weights { border: 1px solid var(--border-subtle); border-radius: 8px; padding: 0.25rem 0.5rem; margin: 0; display: flex;
+    gap: 0.55rem; align-items: center; font-size: 0.8rem; }
+  .lib-weights legend { float: left; width: auto; padding: 0; margin-right: 0.1rem; color: var(--text-muted); font-size: 0.78rem; }
+  .lib-weights label { display: inline-flex; align-items: center; gap: 0.2rem; cursor: pointer; margin: 0; }
+  td.col-weight { text-align: center; font-variant-numeric: tabular-nums; }
+  #bulkBar { flex-wrap: wrap; }
+
   /* --- Bulk action bar --- */
   .bulk-bar {
     display: none;
@@ -286,6 +293,11 @@
     <option value="false">Not ready</option>
   </select>
 
+  <fieldset class="lib-weights" id="weightFilter">
+    <legend>Weight</legend>
+    {% for w in "012345" %}<label><input type="checkbox" value="{{ w }}">{{ w }}</label>{% endfor %}
+  </fieldset>
+
   {% if is_contributor or not is_library_read_only %}
   <a href="{% url 'library:library-import' %}" class="lib-import-btn">+ Import Tracks</a>
   {% endif %}
@@ -312,6 +324,13 @@
   <button class="bulk-btn" onclick="openBulkEditor()">Edit…</button>
   <button class="bulk-btn" onclick="quickEdit({ ready2air: { op: 'set', value: true } })">Mark Ready</button>
   <button class="bulk-btn" onclick="quickEdit({ ready2air: { op: 'set', value: false } })">Mark Not Ready</button>
+  <select class="lib-select" id="bulkWeightSelect" style="font-size:0.78rem;" aria-label="Set rotation weight"
+          onchange="if (this.value !== '') { quickEdit({ rotation_weight: { op: 'set', value: Number(this.value) } }); this.value = ''; }">
+    <option value="">Set weight…</option>
+    {% for w in "012345" %}<option value="{{ w }}">Weight {{ w }}</option>{% endfor %}
+  </select>
+  <button class="bulk-btn" id="bulkNewMusicBtn" onclick="promoteAsNew()"
+          title="Begin a new-music window now for the ticked Tracks that are Ready to Air">Promote as new…</button>
   <select class="lib-select" id="bulkCategorySelect" style="font-size:0.78rem;" aria-label="Set primary category">
     <option value="">Set category...</option>
     {% for cat in categories %}
@@ -442,6 +461,7 @@
         <th data-sort="duration">Duration <span class="arrow"></span></th>
         <th data-sort="format">Fmt <span class="arrow"></span></th>
         <th data-sort="ready2air">R2A <span class="arrow"></span></th>
+        <th data-sort="weight" title="Rotation weight, 0 to 5">Wt <span class="arrow"></span></th>
       </tr>
     </thead>
     <tbody id="trackBody"></tbody>
@@ -507,6 +527,10 @@ function esc(s) {
   return d.innerHTML;
 }
 
+function chosenWeights() {
+  return [...document.querySelectorAll('#weightFilter input:checked')].map(box => box.value).join(',');
+}
+
 function buildQuery() {
   const params = new URLSearchParams();
   const q = document.getElementById('searchInput').value.trim();
@@ -515,6 +539,7 @@ function buildQuery() {
   if (cat) params.set('category', cat);
   const ready = document.getElementById('readyFilter').value;
   if (ready) params.set('ready2air', ready);
+  if (chosenWeights()) params.set('weight', chosenWeights());
   params.set('sort', currentSort);
   params.set('dir', currentDir);
   params.set('page', currentPage);
@@ -533,6 +558,7 @@ function buildExportQuery() {
   if (cat) params.set('category', cat);
   const ready = document.getElementById('readyFilter').value;
   if (ready) params.set('ready2air', ready);
+  if (chosenWeights()) params.set('weight', chosenWeights());
   params.set('sort', currentSort);
   params.set('dir', currentDir);
   return params.toString();
@@ -553,6 +579,7 @@ function currentFilter() {
     q: document.getElementById('searchInput').value.trim(),
     category: document.getElementById('categoryFilter').value,
     ready2air: document.getElementById('readyFilter').value,
+    weight: chosenWeights(),
   };
 }
 
@@ -623,6 +650,7 @@ function updateBulkBar() {
     : `selected row${n === 1 ? '' : 's'}`;
   // Bulk deletion stays limited to rows the operator ticked one by one.
   document.getElementById('bulkDeleteBtn').style.display = filterSelection ? 'none' : '';
+  document.getElementById('bulkNewMusicBtn').style.display = filterSelection ? 'none' : '';
   document.getElementById('selectAll').checked = filterSelection
     ? true
     : pageTrackIds.length > 0 && pageTrackIds.every(id => selectedIds.has(id));
@@ -857,6 +885,18 @@ function renderPreview(data) {
   }
   const apply = document.getElementById('beApplyBtn');
   apply.disabled = data.tracks_changing === 0;
+  if (data.operations.some(o => o.field === 'rotation_weight')) {
+    body.append(el('p', 'Counts from the next hour that is built. Hours that are already built stay as they are.'));
+    if (data.tracks_changing > 100 && data.file_location !== 'move') {
+      const label = el('label', undefined, 'be-choice'), box = el('input');
+      box.type = 'checkbox';
+      box.id = 'beConfirmWeights';
+      label.append(box, el('span', ` I confirm a new weight for ${data.tracks_changing.toLocaleString()} Tracks.`));
+      box.addEventListener('change', () => { apply.disabled = !box.checked; });
+      apply.disabled = true;
+      body.append(label);
+    }
+  }
   apply.textContent = data.tracks_changing === 0
     ? 'Nothing to apply'
     : `Apply to ${data.tracks_changing.toLocaleString()} Track(s)`;
@@ -1009,6 +1049,17 @@ function renderDeletion(data) {
   }
 }
 
+// Like deletion, for rows ticked one by one only: existing Tracks are never made new by a filter.
+async function promoteAsNew() {
+  const n = selectedIds.size;
+  if (filterSelection || !n) return;
+  if (!confirm(`Count ${n} Track${n === 1 ? '' : 's'} as new music from now?\n\nTheir window begins again, also if it has ended. ` +
+               'Tracks that are not Ready to Air are left out. This has an effect only while promotion is switched on.')) return;
+  const { resp, data } = await postJSON('/api/tracks/new-music/', { action: 'enroll', ids: [...selectedIds] });
+  alert(resp.ok ? `${data.changed} Track(s) are new music from now.` + (data.skipped ? ` ${data.skipped} left out (not Ready to Air).` : '')
+                : 'Not changed: ' + (data.error || resp.status));
+}
+
 async function bulkDelete() {
   if (filterSelection) return;   // deletion takes explicitly ticked rows only
   const n = selectedIds.size;
@@ -1068,6 +1119,7 @@ async function autofillRelatedArtists() {
     q ? `search "${q}"` : null,
     category ? document.querySelector(`#categoryFilter option[value="${category}"]`).textContent : null,
     ready2air ? (ready2air === 'true' ? 'Ready to air' : 'Not ready') : null,
+    chosenWeights() ? `weight ${chosenWeights().split(',').join(' or ')}` : null,
   ].filter(Boolean).join(', ') || 'all tracks (no filter set)';
 
   const msg =
@@ -1087,7 +1139,7 @@ async function autofillRelatedArtists() {
         'Content-Type': 'application/json',
         'X-CSRFToken': getCookie('csrftoken'),
       },
-      body: JSON.stringify({ q, category, ready2air }),
+      body: JSON.stringify({ q, category, ready2air, weight: chosenWeights() }),
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
@@ -1197,6 +1249,7 @@ async function loadTracks() {
         <td class="col-ready">${t.ready2air
           ? '<span class="ready-yes">&#10003;</span>'
           : '<span class="ready-no">&mdash;</span>'}</td>
+        <td class="col-weight">${Number(t.rotation_weight)}</td>
       </tr>`;
     }).join('');
 
@@ -1295,6 +1348,7 @@ function saveFilters() {
     localStorage.setItem(LIBRARY_FILTER_KEY, JSON.stringify({
       category: document.getElementById('categoryFilter').value,
       ready:    document.getElementById('readyFilter').value,
+      weight:   chosenWeights(),
       sort:     currentSort,
       dir:      currentDir,
     }));
@@ -1320,6 +1374,8 @@ function loadFilters() {
         el.value = state.ready;
       }
     }
+    const weights = String(state.weight || '').split(',');
+    document.querySelectorAll('#weightFilter input').forEach(box => { box.checked = weights.includes(box.value); });
     if (state.sort) currentSort = state.sort;
     if (state.dir)  currentDir  = state.dir;
   } catch (e) { /* malformed / disabled -- fall through to defaults */ }
@@ -1343,6 +1399,13 @@ document.getElementById('categoryFilter').addEventListener('change', () => {
   loadTracks();
 });
 document.getElementById('readyFilter').addEventListener('change', () => {
+  currentPage = 1;
+  filtersChanged();
+  saveFilters();
+  loadTracks();
+});
+
+document.getElementById('weightFilter').addEventListener('change', () => {
   currentPage = 1;
   filtersChanged();
   saveFilters();

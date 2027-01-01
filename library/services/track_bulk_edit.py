@@ -335,7 +335,7 @@ def parse_file_location(raw, ops) -> str:
 def resolve_selection(raw) -> Selection:
     """The Track ids a selection names now (sorted), and the requested ids that no longer exist."""
     from library.models import Track
-    from library.services.track_filters import filter_tracks
+    from library.services.track_filters import filter_tracks, parse_weights
 
     if not isinstance(raw, dict):
         raise BulkEditError("selection must be an object")
@@ -367,7 +367,11 @@ def resolve_selection(raw) -> Selection:
         if category is not None and not str(category).isdigit():
             raise BulkEditError("selection.filter.category must be a category id")
         ready2air = {"true": True, "false": False}.get(ready_raw)
-        qs = filter_tracks(Track.objects.all(), q=q.strip(), category_id=category, ready2air=ready2air)
+        try:
+            weights = parse_weights(spec.get("weight"))
+        except ValueError as exc:
+            raise BulkEditError(f"selection.filter: {exc}") from None
+        qs = filter_tracks(Track.objects.all(), q=q.strip(), category_id=category, ready2air=ready2air, weights=weights)
         qs = qs.exclude(pk__in=exclude)
         ids = sorted(set(qs.values_list("pk", flat=True)[:MAX_TRACKS + 1]))
         if not ids:
@@ -378,7 +382,8 @@ def resolve_selection(raw) -> Selection:
                 f"{total} Tracks match this filter; a bulk edit is limited to {MAX_TRACKS}. Narrow the filter.",
                 count=total)
         parts = [f'search "{q.strip()}"' if q.strip() else "", f"category {category}" if category else "",
-                 {"true": "ready to air", "false": "not ready"}.get(ready_raw, "")]
+                 {"true": "ready to air", "false": "not ready"}.get(ready_raw, ""),
+                 f"weight {' or '.join(map(str, weights))}" if weights else ""]
         described = ", ".join(p for p in parts if p) or "no filter"
         excluded = f", {len(set(exclude))} unticked" if exclude else ""
         return Selection(SELECTION_FILTER, ids, [], f"every Track matching the filter ({described}{excluded})")

@@ -10,10 +10,21 @@ the three ever calls this.
 Deliberately takes plain values (not a Django request) so the
 management command's --query/--category/--ready2air flags can drive
 the identical filter without constructing a fake request."""
+import re
+
 from django.db.models import Q
 
 
-def filter_tracks(qs, q="", category_id=None, ready2air=None):
+def parse_weights(raw):
+    """The rotation weights a filter names, as ``"0,3"``: a sorted list, or None for no filter. ValueError for anything else."""
+    if raw in (None, ""):
+        return None
+    if not re.fullmatch(r"[0-5](,[0-5])*", str(raw)):
+        raise ValueError("weight must list weights from 0 to 5")
+    return sorted({int(part) for part in str(raw).split(",")})
+
+
+def filter_tracks(qs, q="", category_id=None, ready2air=None, weights=None):
     """Apply the standard library search/category/ready2air filter to
     `qs` (a Track queryset) and return the filtered queryset.
     Sorting/pagination stay the caller's responsibility -- this is
@@ -29,7 +40,9 @@ def filter_tracks(qs, q="", category_id=None, ready2air=None):
        its additional_categories (secondary rotation membership) --
        same as the existing /library/ behavior.
     ready2air: True/False to filter, or None for no filter on this
-       field."""
+       field.
+    weights: stored rotation weights to keep (see parse_weights), or None
+       for no filter."""
     if q:
         terms = [t.strip() for t in q.split("+") if t.strip()]
         for term in terms:
@@ -45,6 +58,9 @@ def filter_tracks(qs, q="", category_id=None, ready2air=None):
 
     if ready2air is not None:
         qs = qs.filter(ready2air=ready2air)
+
+    if weights is not None:
+        qs = qs.filter(rotation_weight__in=weights)
 
     return qs
 
