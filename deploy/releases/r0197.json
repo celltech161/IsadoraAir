@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "release_id": "r0197",
+  "previous_release_id": "r0196",
+  "minimum_updater_protocol_version": 5,
+  "summary": "D4-P is the only analysis; waveforms, cue points and approvals stay. Deleting a Track says what became of its file and finishes the removal later. Unregistered files can be deleted. sync_track_file takes damaged audio off the air. Restarts Gunicorn only; the audio engine and the encoders keep running. Two additive migrations. Do NOT stop the analyzer. No recovery payload refresh. From r0196 only.",
+  "migrations_required": [
+    "library.0124_analysis_backend_retired",
+    "library.0125_deleted_track_file"
+  ],
+  "migration_compatibility": "additive",
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0196",
+  "protected_runtime": null
+}
