@@ -18,3 +18,5 @@ large and on a mechanical disk; none of these pages reads audio files, and only 
    new songs at once; give it its own target or share under *Category exceptions*. When you switch it on, *Preferred now in* must name only
    categories the song belongs to.
 9. **The next nightly backup** succeeds, and the Update Center shows no held work.
+
+**Audio-gap diagnostics stay off** until a later release corrects the encoder status report (README, section 7).

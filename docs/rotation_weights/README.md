@@ -100,19 +100,22 @@ air within 30 days, but only 38% three times: the share is the limit, and the re
 
 ## 4. Cost
 
-The real scheduler, a generated library, the same helper on both releases (`library/tests/measure_rotation_policy.py`); the processor was throttled, so processor time is
-the comparable number.
+The real scheduler on a generated library, the same random seeds on both releases, promotion off, weighted and targeted. The processor was throttled, so processor
+time is the comparable number. Mean and standard error for one hour built (79 hours with 190 Tracks, 23 hours with 50,000):
 
-| One hour built | r0197 | former weights | defaults | targeted |
+| One hour built | r0197 | off | weighted | targeted |
 |---|---|---|---|---|
-| 50,000 Tracks: processor time | 1.74 s | 1.67 s | 1.49 s | 1.61 s |
-| queries | 127 | 124 | 121 | 124 |
-| memory at most | 50 MB | 44 MB | 38 MB | 50 MB |
-| distance from the full hour, median | 3.9 s | 2.7 s | 3.5 s | 2.7 s |
-| 190 Tracks: processor time | 0.15 s | 0.15 s | 0.17 s | 0.15 s |
+| 50,000 Tracks: processor time | 2.71 ± 0.57 s | 2.47 ± 0.48 s | 1.76 ± 0.33 s | 2.05 ± 0.30 s |
+| queries | 151 ± 17 | 152 ± 14 | 135 ± 10 | 142 ± 9 |
+| 190 Tracks: processor time | 0.19 ± 0.01 s | 0.21 ± 0.01 s | 0.20 ± 0.01 s | 0.24 ± 0.02 s |
+| queries | 132 ± 6 | 147 ± 6 | 141 ± 6 | 164 ± 9 |
 
-Differences between the columns are within what chance gives. Pages on 50,000 Tracks: the list sorted by weight 0.31 s, its page 1,000 0.69 s (by title 0.39 and 0.51 s; r0197 0.45 and
-0.62 s); Category Health 0.25 s with 15 queries; New Music Performance with 250 Tracks 0.03 s with 20 queries. The number of queries does not grow with the Tracks.
+With 50,000 Tracks nothing is measurably slower. In the very small library targeted promotion costs about 0.05 s and 31 queries more for each hour. The hours differ
+much from each other, because landing on the full hour takes more or fewer attempts; a comparison of a few hours says little. Memory at most 50 MB, as in r0197.
+
+Pages on 50,000 Tracks (`library/tests/measure_rotation_policy.py`): the list by title 0.50 s and its page 1,000 0.81 s (r0197 in the same session 0.80 and 0.92 s), by weight 0.38
+and 0.71 s, by the day added 0.21 and 0.33 s, one week of added Tracks 0.08 s; Category Health 0.25 s with 19 queries; New Music Performance with 250 Tracks 0.05 s with
+20 queries. The number of queries does not grow with the Tracks.
 
 ## 5. Installation
 
@@ -136,3 +139,10 @@ Differences between the columns are within what chance gives. Pages on 50,000 Tr
 * Scores in the preview of a log leave out the boost of a holiday.
 
 **Still open in 2.8:** tempo, key, energy and vocal rules, new kinds of separation, and the combined hour editor.
+
+## 7. Found meanwhile, not part of this release
+
+With the audio-gap diagnostics on, the encoder script has two writers that use one temporary file (`file.write(atomic=true)` always names it `atomic.write`). When they
+meet, the once-a-minute status report of the encoder stops for good: the Airtap Audio Monitor and Encoder Stream Health become *unknown*, while the streams go on.
+Until it is corrected: leave the diagnostics off; after switching them off, restart the encoders. The correction (a temporary folder for each writer, and a
+report that survives an error) changes the encoder script and needs an encoder restart, so it belongs in a later release.

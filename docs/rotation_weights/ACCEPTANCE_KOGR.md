@@ -22,3 +22,5 @@ change nothing on the air by themselves, except that the new weights apply from 
    On the first day, check: *Preferred now in* names only categories the song belongs to, and a category that is left out under *Category exceptions* is no longer named.
 9. **The way back.** *Load the weighting from before r0198* gives the former chances, without a restart.
 10. **The next nightly backup** succeeds, and the Update Center shows no held work.
+
+**Audio-gap diagnostics stay off** until a later release corrects the encoder status report (README, section 7).
