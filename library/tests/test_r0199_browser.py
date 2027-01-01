@@ -1,10 +1,10 @@
-"""r0199 in a real browser, desktop and phone: the hour-log warning in Monitoring and the bitrate in Track Detail."""
+"""r0199 in a real browser, desktop and phone: the hour-log warning in Monitoring, the bitrate in Track Detail, the stages of Hybrid."""
 from datetime import timedelta
 from unittest.mock import patch
 
 from django.utils import timezone
 
-from library.models import Category, Rotation, RotationSlot, Track
+from library.models import Category, NewMusicTrack, PlayEvent, Rotation, RotationPolicy, RotationSlot, Track
 from library.services import log_builder
 from library.tests.test_bitrate import make
 from library.tests.test_media_review_browser import OVERFLOW, ReviewBrowser
@@ -53,4 +53,30 @@ class R0199BrowserTests(ReviewBrowser):
             self.assertFalse(page.evaluate(OVERFLOW))
             page.locator("#fileBitrate").scroll_into_view_if_needed()
             self.shot(page, f"r0199-bitrate-{name}")
+        self.assertEqual(self.errors, [])
+
+    def test_the_stages_of_hybrid(self):
+        now = timezone.now()
+        NewMusicTrack.objects.all().delete()
+        for n, (title, days, plays) in enumerate((("Owed", 1, 0), ("Done", 10, 3), ("Late", 35, 1))):
+            track = Track.objects.create(filepath=f"/srv/h{n}.flac", filename=f"h{n}.flac", title=title, artist=self.artist, category=self.category,
+                                         ready2air=True, duration_seconds=200, format="flac")
+            NewMusicTrack.objects.create(track=track, identities=[f"h{n}"], title=title, origin="approved", started_at=now - timedelta(days=days))
+            for play in range(plays):
+                PlayEvent.objects.create(track=track, track_title=title, track_artist="x", started_at=now - timedelta(days=days - 1, hours=play))
+        RotationPolicy.objects.update_or_create(pk=1, defaults={"promotion": "hybrid", "window_days": 40, "max_share": 100})
+        name = self.category.name
+        for view, page in self.views("/reports/new-music/"):
+            page.wait_for_function("document.body.innerText.includes('Late')")
+            text = page.inner_text("main") if page.locator("main").count() else page.inner_text("body")
+            self.assertIn(f"Targeted now in {name}", text)
+            self.assertIn(f"Preferred now in {name}", text)
+            for state in ("Awaiting its debut", "Target reached, weighted preference continues", "Target period over, weighted preference continues"):
+                self.assertIn(state, text)
+            self.assertFalse(page.evaluate(OVERFLOW))
+            self.shot(page, f"r0199-hybrid-{view}")
+        for view, page in self.views("/admin/library/rotationpolicy/1/change/"):
+            self.assertIn("Hybrid: targeted exposure, followed by weighted preference", page.inner_text("#id_promotion"))
+            self.assertEqual(page.input_value("#id_promotion"), "hybrid")
+            self.shot(page, f"r0199-hybrid-admin-{view}")
         self.assertEqual(self.errors, [])
