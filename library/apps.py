@@ -1,4 +1,17 @@
 from django.apps import AppConfig
+from django.db.models.signals import post_migrate
+
+
+def _begin_new_music(sender, using, **kwargs):
+    """After a migration: what is in the Library now is not new music (library.services.new_music)."""
+    from library.models import RotationPolicy
+    if using == "default" and RotationPolicy._meta.db_table in _tables(using):
+        RotationPolicy.ensure()
+
+
+def _tables(using):
+    from django.db import connections
+    return connections[using].introspection.table_names()
 
 
 class LibraryConfig(AppConfig):
@@ -16,6 +29,7 @@ class LibraryConfig(AppConfig):
         from library import checks  # noqa: F401 -- registers the system check
         from library.services import track_deletion
         track_deletion.register_signals()
+        post_migrate.connect(_begin_new_music, sender=self, dispatch_uid="library.new_music.baseline")
 
         # 2.22B: evergreen VoiceTrack is the first iPortal recorder consumer.
         from production.recorder import registry as recorder_registry

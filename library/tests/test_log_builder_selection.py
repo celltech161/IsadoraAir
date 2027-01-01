@@ -16,9 +16,8 @@ from django.test import TestCase
 from django.utils import timezone
 
 from library.models import Artist, Category, CategoryKind, Track
+from library.services.rotation_policy import DORMANT_DAYS, LEGACY
 from library.services.log_builder import (
-    DORMANT_WEIGHT_BONUS,
-    DORMANT_WEIGHT_BONUS_DAYS,
     PAIR_DURATION_NEIGHBORS,
     FitCandidate,
     _effective_weight_sql,
@@ -116,8 +115,8 @@ class WeightFormulaEquivalenceTests(TestCase):
 
     def test_dormancy_bonus_boundary_is_strictly_older_than_365_days(self):
         now = timezone.now()
-        just_inside = compute_effective_weight(3, 0, now - timedelta(days=DORMANT_WEIGHT_BONUS_DAYS - 1), now=now)
-        just_outside = compute_effective_weight(3, 0, now - timedelta(days=DORMANT_WEIGHT_BONUS_DAYS + 1), now=now)
+        just_inside = compute_effective_weight(3, 0, now - timedelta(days=DORMANT_DAYS - 1), now=now)
+        just_outside = compute_effective_weight(3, 0, now - timedelta(days=DORMANT_DAYS + 1), now=now)
         # just_outside gets both the extra day of log-dampened dormancy
         # AND the discrete x2.0 bonus jump -- must be meaningfully larger,
         # not just marginally larger from the log-dampening alone.
@@ -151,14 +150,12 @@ class WeightFormulaEquivalenceTests(TestCase):
         self.assertNotIn("play_count", code_names(log_builder.compute_effective_weight))
 
     def test_rotation_weight_ratio_matches_expected_six_to_one(self):
-        """Static ratio check (not a live draw) -- weight 5 vs weight 0
-        at identical dormancy must differ by exactly (5+1)/(0+1) = 6x,
-        confirming the +1 shift is applied identically in both
-        implementations."""
+        """The former weighting, still offered as a preset: weight 5 vs
+        weight 0 at identical dormancy differ by exactly 6x."""
         now = timezone.now()
         last_played_at = now - timedelta(days=5)
-        w0 = compute_effective_weight(0, 0, last_played_at, now=now)
-        w5 = compute_effective_weight(5, 0, last_played_at, now=now)
+        w0 = compute_effective_weight(0, 0, last_played_at, now=now, policy=LEGACY)
+        w5 = compute_effective_weight(5, 0, last_played_at, now=now, policy=LEGACY)
         self.assertAlmostEqual(w5 / w0, 6.0, delta=0.001)
 
 

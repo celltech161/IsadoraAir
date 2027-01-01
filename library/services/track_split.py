@@ -28,7 +28,7 @@ from django.utils import timezone
 from library.models import (Album, AnalysisConfig, Artist, Category, FXCart, Genre, LogItem, MediaRemediation, MediaReview,
                             PlayEvent, PlaylistItem, RotationSlot, Track, UploadItem, UploadSession, VoiceTrack)
 from library.services import (audio_identity, cue_markers, cue_out, flac_split, hidden_track_detection, media_publication
-                              as publication, media_remediation, media_review, waveform_cache)
+                              as publication, media_remediation, media_review, new_music, waveform_cache)
 
 log = logging.getLogger(__name__)
 S, K = MediaRemediation.State, MediaRemediation.Kind
@@ -528,6 +528,7 @@ class _Split:
     def _finish(self) -> None:
         op, now = self.op, timezone.now()
         keep, tracks = self.plan["keep"], {part: self.made[part].pk for part in PARTS}
+        new_music.follow(self.op.track_id, tracks.values())
         if keep == "new":
             self._retire()
         attention = sorted(self.plan["markers"])

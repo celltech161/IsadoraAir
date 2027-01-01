@@ -1,3 +1,4 @@
+import math
 import os
 import re
 import uuid
@@ -9,6 +10,7 @@ from django.db import models, router, transaction
 from django.db.models.functions import Coalesce
 from django.contrib.postgres.fields import ArrayField
 from django.contrib.postgres.indexes import GinIndex
+from django.utils import timezone
 
 from library.storage import royalty_report_storage
 from library.services import fade_to_stop_policy, tunein_endpoint
@@ -377,10 +379,15 @@ class TrackQuerySet(models.QuerySet):
                     _claim_source_paths([target], self.db)      # a path before any row, as everywhere
                 ids, held = media_holds.lock_for_approval(self)
                 if not held:
-                    return self.filter(pk__in=ids)._update_claimed(kwargs) if ids else 0
-                return sum(self.filter(pk__in=chosen)._update_claimed(values) for chosen, values in (
-                    (ids - held, kwargs), (held, {**kwargs, "ready2air": False})) if chosen)
+                    return self._approve(ids, kwargs) if ids else 0
+                return ((self._approve(ids - held, kwargs) if ids - held else 0)
+                        + self.filter(pk__in=held)._update_claimed({**kwargs, "ready2air": False}))
         return self._update_claimed(kwargs)
+
+    def _approve(self, ids, kwargs):
+        from library.services import new_music
+        new_music.ready(ids)
+        return self.filter(pk__in=ids)._update_claimed(kwargs)
 
     def _update_claimed(self, kwargs):
         target = kwargs.get("filepath")
@@ -524,10 +531,10 @@ class Track(models.Model):
     )
     rotation_weight = models.PositiveSmallIntegerField(
         default=3,
-        help_text="0-5. Relative likelihood of being picked within its category "
-                   "(a 5 is ~6x as likely as a 0, not a guarantee) -- doesn't "
-                   "override recency separation. Use ready2air to exclude a "
-                   "track from rotation entirely.",
+        help_text="0-5. How likely it is to be picked within its category, with 2 as the neutral weight; "
+                  "what each weight counts for is set under Rotation Weights and New Music. It never "
+                  "overrides artist or title separation. 0 is seldom, not never: use ready2air to take a "
+                  "track out of rotation.",
     )
     ready2air = models.BooleanField(default=False)  # gate: must be human-reviewed before entering rotation
     blocked_slots = ArrayField(
@@ -666,6 +673,9 @@ class Track(models.Model):
                     self.ready2air = False
         else:
             self._save_claimed(args, kwargs)
+        if self.__dict__.get("ready2air") and (fields is None or "ready2air" in fields):
+            from library.services import new_music
+            new_music.ready([self.pk])
         cue_markers.remember_loaded(self)
         self._remember_loaded_filepath()
 
@@ -4027,3 +4037,132 @@ class UploadItem(models.Model):
 
     def __str__(self):
         return f"{self.original_filename}: {self.result}"
+
+
+# ---------------------------------------------------------------
+# Rotation weights and new music (roadmap 2.8-A; docs/ROTATION_WEIGHTS.md)
+# ---------------------------------------------------------------
+
+def _multiplier(default, label, help_text=""):
+    return models.FloatField(label, default=default, validators=[MinValueValidator(0.01), MaxValueValidator(100)],
+                             help_text=help_text)
+
+
+class RotationPolicy(models.Model):
+    """Singleton: how strongly weights, rest and newness count when music is chosen. Read by ``rotation_policy.load`` at the start
+    of every log build. No row means the defaults."""
+
+    class Promotion(models.TextChoices):
+        DISABLED = "disabled", "Off"
+        WEIGHTED = "weighted", "Weighted preference: new music is more likely to be drawn"
+        TARGETED = "targeted", "Targeted exposure: slots go to new music that still waits for its debut or its spins"
+
+    weight_0 = _multiplier(0.25, "Weight 0", "Seldom, but never excluded. Ready to Air is what takes a Track off the air.")
+    weight_1 = _multiplier(0.5, "Weight 1")
+    weight_2 = _multiplier(1.0, "Weight 2", "The neutral weight.")
+    weight_3 = _multiplier(1.5, "Weight 3", "What a new Track gets.")
+    weight_4 = _multiplier(3.0, "Weight 4")
+    weight_5 = _multiplier(6.0, "Weight 5")
+    never_played_factor = _multiplier(3.0, "Never played", "For a Track that has never aired, until it has.")
+    dormant_factor = _multiplier(2.0, "Long dormant", "For a Track that aired before, but not in the last 365 days.")
+    new_music_factor = _multiplier(6.0, "New music", "For new music within its window, while promotion is on. It multiplies the "
+                                                     "others: new and never played is 6 x 3 = 18 by default.")
+    promotion = models.CharField("Promotion", max_length=10, choices=Promotion.choices, default=Promotion.DISABLED)
+    window_days = models.PositiveSmallIntegerField(
+        "New for (days)", default=30, validators=[MinValueValidator(1), MaxValueValidator(365)],
+        help_text="From the first time a Track is Ready to Air.")
+    debut_days = models.PositiveSmallIntegerField(
+        "First play within (days)", default=7, validators=[MinValueValidator(1), MaxValueValidator(365)])
+    target_spins = models.PositiveSmallIntegerField(
+        "Target plays", default=3, validators=[MinValueValidator(1), MaxValueValidator(500)],
+        help_text="Plays that aired. A Track that was only scheduled does not get closer to its target.")
+    target_days = models.PositiveSmallIntegerField(
+        "Target period (days)", default=30, validators=[MinValueValidator(1), MaxValueValidator(365)])
+    max_share = models.PositiveSmallIntegerField(
+        "Largest share for new music (%)", default=20, validators=[MinValueValidator(1), MaxValueValidator(100)],
+        help_text="Of a category's slots over the last 7 days. Above it, new music is drawn like any other Track.")
+    baseline_at = models.DateTimeField(
+        null=True, editable=False, help_text="Tracks from before this moment are not new music, unless an operator enrolls them.")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Rotation Weights and New Music"
+        verbose_name_plural = "Rotation Weights and New Music"
+
+    def __str__(self):
+        return "Rotation Weights and New Music"
+
+    @property
+    def multipliers(self) -> tuple:
+        return tuple(getattr(self, f"weight_{level}") for level in range(6))
+
+    def clean(self):
+        errors = {}
+        for name in [f"weight_{level}" for level in range(6)] + ["never_played_factor", "dormant_factor", "new_music_factor"]:
+            value = getattr(self, name)
+            if value is not None and not math.isfinite(value):
+                errors[name] = "Enter a number."
+        for level in range(1, 6):
+            low, high = getattr(self, f"weight_{level - 1}"), getattr(self, f"weight_{level}")
+            if None not in (low, high) and high < low and f"weight_{level}" not in errors:
+                errors[f"weight_{level}"] = f"Must not be less than weight {level - 1}."
+        for name in ("debut_days", "target_days"):
+            value = getattr(self, name)
+            if None not in (value, self.window_days) and value > self.window_days:
+                errors[name] = "Must not be longer than a Track is new."
+        if errors:
+            raise ValidationError(errors)
+
+    def save(self, *args, **kwargs):
+        self.pk = 1
+        super().save(*args, **kwargs)
+
+    @classmethod
+    def load_or_default(cls):
+        return cls.objects.filter(pk=1).first() or cls()
+
+    @classmethod
+    def ensure(cls):
+        """The row, made at the installation (library.apps): from then on, a Track that is added counts as new music."""
+        return cls.objects.get_or_create(pk=1, defaults={"baseline_at": timezone.now()})[0]
+
+
+class RotationPolicyCategory(models.Model):
+    """An exception for one category."""
+    policy = models.ForeignKey(RotationPolicy, on_delete=models.CASCADE, default=1, related_name="categories")
+    category = models.OneToOneField(Category, on_delete=models.CASCADE, limit_choices_to={"kind__code": "music"})
+    excluded = models.BooleanField("No promotion", default=False)
+    target_spins = models.PositiveSmallIntegerField("Target plays", null=True, blank=True,
+                                                    validators=[MinValueValidator(1), MaxValueValidator(500)])
+    max_share = models.PositiveSmallIntegerField("Largest share (%)", null=True, blank=True,
+                                                 validators=[MinValueValidator(1), MaxValueValidator(100)])
+
+    class Meta:
+        verbose_name = "category exception"
+
+    def __str__(self):
+        return str(self.category)
+
+
+class NewMusicTrack(models.Model):
+    """Since when a Track is new music; written once (library.services.new_music). Kept when the Track is deleted, so that
+    importing the same recording again does not make it new again."""
+
+    class Origin(models.TextChoices):
+        APPROVED = "approved", "First approval"
+        CONTINUED = "continued", "Continues an earlier Track"
+        ENROLLED = "enrolled", "Enrolled by an operator"
+        KNOWN = "known", "Not new"
+
+    track = models.OneToOneField(Track, null=True, on_delete=models.SET_NULL, related_name="new_music")
+    identity = models.CharField(max_length=64, db_index=True)
+    title = models.CharField(max_length=255)
+    artist = models.CharField(max_length=255, blank=True)
+    origin = models.CharField(max_length=10, choices=Origin.choices)
+    started_at = models.DateTimeField(db_index=True)
+    ended_at = models.DateTimeField(null=True)
+    earlier_spins = models.PositiveIntegerField(default=0, help_text="Aired within the window under a Track it continues.")
+    changed_by_name = models.CharField(max_length=150, blank=True)
+
+    def __str__(self):
+        return f"{self.artist} - {self.title}"

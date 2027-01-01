@@ -20,7 +20,7 @@ from django.utils.safestring import mark_safe
 from authz.admin import TalentAssignmentInline
 from hardware.signals import _write_engine_command
 from isadoraair import env_admin, env_config
-from library.services import fade_to_stop_policy
+from library.services import fade_to_stop_policy, rotation_policy
 from monitoring.services.config_audit import emit_config_change_event
 
 from .models import (
@@ -50,6 +50,8 @@ from .models import (
     PlayoutTransportConfig,
     RemoteDJConfig,
     Rotation,
+    RotationPolicy,
+    RotationPolicyCategory,
     RotationSlot,
     RoyaltyReport,
     ScheduleBlock,
@@ -77,7 +79,7 @@ from .models import (
 # Every model keeps living in `library` underneath — only the admin UI
 # grouping changes.
 _TRAFFIC_MODELS = {"playlist", "rotation", "scheduleblock", "playlistlog"}
-_CONFIG_MODELS = {"analysisconfig", "mediaadmissionconfig", "recencyconfig", "uitheme", "logfillconfig", "hourrefillpolicy", "uploadconfig", "navmenuitem", "remotedjconfig", "stationtimeconfig", "stationinfo", "tuneinconfig", "fxbusconfig", "fxcart", "voicetrackconfig", "playouttransportconfig"}
+_CONFIG_MODELS = {"analysisconfig", "mediaadmissionconfig", "recencyconfig", "rotationpolicy", "uitheme", "logfillconfig", "hourrefillpolicy", "uploadconfig", "navmenuitem", "remotedjconfig", "stationtimeconfig", "stationinfo", "tuneinconfig", "fxbusconfig", "fxcart", "voicetrackconfig", "playouttransportconfig"}
 _LOG_MODELS = {"emaillog", "playevent", "playeventsegment", "mediaplaybackincident", "royaltyreport"}
 
 
@@ -1002,6 +1004,82 @@ class AnalysisConfigAdmin(admin.ModelAdmin):
         return HttpResponseRedirect(
             reverse("admin:library_analysisconfig_change", args=[obj.pk])
         )
+
+
+class RotationPolicyCategoryInline(admin.TabularInline):
+    model = RotationPolicyCategory
+    extra = 1
+    verbose_name_plural = "Category exceptions (music categories only; empty = as above)"
+
+
+_ROTATION_POLICY_FIELDS = (*(f"weight_{level}" for level in range(6)), "never_played_factor", "dormant_factor", "new_music_factor",
+                           "promotion", "window_days", "debut_days", "target_spins", "target_days", "max_share")
+
+
+@admin.register(RotationPolicy)
+class RotationPolicyAdmin(admin.ModelAdmin):
+    change_form_template = "admin/library/rotationpolicy/change_form.html"
+    inlines = [RotationPolicyCategoryInline]
+    fieldsets = [
+        ("What each Track weight counts for", {
+            "fields": [tuple(f"weight_{level}" for level in range(6))],
+            "description": "These apply to the whole station at once: to every music and non-music category, from the next hour that "
+                           "is built. Hours that are already built stay as they are, and no Track's own weight changes. A Track "
+                           "with twice the number is drawn twice as often as another of its category that is otherwise equal; "
+                           "if all Tracks of a category have the same weight, nothing changes there. Separation, holds and "
+                           "blocked hours always come first. Nothing needs a restart.",
+        }),
+        ("Rest", {
+            "fields": [("never_played_factor", "dormant_factor")],
+            "description": "On top of the time since a Track last played, which always counts. Only one of these two can apply.",
+        }),
+        ("New music", {
+            "fields": ["promotion", ("new_music_factor", "window_days"), ("target_spins", "target_days", "debut_days"), "max_share"],
+            "description": "Off until you switch it on. Only music categories take part, and a Track must be eligible for the slot "
+                           "like any other. The targets apply to targeted exposure and are a best effort: "
+                           "Reports, New Music Performance shows which Tracks cannot reach theirs, and why.",
+        }),
+    ]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def changelist_view(self, request, extra_context=None):
+        return HttpResponseRedirect(reverse("admin:library_rotationpolicy_change", args=[RotationPolicy.ensure().pk]))
+
+    def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
+        preset = _ROTATION_PRESETS.get(request.POST.get("_preset", ""))
+        if preset is None:
+            return super().changeform_view(request, object_id, form_url, extra_context)
+        if not self.has_change_permission(request):
+            raise PermissionDenied
+        name, multipliers, recency = preset
+        with transaction.atomic():
+            obj = RotationPolicy.objects.select_for_update().get(pk=RotationPolicy.ensure().pk)
+            for field, value in {**{f"weight_{n}": value for n, value in enumerate(multipliers)}, **recency}.items():
+                setattr(obj, field, value)
+            self.save_model(request, obj, None, True)
+            self.log_change(request, obj, f"Loaded {name}.")
+        messages.success(request, f"Loaded {name}. It applies from the next hour that is built; promotion is as it was.")
+        return HttpResponseRedirect(reverse("admin:library_rotationpolicy_change", args=[obj.pk]))
+
+    def save_model(self, request, obj, form, change):
+        before = _persisted_singleton_config_snapshot(RotationPolicy, obj, _ROTATION_POLICY_FIELDS)
+        super().save_model(request, obj, form, change)
+        _audit_library_singleton_config_change(
+            request=request, action="update", before=before,
+            after=_current_singleton_config_snapshot(obj, _ROTATION_POLICY_FIELDS), fields=_ROTATION_POLICY_FIELDS,
+            title="Rotation weights and new music changed", object_type="RotationPolicy", object_name=str(obj),
+            apply_modes=dict.fromkeys(_ROTATION_POLICY_FIELDS, "next_log_build"))
+
+
+_ROTATION_PRESETS = {
+    "defaults": ("the default weights and rest factors", rotation_policy.DEFAULT_MULTIPLIERS, rotation_policy.DEFAULT_RECENCY),
+    "legacy": ("the weighting used before r0198", rotation_policy.LEGACY_MULTIPLIERS, rotation_policy.LEGACY_RECENCY),
+}
 
 
 @admin.register(RecencyConfig)

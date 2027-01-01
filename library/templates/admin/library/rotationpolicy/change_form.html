@@ -1,0 +1,12 @@
+{% extends "admin/change_form.html" %}
+{% block submit_buttons_bottom %}
+{% if has_change_permission %}
+<div class="submit-row" style="display:block">
+  <p class="help" style="margin:0 0 .5rem">Loading a set of weights saves it at once, without the other changes on this page. It sets the six
+    weights, Never played and Long dormant; the new-music settings stay as they are.</p>
+  <button type="submit" name="_preset" value="defaults" class="button" formnovalidate>Load the defaults (0.25 to 6)</button>
+  <button type="submit" name="_preset" value="legacy" class="button" formnovalidate>Load the weighting from before r0198</button>
+</div>
+{% endif %}
+{{ block.super }}
+{% endblock %}

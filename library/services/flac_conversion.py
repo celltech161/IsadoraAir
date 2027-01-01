@@ -27,7 +27,8 @@ from mutagen.flac import FLAC
 
 from library.models import Artist, MediaReview, Track
 from library.services import (analysis_jobs, analyzer_admission, audio_identity, cue_markers, flac_split,
-                              library_duplicate_resolution, media_publication, media_remediation, media_review, source_paths)
+                              library_duplicate_resolution, media_publication, media_remediation, media_review, new_music,
+                              source_paths)
 
 TIMEOUT_SECONDS = 1800
 #: ffmpeg's name of the source's samples -> what the FLAC encoder needs to keep them. FLAC holds nothing else exactly here.
@@ -260,6 +261,7 @@ class _NewTrack(_Converted):
         new.holidays.set(track.holidays.all())
         _analyze(Track.objects.select_related("artist", "category").get(pk=new.pk), prepared, media_replaced=False)
         Track.objects.filter(pk=track.pk).update(ready2air=False)
+        new_music.follow(track.pk, [new.pk])
         self.new = Track.objects.get(pk=new.pk)
         return self.new, True
 

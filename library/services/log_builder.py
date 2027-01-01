@@ -24,7 +24,7 @@ from library.models import (
     ScheduleProfileState,
     Track,
 )
-from library.services import media_holds
+from library.services import media_holds, new_music, rotation_policy
 from library.services.related_artists import track_identity_keys
 from library.services.schedule_resolution import resolve_schedule_segments
 
@@ -177,11 +177,12 @@ def _music_holiday_pool(chosen_holiday_codes, target_datetime):
     if not chosen_holiday_codes:
         return Track.objects.none()
     qs = Track.objects.filter(
-        holidays__code__in=list(chosen_holiday_codes),
+        pk__in=Track.holidays.through.objects.filter(holiday_id__in=list(chosen_holiday_codes)).values("track_id"),
         ready2air=True,
     ).filter(
-        Q(category__kind__code="music") | Q(additional_categories__kind__code="music")
-    ).distinct()
+        Q(category__kind__code="music")
+        | Q(pk__in=Track.additional_categories.through.objects.filter(category__kind__code="music").values("track_id"))
+    )
     if target_datetime is not None:
         slot = target_datetime.weekday() * 24 + target_datetime.hour
         qs = qs.exclude(blocked_slots__contains=[slot])
@@ -225,8 +226,8 @@ def _tracks_for_category(category, target_datetime=None):
     """Tracks eligible for this category's rotation -- either filed here
     as their primary category, or tagged via additional_categories (e.g.
     a blues-rock song filed under Blues that should also play in Rock).
-    distinct() guards against a track appearing twice if it somehow
-    matches both sides of the OR for the same category.
+    Each Track comes exactly once, without a join that would repeat it:
+    see _weighted_order.
 
     target_datetime, when given, also excludes tracks blocked for that
     exact hour x day-of-week slot (Track.blocked_slots). This is a hard
@@ -235,9 +236,10 @@ def _tracks_for_category(category, target_datetime=None):
     should leave target_datetime unset, since "how big is this category"
     shouldn't shrink depending on what hour it's evaluated at."""
     qs = Track.objects.filter(
-        Q(category=category) | Q(additional_categories=category),
+        Q(category=category)
+        | Q(pk__in=Track.additional_categories.through.objects.filter(category=category).values("track_id")),
         ready2air=True,
-    ).distinct()
+    )
     if target_datetime is not None:
         slot = target_datetime.weekday() * 24 + target_datetime.hour
         qs = qs.exclude(blocked_slots__contains=[slot])
@@ -330,16 +332,6 @@ def get_recent_exclusions(target_datetime, artist_sep_hours, title_sep_hours,
 DURATION_FIT_THRESHOLD = 480  # start fitting when < 8 minutes remain
 DURATION_FIT_MARGIN = 30     # acceptable overshoot in seconds, both single-track and pair modes
 
-# Additional dormancy bonus (1.1 spec): a track that has never aired, or
-# hasn't aired in over a year, gets an extra flat multiplier on top of
-# the existing log-dampened dormancy factor -- ADDITIONAL to, not a
-# replacement for, the finite-365-day COALESCE treatment those tracks
-# already get for the log-dampened factor itself (which they still need,
-# so they sort among other long-idle tracks instead of as an unbounded
-# special case). See _effective_weight_sql / compute_effective_weight.
-DORMANT_WEIGHT_BONUS_DAYS = 365
-DORMANT_WEIGHT_BONUS = 2.0
-
 # Nominal hour length in seconds -- the default target_duration_seconds
 # for every build path. Admin rebuild/preview always use this default;
 # the engine's own auto-build can pass a shorter computed target when it
@@ -348,99 +340,33 @@ DORMANT_WEIGHT_BONUS = 2.0
 # MAX_CLOCK_RECOVERY_SECONDS in engine.py for the one-way-only rationale.
 NOMINAL_HOUR_SECONDS = 3600
 
+#: The Monitoring event of an hour with slots that stayed empty.
+ATTENTION_TITLE = "Hour log selection needs attention"
 
-def _effective_weight_sql(active_holiday_codes=None):
-    """The deterministic per-track effective-weight SQL expression --
-    shared by _weighted_order's weighted-random draw formula and by any
-    test/caller that wants the same NUMERIC weight without an actual
-    randomized draw (used to prove SQL/Python equivalence against
-    compute_effective_weight, the Python-side version pair/exact-fit
-    mode uses when it materializes candidates outside SQL). Returns
-    (sql_expression, params) for splicing into RawSQL/.annotate().
 
-    effective_weight = (rotation_weight + 1 + holiday_boost)
-                      * (1 + LN(1 + hours_since_last_played))
-                      * dormancy_bonus
-
-    rotation_weight is shifted by +1 so weight 0 is never a hard
-    zero-probability tier -- ready2air is what actually excludes a track,
-    weight just makes 0 six times less likely to come up than 5, all else
-    equal. Verified empirically (not just by the math) against real
-    category data: 3000 draws over a weight-0 group vs a weight-5 group
-    landed at a ~5.76x ratio, matching the expected 6x.
-
-    Dormancy is folded in as a second multiplier, log-dampened
-    (`1 + LN(1 + hours)`) so it grows with diminishing returns rather than
-    linearly -- a track idle 30 days should be meaningfully favored over
-    one idle 2 days, but not ~15x favored, which would let dormancy swamp
-    rotation_weight entirely and just recreate the "sounds mechanical"
-    problem from the other direction (an oldest-first queue instead of a
-    flat random one). Never-played tracks (last_played_at IS NULL) are
-    treated as idle 365 days for THIS factor -- a large but finite
-    dormancy so genuinely ancient tracks (idle *longer* than a year) can
-    still outrank a brand-new, never-aired addition.
-
-    `dormancy_bonus` is a THIRD, separate multiplier (DORMANT_WEIGHT_
-    BONUS, additional to the log-dampened factor above, not a
-    replacement for it): tracks that have never aired, or haven't aired
-    in over DORMANT_WEIGHT_BONUS_DAYS, get an extra flat boost -- these
-    are exactly the tracks the log-dampening otherwise under-favors
-    relative to how rarely they actually come up in practice.
-
-    `active_holiday_codes` (a list of Holiday.code strings currently in
-    their ramp window) adds a per-track boost to `rotation_weight` --
-    the MAX max_weight_boost across the track's active-holiday tags,
-    or 0 if the track has no active-holiday tags. So during Halloween's
-    ramp, a track tagged with Halloween (max_weight_boost=3) picks
-    with effective weight (rotation_weight+1+3) instead of just
-    (rotation_weight+1) -- ~2x more likely to come up per pick if it
-    was already at the default weight=3. See _active_holidays_at for
-    the ramp-window semantics."""
+def _effective_weight_sql(active_holiday_codes=None, policy=None, promoted=()):
+    """``(expression, params)``: a Track's effective weight (rotation_policy has the formula), with the boost of the holidays
+    that are in their ramp now."""
     boost_expr, boost_params = _holiday_boost_expr(active_holiday_codes)
-    sql = (
-        f"(rotation_weight + 1 + {boost_expr}) "
-        "* (1 + LN(1 + EXTRACT(EPOCH FROM (NOW() - COALESCE(last_played_at, "
-        "NOW() - INTERVAL '365 days'))) / 3600.0)) "
-        "* (CASE WHEN last_played_at IS NULL OR last_played_at < NOW() - (%s * INTERVAL '1 day') "
-        "THEN %s ELSE 1.0 END)"
-    )
-    params = boost_params + [DORMANT_WEIGHT_BONUS_DAYS, DORMANT_WEIGHT_BONUS]
-    return sql, params
+    return rotation_policy.weight_sql(policy or rotation_policy.DEFAULT, boost_expr, boost_params, promoted)
 
 
-def compute_effective_weight(rotation_weight, holiday_boost, last_played_at, now=None):
-    """Python-side equivalent of _effective_weight_sql's deterministic
-    per-track weight -- used by pair/exact-fit mode (FitCandidate
-    scoring), which materializes candidates in Python instead of doing a
-    SQL-side weighted-random draw. Must stay mathematically identical to
-    the SQL expression for the same inputs; see
-    test_log_builder_selection.py's equivalence tests, which compute
-    both for a range of last_played_at values against a real DB row and
-    assert they match within floating-point tolerance.
-
-    play_count is deliberately never used here or in the SQL version --
-    this project weights by rotation_weight and recency of play only."""
-    now = now or timezone.now()
-    if last_played_at is None:
-        reference = now - timedelta(days=DORMANT_WEIGHT_BONUS_DAYS)
-        is_dormant = True
-    else:
-        reference = last_played_at
-        is_dormant = last_played_at < now - timedelta(days=DORMANT_WEIGHT_BONUS_DAYS)
-    hours_since = max(0.0, (now - reference).total_seconds() / 3600.0)
-    dormancy_factor = 1 + math.log(1 + hours_since)
-    bonus = DORMANT_WEIGHT_BONUS if is_dormant else 1.0
-    return (rotation_weight + 1 + holiday_boost) * dormancy_factor * bonus
+def compute_effective_weight(rotation_weight, holiday_boost, last_played_at, now=None, policy=None, promoted=False):
+    """The same number in Python, for the modes that also look at a Track's length. Never uses play_count: only the weight, the
+    time since it last played, and new-music promotion count."""
+    return rotation_policy.weight(policy or rotation_policy.DEFAULT, rotation_weight, holiday_boost, last_played_at,
+                                  now=now or timezone.now(), promoted=promoted)
 
 
-def _weighted_order(qs, active_holiday_codes=None):
-    """Random selection weighted by _effective_weight_sql -- see that
-    function's docstring for the full formula and rationale.
+def _weighted_order(qs, active_holiday_codes=None, policy=None, promoted=()):
+    """Random order weighted by _effective_weight_sql.
 
     `-LN(RANDOM()) / weight` is the standard SQL-side trick for weighted
     sampling without materializing/shuffling anything -- same query cost
-    as the plain `order_by("?")` it replaces."""
-    weight_sql, weight_params = _effective_weight_sql(active_holiday_codes)
+    as the plain `order_by("?")` it replaces. ``qs`` must give each Track
+    once WITHOUT DISTINCT: the random key would make every duplicate row
+    distinct, and each another chance to win."""
+    weight_sql, weight_params = _effective_weight_sql(active_holiday_codes, policy or rotation_policy.load(), promoted)
     return qs.order_by(RawSQL(f"-LN(RANDOM()) / ({weight_sql})", weight_params))
 
 
@@ -548,7 +474,7 @@ class FitCandidate:
     effective_weight: float
 
 
-def _extract_fit_candidates(qs, active_holiday_codes=None):
+def _extract_fit_candidates(qs, active_holiday_codes=None, policy=None, promoted=()):
     """Full-pool extraction (1.1 spec) -- every eligible track in `qs`
     becomes a FitCandidate, in ONE query (annotated with the same
     holiday-boost subquery _weighted_order uses), no top-200
@@ -563,13 +489,15 @@ def _extract_fit_candidates(qs, active_holiday_codes=None):
         "last_played_at", "artist__name", "related_artists", "_fit_holiday_boost",
     )
     now = timezone.now()
+    policy = policy or rotation_policy.load()
     candidates = []
     for track_id, next_start, duration, cue_in, rotation_weight, last_played_at, artist_name, related_artists, holiday_boost in rows:
         candidates.append(FitCandidate(
             track_id=track_id,
             identity_keys=track_identity_keys(artist_name, related_artists),
             duration_seconds=_effective_airtime(next_start, duration, cue_in),
-            effective_weight=compute_effective_weight(rotation_weight, holiday_boost or 0, last_played_at, now=now),
+            effective_weight=compute_effective_weight(rotation_weight, holiday_boost or 0, last_played_at, now=now,
+                                                      policy=policy, promoted=track_id in promoted),
         ))
     return candidates
 
@@ -592,7 +520,8 @@ def _weighted_choice_by(items, weight_fn):
     return random.choices(items, weights=weights, k=1)[0]
 
 
-def _pick_best_fit(qs, remaining_seconds, active_holiday_codes=None, max_overshoot_seconds=DURATION_FIT_MARGIN):
+def _pick_best_fit(qs, remaining_seconds, active_holiday_codes=None, max_overshoot_seconds=DURATION_FIT_MARGIN,
+                   policy=None, promoted=()):
     """Exact-fit selection (1.1 spec): from the FULL pool of eligible
     tracks (no top-200 truncation), weighted-random choice among the
     FIT_NEAR_MATCH_COUNT closest-duration candidates that don't
@@ -621,7 +550,7 @@ def _pick_best_fit(qs, remaining_seconds, active_holiday_codes=None, max_oversho
     `max_overshoot_seconds` is DURATION_FIT_MARGIN for every scheduler
     path; only the engine's end-of-hour closing fill passes 0 (see
     fill_remaining_hour's `closing_fill`)."""
-    candidates = _extract_fit_candidates(qs, active_holiday_codes=active_holiday_codes)
+    candidates = _extract_fit_candidates(qs, active_holiday_codes=active_holiday_codes, policy=policy, promoted=promoted)
     if not candidates:
         return None
 
@@ -921,6 +850,15 @@ class SelectionDiagnostics:
     lookahead_picks: int = 0
     landed_unused_slots: int = 0
     landing_errors: list = field(default_factory=list)  # seconds, one per successful landing pair
+    promoted_picks: int = 0     # r0198: slots given to new music by targeted exposure
+    holiday_fallbacks: int = 0  # r0198: slots that found no holiday Track, and were filled as ordinary ones
+    unfilled: list = field(default_factory=list)  # the first slots left empty, and why (bounded)
+
+    MAX_UNFILLED = 12
+
+    def note_unfilled(self, idx, category, reason):
+        if len(self.unfilled) < self.MAX_UNFILLED:
+            self.unfilled.append({"slot": idx + 1, "category": category.name if category else None, "reason": reason})
     target_duration_seconds: float = NOMINAL_HOUR_SECONDS
     # How much shorter than a nominal hour this build's target was --
     # derived, not independently supplied; a genuine 0 and "no clock-
@@ -941,6 +879,9 @@ class SelectionDiagnostics:
             "pool_exhausted_picks": self.pool_exhausted_picks,
             "lookahead_picks": self.lookahead_picks,
             "landed_unused_slots": self.landed_unused_slots,
+            "promoted_picks": self.promoted_picks,
+            "holiday_fallbacks": self.holiday_fallbacks,
+            "unfilled_slots": list(self.unfilled),
             "landing_errors": [round(e, 1) for e in self.landing_errors],
             "target_duration_seconds": round(self.target_duration_seconds, 1),
             "late_offset_seconds": round(self.late_offset_seconds, 1),
@@ -1037,7 +978,7 @@ def _resolve_slot_pool_context(category, target_datetime, recency_cfg, active_ho
 def _landing_slot_candidates(category, target_datetime, pool_override_qs, exclude_holiday_codes,
                               exclude_track_ids, exclude_identity_keys,
                               hard_exclude_track_ids, hard_exclude_identity_keys,
-                              identity_cache, pool_key, active_holiday_codes):
+                              identity_cache, pool_key, active_holiday_codes, policy=None, only_track_ids=None):
     """Builds the eligible-track pool for ONE slot's landing-mode
     candidate extraction and returns it as FitCandidates. Mirrors pick_
     track's own private pool-building (base pool -> exclude hard+
@@ -1055,12 +996,49 @@ def _landing_slot_candidates(category, target_datetime, pool_override_qs, exclud
     combined_tracks = combined_tracks | identity_conflict_ids
 
     qs = base_qs
+    if only_track_ids is not None:
+        qs = qs.filter(id__in=list(only_track_ids))
     if combined_tracks:
         qs = qs.exclude(id__in=combined_tracks)
     if exclude_holiday_codes:
         qs = qs.exclude(holidays__code__in=list(exclude_holiday_codes))
 
-    return _extract_fit_candidates(qs, active_holiday_codes=active_holiday_codes)
+    policy = policy or rotation_policy.load()
+    return _extract_fit_candidates(qs, active_holiday_codes=active_holiday_codes, policy=policy,
+                                   promoted=policy.boosted(category))
+
+
+def _targeted_pick(policy, category, target_datetime, remaining_seconds, artist_sep, title_sep, picked_tracks,
+                   picked_identity_keys, exclude_holiday_codes, identity_cache, active_holiday_codes):
+    """Targeted exposure (roadmap 2.8-A): the new-music Track this slot should go to, or None for an ordinary pick. Only for a
+    slot with plenty of the hour left, so that it never competes with the landing at a boundary. The Track must be eligible for
+    this category's slot like any other, with FULL separation: nothing is loosened for it."""
+    due = policy.due(category)
+    if not due:
+        return None
+    hard_ids, hard_keys = {t.id for t in picked_tracks}, set(picked_identity_keys)
+    exclude_ids, exclude_keys = get_recent_exclusions(target_datetime, artist_sep, title_sep, picked_tracks, picked_identity_keys)
+    candidates = [c for c in _landing_slot_candidates(
+        category, target_datetime, None, exclude_holiday_codes, exclude_ids, exclude_keys, hard_ids, hard_keys, identity_cache,
+        ("category", category.id), active_holiday_codes, policy, only_track_ids=due)
+        if 0 < c.duration_seconds <= remaining_seconds + DURATION_FIT_MARGIN]
+    if not candidates:
+        return None
+    chosen = _weighted_choice_by(candidates, lambda c: c.effective_weight * due[c.track_id])
+    return Track.objects.select_related("artist", "category").filter(pk=chosen.track_id).first()
+
+
+def _ordinary_ways(category, target_datetime, pool_override_qs, exclude_holiday_codes, active_holiday_codes):
+    """After a music slot found nothing under the holiday rules: the ordinary pools it can still use, each given by the holiday
+    codes to leave out. A holiday slot without a usable holiday Track becomes an ordinary one; and a category in which every
+    Track is a holiday Track keeps them, rather than having none."""
+    if pool_override_qs is not None:
+        yield active_holiday_codes
+    elif not exclude_holiday_codes:
+        return
+    pool = _tracks_for_category(category, target_datetime=target_datetime)
+    if pool.exists() and not pool.exclude(holidays__code__in=list(active_holiday_codes)).exists():
+        yield None
 
 
 def pick_track(category, exclude_track_ids, exclude_identity_keys,
@@ -1070,7 +1048,7 @@ def pick_track(category, exclude_track_ids, exclude_identity_keys,
                active_holiday_codes=None,
                pool_override_qs=None, exclude_holiday_codes=None,
                identity_cache=None, pool_key=None, force_fit_mode=False,
-               fit_max_overshoot_seconds=DURATION_FIT_MARGIN, relax_separation=True):
+               fit_max_overshoot_seconds=DURATION_FIT_MARGIN, relax_separation=True, policy=None):
     """`exclude_*` are RECENCY-HISTORY exclusions -- they get progressively
     dropped by the loosening loop below if no candidate can be found.
 
@@ -1148,6 +1126,8 @@ def pick_track(category, exclude_track_ids, exclude_identity_keys,
     hard_exclude_track_ids = set(hard_exclude_track_ids or ())
     hard_exclude_identity_keys = set(hard_exclude_identity_keys or ())
     identity_cache = identity_cache if identity_cache is not None else TrackIdentityCache()
+    policy = policy or rotation_policy.load()
+    chances = {"active_holiday_codes": active_holiday_codes, "policy": policy, "promoted": policy.boosted(category)}
 
     # Effective cache key for THIS pool -- stable across every
     # _build_qs() call within this one pick_track invocation (the
@@ -1207,10 +1187,9 @@ def pick_track(category, exclude_track_ids, exclude_identity_keys,
     for attempt in range(max_loosening + 1):
         qs = _build_qs()
         if fit_mode:
-            track = _pick_best_fit(qs, remaining_seconds, active_holiday_codes=active_holiday_codes,
-                                   max_overshoot_seconds=fit_max_overshoot_seconds)
+            track = _pick_best_fit(qs, remaining_seconds, max_overshoot_seconds=fit_max_overshoot_seconds, **chances)
         else:
-            track = _weighted_order(qs, active_holiday_codes=active_holiday_codes).first()
+            track = _weighted_order(qs, **chances).first()
 
         if track:
             return track
@@ -1267,10 +1246,9 @@ def pick_track(category, exclude_track_ids, exclude_identity_keys,
     hard_exclude_identity_keys = set()
     qs = _build_qs()
     if fit_mode:
-        track = _pick_best_fit(qs, remaining_seconds, active_holiday_codes=active_holiday_codes,
-                               max_overshoot_seconds=fit_max_overshoot_seconds)
+        track = _pick_best_fit(qs, remaining_seconds, max_overshoot_seconds=fit_max_overshoot_seconds, **chances)
     else:
-        track = _weighted_order(qs, active_holiday_codes=active_holiday_codes).first()
+        track = _weighted_order(qs, **chances).first()
     if track is not None:
         return track
 
@@ -1287,9 +1265,8 @@ def pick_track(category, exclude_track_ids, exclude_identity_keys,
     hard_exclude_track_ids = set()
     qs = _build_qs()
     if fit_mode:
-        return _pick_best_fit(qs, remaining_seconds, active_holiday_codes=active_holiday_codes,
-                              max_overshoot_seconds=fit_max_overshoot_seconds)
-    return _weighted_order(qs, active_holiday_codes=active_holiday_codes).first()
+        return _pick_best_fit(qs, remaining_seconds, max_overshoot_seconds=fit_max_overshoot_seconds, **chances)
+    return _weighted_order(qs, **chances).first()
 
 
 MAX_FILL_TRACKS = 200  # safety cap against a runaway loop on bad data
@@ -1320,7 +1297,7 @@ def _identity_keys_for_picks(picks):
 def fill_remaining_hour(picks, accumulated_seconds, target_datetime,
                         active_holiday_codes=None, daily_shares=None,
                         identity_cache=None, target_duration_seconds=NOMINAL_HOUR_SECONDS,
-                        scheduled_time_offset_seconds=0.0, closing_fill=False):
+                        scheduled_time_offset_seconds=0.0, closing_fill=False, policy=None):
     """Top up `picks` with fallback-category tracks (admin-configured via
     LogFillConfig) until `target_duration_seconds` is filled, or as
     tightly as duration-fit allows. Called after any build path in case
@@ -1366,6 +1343,7 @@ def fill_remaining_hour(picks, accumulated_seconds, target_datetime,
         return picks, accumulated_seconds
 
     identity_cache = identity_cache if identity_cache is not None else TrackIdentityCache()
+    policy = policy or rotation_policy.load()
     recency_cfg = RecencyConfig.load()
     # r0135: the engine's live fill passes its whole in-memory queue, which can
     # hold approved rows whose Track was later deleted (track=None). They stay
@@ -1410,6 +1388,7 @@ def fill_remaining_hour(picks, accumulated_seconds, target_datetime,
         picked_identity_keys.update(track_identity_keys(
             track.artist.name if track.artist_id else None, track.related_artists,
         ))
+        policy.picked(track, category)
         accumulated_seconds += track_duration
         remaining = target_duration_seconds - accumulated_seconds
         return track_duration
@@ -1455,7 +1434,7 @@ def fill_remaining_hour(picks, accumulated_seconds, target_datetime,
                 category, target_datetime, pool_override_qs, exclude_holiday_codes,
                 exclude_track_ids, exclude_identity_keys,
                 hard_exclude_track_ids, hard_exclude_identity_keys,
-                identity_cache, pool_key, active_holiday_codes,
+                identity_cache, pool_key, active_holiday_codes, policy,
             )
             pair_result = find_matched_pair(candidates, candidates, remaining_seconds=remaining)
             if pair_result is not None:
@@ -1483,21 +1462,34 @@ def fill_remaining_hour(picks, accumulated_seconds, target_datetime,
         # SECONDS, so without forcing, this call would silently use
         # ordinary unconstrained weighted selection instead of staying
         # duration-aware (second-pass correction).
-        track = pick_track(
-            category, exclude_track_ids, exclude_identity_keys,
-            artist_sep, title_sep, target_datetime,
-            remaining_seconds=remaining,
-            hard_exclude_track_ids={t.id for t in picked_tracks},
-            hard_exclude_identity_keys=set(picked_identity_keys),
-            active_holiday_codes=active_holiday_codes,
-            pool_override_qs=pool_override_qs,
-            exclude_holiday_codes=exclude_holiday_codes,
-            identity_cache=identity_cache,
-            pool_key=pool_key,
-            force_fit_mode=closing_fill or remaining <= PAIR_LANDING_THRESHOLD_SECONDS,
-            fit_max_overshoot_seconds=0.0 if closing_fill else DURATION_FIT_MARGIN,
-            relax_separation=not closing_fill,
-        )
+        def _pick(pool_override_qs, pool_key, exclude_holiday_codes):
+            return pick_track(
+                category, exclude_track_ids, exclude_identity_keys,
+                artist_sep, title_sep, target_datetime,
+                remaining_seconds=remaining,
+                hard_exclude_track_ids={t.id for t in picked_tracks},
+                hard_exclude_identity_keys=set(picked_identity_keys),
+                active_holiday_codes=active_holiday_codes,
+                pool_override_qs=pool_override_qs,
+                exclude_holiday_codes=exclude_holiday_codes,
+                identity_cache=identity_cache,
+                pool_key=pool_key,
+                force_fit_mode=closing_fill or remaining <= PAIR_LANDING_THRESHOLD_SECONDS,
+                fit_max_overshoot_seconds=0.0 if closing_fill else DURATION_FIT_MARGIN,
+                relax_separation=not closing_fill,
+                policy=policy,
+            )
+
+        track = None
+        if remaining > PAIR_LANDING_THRESHOLD_SECONDS and pool_override_qs is None:
+            track = _targeted_pick(policy, category, target_datetime, remaining, artist_sep, title_sep, picked_tracks,
+                                   picked_identity_keys, exclude_holiday_codes, identity_cache, active_holiday_codes)
+        if track is None:
+            track = _pick(pool_override_qs, pool_key, exclude_holiday_codes)
+        if track is None and is_music_fill:
+            for without in _ordinary_ways(category, target_datetime, pool_override_qs, exclude_holiday_codes, active_holiday_codes):
+                if (track := _pick(None, None, without)) is not None:
+                    break
         if track is None:
             break  # nothing eligible even after loosening — stop gracefully
 
@@ -1570,6 +1562,7 @@ class HourBuildContext:
     scheduled_time_offset_seconds: float = 0.0
     rotation_walked: bool = False
     held_track_ids: set = field(default_factory=set)     # of the segment being walked
+    policy: object = rotation_policy.DEFAULT             # as it was when this build began
 
     def record_pick(self, track, category):
         self.picks.append({
@@ -1584,6 +1577,7 @@ class HourBuildContext:
         self.picked_identity_keys.update(track_identity_keys(
             track.artist.name if track.artist_id else None, track.related_artists,
         ))
+        self.policy.picked(track, None)
         self.accumulated_seconds += effective_airtime_seconds(track)
 
     def resync_from_picks(self):
@@ -1610,6 +1604,7 @@ def _new_hour_context(target_date, hour, target_duration_seconds):
             target_duration_seconds=target_duration_seconds,
             late_offset_seconds=max(0.0, NOMINAL_HOUR_SECONDS - target_duration_seconds),
         ),
+        policy=rotation_policy.load(building=(target_date, hour)),
     )
 
 
@@ -1631,7 +1626,7 @@ def _lookahead_pick(ctx, slots, idx, window, category, remaining, artist_sep, ti
     )
     candidates = _landing_slot_candidates(
         category, ctx.target_datetime, pool_override_qs, exclude_holiday_codes, exclude_ids, exclude_keys,
-        hard_ids, hard_keys, ctx.identity_cache, pool_key, ctx.active_holiday_codes,
+        hard_ids, hard_keys, ctx.identity_cache, pool_key, ctx.active_holiday_codes, ctx.policy,
     )
     pools = {} if pool_override_qs is not None else {category.id: candidates}
     later_pools = []
@@ -1645,6 +1640,7 @@ def _lookahead_pick(ctx, slots, idx, window, category, remaining, artist_sep, ti
             pools[later.category_id] = _landing_slot_candidates(
                 later.category, ctx.target_datetime, None, no_holiday or None, later_ids, later_keys,
                 hard_ids, hard_keys, ctx.identity_cache, ("category", later.category_id), ctx.active_holiday_codes,
+                ctx.policy,
             )
         later_pools.append(pools[later.category_id])
     more_slots_follow = idx + window < len(slots) and not slots[idx + window].track_id
@@ -1660,6 +1656,27 @@ def _lookahead_pick(ctx, slots, idx, window, category, remaining, artist_sep, ti
 def _is_music_slot(slot):
     """r0132: the lookahead plans only consecutive music-category slots."""
     return not slot.track_id and slot.category is not None and slot.category.kind.code == "music"
+
+
+def _why_unfilled(category, target_datetime, remaining_seconds):
+    """Why a slot of this category stayed empty, for the operator. Separation is never the reason: pick_track loosens it, and at
+    last even repeats a Track, before it gives up."""
+    if category is None:
+        return "the slot has no category"
+    filed = Track.objects.filter(
+        Q(category=category)
+        | Q(pk__in=Track.additional_categories.through.objects.filter(category=category).values("track_id")))
+    total = filed.count()
+    if not total:
+        return "the category has no Tracks"
+    approved = filed.filter(ready2air=True)
+    if not (ready := approved.count()):
+        return f"none of the category's {total} Track(s) is Ready to Air"
+    if not media_holds.without_held(approved).exists():
+        return f"all {ready} Ready to Air Track(s) of the category are on hold in Media Review"
+    if not (usable := _tracks_for_category(category, target_datetime=target_datetime).count()):
+        return f"all {ready} Ready to Air Track(s) of the category are blocked at this hour"
+    return f"none of the category's {usable} usable Track(s) fits the {int(remaining_seconds)} seconds that are left"
 
 
 def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
@@ -1682,7 +1699,7 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
     diagnostics = ctx.diagnostics
     target_duration_seconds = segment_end_seconds
 
-    def _append_pick(track, category, label=None):
+    def _append_pick(track, category, label=None, category_slot=True):
         nonlocal accumulated_seconds
         if observer is not None and label is not None:
             observer.on_pick(track, label)
@@ -1705,6 +1722,7 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
         picked_identity_keys.update(track_identity_keys(
             track.artist.name if track.artist_id else None, track.related_artists,
         ))
+        ctx.policy.picked(track, category if category_slot else None)
         accumulated_seconds += track_duration
 
     def _sequential_pick(category, artist_sep, title_sep, pool_override_qs, pool_key,
@@ -1733,6 +1751,7 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
             identity_cache=identity_cache,
             pool_key=pool_key,
             force_fit_mode=force_fit_mode,
+            policy=ctx.policy,
         )
 
     lookahead_engaged = False
@@ -1764,7 +1783,7 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
             # replaced/reordered/skipped/treated-as-a-candidate-pool by
             # landing planning -- the lookahead window below always stops
             # before a direct-track or non-music slot.
-            _append_pick(slot.track, slot.track.category, _slot_label(idx, slot.track.category))
+            _append_pick(slot.track, slot.track.category, _slot_label(idx, slot.track.category), category_slot=False)
             diagnostics.direct_track_inserts += 1
             idx += 1
             if accumulated_seconds >= target_duration_seconds:
@@ -1824,13 +1843,13 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
                     category, target_datetime, pool_override_qs, exclude_holiday_codes,
                     exclude_track_ids_a, exclude_identity_keys_a,
                     hard_exclude_track_ids, hard_exclude_identity_keys,
-                    identity_cache, pool_key, active_holiday_codes,
+                    identity_cache, pool_key, active_holiday_codes, ctx.policy,
                 )
                 candidates_b = _landing_slot_candidates(
                     category_b, target_datetime, pool_override_qs_b, exclude_holiday_codes_b,
                     exclude_track_ids_b, exclude_identity_keys_b,
                     hard_exclude_track_ids, hard_exclude_identity_keys,
-                    identity_cache, pool_key_b, active_holiday_codes,
+                    identity_cache, pool_key_b, active_holiday_codes, ctx.policy,
                 )
 
                 pair_result = find_matched_pair(candidates_a, candidates_b, remaining_seconds=remaining)
@@ -1867,10 +1886,21 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
                 pool_override_qs, pool_key, exclude_holiday_codes,
             )
         picked_mode = "lookahead" if track is not None else ("exact_fit" if mode == "lookahead" else mode)
+        if mode == "normal" and pool_override_qs is None:
+            track = _targeted_pick(ctx.policy, category, target_datetime, remaining, artist_sep, title_sep, picked_tracks,
+                                   picked_identity_keys, exclude_holiday_codes, identity_cache, active_holiday_codes)
+            diagnostics.promoted_picks += track is not None
         if track is None:
             track = _sequential_pick(category, artist_sep, title_sep, pool_override_qs, pool_key,
                                       exclude_holiday_codes, remaining,
                                       force_fit_mode=mode in ("landing", "lookahead"))
+        if track is None and category is not None and category.kind.code == "music":
+            for without in _ordinary_ways(category, target_datetime, pool_override_qs, exclude_holiday_codes, active_holiday_codes):
+                track = _sequential_pick(category, artist_sep, title_sep, None, ("category", category.id), without, remaining,
+                                         force_fit_mode=mode in ("landing", "lookahead"))
+                if track is not None:
+                    diagnostics.holiday_fallbacks += 1
+                    break
         if track is None:
             base_pool = pool_override_qs if pool_override_qs is not None else _tracks_for_category(
                 category, target_datetime=target_datetime,
@@ -1881,8 +1911,9 @@ def _walk_rotation_segment(ctx, slots, segment_end_seconds, observer=None):
                 diagnostics.landed_unused_slots += 1
             else:
                 diagnostics.pool_exhausted_picks += 1
+                diagnostics.note_unfilled(idx, category, _why_unfilled(category, target_datetime, remaining))
                 if observer is not None:
-                    observer.on_pool_exhausted(idx, category)
+                    observer.on_pool_exhausted(idx, category, diagnostics.unfilled)
             idx += 1
             continue
         _append_pick(track, category, _slot_label(idx, category))
@@ -2060,6 +2091,7 @@ def _plan_hour(target_date, hour, plans, target_duration_seconds, observer=None)
             identity_cache=ctx.identity_cache,
             target_duration_seconds=end,
             scheduled_time_offset_seconds=ctx.scheduled_time_offset_seconds,
+            policy=ctx.policy,
         )
         ctx.resync_from_picks()
         record["actual_end_seconds"] = ctx.accumulated_seconds
@@ -2095,7 +2127,10 @@ def _emit_selection_diagnostics(ctx, records):
     if diagnostics.needs_operator_attention():
         reasons = []
         if diagnostics.pool_exhausted_picks > 0:
-            reasons.append(f"{diagnostics.pool_exhausted_picks} slot(s) had no eligible track survive selection")
+            reasons += [f"Hour {hour:02d}:00, slot {u['slot']} ({u['category'] or 'no category'}): {u['reason']}"
+                        for u in diagnostics.unfilled]
+            if (more := diagnostics.pool_exhausted_picks - len(diagnostics.unfilled)) > 0:
+                reasons.append(f"and {more} more slot(s) left empty")
         if diagnostics.landing_errors and max(diagnostics.landing_errors) > DURATION_FIT_MARGIN:
             reasons.append(
                 f"worst landing error {max(diagnostics.landing_errors):.1f}s exceeds "
@@ -2103,7 +2138,7 @@ def _emit_selection_diagnostics(ctx, records):
             )
         print(f"  Hour log selection needs attention for {target_date} {hour:02d}:00:", diagnostics_detail)
         emit_event(
-            category="library", level="warning", title="Hour log selection needs attention",
+            category="library", level="warning", title=ATTENTION_TITLE,
             detail={**diagnostics_detail, "reasons": reasons},
             dedupe_key=f"library|selection-diagnostics|{target_date.isoformat()}|{hour}",
         )
@@ -2115,6 +2150,7 @@ def _build_hour_from_plans(target_date, hour, plans, target_duration_seconds, sc
     """Plan every segment, then persist the hour exactly ONCE. `origin` is
     the roadmap 2.27 LogItem provenance for picks that don't carry their own
     (None = unknown)."""
+    new_music.sweep_quietly()
     ctx, records, error = _plan_hour(target_date, hour, plans, target_duration_seconds)
     if error:
         return None, error
@@ -2374,18 +2410,11 @@ class _PreviewObserver:
         name = f"{track.artist.name if track.artist_id else 'Unknown'} - {track.title}"
         self.issues.append({"severity": "warning", "message": f"{label}: '{name}' is on hold and is left out."})
 
-    def on_pool_exhausted(self, idx, category):
-        pool_size = _tracks_for_category(category, target_datetime=self.target_datetime).count()
-        if pool_size == 0:
-            self.issues.append({
-                "severity": "error",
-                "message": f"Slot {idx + 1}: category '{category.name}' has zero eligible tracks (empty, or none marked ready2air).",
-            })
-        else:
-            self.issues.append({
-                "severity": "warning",
-                "message": f"Slot {idx + 1}: category '{category.name}' had no track survive recency separation (pool of {pool_size}).",
-            })
+    def on_pool_exhausted(self, idx, category, unfilled):
+        reason = next((u["reason"] for u in reversed(unfilled) if u["slot"] == idx + 1), "nothing could be chosen")
+        name = f"category '{category.name}'" if category else "no category"
+        self.issues.append({"severity": "error" if "fits" not in reason else "warning",
+                            "message": f"Slot {idx + 1}: {name} left this slot empty: {reason}."})
 
 
 def _segment_record_for_api(record):
@@ -2393,6 +2422,14 @@ def _segment_record_for_api(record):
     for key, value in record.items():
         rounded[key] = round(value, 1) if isinstance(value, float) else value
     return rounded
+
+
+def _selection_for_api(policy, track):
+    """What counted for this Track when it was drawn (rotation_policy), without the boost of a holiday."""
+    new = bool(policy.promotion and track.pk in policy.promotion.tracks)
+    base, rest, novelty, _new = rotation_policy.factors(policy, track.rotation_weight, 0, track.last_played_at, now=timezone.now())
+    return {"rotation_weight": track.rotation_weight, "weight": round(base, 2), "since_played": round(rest, 2),
+            "novelty": round(novelty, 2), "new_music": new}
 
 
 def preview_hour_log(target_date, hour, target_duration_seconds=NOMINAL_HOUR_SECONDS, schedule_profile=None):
@@ -2490,6 +2527,7 @@ def preview_hour_log(target_date, hour, target_duration_seconds=NOMINAL_HOUR_SEC
                 "artist": p["track"].artist.name if p["track"].artist_id else "",
                 "category": p["category"].code if p["category"] else "",
                 "duration": effective_airtime_seconds(p["track"]),
+                "selection": _selection_for_api(ctx.policy, p["track"]),
             }
             for p in picks
         ],
