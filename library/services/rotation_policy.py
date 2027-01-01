@@ -119,7 +119,8 @@ class Entitlement:
         return max(0.0, (at - self.started_at).total_seconds() / 86400)
 
     def is_new(self, at, rule) -> bool:
-        return self.day(at) < rule.window_days and (self.ended_at is None or at < self.ended_at)
+        """From the beginning of the window, and until it is over or was ended. What aired before was not new music."""
+        return self.started_at <= at and self.day(at) < rule.window_days and (self.ended_at is None or at < self.ended_at)
 
     def in_time(self, days) -> int:
         """Upcoming occurrences within so many days from the beginning."""
@@ -132,12 +133,15 @@ class Entitlement:
     def urgency(self, rule, at) -> float:
         """How much a slot at ``at`` is owed; 0: not at all. The first play is owed from the start, and each further one in even
         steps of the target period; the more overdue, the more urgent. A first play that is only scheduled for after its
-        deadline does not meet that deadline, so an earlier slot is still owed; once the deadline has passed, it is enough."""
+        deadline does not meet that deadline, so an earlier slot is still owed, also if the number of plays is already planned;
+        once the deadline has passed, what is scheduled is enough."""
         elapsed, credited = self.day(at), self.credited(rule)
-        if not self.is_new(at, rule) or elapsed >= rule.target_days or credited >= rule.target_spins:
+        if not self.is_new(at, rule) or elapsed >= rule.target_days:
             return 0.0
         if not self.spins and not self.in_time(rule.debut_days) and (elapsed <= rule.debut_days or not credited):
             return 1 + 3 * min(elapsed / rule.debut_days, 2.0)
+        if credited >= rule.target_spins:
+            return 0.0
         behind = elapsed / rule.target_days - credited / rule.target_spins
         return 1 + 3 * behind if behind >= 0 else 0.0
 
@@ -238,8 +242,8 @@ def promotion_state(config, now, building=None, at=None) -> Promotion:
     """What new music has had until now, and the share of each category in the SHARE_DAYS before ``at``. Also while promotion is
     off, for the reports."""
     from django.db.models import Count, Q
+    from django.db.models.functions import Coalesce
 
-    from library.models import LogItem
     from library.services import new_music
 
     result = Promotion(config.promotion, now, rules(config))
@@ -265,12 +269,13 @@ def promotion_state(config, now, building=None, at=None) -> Promotion:
                 taken.add((category, record["entitlement"]))
                 result.bearers.setdefault(category, set()).add(track)
     # A slot counts if it aired or still can; a missed one was nobody's.
-    items = new_music.approved(building).filter(category_id__in=result.rules, scheduled_time__gte=at - timedelta(days=SHARE_DAYS),
-                                                scheduled_time__lt=at).filter(Q(played_at__isnull=False) | Q(scheduled_time__gte=now))
+    items = new_music.loadable(new_music.approved(building)).filter(
+        category_id__in=result.rules, scheduled_time__gte=at - timedelta(days=SHARE_DAYS), scheduled_time__lt=at).filter(
+        Q(played_at__isnull=False) | Q(scheduled_time__gte=now))
     for category, count in items.order_by().values_list("category_id").annotate(n=Count("pk")):
         result.slots[category] = [count, 0]
     for category, track, when in items.filter(track_id__in=list(result.tracks)).order_by().values_list(
-            "category_id", "track_id", "scheduled_time"):
+            "category_id", "track_id", Coalesce("played_at", "scheduled_time")):
         if track in result.members.get(category, ()):
             result.slots[category][1] += result.tracks[track].is_new(when, result.rules[category])
     return result

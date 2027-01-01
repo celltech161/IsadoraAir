@@ -96,11 +96,19 @@ def approved(building=None):
     return items if building is None else items.exclude(playlist_log__date=building[0], playlist_log__hour=building[1])
 
 
+def loadable(items):
+    """Without the items that the engine will refuse, because their Track is on hold. It asks when a deck takes the item, so one that
+    was taken before the hold, or has aired, stays. Ready to Air is not asked: an approved item airs without it."""
+    from library.services import media_holds
+    return items.filter(Q(played_at__isnull=False) | Q(playback_claimed_at__isnull=False)
+                        | ~Exists(media_holds.current(items.db).filter(track_id=OuterRef("track_id"))))
+
+
 def _coming(now, building):
-    """What can still air: not aired, not missed, not passed over by something later in its log, not given up by a deck."""
+    """What can still air: not aired, not missed, not on hold, not passed over by something later in its log, not given up by a deck."""
     later = LogItem.objects.filter(playlist_log_id=OuterRef("playlist_log_id"), position__gt=OuterRef("position"), played_at__isnull=False)
     since = now - timedelta(minutes=LATE_MINUTES)
-    return approved(building).filter(played_at__isnull=True, scheduled_time__gte=since).filter(
+    return loadable(approved(building)).filter(played_at__isnull=True, scheduled_time__gte=since).filter(
         Q(playback_claimed_at__isnull=True) | Q(playback_claimed_at__gte=since)).exclude(Exists(later))
 
 

@@ -232,6 +232,171 @@ class TimeTests(Promoted):
         self.assertEqual(rebuilt.items.filter(track=track).count(), 1)
 
 
+class DebutTests(Promoted):
+    """The first play and the number of plays are two targets: a log that is full of late plays meets only the second."""
+    def after(self, days):
+        """The Tracks that a slot so many days from now is owed to."""
+        return set(rotation_policy.load().due(self.rock, self.now + days * DAY))
+
+    def test_enough_late_plays_are_not_a_timely_first_play(self):
+        track = self.fresh(days=6)
+        for days in (2, 5, 9):                                                          # day 8, 11 and 15 of the window
+            self.scheduled(track, when=self.now + days * DAY)
+        self.policy(promotion="targeted", max_share=100, target_spins=3)
+        self.assertEqual(self.after(0.5), {track.pk})
+        early = self.scheduled(track, when=self.now + DAY / 2)                          # now one is in time
+        self.assertEqual((self.after(0.6), self.after(2)), (set(), set()))
+        early.delete()
+        self.assertEqual(self.after(1.5), set())                                        # too late for it, and the three are planned
+        self.airs(track, self.now - DAY)
+        self.assertEqual(self.after(0.5), set())
+
+    def test_a_single_play_that_comes_too_late(self):
+        track = self.fresh(days=6)
+        self.scheduled(track, when=self.now + 3 * DAY)
+        self.rule(self.rock, target_spins=1)
+        self.policy(promotion="targeted", max_share=100)
+        self.assertEqual(self.after(0.5), {track.pk})
+        self.assertEqual(self.after(1.5), set())
+        self.scheduled(track, when=self.now + DAY / 2)
+        self.assertEqual(self.after(0.6), set())
+
+    def test_the_builds_before_the_deadline_add_one_play_and_those_after_it_none(self):
+        track = self.fresh(days=5)
+        for days in (4, 8, 12):
+            self.scheduled(track, when=self.now + days * DAY)
+        self.policy(promotion="targeted", max_share=100, target_spins=3, never_played_factor=0.01, new_music_factor=0.01)
+        rotation = Rotation.objects.create(name="RP debut")
+        for position in range(20):
+            RotationSlot.objects.create(rotation=rotation, position=position, category=self.rock)
+        for day, hour in ((1, 9), (1, 10), (3, 9), (3, 10)):                            # day 6 of the window, and day 8
+            log, error = log_builder._build_from_rotation(self.hour.date() + (day - 1) * DAY, hour, rotation)
+            self.assertIsNone(error)
+            PlaylistLog.objects.filter(pk=log.pk).update(status="approved")
+        planned = LogItem.objects.filter(track=track).exclude(scheduled_time__in=[self.now + days * DAY for days in (4, 8, 12)])
+        self.assertEqual([item.playlist_log.hour for item in planned], [9])
+
+
+class ShareHistoryTests(Promoted):
+    """What counts as a slot that new music had."""
+    ordinary = 3
+
+    def setUp(self):
+        super().setUp()
+        self.user = User.objects.create_user("rp-share")
+        self.policy(promotion="weighted", max_share=20)
+
+    def taken(self, category=None):
+        """``[slots, slots with new music]``."""
+        return rotation_policy.load().promotion.slots.get((category or self.rock).pk)
+
+    def plays(self, track, *days):
+        """Aired so many days ago, each in its own hour."""
+        for n, ago in enumerate(days):
+            self.scheduled(track, when=self.now - timedelta(days=ago), played=True, hour=n)
+
+    def test_plays_before_an_enrollment_are_not_new_music(self):
+        track = self.old[0]
+        self.plays(track, 1, 2, 3, 4, 5, 6)
+        self.plays(self.old[1], 0.5)
+        new_music.enroll([track.pk], user=self.user)
+        self.assertEqual(self.taken(), [7, 0])
+        self.assertEqual(self.boosted(self.rock, max_share=20), {track.pk})             # and so it can be preferred
+
+    def test_the_window_has_a_beginning_and_an_end(self):
+        began, rule = self.now, rotation_policy.Rule()
+        instant, over = timedelta(microseconds=1), began + 30 * DAY
+        open_ended = rotation_policy.Entitlement(began)
+        self.assertEqual([open_ended.is_new(at, rule) for at in (began - DAY, began - instant, began, over - instant, over)],
+                         [False, False, True, True, False])
+        ended = rotation_policy.Entitlement(began, began + 2 * DAY)
+        self.assertEqual([ended.is_new(at, rule) for at in (began, began + 2 * DAY - instant, began + 2 * DAY)], [True, True, False])
+
+    def test_plays_during_the_window_count_and_others_do_not(self):
+        began = self.fresh(days=3)
+        self.plays(began, 5, 4, 2, 1)
+        self.assertEqual(self.taken(), [4, 2])
+        NewMusicTrack.objects.filter(track=began).update(ended_at=self.now - 1.5 * DAY)
+        self.assertEqual(self.taken(), [4, 1])
+        NewMusicTrack.objects.filter(track=began).update(ended_at=None, started_at=self.now - 31.5 * DAY)      # over since 1.5 days
+        self.assertEqual(self.taken(), [4, 3])
+
+    def test_enrolling_again_begins_again(self):
+        track = self.fresh(days=6)
+        self.plays(track, 5, 4)
+        self.assertEqual(self.taken(), [2, 2])
+        new_music.end([track.pk], user=self.user)
+        self.assertEqual(self.taken(), [2, 2])                                          # it was new when they aired
+        new_music.enroll([track.pk], user=self.user)
+        self.assertEqual(self.taken(), [2, 0])
+
+    def test_the_time_it_aired_decides_and_not_the_time_it_was_planned_for(self):
+        track = self.fresh(days=1)
+        began = NewMusicTrack.objects.get(track=track).started_at
+        item = self.scheduled(track, when=began - timedelta(minutes=5), played=True)
+        self.assertEqual(self.taken(), [1, 0])
+        LogItem.objects.filter(pk=item.pk).update(played_at=began + timedelta(minutes=2))                       # the hour ran late
+        self.assertEqual(self.taken(), [1, 1])
+        LogItem.objects.filter(pk=item.pk).update(scheduled_time=began + timedelta(minutes=2), played_at=began - timedelta(minutes=1))
+        self.assertEqual(self.taken(), [1, 0])
+
+
+class ReservationTests(Promoted):
+    """An approved item reserves a play only if the engine would load it."""
+    ordinary = 3
+
+    def setUp(self):
+        super().setUp()
+        self.held = self.fresh()
+        self.copy = self.track(title=self.held.title, artist=self.held.artist)
+        new_music.sweep()
+        self.item = self.scheduled(self.held, when=self.now + timedelta(hours=2))
+
+    def hold(self, track):
+        return MediaReview.objects.create(track=track, current=True, decision=MediaReview.Decision.HELD, created_at=self.now,
+                                          ready_before=True, ready_after=False)
+
+    def test_a_play_of_a_held_track_is_not_reserved_for_its_copy(self):
+        self.assertEqual(self.due(self.rock), set())
+        review = self.hold(self.held)
+        self.assertEqual(self.due(self.rock), {self.copy.pk})
+        row = {r["id"]: r for r in new_music_report.page(new_music_report.clean({}), 1)["items"]}[self.copy.pk]
+        self.assertEqual((row["upcoming"], row["in_time"]), (0, 0))
+        self.assertTrue(LogItem.objects.filter(pk=self.item.pk, track=self.held).exists())                      # the log stays as it is
+        MediaReview.objects.filter(pk=review.pk).update(current=False)
+        self.assertEqual(self.due(self.rock), set())                                    # released: it can air again
+
+    def test_a_held_item_takes_no_part_of_the_share(self):
+        at = self.now + DAY
+        self.policy(promotion="weighted")
+        self.assertEqual(rotation_policy.load(at=at).promotion.slots[self.rock.pk], [1, 1])
+        self.hold(self.held)
+        self.assertEqual(rotation_policy.load(at=at).promotion.slots.get(self.rock.pk, [0, 0]), [0, 0])
+        LogItem.objects.filter(pk=self.item.pk).update(scheduled_time=self.now - DAY, played_at=self.now - DAY / 4)
+        NewMusicTrack.objects.update(started_at=self.now - 2 * DAY)
+        self.assertEqual(rotation_policy.load(at=at).promotion.slots[self.rock.pk], [1, 1])                     # it aired before the hold
+
+    def test_an_item_that_a_deck_has_loaded_before_the_hold_still_airs(self):
+        LogItem.objects.filter(pk=self.item.pk).update(playback_claimed_at=self.now, scheduled_time=self.now)
+        self.hold(self.held)
+        self.assertEqual(self.due(self.rock), set())
+
+    def test_ready_to_air_switched_off_does_not_stop_an_approved_item(self):
+        Track.objects.filter(pk=self.held.pk).update(ready2air=False)
+        self.assertEqual(self.due(self.rock), set())
+
+    def test_what_the_schedule_took_back_is_not_reserved(self):
+        PlaylistLog.objects.filter(pk=self.item.playlist_log_id).update(status="draft")
+        self.assertTrue(self.due(self.rock))
+        PlaylistLog.objects.filter(pk=self.item.playlist_log_id).update(status="approved")
+        self.assertFalse(self.due(self.rock))
+        LogItem.objects.filter(pk=self.item.pk).update(track=self.old[0])               # swapped
+        self.assertTrue(self.due(self.rock))
+        LogItem.objects.filter(pk=self.item.pk).update(track=self.held)
+        self.item.delete()                                                              # taken out of the log
+        self.assertTrue(self.due(self.rock))
+
+
 class LandingTests(Promoted):
     def test_a_pair_cannot_take_more_than_the_share(self):
         new = [self.fresh() for _ in range(6)]
