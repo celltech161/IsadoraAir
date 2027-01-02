@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "release_id": "r0199",
+  "target_commit": "cae0094150105d307b1942701579cda00db4773a",
+  "manifest_sha256": "3e47d8221fe083ceca1be48a2c5bbdaf6b517c75b6302cfd981f33071769451f",
+  "authorized_manual_operations": [
+    {
+      "ref": "library.0127_default_weight_two",
+      "migration_file_sha256": "8ceddf4707cbab09aa9c828c445e7930456c798cc8e65590724c012adfba3bbe",
+      "operation_index": 2,
+      "operation": "AlterField",
+      "classification": "manual"
+    }
+  ]
+}
