@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "release_id": "r0199",
+  "previous_release_id": "r0198",
+  "minimum_updater_protocol_version": 5,
+  "summary": "Maintenance: encoder status with gap diagnostics, ISRC from file tags, sound card mixer controls, clearer hour-log warnings, bitrate in Track Detail. New Tracks get weight 2; no existing Track changes. Coming Up shows weight and new-music choice; Hybrid promotion can be chosen. Restarts Gunicorn, THE AUDIO ENGINE AND THE ENCODERS: program and streams stop briefly, choose a quiet moment. Three additive migrations. Do NOT stop the analyzer. No recovery payload refresh. From r0198 only.",
+  "migrations_required": [
+    "library.0127_default_weight_two",
+    "library.0128_logitem_new_music_selection",
+    "library.0129_hybrid_promotion"
+  ],
+  "migration_compatibility": "additive",
+  "manual_bootstrap_required": false,
+  "python_requirements_changed": false,
+  "requirements_sha256": null,
+  "apt_packages_new": [],
+  "systemd_units_changed": [],
+  "systemd_units_new_required": [],
+  "systemd_units_new_optional": [],
+  "systemd_units_removed_or_renamed": [],
+  "collectstatic_required": false,
+  "services_requiring_restart": [
+    "isadoraair-gunicorn",
+    "isadoraair-engine",
+    "isadoraair-encoders"
+  ],
+  "nginx_changed": false,
+  "runtime_components_changed": false,
+  "minimum_supported_release_id": "r0198",
+  "protected_runtime": null
+}
