@@ -271,47 +271,85 @@ def sync_track_file(filepath, ready2air=True, wave_dir=None, *, immutable_path=F
             problem=(analyzed.reason or "the analysis failed") if refused else "",
         )
 
-    return code.settle(track.pk, prepared.identity if prepared is not None else None, track), created
+    return code.settle(track.pk, prepared.identity if prepared is not None else None, track,
+                       getattr(analyzed, "audio_revision", None)), created
 
 
 class _Isrc:
     """What becomes of the ISRC when a file is synced: the file's fills an empty one, a different one is reported and not taken, and
-    a Track whose file holds another recording than before does not keep the code of the earlier one (docs/ISRC.md).
+    a Track whose file is proven to hold other audio than before does not keep the code of the earlier one (docs/ISRC.md).
 
     Made before the Track is registered, while its row and waveform still tell about the earlier audio. ``same``: the caller
     guarantees that a Track which is there already is this very recording's."""
 
     def __init__(self, filepath, witness, code, *, same):
-        self.code, self.witness, self.same, self.had, self.earlier = code or "", witness, same, "", None
-        track = Track.objects.filter(filepath=str(filepath)).first()
-        if track is not None and track.isrc and not same:
-            self.had = track.isrc
-            self.earlier = waveform_cache.validate(track).payload or {}
-            self.same = audio_identity.same_content_witness(self.earlier.get("source"), witness) or _accepted(track, witness)
-
-    def settle(self, track_id, identity=None, track=None):
-        """``identity``: of the audio that is there now. Without one, it is that of the waveform, if that is of this file; and audio
-        that cannot be shown to be the same counts as another recording, as it does for the cue points. Returns ``track``."""
-        row = Track.objects.get(pk=track_id)
-        other = bool(self.had) and row.isrc == self.had and not self.same
-        if other:
-            if identity is None:
-                now = waveform_cache.validate(row).payload or {}
-                identity = now.get("audio_identity") if audio_identity.same_content_witness(now.get("source"), self.witness) else None
-            other = not _same_sound(self.earlier.get("audio_identity"), identity)
-        code, said = isrc.decide(row.isrc, self.code, other_recording=other)
-        if code != row.isrc:
-            Track.objects.filter(pk=track_id, isrc=row.isrc).update(isrc=code)
-        if said:
-            isrc.report(row, said, before=row.isrc, after=code, path="sync_track_file")
+        self.path, self.code, self.witness, self.same = str(filepath), code or "", witness, same
+        self.pk, self.had, self.earlier = None, "", {}
+        track = Track.objects.filter(filepath=self.path).first()
         if track is not None:
+            self.pk, self.had = track.pk, track.isrc
+            if track.isrc and not same:
+                self.earlier = isrc.earlier_waveform(track)
+                self.same = audio_identity.same_witness(self.earlier.get("source"), witness) or _accepted(track, witness)
+
+    def settle(self, track_id, identity=None, track=None, revision=None):
+        """``identity``: of the audio of the synced file. Without one, it is that of the waveform, if that is of this file.
+        ``revision``: of the audio that the analysis measured, which a conversion to FLAC keeps. Returns ``track``.
+
+        Nothing is changed unless the Track still has the synced file, and the code it had when the sync began. Both are checked
+        under the lock that every delivery and move of the file takes, with the row locked against an operator's edit."""
+        using = router.db_for_write(Track)
+        row, code, why = None, None, "the file is being delivered or moved"
+        try:
+            with transaction.atomic(using=using):
+                path = Track.objects.using(using).filter(pk=track_id).values_list("filepath", flat=True).first()
+                if path is None:
+                    return track                             # deleted meanwhile
+                source_paths.acquire(path, using, timeout_ms=source_paths.REGISTRATION_LOCK_TIMEOUT_MS)
+                row = Track.objects.using(using).select_for_update(of=("self",)).filter(pk=track_id, filepath=path).first()
+                if row is not None and self._is_synced(row, revision):
+                    code = self._settle(row, identity, using)
+                else:
+                    why = "the file or its Track changed again during the sync"
+        except OperationalError:
+            code = None
+        if code is None:
+            self._unsettled(track_id, why)
+            code = Track.objects.filter(pk=track_id).values_list("isrc", flat=True).first()
+        if track is not None and code is not None:
             track.isrc = code
         return track
 
+    def _is_synced(self, row, revision):
+        """The Track's file is the one whose tags were read, or the FLAC that this sync's analysis made of it."""
+        if row.filepath == self.path and audio_identity.same_witness(self.witness, audio_identity.stat_source(row.filepath)):
+            return True
+        return bool(revision) and waveform_cache.measured_audio_revision(row) == revision
 
-def _same_sound(a, b) -> bool:
-    return (audio_identity.well_formed(a) and audio_identity.well_formed(b)
-            and all(a[name] == b[name] for name in ("sha256", "sample_rate", "frames")))
+    def _settle(self, row, identity, using):
+        if row.isrc != (self.had if row.pk == self.pk else ""):
+            # Somebody else has set or removed it since. What the file says is at most worth a remark.
+            code, said = (row.isrc, isrc.decide(row.isrc, self.code)[1]) if row.isrc else ("", "")
+            audio = isrc.SAME
+        else:
+            audio = isrc.SAME if self.same or not row.isrc else isrc.compare(self.earlier.get("audio_identity"), identity or self._measured(row))
+            code, said = isrc.decide(row.isrc, self.code, audio)
+        if code != row.isrc:
+            Track.objects.using(using).filter(pk=row.pk).update(isrc=code)
+        if said:
+            isrc.report(row, said, before=row.isrc, after=code, path="sync_track_file", uncertain=audio == isrc.UNKNOWN)
+        return code
+
+    def _measured(self, row):
+        now = waveform_cache.validate(row).payload or {}
+        return now.get("audio_identity") if audio_identity.same_witness(now.get("source"), audio_identity.stat_source(row.filepath)) else None
+
+    def _unsettled(self, track_id, why):
+        row = Track.objects.filter(pk=track_id).first()
+        if row is None or self.same or not self.had or row.isrc != self.had or isrc.normalize(row.isrc) == self.code:
+            return                                           # nothing was in question; an empty one is filled by the next sync
+        isrc.report(row, f"{why}, so it was not decided whether its ISRC {row.isrc} belongs to the file; it was kept. Check it",
+                    before=row.isrc, after=row.isrc, path="sync_track_file", uncertain=True)
 
 
 def _register_unanalyzed(filepath, witness, defaults, found):

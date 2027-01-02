@@ -2,7 +2,8 @@
 
 Every import path and ``backfill_isrc`` use this module, so they agree on what counts as a code (docs/ISRC.md). A well-formed code
 says nothing about whether it is the right one for the audio. Therefore a file never overwrites the code a Track has; only when
-the audio is known to be another recording does the Track give up the code of the earlier one.
+the audio is proven to be other audio than before does the Track give up the code of the earlier one. Without proof it keeps it,
+and the operator is told.
 
 ``read`` opens the tags only. No audio is decoded and nothing is written."""
 from __future__ import annotations
@@ -26,7 +27,7 @@ def normalize(value) -> str:
 
 @dataclass(frozen=True)
 class Found:
-    """``code`` is set for ``VALID`` only. ``seen``: what the tags said, for a report."""
+    """``code`` is set for ``VALID`` only. ``seen``: what the tags said, shortened for a report. It decides nothing."""
     status: str
     code: str = ""
     seen: tuple = ()
@@ -70,10 +71,11 @@ def _candidates(audio):
 def of(audio) -> Found:
     """The ISRC in the tags of an opened mutagen file. Two different codes, or a code beside a broken one, are no answer."""
     try:
-        seen = tuple(dict.fromkeys(text.strip()[:80] for text in _candidates(audio) if text.replace("\x00", "").strip()))
+        texts = [text for text in _candidates(audio) if text.replace("\x00", "").strip()]
     except Exception:  # noqa: BLE001 -- damaged tags are the file's problem
         return Found(UNREADABLE)
-    codes = {normalize(text) for text in seen}
+    codes = {normalize(text) for text in texts}              # of the whole values, before anything is shortened
+    seen = tuple(dict.fromkeys(text.strip()[:80] for text in texts))[:10]
     if not codes:
         return Found(NONE)
     if codes == {""}:
@@ -92,22 +94,54 @@ def read(path) -> Found:
 
 # ------------------------------------------------------------------ what a Track takes
 
-def decide(current, incoming, *, other_recording=False):
-    """``(the Track's ISRC, what to tell the operator)``. ``other_recording``: the file holds other audio than the Track had, so the
-    code it has belongs to something else."""
+#: What is known about the audio of a file and the audio the Track had before.
+SAME, OTHER, UNKNOWN = "same", "other", "unknown"
+
+
+def earlier_waveform(track) -> dict:
+    """The Track's waveform payload, if it tells about the audio the Track has on record; else empty. Reads no audio."""
+    from library.models import TrackAnalysisJob
+    from library.services import analysis_jobs, audio_identity, waveform_cache
+    job = TrackAnalysisJob.objects.filter(track_id=track.pk).first()
+    if track.next_start_seconds is None and not (job and (job.result or {}).get("no_next_start")):
+        return {}                                            # not analyzed since its file was replaced
+    payload = waveform_cache.validate(track).payload or {}
+    note = ((job.outstanding if job else None) or {}).get(analysis_jobs.OTHER_AUDIO)
+    if note and note.get("revision") != audio_identity.measured_revision(payload.get("audio_identity")):
+        return {}                                            # the file was replaced, and the waveform is of the one before
+    return payload
+
+
+def compare(earlier, now) -> str:
+    """Two audio identities. A different digest proves other audio only if the same decoder made both in the same way."""
+    from library.services import audio_identity
+    if not (audio_identity.well_formed(earlier) and audio_identity.well_formed(now)):
+        return UNKNOWN
+    if all(earlier[name] == now[name] for name in ("sha256", "sample_rate", "frames")):
+        return SAME
+    alike = earlier["algorithm"] == now["algorithm"] and earlier.get("decoder") and earlier.get("decoder") == now.get("decoder")
+    return OTHER if alike else UNKNOWN
+
+
+def decide(current, incoming, audio=SAME):
+    """``(the Track's ISRC, what to tell the operator)``. ``audio``: what the file holds, against what the Track had."""
     current, incoming = current or "", incoming or ""
     if not current or normalize(current) == incoming:
         return current or incoming, ""
-    if other_recording:
+    if audio == OTHER:
         return incoming, (f"its ISRC {current} belonged to the earlier recording and was "
                           + (f"replaced by the file's {incoming}" if incoming else "removed"))
+    if audio == UNKNOWN:
+        return current, (f"nothing on record proves whether the file holds the same recording as before; the Track's ISRC {current} was kept"
+                         + (f", the file says {incoming}" if incoming else "") + ". Check it")
     return current, (f"the file says ISRC {incoming}, the Track has {current}; the Track's was kept" if incoming else "")
 
 
-def report(track, message, *, before, after, path) -> None:
+def report(track, message, *, before, after, path, uncertain=False) -> None:
     """A lasting record, so that nothing about a code happens silently. In the caller's transaction."""
     from library.services import library_audit
-    library_audit.record(f"{path}.isrc", user=None, level="warning", outcome="conflict" if before == after else "replaced",
-                         title=f"ISRC of Track {track.pk}: {'the file disagrees' if before == after else 'the recording was replaced'}",
+    outcome, about = (("uncertain", "it may not belong to the file") if uncertain else ("conflict", "the file disagrees") if before == after
+                      else ("replaced", "the recording was replaced"))
+    library_audit.record(f"{path}.isrc", user=None, level="warning", outcome=outcome, title=f"ISRC of Track {track.pk}: {about}",
                          detail={"track_id": track.pk, "title": track.title, "message": message[:300],
                                  "isrc": {"before": before, "after": after}})

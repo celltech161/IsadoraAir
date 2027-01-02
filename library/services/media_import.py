@@ -20,7 +20,7 @@ from pathlib import Path
 from django.utils import timezone
 
 from library.models import Track, TrackAnalysisJob
-from library.services import (analysis_jobs, analyzer_admission, audio_identity, library_audit,
+from library.services import (analysis_jobs, analyzer_admission, audio_identity, isrc, library_audit,
                               media_analysis, media_remediation, upload_history, waveform_cache)
 
 #: What ``analyze`` did.
@@ -190,6 +190,14 @@ def noted(track, reading) -> bool:
     job = TrackAnalysisJob.objects.filter(track_id=track.pk).first() if track else None
     known = ((job.outstanding if job else None) or {}).get(analysis_jobs.OTHER_AUDIO)
     return bool(known) and known["revision"] == audio_identity.measured_revision(reading.identity)
+
+
+def same_recording(track, reading, how) -> str:
+    """What ``isrc.decide`` may take as proven about the file's audio. ``relation`` answers another question: it also calls audio
+    of clearly another length, or after an unfinished replacement, another one, to be on the safe side for the air."""
+    if track is None or reading.identity is None or how == SAME or noted(track, reading):
+        return isrc.SAME                                 # no earlier code; exactly the analyzed file; or said before
+    return isrc.compare(isrc.earlier_waveform(track).get("audio_identity"), reading.identity)
 
 
 def review(track, reading, how, *, analyzed) -> None:

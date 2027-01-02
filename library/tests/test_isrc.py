@@ -3,6 +3,8 @@ import json
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,7 +13,8 @@ from unittest.mock import patch
 import mutagen
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import CommandError, call_command
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.db import OperationalError, connection, transaction
+from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from mutagen.id3 import TSRC
 from mutagen.mp4 import MP4FreeForm
@@ -20,6 +23,7 @@ from library.management.commands import cd_rip_run
 from library.management.commands.sync_track_file import AnalysisFailed, sync_track_file
 from library.models import (Artist, Category, CategoryKind, CDRipJob, PlayEvent, Track, TrackAnalysisJob)
 from library.services import audio_identity, isrc, library_audit, media_remediation, royalty_reports
+from library.tests.test_media_workflow_corrections import idle_engine
 from library.tests.test_upload_history import _History
 from monitoring.models import SystemEvent
 
@@ -69,12 +73,24 @@ class Codes(SimpleTestCase):
             with self.subTest(given=given):
                 self.assertEqual(isrc.normalize(given), code)
 
+    def test_a_long_value_is_judged_whole_and_only_shown_short(self):
+        for text in (ONE + " " * 90 + "and more", ONE + "-" * 70 + TWO, "x" * 500):
+            with self.subTest(text=text):
+                found = isrc.of(SimpleNamespace(tags={"ISRC": [text]}))
+                self.assertEqual((found.status, found.code), (isrc.INVALID, ""))
+                self.assertLessEqual(max(map(len, found.seen)), 80)
+        # Equal when cut, different as a whole.
+        self.assertEqual(isrc.of(SimpleNamespace(tags={"ISRC": [ONE, ONE + " " * 90 + "x"]})).status, isrc.AMBIGUOUS)
+
     def test_what_a_track_takes(self):
-        for current, incoming, other, result, told in (
-                ("", ONE, False, ONE, ""), (ONE, "", False, ONE, ""), (ONE, ONE, True, ONE, ""), ("us-rc1-76-07839", ONE, False, "us-rc1-76-07839", ""),
-                (ONE, TWO, False, ONE, "kept"), (ONE, TWO, True, TWO, "replaced"), (ONE, "", True, "", "removed"), ("", "", True, "", "")):
-            with self.subTest(current=current, incoming=incoming, other=other):
-                code, said = isrc.decide(current, incoming, other_recording=other)
+        same, other, unknown = isrc.SAME, isrc.OTHER, isrc.UNKNOWN
+        for current, incoming, audio, result, told in (
+                ("", ONE, same, ONE, ""), (ONE, "", same, ONE, ""), (ONE, ONE, other, ONE, ""), ("us-rc1-76-07839", ONE, same, "us-rc1-76-07839", ""),
+                (ONE, TWO, same, ONE, "kept"), (ONE, TWO, other, TWO, "replaced"), (ONE, "", other, "", "removed"), ("", "", other, "", ""),
+                (ONE, TWO, unknown, ONE, f"was kept, the file says {TWO}"), (ONE, "", unknown, ONE, "nothing on record"),
+                (ONE, ONE, unknown, ONE, ""), ("", ONE, unknown, ONE, "")):
+            with self.subTest(current=current, incoming=incoming, audio=audio):
+                code, said = isrc.decide(current, incoming, audio)
                 self.assertEqual(code, result)
                 self.assertIn(told, said)
                 self.assertEqual(bool(said), bool(told))
@@ -186,6 +202,21 @@ class Importing(_Library):
                 Track.objects.all().delete()
 
 
+    def test_an_import_without_evidence_keeps_the_code(self):
+        """Another length is reason enough to take a Track off the air, and no proof for its ISRC."""
+        for tags in ((), (TWO,)):
+            with self.subTest(tags=tags):
+                make(self.path, ONE)
+                self.run_import()
+                Path(self.track().waveform_path).unlink()
+                self.put(self.path, *tags, tone=700, seconds=4)
+                self.assertIn("nothing on record proves", self.run_import())
+                self.assertEqual(self.track().isrc, ONE)
+                event = self.events("import_songs.isrc")[-1]
+                self.assertEqual((event["outcome"], event["isrc"]), ("uncertain", {"before": ONE, "after": ONE}))
+                Track.objects.all().delete()
+
+
 class Syncing(_Library):
     def sync(self, **options):
         with self.captureOnCommitCallbacks(execute=True):
@@ -223,13 +254,112 @@ class Syncing(_Library):
                     self.assertEqual(self.events("sync_track_file.isrc")[-1]["isrc"], {"before": ONE, "after": expected})
                     Track.objects.all().delete()
 
-    def test_a_file_that_cannot_be_analyzed_does_not_keep_it_either(self):
+    def test_a_file_that_cannot_be_analyzed_proves_nothing(self):
         make(self.path, ONE)
         self.sync()
         self.path.write_bytes(b"fLaC" + bytes(5000))
         with self.assertRaises(AnalysisFailed), self.captureOnCommitCallbacks(execute=True):
             sync_track_file(str(self.path), withdraw=True)
+        self.assertEqual(Track.objects.get().isrc, ONE)
+        self.uncertain(ONE)
+
+    def uncertain(self, kept, said="nothing on record"):
+        event = self.events("sync_track_file.isrc")[-1]
+        self.assertEqual((event["outcome"], event["isrc"]), ("uncertain", {"before": kept, "after": kept}))
+        self.assertIn(said, event["message"])
+
+    def test_without_evidence_about_the_earlier_audio_the_code_stays(self):
+        from library.services import analysis_jobs
+        make(self.path, ONE)
+
+        def no_waveform(track):
+            Path(Track.objects.get(pk=track.pk).waveform_path).unlink()
+
+        def other_decoder(track):
+            waveform = Path(Track.objects.get(pk=track.pk).waveform_path)
+            payload = json.loads(waveform.read_text())
+            payload["audio_identity"]["decoder"] = "ffmpeg 1"
+            waveform.write_text(json.dumps(payload))
+
+        def not_analyzed(track):            # replaced before, and the waveform is still that of the audio before that
+            analysis_jobs.note_other_audio(track.pk, "replaced", source=None, revision="a" * 64, was_ready=False, analyze=True)
+        for lost in (no_waveform, other_decoder, not_analyzed):
+            for leave in (False, True):
+                for tags in ((), (TWO,)):
+                    with self.subTest(lost=lost.__name__, leave_analysis=leave, tags=tags):
+                        make(self.path, ONE)
+                        lost(self.sync())
+                        self.put(self.path, *tags, tone=700)
+                        self.assertEqual(self.sync(leave_analysis=leave).isrc, ONE)
+                        self.assertEqual(Track.objects.get().isrc, ONE)
+                        self.uncertain(ONE)
+                        Track.objects.all().delete()
+
+    def during(self, action, **options):
+        """Sync a file with other audio while ``action`` happens between its registration and the end of its analysis."""
+        from library.management.commands import sync_track_file as module
+        real = module.analyze_one_track
+
+        def analysis(*args, **kw):
+            done = real(*args, **kw)
+            action()
+            return done
+        with patch.object(module, "analyze_one_track", analysis):
+            return self.sync(**options)
+
+    def test_a_code_removed_during_the_sync_stays_removed(self):
+        make(self.path, ONE)
+        self.sync()
+        self.put(self.path, TWO, tone=700)
+        self.during(lambda: Track.objects.update(isrc=""))
         self.assertEqual(Track.objects.get().isrc, "")
+
+    def test_a_newer_delivery_is_not_judged_by_the_older_one(self):
+        make(self.path, ONE)
+        self.sync()
+        self.put(self.path, TWO, tone=700)
+        self.during(lambda: self.put(self.path, "DEA123456789", tone=900))
+        self.assertEqual(Track.objects.get().isrc, ONE)
+        self.uncertain(ONE, "changed again")
+        # A Track without a code does not get that of a file which is gone.
+        Track.objects.all().delete()
+        make(self.path, TWO)
+        self.during(lambda: self.put(self.path, tone=900))
+        self.assertEqual(Track.objects.get().isrc, "")
+
+    def test_a_track_that_was_moved_or_deleted_meanwhile(self):
+        make(self.path, ONE)
+        self.sync()
+        elsewhere = self.path.with_name("elsewhere.flac")
+
+        def move():
+            shutil.move(self.path, elsewhere)
+            Track.objects.update(filepath=str(elsewhere), filename=elsewhere.name)
+        self.put(self.path, TWO, tone=700)
+        self.during(move)
+        self.assertEqual(Track.objects.get().isrc, ONE)
+        self.uncertain(ONE, "changed again")
+        Track.objects.all().delete()
+        make(self.path, ONE)
+        self.during(lambda: Track.objects.all().delete())
+        self.assertFalse(Track.objects.exists())
+
+    def test_the_path_is_locked_while_the_code_is_settled(self):
+        """A delivery that has the path keeps the older sync out; the sync itself is done."""
+        from library.services import source_paths
+        make(self.path, ONE)
+        self.sync()
+        self.put(self.path, TWO, tone=700)
+        real, busy = source_paths.acquire, []
+
+        def acquire(path, *args, **kw):
+            if busy:
+                raise OperationalError("lock timeout")
+            return real(path, *args, **kw)
+        with patch.object(source_paths, "acquire", acquire):
+            self.during(lambda: busy.append(1))
+        self.assertEqual(Track.objects.get().isrc, ONE)
+        self.uncertain(ONE, "being delivered or moved")
 
     def test_a_code_entered_during_the_sync_is_left_alone(self):
         from library.management.commands import sync_track_file as module
@@ -244,6 +374,50 @@ class Syncing(_Library):
         with patch.object(module, "analyze_one_track", operator):
             self.sync()
         self.assertEqual(Track.objects.get().isrc, "DEA123456789")
+
+
+class SyncingWithRealTransactions(TransactionTestCase):
+    setUp, put, events = _Library.setUp, _Library.put, _Library.events
+
+    def sync(self, **options):
+        return sync_track_file(str(self.path), **options)[0]
+
+    def test_a_wav_keeps_its_code_through_its_conversion(self):
+        self.path = self.path.with_suffix(".wav")
+        make(self.path, ONE)
+        with idle_engine():
+            self.assertEqual(self.sync().isrc, ONE)
+        track = Track.objects.get()
+        self.assertEqual((track.isrc, Path(track.filepath).suffix), (ONE, ".flac"))
+
+    def test_an_edit_that_is_being_saved_wins(self):
+        """The operator's transaction is open when the sync settles the code: the sync waits for it and then sees it."""
+        from library.management.commands import sync_track_file as module
+        make(self.path, ONE)
+        self.sync()
+        self.put(self.path, TWO, tone=700)
+        editing, real = threading.Event(), module._Isrc.settle
+
+        def operator():
+            with transaction.atomic():
+                Track.objects.update(isrc="DEA123456789")
+                editing.set()
+                time.sleep(0.7)
+            connection.close()
+        thread = threading.Thread(target=operator)
+
+        def settle(*args, **kw):
+            thread.start()
+            editing.wait(5)
+            began = time.monotonic()
+            done = real(*args, **kw)
+            self.assertGreater(time.monotonic() - began, 0.3)
+            return done
+        with patch.object(module._Isrc, "settle", settle):
+            self.assertEqual(self.sync().isrc, "DEA123456789")
+        thread.join()
+        self.assertEqual(Track.objects.get().isrc, "DEA123456789")
+        self.assertEqual(self.events("sync_track_file.isrc")[-1]["outcome"], "conflict")
 
 
 class Uploading(_History):

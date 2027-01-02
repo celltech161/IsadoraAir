@@ -518,16 +518,17 @@ class Command(BaseCommand):
                 if reading.measured or how != media_import.REPLACED:
                     # Measured by the analysis; what a file's header says about its length is often only an estimate.
                     defaults.pop("duration_seconds")
-            # A file does not overwrite the code the Track has; other audio does not keep the code of the earlier recording.
+            # A file does not overwrite the code the Track has; proven other audio does not keep the code of the earlier recording.
             had = track.isrc if track else ""
-            defaults["isrc"], said_isrc = isrc.decide(
-                had, tags.get("isrc"), other_recording=how in media_import.OTHER and not media_import.noted(track, reading))
+            audio = media_import.same_recording(track, reading, how)
+            defaults["isrc"], said_isrc = isrc.decide(had, tags.get("isrc"), audio)
             _obj, created = Track.objects.update_or_create(
                 filepath=str(filepath),
                 defaults=defaults,
             )
             if said_isrc:
-                isrc.report(_obj, said_isrc, before=had, after=defaults["isrc"], path="import_songs")
+                isrc.report(_obj, said_isrc, before=had, after=defaults["isrc"], path="import_songs",
+                            uncertain=audio == isrc.UNKNOWN)
             if how and reading.measured:
                 problem = media_import.analyze(_obj.pk, reading, how, held)
             elif track:
