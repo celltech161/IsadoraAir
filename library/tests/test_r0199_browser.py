@@ -74,6 +74,9 @@ class R0199BrowserTests(ReviewBrowser):
             for state in ("Awaiting its debut", "Target reached, weighted preference continues", "Target period over, weighted preference continues"):
                 self.assertIn(state, text)
             self.assertFalse(page.evaluate(OVERFLOW))
+            # The page clips what is too wide, so its own scroll width does not tell.
+            self.assertTrue(page.evaluate("""[...document.querySelectorAll('.rp-input')].every(e =>
+                e.getBoundingClientRect().right <= e.closest('.rp-panel').getBoundingClientRect().right)"""))
             self.shot(page, f"r0199-hybrid-{view}")
         for view, page in self.views("/admin/library/rotationpolicy/1/change/"):
             self.assertIn("Hybrid: targeted exposure, followed by weighted preference", page.inner_text("#id_promotion"))
