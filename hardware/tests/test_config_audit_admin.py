@@ -5,7 +5,6 @@ from django.db import transaction
 from django.test import TestCase
 
 from hardware.admin import AudioInputAdmin, AudioOutputAdmin, AudioPipelineAdmin
-from hardware.devices import parse_mixer_contents
 from hardware.models import (
     AudioInput,
     AudioOutput,
@@ -13,7 +12,7 @@ from hardware.models import (
     DuckingConfig,
     RemoteDJAudioInput,
 )
-from hardware.tests.amixer_support import Control, amixer
+from hardware.tests.amixer_support import Control, amixer, page_fields
 from monitoring.models import SystemEvent
 from updatecenter.backend_client import BackendError
 
@@ -324,9 +323,9 @@ class AudioInputConfigurationAuditTests(TestCase):
             mixer_control_values={"Capture,0": 40, "Mic Boost,0": True},
         )
         cards = {9: [Control("Capture", cvolume=40)]}
-        control = parse_mixer_contents("\n".join(cards[9][0].block()))[0]
+        controls, signature = page_fields(9, cards[9])
         form = SimpleNamespace(
-            _mixer_control_map={"mixer_0": control},
+            _mixer_control_map=controls,
             initial={
                 "device_identity_kind": "",
                 "device_identity": "",
@@ -337,6 +336,7 @@ class AudioInputConfigurationAuditTests(TestCase):
                 "device_identity": "",
                 "device": "plughw:9,0",
                 "mixer_0": 55,
+                **signature,
             },
         )
         with amixer(cards) as run, \
@@ -467,9 +467,9 @@ class AudioOutputConfigurationAuditTests(TestCase):
             mixer_control_values={"Master,0": 40, "Headphone,0": 70},
         )
         cards = {9: [Control("Master", pvolume=40)]}
-        control = parse_mixer_contents("\n".join(cards[9][0].block()))[0]
+        controls, signature = page_fields(9, cards[9])
         form = SimpleNamespace(
-            _mixer_control_map={"mixer_0": control},
+            _mixer_control_map=controls,
             initial={
                 "device_identity_kind": "",
                 "device_identity": "",
@@ -480,6 +480,7 @@ class AudioOutputConfigurationAuditTests(TestCase):
                 "device_identity": "",
                 "device": "plughw:9,0",
                 "mixer_0": 60,
+                **signature,
             },
         )
         with amixer(cards) as run, \

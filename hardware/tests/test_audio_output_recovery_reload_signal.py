@@ -12,9 +12,8 @@ from unittest.mock import patch
 from django.test import TestCase
 
 from hardware.admin import AudioOutputAdmin
-from hardware.devices import parse_mixer_contents
 from hardware.models import AudioOutput
-from hardware.tests.amixer_support import Control, amixer
+from hardware.tests.amixer_support import Control, amixer, page_fields
 
 
 class AudioOutputReloadSignalTests(TestCase):
@@ -194,8 +193,8 @@ class AudioOutputAdminSaveModelIntegrationTests(TestCase):
         obj.device = "plughw:2,0"
         obj.mixer_control_values = {}
 
-        control = parse_mixer_contents("\n".join(Control("Master", pvolume=40).block()))[0]
-        form = SimpleNamespace(_mixer_control_map={"mixer_0": control}, cleaned_data={"mixer_0": 55})
+        controls, signature = page_fields(2, [Control("Master", pvolume=40)])
+        form = SimpleNamespace(_mixer_control_map=controls, cleaned_data={"mixer_0": 55, **signature})
 
         payload = self._save_via_admin(obj, form=form, mock_subprocess=True)
 

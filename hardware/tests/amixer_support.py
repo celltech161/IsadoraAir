@@ -126,6 +126,15 @@ class Amixer:
         return SimpleNamespace(returncode=code, stdout="\n".join(lines) + "\n" * bool(lines), stderr=err)
 
 
+def page_fields(card, controls):
+    """(``_mixer_control_map``, the signature's cleaned data) of a page opened for these controls, as the admin makes them."""
+    from hardware.admin import _MIXER_SIGNATURE, _mixer_signature
+    from hardware.devices import list_mixer_controls
+    with amixer({card: controls}):
+        shown = list_mixer_controls(card)
+        return {f"mixer_{i}": control for i, control in enumerate(shown)}, {_MIXER_SIGNATURE: _mixer_signature(card, shown)}
+
+
 @contextmanager
 def amixer(cards):
     fake = Amixer(cards)
