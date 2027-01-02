@@ -57,7 +57,7 @@ class TrackDetailBrowserTests(ReviewBrowser):
         self.assertEqual(page.locator("audio:not([data-vt-preview])").count(), 1)
         self.assertEqual(page.locator("#fileInfoSection audio").count(), 0)
         self.assertEqual([t.strip() for t in page.locator("#fileInfoSection .field-row > label").all_text_contents() if t.strip()], [
-            "Duration", "Format", "Sample Rate", "Channels", "Bit Depth", "Filename", "File Path", "Integrity", "Date Added",
+            "Duration", "Format", "Bitrate", "Sample Rate", "Channels", "Bit Depth", "Filename", "File Path", "Integrity", "Date Added",
             "Play Count", "Last Played"])
         self.assertEqual((page.inner_text("#fileFolder"), page.inner_text("#fileName")),
                          (str(self.folder), Path(track.filepath).name))

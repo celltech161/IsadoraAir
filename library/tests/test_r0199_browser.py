@@ -57,10 +57,10 @@ class R0199BrowserTests(ReviewBrowser):
 
     def test_the_stages_of_hybrid(self):
         now = timezone.now()
-        NewMusicTrack.objects.all().delete()
         for n, (title, days, plays) in enumerate((("Owed", 1, 0), ("Done", 10, 3), ("Late", 35, 1))):
             track = Track.objects.create(filepath=f"/srv/h{n}.flac", filename=f"h{n}.flac", title=title, artist=self.artist, category=self.category,
                                          ready2air=True, duration_seconds=200, format="flac")
+            NewMusicTrack.objects.filter(track=track).delete()          # Ready to Air enrolled it today
             NewMusicTrack.objects.create(track=track, identities=[f"h{n}"], title=title, origin="approved", started_at=now - timedelta(days=days))
             for play in range(plays):
                 PlayEvent.objects.create(track=track, track_title=title, track_artist="x", started_at=now - timedelta(days=days - 1, hours=play))

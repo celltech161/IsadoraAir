@@ -132,7 +132,8 @@ chosen and given another weight in one go. The .csv export has the same columns 
 
 **New Music Performance** lists each new Track: when it was added and became new, its first play or when that is due, plays in the target period, upcoming
 plays in approved logs and how many of them are in time, days left, weight, the factors that count for it now, and what stands in its way. *Preferred now in*
-names the categories in which a slot would prefer it at this moment, answered by the scheduler itself. If it is missing, nothing prefers the Track: promotion is off,
+names the categories in which a slot would prefer it at this moment, answered by the scheduler itself. *Targeted now in* (since r0199) names those in which it is
+next in line for a targeted slot; the .csv export has both kinds under *Preferred now in*. If neither line is there, nothing prefers the Track: promotion is off,
 the target is reached, a copy is preferred in its place, or the category's share is used up. The .csv export has the same. States:
 
 | State | Meaning |

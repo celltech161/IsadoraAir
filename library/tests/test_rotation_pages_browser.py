@@ -148,12 +148,13 @@ class RotationBrowserTests(ReviewBrowser):
         # Nothing is preferred while new music has its share of the category, and the report says that instead of the factor.
         self.assertIn("New music has its share of Review for now", text)
         self.assertNotIn("Preferred now in", text)
+        self.assertNotIn("Targeted now in", text)
         LogItem.objects.filter(played_at__isnull=True).update(played_at=timezone.now())                  # 60 slots with older music
         page.reload()
         page.wait_for_function("document.querySelectorAll('#nmRows tr').length === 6")
         text = page.inner_text("#nmRows")
-        self.assertIn("Preferred now in Review", text)
-        page.locator("#nmRows tr", has_text="Preferred now in").locator("details summary").first.click()
+        self.assertIn("Targeted now in Review", text)
+        page.locator("#nmRows tr", has_text="Targeted now in").locator("details summary").first.click()
         self.assertIn("new music 6", page.inner_text("#nmRows"))
         self.shot(page, "new-music-desktop")
         page.select_option("#nmState", "achieved")

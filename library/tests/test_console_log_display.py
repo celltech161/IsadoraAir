@@ -57,7 +57,8 @@ class IntroSerializationTests(QueueEtaFixtureMixin, TestCase):
         self.assertEqual(
             set(queue[0]),
             {"item_id", "track_id", "title", "artist", "duration", "airtime_seconds", "category",
-             "format", "fill_color", "eta_seconds", "intro_until_seconds"},
+             "format", "fill_color", "eta_seconds", "intro_until_seconds",
+             "rotation_weight", "new_music"},          # both since r0199
         )
 
     def test_queue_marks_a_dedication_by_the_materialized_occurrence_category(self):
