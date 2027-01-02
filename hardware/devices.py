@@ -192,10 +192,12 @@ _PCT_RE = re.compile(r"\[(\d+)%\]")
 _SWITCH_RE = re.compile(r"\[(on|off)\]")
 _ENUM_ITEM_RE = re.compile(r"'((?:[^'\\]|\\.)*)'")
 _ELEMENT_RE = re.compile(r"^numid=\d+,iface=MIXER,name='(.*?)'(?:,index=(\d+))?(?:,\w+=\d+)*$")
-_ACCESS_RE = re.compile(r"^\s+; type=\w+,access=(\S+?),")
+_ACCESS_RE = re.compile(r"^\s+; type=(\w+),access=(\S+?),")
 _ELEMENT_KIND_RE = re.compile(r"^(?:(Playback|Capture) )?(Volume|Switch|Route|Enum|Source)$")
 
 PLAYBACK, CAPTURE = "playback", "capture"
+#: Whether a control can be set (its ``access``). Only what the card confirms as writable ever is; nothing is tried out.
+WRITABLE, READ_ONLY, ACCESS_UNKNOWN = "writable", "read_only", "unknown"
 #: How long one amixer call may take. A disconnected or busy card answers late or not at all.
 AMIXER_TIMEOUT_SECONDS = 5
 
@@ -249,7 +251,7 @@ def parse_mixer_contents(text):
     What a control can do is read from its ``Capabilities`` line, never from its name or its values: ``pvolume``/``pswitch`` act on
     playback, ``cvolume``/``cswitch`` on capture, plain ``volume``/``switch`` on both as one. A control with separate playback and
     capture values is two entries here, because they are set apart. An entry with a volume offers its volume; an entry of a
-    control without one offers its switch."""
+    control without one offers its switch. Whether it can be set is not in this list (``_mark_access``)."""
     blocks = []
     for line in text.splitlines():
         match = _SCONTROL_RE.match(line)
@@ -264,7 +266,7 @@ def parse_mixer_contents(text):
         # The label only names the index when this card has several controls of the name.
         label = name.strip() if index == "0" else f"{name.strip()} ({index})"
         common = {"control_id": target, "target": target, "name": name, "index": index, "label": label, "direction": None,
-                  "separate": False, "read_only": False, "has_volume": False, "has_switch": False, "has_enum": False,
+                  "separate": False, "access": ACCESS_UNKNOWN, "has_volume": False, "has_switch": False, "has_enum": False,
                   "min": None, "max": None, "value_pct": None, "on": None, "enum_items": [], "enum_value": None}
         if caps & {"enum", "penum", "cenum"}:
             items = next((_ENUM_ITEM_RE.findall(line) for line in block if line.strip().startswith("Items:")), [])
@@ -292,44 +294,57 @@ def parse_mixer_contents(text):
     return controls
 
 
-def _mark_read_only(controls, elements_text):
-    """Mark the controls whose card elements accept no write (``amixer contents``). The simple mixer does not tell."""
+def _mark_access(controls, elements_text):
+    """Set each control's ``access`` from its card elements (``amixer contents``); the simple mixer does not tell. Without an element
+    that is certainly the control's, or if its elements disagree or are inactive, it stays unknown."""
     elements, current = [], None
     for line in elements_text.splitlines():
         if line.startswith("numid="):
             match = _ELEMENT_RE.match(line)
             current = (match.group(1), match.group(2) or "0") if match else None
-        elif current and (access := _ACCESS_RE.match(line)):
-            elements.append((*current, "w" in access.group(1)))
+        elif current and (match := _ACCESS_RE.match(line)):
+            flags = match.group(2)
+            access = READ_ONLY if "w" not in flags else ACCESS_UNKNOWN if "i" in flags else WRITABLE
+            elements.append((*current, match.group(1) == "ENUMERATED", access))
             current = None
     for control in controls:
-        wanted = "Volume" if control["has_volume"] else "Switch" if not control["has_enum"] else None
-        writable = []
-        for name, index, can_write in elements:
-            if index != control["index"] or not name.startswith(control["name"]):
+        kinds = None if control["has_enum"] else ("Volume",) if control["has_volume"] else ("Switch", "Route")
+        found = set()
+        for name, index, is_enum, access in elements:
+            if index != control["index"] or is_enum != control["has_enum"] or not name.startswith(control["name"]):
                 continue
-            kind = _ELEMENT_KIND_RE.match(name[len(control["name"]):].strip())
             if name.strip() != control["name"].strip():
-                if not kind or (wanted and kind.group(2) != wanted):
+                kind = _ELEMENT_KIND_RE.match(name[len(control["name"]):].strip())
+                if not kind or (kinds and kind.group(2) not in kinds):
                     continue
                 if control["direction"] and kind.group(1) and kind.group(1).lower() != control["direction"]:
                     continue
-            writable.append(can_write)
-        control["read_only"] = bool(writable) and not any(writable)      # an element we cannot match is left to the card
+            found.add(access)
+        control["access"] = found.pop() if len(found) == 1 else ACCESS_UNKNOWN
     return controls
+
+
+def mixer_card_identity(card):
+    """What tells this card from another one under the same number: its id, name and USB location; None if that is not known."""
+    try:
+        text = _ASOUND_CARDS_PATH.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    found = [c for c in parse_alsa_cards(text) if c.card_index == card]
+    return (found[0].card_id, found[0].driver, found[0].name, found[0].usb_location) if len(found) == 1 else None
 
 
 def list_mixer_controls(card):
     """The simple-mixer controls of ``card`` (its number), as ``parse_mixer_contents`` describes them; [] when it cannot be read.
+    If the card does not tell which of them can be set, that is unknown for all.
 
     ``amixer`` can list one name at several indices ('Headphone',0 and 'Headphone',1) that are distinct controls, so every
     control is addressed by its full "name,index" throughout."""
     text, _problem = _amixer(card, "scontents")
     if text is None:
         return []
-    controls = parse_mixer_contents(text)
     elements, _problem = _amixer(card, "contents")
-    return _mark_read_only(controls, elements) if elements else controls
+    return _mark_access(parse_mixer_contents(text), elements or "")
 
 
 def mixer_value(control):
@@ -363,8 +378,9 @@ class MixerResult:
 
 def set_mixer_control(card, control, value):
     """Set one control and read it back. Only what the card then reports counts: amixer can succeed without an effect."""
-    if control["read_only"]:
-        return MixerResult(False, problem="the sound card only reports this value")
+    if control["access"] != WRITABLE:
+        return MixerResult(False, problem="the sound card only reports this value" if control["access"] == READ_ONLY
+                           else "it could not be confirmed that it can be changed")
     if control["has_enum"] and value not in control["enum_items"]:
         return MixerResult(False, problem="the sound card does not offer this choice")
     if control["has_volume"] and not (isinstance(value, int) and 0 <= value <= 100):

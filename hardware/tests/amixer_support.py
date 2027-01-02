@@ -13,8 +13,10 @@ KINDS = {"pvolume": ("Playback Volume", "INTEGER"), "cvolume": ("Capture Volume"
 
 
 class Control:
-    def __init__(self, name, index=0, read_only=False, stuck=False, items=(), steps=100, **values):
+    def __init__(self, name, index=0, read_only=False, stuck=False, items=(), steps=100, access=None, element=None, **values):
         self.name, self.index, self.read_only, self.stuck, self.items, self.steps = name, index, read_only, stuck, items, steps
+        self.access = access or ("r-------" if read_only else "rw------")
+        self.element = element or name          # the card may know it under a name that does not lead to the control's
         self.values = values            # {capability: value}; volumes in raw steps
 
     def block(self):
@@ -40,8 +42,8 @@ class Control:
         for kind in self.values:
             suffix, type_ = KINDS[kind]
             index = f",index={self.index}" if self.index else ""
-            yield f"numid=1,iface=MIXER,name='{self.name}{' ' + suffix if suffix else ''}'{index}"
-            yield f"  ; type={type_},access={'r-------' if self.read_only else 'rw------'},values=1"
+            yield f"numid=1,iface=MIXER,name='{self.element}{' ' + suffix if suffix else ''}'{index}"
+            yield f"  ; type={type_},access={self.access},values=1"
 
     def set(self, words):
         directions, hit = ("p", "c"), False
@@ -78,10 +80,17 @@ def headset():
 
 
 class Amixer:
-    """``cards``: {number: [Control]}. ``calls`` keeps the arguments after the program's name, ``written`` only the changes."""
+    """``cards``: {number: [Control]}. ``calls`` keeps the arguments after the program's name, ``written`` only the changes.
+    ``names``: {number: card id}, as /proc/asound/cards lists them; None if that cannot be read."""
 
     def __init__(self, cards):
-        self.cards, self.calls, self.failure = cards, [], None
+        self.cards, self.calls, self.failure, self.names = cards, [], None, {number: f"Card{number}" for number in cards}
+
+    def read_text(self, **_options):
+        if self.names is None:
+            raise OSError("no /proc/asound/cards")
+        return "".join(f"{number:2} [{name:15}]: USB-Audio - {name}\n{'':22}{name} at usb-0000:00:14.0-9, high speed\n"
+                       for number, name in sorted(self.names.items()))
 
     @property
     def written(self):
@@ -120,5 +129,5 @@ class Amixer:
 @contextmanager
 def amixer(cards):
     fake = Amixer(cards)
-    with patch("hardware.devices.subprocess.run", side_effect=fake.run):
+    with patch("hardware.devices.subprocess.run", side_effect=fake.run), patch("hardware.devices._ASOUND_CARDS_PATH", fake):
         yield fake

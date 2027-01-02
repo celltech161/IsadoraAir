@@ -9,13 +9,15 @@ from django.http import HttpResponseRedirect
 from django.urls import reverse
 
 from .devices import (
-    _ASOUND_CARDS_PATH,
+    ACCESS_UNKNOWN,
+    READ_ONLY,
+    WRITABLE,
     list_alsa_card_identities,
     list_input_devices,
     list_mixer_controls,
     list_output_devices,
+    mixer_card_identity,
     mixer_value,
-    parse_alsa_cards,
     set_mixer_control,
 )
 from . import rates
@@ -366,7 +368,10 @@ def _mixer_page(obj, role):
     """(this page's controls, the signature of the card they were read from)"""
     controls = _mixer_controls_for(obj, role)
     card = _effective_mixer_card_number(obj, "playback" if role == "output" else "capture") if controls else None
-    return [c for c in controls if _mixer_role(c) == role], _mixer_signature(card, controls)
+    signature = _mixer_signature(card, controls)
+    if not signature:                                    # a card that cannot be told from another one is only shown
+        controls = [{**control, "access": ACCESS_UNKNOWN} for control in controls]
+    return [c for c in controls if _mixer_role(c) == role], signature
 
 
 def _mixer_role(control):
@@ -390,15 +395,26 @@ def _mixer_field_names(controls):
 
 
 def _mixer_signature(card, controls):
-    """Which card and which controls, in order, a page was made for. ``mixer_3`` means nothing without it: after a USB card came back
-    under another number, the same field would set a control of another card."""
-    try:
-        identity = next((c.card_id for c in parse_alsa_cards(_ASOUND_CARDS_PATH.read_text(errors="replace"))
-                         if c.card_index == card), None)
-    except OSError:
-        identity = None
-    what = [identity, [[c["control_id"], c["has_enum"], c["has_volume"]] for c in controls]]
+    """Which card and which controls, in order and with what can be done to them, a page was made for; empty if the card cannot be
+    identified. ``mixer_3`` means nothing without it: after a USB card came back under another number, the same field would set a
+    control of another card."""
+    identity = mixer_card_identity(card) if card is not None else None
+    if identity is None:
+        return ""
+    what = [identity, [[c["control_id"], c["has_enum"], c["has_volume"], c["direction"], c["separate"], c["access"], c["enum_items"]] for c in controls]]
     return hashlib.sha256(json.dumps(what).encode()).hexdigest()[:32]
+
+
+def _mixer_changes_left_out(form, control_map):
+    """Whether the operator changed a control on a page whose card or controls are not (confirmed to be) the same any more, so that
+    the form, which is made again from the card on its way in, does not take the change."""
+    data = getattr(form, "data", None) or {}
+
+    def plain(value):
+        return {None: "", "False": "", "True": "on"}.get(value, str(value))
+    return any(plain(data.get(name)) != plain(data.get(f"initial-{name}"))
+               for name in (key.removeprefix("initial-") for key in data if key.startswith("initial-mixer_"))
+               if name not in control_map or control_map[name]["access"] != WRITABLE)
 
 
 def _inject_mixer_form_fields(form, controls, signature=""):
@@ -413,9 +429,10 @@ def _inject_mixer_form_fields(form, controls, signature=""):
         field_name = f"mixer_{idx}"
         initial = mixer_value(control)
         common = {"label": control["label"] + (" (%)" if control["has_volume"] else ""), "required": False,
-                  "disabled": control["read_only"], "show_hidden_initial": not control["read_only"]}
-        if control["read_only"]:
-            common["help_text"] = "Reported by the sound card; it cannot be changed."
+                  "disabled": control["access"] != WRITABLE, "show_hidden_initial": control["access"] == WRITABLE}
+        if control["access"] != WRITABLE:
+            common["help_text"] = ("Reported by the sound card; it cannot be changed." if control["access"] == READ_ONLY else
+                                   "Shown only: it could not be confirmed that it can be changed.")
         if control["has_enum"]:
             choices = [(item, item) for item in control["enum_items"]]
             if initial not in control["enum_items"]:
@@ -444,16 +461,20 @@ def _apply_mixer_form_changes(request, obj, form, card):
     for field_name in getattr(form, "changed_data", control_map):
         control = control_map.get(field_name)
         value = form.cleaned_data.get(field_name)
-        if control and not control["read_only"] and value is not None and value != "":
+        if control and control["access"] == WRITABLE and value is not None and value != "":
             wanted[field_name] = (control, value)
+    if _mixer_changes_left_out(form, control_map):
+        messages.error(request, "The sound card or its controls could not be confirmed to be the ones this page was made for. Its mixer "
+                                "controls were not changed; open the page again.")
+        return
     if not wanted:
         return
     live = list_mixer_controls(card) if card is not None else []
     if not live:
         messages.error(request, "The sound card cannot be reached. Its mixer controls were not changed; save again when it is back.")
         return
-    shown_for = form.cleaned_data.get(_MIXER_SIGNATURE)
-    if shown_for is not None and shown_for != _mixer_signature(card, live):
+    identity, signature = mixer_card_identity(card), _mixer_signature(card, live)
+    if not signature or form.cleaned_data.get(_MIXER_SIGNATURE) != signature:
         messages.error(request, "The sound card or its controls are not the ones this page was made for. Its mixer controls were "
                                 "not changed; open the page again.")
         return
@@ -468,7 +489,10 @@ def _apply_mixer_form_changes(request, obj, form, card):
         if mixer_value(now) == value:
             values[control_id] = value          # the card has it already
             continue
-        result = set_mixer_control(card, now, value)
+        result = set_mixer_control(card, now, value) if mixer_card_identity(card) == identity else None
+        if result is None or mixer_card_identity(card) != identity:        # what was read back may be the other card's
+            failures.append((control["label"], "another sound card may have taken this one's place; the controls after it were not tried"))
+            break
         if result.applied:
             applied, values[control_id] = True, result.value
             if result.value != value:

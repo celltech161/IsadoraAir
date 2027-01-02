@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 
 from django.test import TestCase
 
-from hardware.admin import AudioInputAdmin, AudioOutputAdmin
+from hardware.admin import AudioInputAdmin, AudioOutputAdmin, _mixer_page
 from hardware.devices import (
     AlsaCardIdentity,
     list_alsa_card_identities,
@@ -359,21 +359,28 @@ class EffectiveIdentityMixerControlsTests(TestCase):
             "device": before[2],
         }
 
+        identities = [
+            _identity("PCH", card_index=6, direction=direction),
+            _identity("CODEC", card_index=5, direction=direction),
+        ]
+        name = control_id.split(",", 1)[0]
+        kind = "pvolume" if direction == "playback" else "cvolume"
+        cards = {card: [Control(name, **{kind: 40})] for card in (2, 3, 4, 5, 6, 7, 8, 9)}
+        with patch("hardware.admin.list_alsa_card_identities", return_value=identities), amixer(cards):
+            (control,), signature = _mixer_page(obj, "output" if direction == "playback" else "input")
+
         # Mirrors ModelAdmin's real lifecycle: the synthetic controls were
         # built from the initial target, then ModelForm._post_clean copied the
         # submitted model fields onto obj before save_model receives it.
         obj.device_identity_kind = after[0]
         obj.device_identity = after[1]
         obj.device = after[2]
-        name = control_id.split(",", 1)[0]
-        kind = "pvolume" if direction == "playback" else "cvolume"
-        cards = {card: [Control(name, **{kind: 40})] for card in (2, 3, 4, 5, 6, 7, 8, 9)}
-        control = parse_mixer_contents("\n".join(cards[9][0].block()))[0]
         cleaned_data = {
             "device_identity_kind": after[0],
             "device_identity": after[1],
             "device": after[2],
             "mixer_0": 55,
+            "mixer_signature": signature,
         }
         form = SimpleNamespace(
             initial=initial,
@@ -381,10 +388,6 @@ class EffectiveIdentityMixerControlsTests(TestCase):
             changed_data=["mixer_0"],
             _mixer_control_map={"mixer_0": control},
         )
-        identities = [
-            _identity("PCH", card_index=6, direction=direction),
-            _identity("CODEC", card_index=5, direction=direction),
-        ]
         admin_instance = admin_class(model, None)
         request = object()
         with patch(
@@ -541,7 +544,7 @@ class EffectiveIdentityMixerControlsTests(TestCase):
                     mixer_control_values={},
                 )
                 kind = "pvolume" if direction == "playback" else "cvolume"
-                old_control = parse_mixer_contents("\n".join(Control(control_id.split(",", 1)[0], **{kind: 40}).block()))[0]
+                old_control = parse_mixer_contents("\n".join(Control(control_id.split(",", 1)[0], **{kind: 40}).block()))[0] | {"access": "writable"}
                 identities = [
                     _identity("PCH", card_index=6, direction=direction),
                     _identity("CODEC", card_index=5, direction=direction),

@@ -57,7 +57,8 @@ cd /opt/isadoraair && ionice -c3 nice ./venv/bin/python -B manage.py backfill_is
 ## 5. Sound card controls
 
 **Do not try this on the card that is on the air.** Open its page only to look: read-only entries have no field. With another card, change one harmless level, save, and compare with
-`amixer -c CARD`. A control that the card refuses is named on the page.
+`amixer -c CARD`. A control that the card refuses is named on the page. An entry noted as *could not be confirmed that it can be changed* is shown only;
+if all are, tell us the card and the output of `amixer -c CARD contents`.
 
 ## 6. The pages
 

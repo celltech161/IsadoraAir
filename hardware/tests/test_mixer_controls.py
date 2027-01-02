@@ -92,17 +92,35 @@ class Inventory(SimpleTestCase):
             ("Line,0", "Line (playback)", "playback", False, False, True, None, None),
             ("Line,0,capture", "Line (capture)", "capture", False, False, False, None, None)])
 
-    def test_read_only_is_what_the_card_says_not_the_name(self):
-        cards = {1: [*scarlett_solo(), Control("Ready", cswitch=True, read_only=True), Control("Ready", index=1, cswitch=True),
-                     Control("Level", pvolume=3, cvolume=3, read_only=False)]}
+    def access(self, cards):
         with amixer(cards):
-            self.assertEqual([c["control_id"] for c in devices.list_mixer_controls(1) if c["read_only"]], ["Sync Status,0", "Ready,0"])
+            return {c["control_id"]: c["access"] for c in devices.list_mixer_controls(1)}
 
-    def test_without_the_access_list_every_control_is_left_to_the_card(self):
-        with amixer({1: scarlett_solo()}), patch.object(devices, "_amixer", wraps=devices._amixer) as call:
-            real = call._mock_wraps
-            call.side_effect = lambda card, *words: (None, "no") if words == ("contents",) else real(card, *words)
-            self.assertFalse(any(c["read_only"] for c in devices.list_mixer_controls(1)))
+    def test_read_only_is_what_the_card_says_not_the_name(self):
+        got = self.access({1: [*scarlett_solo(), Control("Ready", cswitch=True, read_only=True), Control("Ready", index=1, cswitch=True),
+                               Control("Level", pvolume=3, cvolume=3)]})
+        self.assertEqual([name for name, access in got.items() if access == "read_only"], ["Sync Status,0", "Ready,0"])
+        self.assertEqual({access for name, access in got.items() if name not in ("Sync Status,0", "Ready,0")}, {"writable"})
+
+    def test_a_control_whose_access_is_not_known_is_not_called_writable(self):
+        got = self.access({1: [Control("Plain", pswitch=True), Control("Renamed", pswitch=True, element="Something Else"),
+                               Control("Asleep", pswitch=True, access="rwi-----"), Control("Two", volume=3),
+                               Control("Two", volume=3, read_only=True), Control("Choice", enum="A", items=("A", "B"), element="Choice2")]})
+        self.assertEqual(got, {"Plain,0": "writable", "Renamed,0": "unknown", "Asleep,0": "unknown", "Two,0": "unknown", "Choice,0": "unknown"})
+
+    def test_without_the_access_list_no_control_can_be_set(self):
+        for answer in ((None, "no"), ("", None), ("numid=1,iface=CARD,name='x'\n", None)):
+            with self.subTest(answer=answer), amixer({1: [*scarlett_solo(), headset()]}) as run, \
+                    patch.object(devices, "_amixer", wraps=devices._amixer) as call:
+                real = call._mock_wraps
+                call.side_effect = lambda card, *words: answer if words == ("contents",) else real(card, *words)
+                controls = devices.list_mixer_controls(1)
+                self.assertEqual({c["access"] for c in controls}, {"unknown"})
+                for control in controls:
+                    result = devices.set_mixer_control(1, control, devices.mixer_value(control))
+                    self.assertFalse(result.applied)
+                    self.assertIn("could not be confirmed", result.problem)
+                self.assertEqual(run.written, [])
 
     def test_a_card_that_is_gone_or_busy_has_no_controls(self):
         for failure in (None, TimeoutExpired("amixer", 5), FileNotFoundError("amixer"), PermissionError("amixer")):
@@ -296,6 +314,72 @@ class TheAdminPage(TestCase):
         self.assertEqual([t[0] for t in told], ["error"])
         self.assertIn("not the ones this page was made for", told[0][1])
         self.assertEqual((self.amixer.written, self.input.mixer_control_values), ([], {}))
+
+    def refused(self, told, said):
+        self.assertEqual([level for level, _ in told], ["error"], told)
+        self.assertIn(said, told[0][1])
+        self.assertEqual((self.amixer.written, self.input.mixer_control_values), ([], {}))
+        self.store.assert_not_called()
+
+    def test_a_control_of_unknown_access_is_shown_and_never_written(self):
+        next(c for c in self.cards[4] if c.name == "Line In 1 Phantom Power").element = "Another Name"
+        data, text = self.page()
+        name = self.fields["Line In 1 Phantom Power"]
+        self.assertRegex(text, rf'<input type="checkbox" name="{name}"[^>]* disabled')
+        self.assertNotIn(f"initial-{name}", data)
+        self.assertIn("could not be confirmed that it can be changed", text)
+        self.assertEqual(self.save({**data, name: "on"}, Line_In_1_Air=True), [])        # a made-up field counts for nothing
+        self.assertEqual(self.amixer.written, [["Line In 1 Air,0", "cap"]])
+
+    def test_the_access_list_is_missing_when_the_page_is_made_or_when_it_is_saved(self):
+        def no_contents(command):
+            if command[3] == "contents":
+                raise TimeoutExpired("amixer", 5)
+        data, _text = self.page()
+        self.amixer.failure = no_contents
+        self.refused(self.save(data, Line_In_1_Air=True), "were not changed")
+        blind, _text = self.page()
+        self.assertEqual([name for name in blind if name.startswith("mixer_") and name != "mixer_signature"], [])
+        blind["gain_db"] = "2"
+        self.assertEqual(self.save(blind), [])                       # the page's own settings are saved as ever
+        self.assertEqual((self.input.gain_db, self.amixer.written), (2, []))
+
+    def test_a_card_that_cannot_be_identified_is_not_written(self):
+        data, _text = self.page()
+        for names in (None, {}, {5: "Card4"}):
+            with self.subTest(names=names):
+                self.amixer.names = names
+                self.refused(self.save(dict(data), Line_In_1_Air=True), "were not changed")
+                blind, _text = self.page()
+                self.assertEqual([name for name in blind if name.startswith("mixer_") and name != "mixer_signature"], [])
+
+    def test_an_equal_card_of_another_identity_is_not_written(self):
+        data, _text = self.page()
+        self.amixer.names = {4: "Other"}
+        self.refused(self.save(data, Line_In_1_Air=True), "not the ones this page was made for")
+
+    def test_a_page_without_its_signature_changes_nothing(self):
+        data, _text = self.page()
+        del data["mixer_signature"]
+        self.refused(self.save(data, Line_In_1_Air=True), "not the ones this page was made for")
+
+    def test_a_control_that_lost_its_access_meanwhile(self):
+        data, _text = self.page()
+        next(c for c in self.cards[4] if c.name == "Line In 1 Air").access = "r-------"
+        self.refused(self.save(data, Line_In_1_Air=True), "were not changed")
+
+    def test_another_card_between_two_changes_ends_the_attempts(self):
+        data, _text = self.page()
+
+        def swap(command):
+            if command[3] == "sget":
+                self.amixer.names = {4: "Other"}
+        self.amixer.failure = swap
+        told = self.save(data, Line_In_1_Air=True, Line_In_2_Level="Inst")
+        self.assertEqual(len(self.amixer.written), 1)
+        self.assertEqual(self.input.mixer_control_values, {})        # what was read back may be the other card's
+        self.assertEqual([level for level, _ in told], ["error"], told)
+        self.assertIn("another sound card", told[0][1])
 
     def test_a_value_changed_elsewhere_meanwhile_is_left_as_it_is(self):
         data, text = self.page()
