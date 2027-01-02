@@ -114,6 +114,45 @@ after migration tests, an empty fixture, a raised `nice`) or a list in an older 
 * Django's system check and the migration drift check are clean.
 * Each confirmed defect has a test that fails on r0198; that of A was reproduced with Liquidsoap itself.
 
+## Corrections after the engineering review
+
+The review of `9ce20a10` found three faults. Each has tests that fail on that commit and pass now.
+
+| | Fault on `9ce20a10` | Now |
+|---|---|---|
+| ISRC | Without evidence about the earlier audio, a file counted as another recording and the Track lost its code. The code was settled without the path lock, for whatever file was there by then. A value was cut to 80 characters before it was judged, so a valid code followed by spaces and other text passed. | [ISRC.md](../../ISRC.md): given up only on proof; settled under the path lock and row lock for the file that was read; judged whole |
+| Mixer | A control without access information counted as writable, and so did every control of a card that did not list its access. A page without a signature, or a card that could not be identified, was written. | [MIXER_CONTROLS.md](../../MIXER_CONTROLS.md): only confirmed controls of an identified card |
+| Saved scripts | After a complete write, a failed rename left the temporary file, each time under a new name. | The writer removes its own file |
+
+**Negative controls for the ISRC:** no waveform, a waveform of another decoder, a replacement that was not analyzed, audio that does not decode, a code entered or removed during the sync, an edit
+that is being saved at that moment, a newer delivery, a moved or deleted Track, a path that stays locked. **For the mixer:** no access list, an empty one, one without the control, entries that
+disagree, an inactive control, an unreadable card list, a missing card, another card under the same number before or during the save, a control that became read-only, no signature.
+
+**Saved scripts** were tested on `encoders/tests/data/r0198_airtap.liq`, which the code of `fec6808a` rendered. In a separate lab run with both encoders, renames failed for 20 seconds: the repair of
+`9ce20a10` left 80 files and never removed them, the present one none. In both runs the two streams, decoded, had no skip and no repeat.
+
+### Index of test evidence
+
+| Kind | Where | Seen |
+|---|---|---|
+| Baseline failures | 123 tests: Active Messages playout and retention, voice track enforcement and production media, two lists in older tests (`test_vt_b7`, `test_release_b`), sound hardware readiness and sample rates (17), the validation service, ordinary-lane deletion browser tests (4), a manual Aircheck reference, one standalone AGC test, reconciliation launch priority | the same names fail on r0198 |
+| Corrected before the review | `test_console_log_display`, `test_track_detail_browser` (File Info), `test_rotation_pages_browser`, `test_r0199_browser` | expectation or the new test itself |
+| Intermittent, engine | `GatedSeekRejectionTests.test_resume_seek_rejection_replaces_generation_and_stays_unpaused`, `GatedSeekSuccessTests.test_second_request_while_one_is_in_flight_is_dropped_not_applied`, `ReloadAudioOutputCommandDispatchTests.test_reload_audio_output_caches_agc_before_identity_device_swap` | once in the long run, then passed twice |
+| Intermittent, browser | `TrackDetailBrowserTests.test_the_cards`; `test_the_cue_points_card` | 2 of 3 on r0198 and 1 of 3 on r0199; one timeout, then passed three times |
+| Expectation replaced in the corrections | `test_without_the_access_list_every_control_is_left_to_the_card`, `test_a_file_that_cannot_be_analyzed_does_not_keep_it_either` | they demanded the faults above |
+| Fixture corrected in the corrections | two tests in `test_config_audit_admin`, one in `test_audio_output_recovery_reload_signal` | they built the mixer form by hand, without access information and card signature, which is now refused; what they assert is unchanged |
+
+### Runs of the corrections
+
+| Group | Tests | Result |
+|---|---|---|
+| Encoders and hardware, with the r0146 contract | 824 | 17 errors, all also on r0198 (3 skipped) |
+| ISRC, import, sync, guarded publication, source identity, integrity, conversion, deletion | 854 | pass |
+| Release contracts, r0125 to r0198 | 342 | pass (3 skipped) |
+
+The second and third group ran on `aed6f06c`; the one commit after it that is not text changes three test files of the first group, which ran on that commit. The first run of the first group had
+shown the three fixtures above. Django's system check and the migration drift check are clean. The browser and engine suites were not repeated: the corrections do not touch their code.
+
 ## Limits
 
 * A was measured with the station's Liquidsoap build, a test signal and a file-backed input, without a sound card. Whether the heartbeat lasts for days with diagnostics on is for the station
