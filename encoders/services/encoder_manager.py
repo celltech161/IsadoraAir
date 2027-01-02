@@ -340,14 +340,14 @@ _SHARED_STAGING_PATTERN = re.compile(
 
 
 def without_shared_staging(script):
-    """(script, changed): a script saved by r0198 or before whose telemetry writes no longer share one temporary file and no
-    longer end their task, all else byte for byte. Applied at launch like without_frame_fetching_query, for the same reason."""
+    """(script, changed): a script saved by r0198 or before whose telemetry writes no longer share one temporary file, remove
+    their own after a failure and no longer end their task, all else byte for byte. Applied at launch like without_frame_fetching_query, for the same reason."""
     def own_staging(match):
         indent, target = match.groups()
         staged = f'{target[:-1]}.#{{process.pid()}}.#{{random.int(min=0, max=1000000000)}}.tmp"'
         return "\n".join(indent + line for line in (
-            "try", f"  staged = {staged}", "  file.write(data=state, staged)", f"  file.move(atomic=true, staged, {target})",
-            "catch _ do", "  ()", "end"))
+            f"staged = {staged}", "try", "  file.write(data=state, staged)", f"  file.move(atomic=true, staged, {target})",
+            "catch _ do", "  try file.remove(staged) catch _ do () end", "end"))
     return _SHARED_STAGING_PATTERN.subn(own_staging, script)
 
 

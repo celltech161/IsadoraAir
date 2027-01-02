@@ -20,13 +20,13 @@ same folder, so they spoiled each other's file, and a recurrent task ends at its
 each file; errors are caught, logged once per trouble, tried again each second, and the recovery is logged. While writing fails the file grows old, so Monitoring
 says Unknown. The silence callbacks and the startup check wrote the status file as well, each from its own task; now they only
 state what they found, and the one task writes. The now-playing reader only reads, and a failed read does not end it. Last-known-good scripts of earlier releases are repaired when
-they are launched. The audio graph, encoders and capture input are unchanged, and the rule of r0194 holds: nothing beside the audio thread asks a source for audio.
+they are launched, and remove their own temporary file when a write fails. The audio graph, encoders and capture input are unchanged, and the rule of r0194 holds: nothing beside the audio thread asks a source for audio.
 
 **B.** One reader for ID3 `TSRC`, Vorbis, MP4 and Apple `xid` (only the form that names an ISRC). A file's code fills an empty one. A different code on the same recording is
-reported and the Track's kept. Under a Track whose *audio* was replaced, the former recording's code does not stay. Parts of a split get none.
+reported and the Track's kept. Under a Track whose *audio* is proven to have been replaced, the former recording's code does not stay; without proof it stays, and the operator is told. Parts of a split get none.
 `backfill_isrc` is a preview unless `--apply` is given; `--overwrite` is gone. The update does not run it.
 
-**C.** What a control can do comes from its capabilities, never its name. Each written control is read back and only the card's value is stored, so a refused change can be tried again.
+**C.** What a control can do comes from its capabilities, never its name, and only a control that the card confirms as writable is ever written. Each written control is read back and only the card's value is stored, so a refused change can be tried again.
 Through r0198 the first save of a page also wrote every control of the card; now only changed ones.
 
 **D.** Diagnostics only: the decisions, thresholds and the moment of a warning are the same. Details are stored with the event. There is no "optional" mark for slots, so the event says

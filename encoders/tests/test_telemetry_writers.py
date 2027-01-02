@@ -138,6 +138,64 @@ class ConcurrentWriters(Telemetry):
         self.watch(3, (status, lambda d: "probe" not in d), (self.diag, lambda d: "status" not in d))
 
 
+#: Rendered by r0198's own code (fec6808a) with diagnostics on, for two made-up encoders: what a station of that release saved.
+SAVED_BY_R0198 = Path(__file__).parent / "data" / "r0198_airtap.liq"
+
+
+@skipIf(os.geteuid() == 0, "root writes to a read-only directory")
+class ASavedScriptOfR0198(Telemetry):
+    """Its failed writes: each temporary file is removed again, both tasks go on, and so does the audio."""
+
+    def launched(self):
+        saved = SAVED_BY_R0198.read_text(encoding="utf-8")
+        script, changed = em.without_shared_staging(saved)
+        self.assertEqual(changed, 2)
+        kept = iter(script.splitlines())
+        self.assertTrue(all(line in kept for line in saved.splitlines() if "file.write(" not in line))      # the rest, in its order
+        for old, new in (('input.alsa(buffer_size=1.0, device="airtap")', "sine(440.0)"), ("/run/isadoraair", str(self.dir)),
+                         ("thread.run(every=60., ", "thread.run(every=0.05, "), ("thread.run(every=0.25, ", "thread.run(every=0.02, ")):
+            self.assertIn(old, script)
+            script = script.replace(old, new)
+        return script
+
+    def leftovers(self):
+        return [path for path in self.dir.iterdir() if path.suffix == ".tmp" or path.name == "atomic.write"]
+
+    def test_failed_renames_and_writes_leave_nothing_and_end_nothing(self):
+        status = em._audio_state_path("airtap")
+        process, log = self.start(self.launched())
+
+        def rename_fails():                 # written completely, and then it cannot take the place of a directory
+            for path in (status, self.diag):
+                path.unlink()
+                path.mkdir()
+
+        def rename_works():
+            for path in (status, self.diag):
+                path.rmdir()
+        for fail, recover in ((rename_fails, rename_works), (lambda: self.dir.chmod(0o500), lambda: self.dir.chmod(0o700))) * 2:
+            self.wait(lambda: self.read(status)["status"] == "audio_ok" and self.read(self.diag)["frame_count"], log=log)
+            before = self.read(self.diag)
+            fail()
+            most = 0
+            for _ in range(40):
+                time.sleep(0.05)
+                most = max(most, len(self.leftovers()))
+            self.assertLessEqual(most, 4)                       # those being written at the moment
+            recover()
+            self.wait(lambda: self.read(status)["timestamp"] > before["timestamp"] + 2
+                      and self.read(self.diag)["timestamp"] > before["timestamp"] + 2, log=log)
+            after = self.read(self.diag)
+            played = (after["frame_count"] - before["frame_count"]) * before["expected_frame_ms"] / 1000
+            self.assertAlmostEqual(played, after["timestamp"] - before["timestamp"], delta=0.5)
+            self.assertIsNone(process.poll())
+        self.assertNotIn("Uncaught error", log.read_text(errors="replace"))
+        self.stop()
+        self.assertLessEqual(len(self.leftovers()), 2)          # of the moment the process ended; the next launch removes them
+        em._remove_stale_telemetry(status, self.diag)
+        self.assertEqual(self.leftovers(), [])
+
+
 @skipIf(os.geteuid() == 0, "root writes to a read-only directory")
 class FailedWrites(Telemetry):
     def test_the_heartbeat_outlives_failed_writes_and_recovers(self):
