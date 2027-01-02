@@ -53,11 +53,66 @@ three other modes answer as before. Nobody is switched to Hybrid. If it is chose
 
 ## Measurements
 
-MEASUREMENTS
+**Encoder telemetry (A).** With very dense writes for 120 s, r0198's heartbeat ended after one update; r0199 made all 120, without an uncaught error.
+
+| | r0199 |
+|---|---|
+| One day of writes: 346,213 diagnostic and 1,664 status files, in 21 minutes | no failed write, no uncaught error |
+| 50,091 status files read meanwhile | none damaged, the oldest 0.78 s old at an interval of 0.72 s |
+| Decoded HD and SD streams against the source: 604 s with diagnostics on, 305 s with captures running | no skip, repeat or damaged block |
+| CPU of the encoder process with diagnostics on / off | 2.6% / 2.1% (r0198 with them on: 2.6%) |
+| Liquidsoap overruns | 0 |
+
+**Log building (D, F, G).** With the same random numbers, r0198 and r0199 chose the same Tracks with the same number of queries in all 120 hours tried, in the three existing
+modes. Timing at 190 and at 50,000 Tracks (CPU time of one hour's build) shows no cost that stands out from the noise:
+
+| CPU ms per hour | Off | Weighted | Targeted | Hybrid |
+|---|---|---|---|---|
+| 190 Tracks, r0198 | 206 ± 11 | 235 ± 11 | 220 ± 10 | |
+| 190 Tracks, r0199 | 221 ± 13 | 250 ± 16 | 240 ± 12 | 214 ± 11 |
+| 50,000 Tracks, r0198 | 3235 ± 479 | 3490 ± 652 | 2477 ± 410 | |
+| 50,000 Tracks, r0199 | 1532 ± 252 | 2692 ± 460 | 1356 ± 154 | 1894 ± 355 |
+
+The lower figures at 50,000 are the state of the machine, not a gain of r0199.
+
+**Promotion over 90 days (G2).** The data and seeds of r0198, three runs each. Weighted and targeted give exactly the results of r0198.
+
+| | Weighted | Targeted | Hybrid |
+|---|---|---|---|
+| First play within 7 days | 35.5% | 63.9% | 63.7% |
+| First play within 30 days | 81.5% | 95.1% | 94.9% |
+| Three plays in 30 days | 7.0% | 54.3% | 54.5% |
+| New music's share of the plays | 2.77% | 4.70% | 4.83% |
+| Different Tracks aired | 14,983 | 14,753 | 14,768 |
+| Library covered | 49.6% | 49.3% | 49.4% |
+| Plays of a new Track in 30 days, small category | 35.2 | 15.4 | 34.6 |
+
+In a large Library Hybrid is close to targeted. In a small category it goes on preferring a Track that has reached its target, and comes close to weighted.
 
 ## Tests
 
-TESTS
+Every affected suite ran on `d1a8f1e3`; the commits after it change tests, text and one style rule, and their files were run again.
+
+| Group | Tests | Result |
+|---|---|---|
+| Encoders, monitoring, hardware | 1,454 | 21 errors, all also on r0198 |
+| New features, rotation, web requests, Active Messages, voice tracks | 2,000 | 2 failures, 92 errors, all also on r0198 |
+| Library, queue, hour refill | 2,102 | pass |
+| Engine, Aircheck, analysis | 1,655 | 7 failures, 4 errors: 3 and 4 also on r0198; 1 older test corrected; 3 engine tests, see below |
+| Browser | 449 | 3 failures, 1 error: 1 also on r0198; 3 tests corrected |
+| Release contracts | 435 | pass |
+| The code of r0198 on the database of r0199 | 412 | 1 failure, 46 errors, all also on r0198 with its own database |
+
+Each file with a failure was run on r0198 and compared by test name. What fails on both is the test environment (no browser in the ordinary lane, no service manager, the database state
+after migration tests, an empty fixture, a raised `nice`) or a list in an older test that later releases had outgrown.
+
+* Corrected tests: two lists of fields (Coming Up, File Info), one wording in *New Music Performance*, and the new Hybrid browser test, which enrolled a Track twice.
+* Three engine tests (`GatedSeekRejectionTests`, `GatedSeekSuccessTests`, `ReloadAudioOutputCommandDispatchTests`) failed once in the long run. Their two files then passed twice, 101 tests each time.
+  Two of the three have failed in the same way on earlier releases; the third, a position 0.44 s off, had not been seen before. The engine's only change here is two display fields.
+* `TrackDetailBrowserTests.test_the_cards` reads the details before they have loaded: it failed in 2 of 3 repeats on r0198 and in 1 of 3 on r0199. `test_the_cue_points_card` timed out once and passed in
+  the three repeats.
+* Django's system check and the migration drift check are clean.
+* Each confirmed defect has a test that fails on r0198; that of A was reproduced with Liquidsoap itself.
 
 ## Limits
 
@@ -72,4 +127,5 @@ TESTS
 ## Found, not changed
 
 * In weighted mode, *New Music Performance* says *Window over* when the target period ends before the window does, although the preference goes on (r0198).
+* On a phone, *Wt.* and *New* in Coming Up are reached by scrolling the list sideways, like the other columns beyond the title.
 * `hardware.tests`: 16 tests fail in this environment in the same way on r0198.
